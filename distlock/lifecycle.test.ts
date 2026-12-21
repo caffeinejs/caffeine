@@ -134,6 +134,20 @@ describe('distlock lifecycle', () => {
     }
   })
 
+  // Without the release, every deploy leaves the key taken for the rest of the lease with nobody holding it.
+  it('frees a held key when the application closes, so another replica takes it at once', async () => {
+    const backend = new MemoryLockBackend()
+    const closing = await newApp(backend)
+    const other = await newApp(backend)
+
+    await closing.lock.acquire('orders:rebuild', { ttl: 1 * Minute })
+    expect(await other.lock.tryAcquire('orders:rebuild')).toBeUndefined()
+
+    await closing.close()
+
+    expect(await other.lock.tryAcquire('orders:rebuild')).toBeDefined()
+  })
+
   // Shutdown must not hand the window back: the whole point is that the next replica to come up, or the next
   // tick of the same schedule, still finds the work already claimed.
   it('leaves a once window standing after the application is closed', async () => {

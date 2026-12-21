@@ -279,7 +279,8 @@ function endAttributes(operation: TracedOperation, ctx: LockEventBase): Attribut
   }
 }
 
-// Why the span failed, or `undefined` when it did not. An aborted acquisition is the caller changing its mind.
+// Why the span failed, or `undefined` when it did not. An aborted acquisition is the caller changing its mind, or the
+// lock service being disposed.
 function failureOf(operation: TracedOperation, ctx: LockEventBase): string | undefined {
   switch (operation) {
     case 'acquire': {

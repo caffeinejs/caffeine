@@ -246,6 +246,7 @@ describe('distributed lock', () => {
 
     expect(error).toBeInstanceOf(ErrLockNotAcquired)
     expect((error as ErrLockNotAcquired).code).toBe('ERR_LOCK_NOT_ACQUIRED')
+    expect((error as ErrLockNotAcquired).reason).toBe('taken')
     expect((error as Error).message).toContain('"orders:rebuild"')
   })
 
@@ -732,49 +733,6 @@ describe('distributed lock', () => {
 
     expect(await service.tryAcquire('k', { ttl: 1 * Minute })).toBeUndefined()
     expect(log.at('warn').map(r => r.fields.operation)).toEqual(['acquire', 'release'])
-  })
-
-  it.each(['acquire', 'once'] as const)(
-    'does not renew a lock %s took after the service was disposed',
-    async method => {
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
-      const service = new CaffeineDistLock(new MemoryLockBackend(), DEFAULT_DIST_LOCK_OPTIONS, new RecordingLogger())
-      await service.onDestroy()
-
-      const reason =
-        method === 'acquire'
-          ? await service.acquire('k', { ttl: T }).then(async held => {
-              await vi.advanceTimersByTimeAsync(60)
-
-              return held.signal.reason as unknown
-            })
-          : await service
-              .once(
-                'k',
-                async held => {
-                  await vi.advanceTimersByTimeAsync(60)
-
-                  return held.signal.reason as unknown
-                },
-                { ttl: T, renew: true },
-              )
-              .then(ran => ran.result)
-
-      expect(reason).toBeInstanceOf(ErrLockLost)
-      expect((reason as ErrLockLost).reason).toBe('lapsed')
-    },
-  )
-
-  it('still tells a holder its lease ran out after the service was disposed', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
-    const service = new CaffeineDistLock(new MemoryLockBackend(), DEFAULT_DIST_LOCK_OPTIONS, new RecordingLogger())
-
-    const held = await service.acquire('k', { ttl: 300 * Millisecond })
-    await service.onDestroy()
-    await vi.advanceTimersByTimeAsync(300)
-
-    expect(held.signal.reason).toBeInstanceOf(ErrLockLost)
-    expect((held.signal.reason as ErrLockLost).reason).toBe('lapsed')
   })
 
   // A third of a lease past the timer range would fire after 1 ms, renewing a lease that has hours to run.
@@ -1393,5 +1351,405 @@ describe('one extension at a time', () => {
     await to(1500)
 
     expect(backend.sent.extend).toBe(1)
+  })
+})
+
+describe('disposal', () => {
+  /** Another replica on the same backend. */
+  function replica(backend: DistLockBackend): CaffeineDistLock {
+    return new CaffeineDistLock(backend, DEFAULT_DIST_LOCK_OPTIONS, new RecordingLogger())
+  }
+
+  it.each([
+    { method: 'tryAcquire', renew: true },
+    { method: 'acquire', renew: true },
+    { method: 'acquire', renew: false },
+  ] as const)('releases a lock held from $method (renew: $renew), and aborts its signal', async ({ method, renew }) => {
+    const { backend, service } = stalledService([])
+    const held = (await service[method]('k', { ttl: 1 * Minute, renew }))!
+
+    await service.onDestroy()
+
+    expect(held.lost).toBe(true)
+    expect((held.signal.reason as DOMException).name).toBe('AbortError')
+    expect(await replica(backend).tryAcquire('k')).toBeDefined()
+  })
+
+  it('releases the lock of a withLock action still running, and lets the action finish', async () => {
+    const { backend, service } = stalledService([])
+    const started = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+
+    const running = service.withLock('k', async () => {
+      started.resolve()
+      await finish.promise
+
+      return 'done'
+    })
+    await started.promise
+    await service.onDestroy()
+
+    expect(await replica(backend).tryAcquire('k')).toBeDefined()
+
+    finish.resolve()
+
+    expect(await running).toBe('done')
+    expect(backend.sent.release).toBe(1)
+  })
+
+  it('leaves the window of a once action still running, and stops renewing it', async () => {
+    const { backend, service, to } = stalledService([])
+    const started = Promise.withResolvers<Lock>()
+    const finish = Promise.withResolvers<void>()
+
+    const running = service.once(
+      'k',
+      async lock => {
+        started.resolve(lock)
+        await finish.promise
+      },
+      { ttl: 300 * Millisecond, renew: true },
+    )
+    const lock = await started.promise
+    // One renewal lands at a third of the lease, so the window now ends at 400.
+    await to(100)
+    await service.onDestroy()
+
+    expect(await replica(backend).tryAcquire('k')).toBeUndefined()
+
+    await to(399)
+
+    expect(lock.signal.aborted).toBe(false)
+
+    await to(400)
+
+    expect(lock.signal.reason).toBeInstanceOf(ErrLockLost)
+    expect((lock.signal.reason as ErrLockLost).reason).toBe('lapsed')
+    expect(backend.sent.extend).toBe(1)
+
+    finish.resolve()
+    await running
+  })
+
+  it.each(['acquire', 'withLock'] as const)('wakes a caller waiting in %s', async method => {
+    const { backend, service, to } = stalledService([])
+    await replica(backend).tryAcquire('k', { ttl: 1 * Minute })
+    const options = { wait: 10 * Second, retryDelay: 5 * Second }
+
+    const waiting = track<unknown>(
+      method === 'acquire' ? service.acquire('k', options) : service.withLock('k', () => 'ran', options),
+    )
+    await to(0)
+    await service.onDestroy()
+    await to(0)
+
+    expect(waiting.error).toBeInstanceOf(ErrLockNotAcquired)
+    expect((waiting.error as ErrLockNotAcquired).reason).toBe('shutdown')
+    // The other replica's, and the one the caller made before it waited.
+    expect(backend.sent.acquire).toBe(2)
+  })
+
+  it.each(['acquire', 'tryAcquire', 'once'] as const)(
+    'hands back a key granted to %s while the service was being disposed',
+    async method => {
+      const { backend, service, to } = stalledService(['acquire'])
+      let ran = false
+
+      const call = track<unknown>(
+        method === 'once'
+          ? service.once('k', () => {
+              ran = true
+            })
+          : service[method]('k'),
+      )
+      await to(0)
+      const disposal = service.onDestroy()
+      backend.stalled.delete('acquire')
+      backend.answer('acquire')
+      await disposal
+      await to(0)
+
+      if (method === 'tryAcquire') {
+        expect(call).toStrictEqual({ settled: true, value: undefined })
+      } else {
+        expect(call.error).toBeInstanceOf(ErrLockNotAcquired)
+        expect((call.error as ErrLockNotAcquired).reason).toBe('shutdown')
+      }
+      expect(ran).toBe(false)
+      expect(await replica(backend).tryAcquire('k')).toBeDefined()
+    },
+  )
+
+  // The key really is another holder's, so the work is claimed: shutdown changes nothing about that answer.
+  it('skips a once whose key another holder has, even while the service is disposed', async () => {
+    const { backend, service, to } = stalledService([])
+    await replica(backend).tryAcquire('k', { ttl: 1 * Minute })
+    backend.stalled.add('acquire')
+
+    const call = track(service.once('k', () => 'ran'))
+    await to(0)
+    const disposal = service.onDestroy()
+    backend.answer('acquire')
+    await disposal
+    await to(0)
+
+    expect(call).toEqual({ settled: true, value: { executed: false } })
+  })
+
+  it('grants nothing once disposed', async () => {
+    const { backend, service } = stalledService([])
+    let ran = 0
+    const action = (): void => {
+      ran += 1
+    }
+    await service.onDestroy()
+
+    await expect(service.acquire('k')).rejects.toMatchObject({ code: 'ERR_LOCK_NOT_ACQUIRED', reason: 'shutdown' })
+    await expect(service.withLock('k', action)).rejects.toMatchObject({
+      code: 'ERR_LOCK_NOT_ACQUIRED',
+      reason: 'shutdown',
+    })
+    // `{ executed: false }` would say that another caller has the work.
+    await expect(service.once('k', action)).rejects.toMatchObject({ code: 'ERR_LOCK_NOT_ACQUIRED', reason: 'shutdown' })
+    expect(await service.tryAcquire('k')).toBeUndefined()
+
+    expect(ran).toBe(0)
+    expect(backend.sent.acquire).toBe(0)
+  })
+
+  it('is disposed within twice the backend timeout when the backend answers nothing', async () => {
+    const { backend, service, to } = stalledService(['extend', 'release'])
+    await service.acquire('k', { ttl: 300 * Millisecond })
+    await to(100)
+
+    expect(backend.sent.extend).toBe(1)
+
+    const disposal = track(service.onDestroy())
+    await to(100 + 2 * T - 1)
+
+    expect(disposal.settled).toBe(false)
+
+    await to(100 + 2 * T)
+
+    expect(disposal).toEqual({ settled: true, value: undefined })
+  })
+
+  it('logs a release that fails at disposal, and releases the other locks', async () => {
+    const { backend, service, log } = stalledService([])
+    await service.acquire('a', { ttl: 1 * Minute })
+    await service.acquire('b', { ttl: 1 * Minute })
+    const release = backend.release.bind(backend)
+    vi.spyOn(backend, 'release').mockImplementation(lease =>
+      lease.key === 'a' ? Promise.reject(new Error('backend down')) : release(lease),
+    )
+
+    await service.onDestroy()
+
+    expect(log.at('warn').map(r => [r.fields.operation, r.fields.key])).toEqual([['release', 'a']])
+    expect(await replica(backend).tryAcquire('b')).toBeDefined()
+  })
+
+  it('waits at disposal for the renewal of a once window on the wire, for at most the backend timeout', async () => {
+    const { backend, service, to } = stalledService(['extend'])
+    const finish = Promise.withResolvers<void>()
+    const running = service.once('k', () => finish.promise, { ttl: 300 * Millisecond, renew: true })
+    await to(100)
+
+    expect(backend.sent.extend).toBe(1)
+
+    const disposal = track(service.onDestroy())
+    await to(100 + T - 1)
+
+    expect(disposal.settled).toBe(false)
+
+    await to(100 + T)
+
+    expect(disposal).toEqual({ settled: true, value: undefined })
+    expect(backend.sent.release).toBe(0)
+
+    finish.resolve()
+    await running
+  })
+
+  it('waits at disposal for the extension that a lock its holder is releasing waits for', async () => {
+    const { backend, service, to } = stalledService(['extend'])
+    const held = await service.acquire('k', { ttl: 300 * Millisecond })
+    await to(100)
+
+    expect(backend.sent.extend).toBe(1)
+
+    const releasing = track(held.release())
+    const disposal = track(service.onDestroy())
+    await to(100)
+
+    expect(disposal.settled).toBe(false)
+
+    backend.answer('extend')
+    await to(100)
+
+    expect(disposal).toEqual({ settled: true, value: undefined })
+    expect(releasing).toEqual({ settled: true, value: undefined })
+  })
+
+  it('aborts the signals of every held lock at once, while the backend answers nothing', async () => {
+    const { service, to } = stalledService(['extend', 'release'])
+    const a = await service.acquire('a', { ttl: 300 * Millisecond })
+    const b = await service.acquire('b', { ttl: 1 * Minute })
+    await to(100)
+    const disposal = service.onDestroy()
+
+    expect([a, b].map(lock => (lock.signal.reason as DOMException | undefined)?.name)).toEqual([
+      'AbortError',
+      'AbortError',
+    ])
+
+    await to(100 + 2 * T)
+    await disposal
+  })
+
+  it('grants nothing to a holder that asks again when its signal aborts', async () => {
+    const { backend, service } = stalledService([])
+    const held = await service.acquire('k', { ttl: 1 * Minute })
+    let again: Promise<unknown> | undefined
+    held.signal.addEventListener('abort', () => {
+      again = service.tryAcquire('k')
+    })
+    await service.onDestroy()
+
+    expect(again).toBeInstanceOf(Promise)
+    expect(await again).toBeUndefined()
+    expect(backend.sent.acquire).toBe(1)
+  })
+
+  it('still times out an attempt the backend never answers, and does not wait for it', async () => {
+    const { service, to } = stalledService(['acquire'])
+    const call = track(service.tryAcquire('k'))
+    await to(0)
+    const disposal = track(service.onDestroy())
+    await to(1)
+
+    expect(disposal.settled).toBe(true)
+
+    await to(T)
+
+    expect(call.error).toBeInstanceOf(ErrLockBackendTimeout)
+  })
+
+  it('answers a refused caller within one more timeout when the hand-back at shutdown stalls', async () => {
+    const { backend, service, log, to } = stalledService(['acquire', 'release'])
+    const call = track(service.acquire('k', { wait: 10 * Second }))
+    await to(0)
+    await service.onDestroy()
+    await to(T - 1)
+    backend.answer('acquire')
+    await to(2 * T - 2)
+
+    expect(call.settled).toBe(false)
+
+    await to(2 * T - 1)
+
+    expect((call.error as ErrLockNotAcquired).reason).toBe('shutdown')
+    expect(log.at('warn').map(r => r.fields.operation)).toEqual(['release'])
+  })
+
+  it('tells the release listeners about each release disposal makes', async () => {
+    const { backend, service, to } = stalledService(['release'])
+    const released: string[] = []
+    service.events.on('release', ctx => void released.push(ctx.key))
+    await service.acquire('a', { ttl: 1 * Minute })
+    await service.acquire('b', { ttl: 1 * Minute })
+    const disposal = service.onDestroy()
+    await to(1)
+
+    expect(released).toEqual([])
+
+    backend.answer('release')
+    await disposal
+
+    expect(released.toSorted()).toEqual(['a', 'b'])
+  })
+
+  it('leaves the window of a once action that does not renew, and tells it when its lease runs out', async () => {
+    const { backend, service, to } = stalledService([])
+    const started = Promise.withResolvers<Lock>()
+    const finish = Promise.withResolvers<void>()
+    const running = service.once(
+      'k',
+      async lock => {
+        started.resolve(lock)
+        await finish.promise
+      },
+      { ttl: 300 * Millisecond },
+    )
+    const lock = await started.promise
+    await service.onDestroy()
+    await to(299)
+
+    expect(lock.signal.aborted).toBe(false)
+    expect(await replica(backend).tryAcquire('k')).toBeUndefined()
+
+    await to(300)
+
+    expect((lock.signal.reason as ErrLockLost).reason).toBe('lapsed')
+
+    finish.resolve()
+    await running
+  })
+
+  it('applies an extend a once action makes after disposal, without renewing again', async () => {
+    const { backend, service, to } = stalledService([])
+    const started = Promise.withResolvers<Lock>()
+    const finish = Promise.withResolvers<void>()
+    const running = service.once(
+      'k',
+      async lock => {
+        started.resolve(lock)
+        await finish.promise
+      },
+      { ttl: 300 * Millisecond, renew: true },
+    )
+    const lock = await started.promise
+    await service.onDestroy()
+
+    expect(await lock.extend(600 * Millisecond)).toBe(true)
+
+    await to(599)
+
+    expect(lock.signal.aborted).toBe(false)
+    expect(backend.sent.extend).toBe(1)
+
+    await to(600)
+
+    expect((lock.signal.reason as ErrLockLost).reason).toBe('lapsed')
+
+    finish.resolve()
+    await running
+  })
+
+  it.each([true, false])('gives the key back when a once action throws after disposal (renew: %s)', async renew => {
+    const { backend, service } = stalledService([])
+    const started = Promise.withResolvers<Lock>()
+    const finish = Promise.withResolvers<void>()
+    const running = track(
+      service.once(
+        'k',
+        async lock => {
+          started.resolve(lock)
+          await finish.promise
+        },
+        { ttl: 1 * Minute, renew },
+      ),
+    )
+    const lock = await started.promise
+    await service.onDestroy()
+
+    expect(lock.signal.aborted).toBe(false)
+
+    const boom = new Error('boom')
+    finish.reject(boom)
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(running.error).toBe(boom)
+    expect(await replica(backend).tryAcquire('k')).toBeDefined()
   })
 })

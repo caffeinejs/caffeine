@@ -186,6 +186,25 @@ describe('instrumentDistLock spans', () => {
     expect(aborted!.status.code).toBe(SpanStatusCode.UNSET)
   })
 
+  it.each(['withLock', 'once'] as const)(
+    'marks a %s refused at shutdown as an error, and its acquisition as not',
+    async method => {
+      const otel = instrument()
+      const app = createApplication({ container: new CaffeineIoC({ decorators: false }), logger: false }).install(
+        DistributedLock(d => d.backend(new MemoryLockBackend())),
+      )
+      await app.bootstrap()
+      const lock = app.container.get(DistLock)
+      await app.close()
+
+      await lock[method]('orders:1', () => 'done').catch(() => undefined)
+
+      const status = (name: string) => otel.spans().find(span => span.name === name)!.status.code
+      expect(status(`distlock.${method}`)).toBe(SpanStatusCode.ERROR)
+      expect(status('distlock.acquire')).toBe(SpanStatusCode.UNSET)
+    },
+  )
+
   // A renewal fires long after the call that took the lock may have returned; hanging it under that call's span
   // would stretch a finished request across the whole lease.
   it('records a background renewal as a root span linked to the span that took the lock', async () => {

@@ -27,7 +27,8 @@ export type AcquireMode = 'try' | 'wait' | 'once'
 
 /**
  * How an acquisition ended. `held` is a single attempt that found the key taken; `timeout` is `acquire` spending
- * its whole `wait` budget; `aborted` is the caller's signal, which is not a backend failure.
+ * its whole `wait` budget; `aborted` is the caller's signal, or the lock service being disposed, and neither is a
+ * backend failure.
  */
 export type AcquireOutcome = 'acquired' | 'held' | 'timeout' | 'aborted' | 'error'
 
@@ -84,9 +85,12 @@ export interface AcquireContext extends LockEventBase, TracedFailure {
 export interface WithLockContext extends LockEventBase, TracedFailure {
   /** Present once the key was taken. */
   readonly leaseID?: number
-  /** How long the action ran with the key held, measured when it returned or threw. */
+  /** From the key being taken to the action returning or throwing, also when the lock was released before that. */
   readonly held?: Duration
-  /** Whether the lease was already gone when the action ended: the critical section outran it. */
+  /**
+   * Whether the lease ran out, or the backend refused to extend it, before the action ended. A lock released in time
+   * did not lapse.
+   */
   readonly lapsed?: boolean
 }
 
@@ -94,7 +98,10 @@ export interface OnceContext extends LockEventBase, TracedFailure {
   readonly ttl: Duration
   readonly outcome?: OnceOutcome
   readonly leaseID?: number
-  /** Whether the lease was already gone when the action ended. */
+  /**
+   * Whether the lease ran out, or the backend refused to extend it, before the action ended. A lock released in time
+   * did not lapse.
+   */
   readonly lapsed?: boolean
 }
 

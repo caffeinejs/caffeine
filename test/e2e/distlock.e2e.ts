@@ -16,7 +16,7 @@ import {
 } from '@caffeinejs/distlock'
 import { RedisLockBackend, type RedisLockClient } from '@caffeinejs/distlock/backend/redis'
 import { BunRedisLockBackend } from '@caffeinejs/distlock/backend/redisbun'
-import { Millisecond, Second } from '@caffeinejs/std/duration'
+import { Millisecond, Minute, Second } from '@caffeinejs/std/duration'
 import { createClient } from '@redis/client'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
@@ -171,6 +171,19 @@ describe.each(targets)('distlock over $name', ({ name, url, up }) => {
 
         expect(await backend.extend(lease!, 20_000)).toBeDefined()
         expect(await admin.pTTL(stored(k))).toBeGreaterThan(10_000)
+      })
+
+      it('frees the keys it holds at disposal, and leaves a once window standing', async () => {
+        const lock = newLock(clients[0])
+        const held = key('disposal-held')
+        const window = key('disposal-window')
+
+        await lock.acquire(held, { ttl: 1 * Minute })
+        await lock.once(window, () => 'done', { ttl: 5 * Second })
+        await lock.onDestroy()
+
+        expect(await admin.exists(stored(held))).toBe(0)
+        expect(await admin.exists(stored(window))).toBe(1)
       })
 
       it('runs behind the feature when bound under a key', async () => {
