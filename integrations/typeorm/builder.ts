@@ -1,9 +1,8 @@
 import { FeatureBuilder, type FeatureConfigureKit, type FeatureConfigurer, kFeatureName } from '@caffeinejs/application'
-import type { InjectionToken } from '@caffeinejs/di'
 import { DataSource, type DataSourceOptions } from 'typeorm'
 
 import { ErrMissingDataSourceOptions } from './errors.js'
-import { dataSourceKey, DEFAULT_INSTANCE } from './keys.js'
+import { DEFAULT_INSTANCE, IDataSource } from './keys.js'
 
 /**
  * Builds one TypeORM DataSource and hands its lifecycle to the container.
@@ -59,7 +58,7 @@ export class TypeORMBuilder<C = unknown> extends FeatureBuilder<C> {
 
     // A named instance binds under its key alone: binding it under `DataSource` too would make that key
     // ambiguous the moment a second instance is installed.
-    const key: InjectionToken<DataSource> = this.#name === DEFAULT_INSTANCE ? DataSource : dataSourceKey(this.#name)
+    const key = IDataSource(this.#name)
 
     // Async, so `init()` awaits `initialize()` before any binding that injects a repository resolves. Disposal
     // runs in reverse creation order, so the DataSource closes after everything that used it.

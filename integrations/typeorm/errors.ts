@@ -1,4 +1,4 @@
-import type { InjectionToken } from '@caffeinejs/di'
+import { DeferredCtor, type InjectionToken } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 import type { EntityTarget, ObjectLiteral } from 'typeorm'
 
@@ -26,7 +26,7 @@ export class ErrNoDataSource extends ErrTypeORM {
         .solutions(
           'Install the feature with .install(TypeORM(t => t.dataSource(options)))',
           'Or provide one from a @Configuration class with @ProvidesAsync(DataSource)',
-          'If the repository is optional, wrap it with $i.optional($repository(Entity))',
+          'If the repository is optional, wrap it with $i.optional(IRepository(Entity))',
         )
         .reference('@caffeinejs/typeorm', ErrNoDataSource)
         .build(),
@@ -49,7 +49,7 @@ export class ErrNoUniqueDataSource extends ErrTypeORM {
       )
         .solutions(
           'Mark the one to prefer with @Primary',
-          'Or name each instance and select it, as $repository(Entity, dataSourceKey("orders"))',
+          'Or name each instance and select it, as IRepository(Entity, IDataSource("orders"))',
         )
         .reference('@caffeinejs/typeorm', ErrNoUniqueDataSource)
         .build(),
@@ -92,6 +92,10 @@ function entityName(target: EntityTarget<ObjectLiteral>): string {
 function keyName(key: InjectionToken | undefined): string {
   if (key === undefined) {
     return '(undefined)'
+  }
+
+  if (key instanceof DeferredCtor) {
+    return keyName(key.unwrap())
   }
 
   return typeof key === 'function' ? key.name : String(key)

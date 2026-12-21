@@ -1,5 +1,5 @@
 export { TypeORMBuilder } from './builder.js'
 export * from './errors.js'
-export { $repository } from './injection.js'
-export { dataSourceKey, DEFAULT_INSTANCE } from './keys.js'
+export { IRepository } from './injection.js'
+export { DEFAULT_INSTANCE, IDataSource } from './keys.js'
 export { TypeORM, type TypeORMConfigurer } from './plugin.js'
