@@ -159,9 +159,6 @@ export interface QueueView<S extends JobDefinitions> extends Queue<
   ): Promise<JobOf<JobRefs<S>[N]>>
 }
 
-/** The type to inject a contract's queue as: `TypedQueue<typeof Emails>`. */
-export type TypedQueue<Q> = Q extends QueueRef<infer S> ? QueueView<S> : never
-
 type FieldsOf<D> = D extends EventDefinition<infer F> ? F : never
 
 // One member per event, so a name chosen at run time stays tied to its own fields. No `event`: BullMQ would publish
@@ -175,9 +172,6 @@ export interface QueueEventsProducerView<E extends EventDefinitions> extends Que
   // A property, not a method: its parameter is then checked one way, so two contracts' producers do not mix.
   readonly publishEvent: (event: PublishedEvent<E>, maxEvents?: number) => Promise<void>
 }
-
-/** The type to inject a contract's events producer as: `TypedQueueEventsProducer<typeof Emails>`. */
-export type TypedQueueEventsProducer<Q> = Q extends QueueRef<any, infer E> ? QueueEventsProducerView<E> : never
 
 /** One function per job of a contract, as `b.worker(queue, handlers)` takes them. */
 export type JobHandlers<S extends JobDefinitions> = {

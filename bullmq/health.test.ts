@@ -10,7 +10,7 @@ import { job, queue } from './contract.js'
 import { OnQueueEvent, QueueEventsHandler } from './decorators/index.js'
 import { BullMQ } from './feature.js'
 import { BullMQHealthIndicator } from './health.js'
-import { $flowProducer, $queue, $queueEvents } from './tokens.js'
+import { IFlowProducer, IQueue, IQueueEvents } from './tokens.js'
 
 const Emails = queue('emails', { welcome: job() })
 
@@ -160,7 +160,7 @@ describe('BullMQHealthIndicator', () => {
       data: { workers: 0, queues: 0, flowProducers: 0, queueEventsProducers: 0 },
     })
 
-    app.container.get($queue(Emails))
+    app.container.get(IQueue(Emails))
     const failure = new Error('connection refused')
     unreachable(queues[0]!, failure)
 
@@ -174,7 +174,7 @@ describe('BullMQHealthIndicator', () => {
       BullMQ(b => b.backend(classes).connection({ host: 'a' }).workers(false).queue(Emails).health()),
     )
     await app.run()
-    app.container.get($queueEvents(Emails))
+    app.container.get(IQueueEvents(Emails))
     expect(queueEvents).toHaveLength(2)
     queueEvents.forEach(events => unreachable(events))
     const [indicator] = app.container.getMany(HealthIndicator)
@@ -198,8 +198,8 @@ describe('BullMQHealthIndicator', () => {
         BullMQ(b => b.backend(classes).connection({ host: 'a' }).workers(false).queue(Emails).health(health)),
       )
       await app.bootstrap()
-      app.container.get($queue(Emails))
-      app.container.get($flowProducer())
+      app.container.get(IQueue(Emails))
+      app.container.get(IFlowProducer())
       const [indicator] = app.container.getMany(HealthIndicator)
       const { signal } = new AbortController()
 

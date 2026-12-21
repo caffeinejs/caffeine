@@ -50,21 +50,21 @@ A change is **small** when every line below holds, and **standard** otherwise:
 
 Before the first file of a kind below that you create or edit in a task, re-read its section, even if it is already in your context: a rule read at the start of a task fades by the time it applies.
 
-| Before you create or edit…                                                        | Read                                                                                                             |
-| --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| a test, a test helper or a fixture                                                | [`docs/contributing/testing.md`](docs/contributing/testing.md)                                                   |
-| a name with an acronym, or a project term                                         | [`docs/contributing/naming.md`](docs/contributing/naming.md)                                                     |
-| a new file or directory, an `index.ts`, a rename, an import or export in any file | [`docs/contributing/coding.md`](docs/contributing/coding.md#imports-and-modules) § Imports and modules           |
-| a decorator, or code that applies one                                             | [`docs/contributing/coding.md`](docs/contributing/coding.md#decorators) § Decorators                             |
-| state outside a function or an instance, such as a module-level variable          | [`docs/contributing/coding.md`](docs/contributing/coding.md#global-state) § Global State                         |
-| a feature, a plugin, a builder, an application method, a schema                   | [`docs/contributing/coding.md`](docs/contributing/coding.md#features-and-plugins) § Features and plugins         |
-| a span of time or a size in an API                                                | [`docs/contributing/coding.md`](docs/contributing/coding.md#durations-and-byte-sizes) § Durations and byte sizes |
-| code that calls a third-party library                                             | [`docs/contributing/coding.md`](docs/contributing/coding.md#third-party-libraries) § Third-party libraries       |
-| an `Err*` class or an error message                                               | [`docs/contributing/errors.md`](docs/contributing/errors.md)                                                     |
-| TSDoc, a README or a doc page                                                     | [`docs/contributing/documentation.md`](docs/contributing/documentation.md)                                       |
-| a `tsconfig*.json` or a `package.json`                                            | [`docs/contributing/checks.md`](docs/contributing/checks.md#build-and-check-projects) § Build and check projects |
-| `.github/**`, a Dockerfile or a compose file                                      | [`docs/contributing/security.md`](docs/contributing/security.md)                                                 |
-| an agent doc                                                                      | this file, [§ Agent docs](#agent-docs)                                                                           |
+| Before you create or edit…                                                          | Read                                                                                                             |
+| ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| a test, a test helper or a fixture                                                  | [`docs/contributing/testing.md`](docs/contributing/testing.md)                                                   |
+| a name with an acronym, a function that returns an injection key, or a project term | [`docs/contributing/naming.md`](docs/contributing/naming.md)                                                     |
+| a new file or directory, an `index.ts`, a rename, an import or export in any file   | [`docs/contributing/coding.md`](docs/contributing/coding.md#imports-and-modules) § Imports and modules           |
+| a decorator, or code that applies one                                               | [`docs/contributing/coding.md`](docs/contributing/coding.md#decorators) § Decorators                             |
+| state outside a function or an instance, such as a module-level variable            | [`docs/contributing/coding.md`](docs/contributing/coding.md#global-state) § Global State                         |
+| a feature, a plugin, a builder, an application method, a schema                     | [`docs/contributing/coding.md`](docs/contributing/coding.md#features-and-plugins) § Features and plugins         |
+| a span of time or a size in an API                                                  | [`docs/contributing/coding.md`](docs/contributing/coding.md#durations-and-byte-sizes) § Durations and byte sizes |
+| code that calls a third-party library                                               | [`docs/contributing/coding.md`](docs/contributing/coding.md#third-party-libraries) § Third-party libraries       |
+| an `Err*` class or an error message                                                 | [`docs/contributing/errors.md`](docs/contributing/errors.md)                                                     |
+| TSDoc, a README or a doc page                                                       | [`docs/contributing/documentation.md`](docs/contributing/documentation.md)                                       |
+| a `tsconfig*.json` or a `package.json`                                              | [`docs/contributing/checks.md`](docs/contributing/checks.md#build-and-check-projects) § Build and check projects |
+| `.github/**`, a Dockerfile or a compose file                                        | [`docs/contributing/security.md`](docs/contributing/security.md)                                                 |
+| an agent doc                                                                        | this file, [§ Agent docs](#agent-docs)                                                                           |
 
 Before you report a change done, run the checks [`docs/contributing/checks.md`](docs/contributing/checks.md) names.
 

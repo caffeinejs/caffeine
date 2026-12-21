@@ -4,12 +4,12 @@ import { fileURLToPath } from 'node:url'
 
 import { type Application, createApplication } from '@caffeinejs/application'
 import {
-  $flowProducer,
-  $job,
-  $queue,
-  $queueEvents,
-  $queueEventsProducer,
-  $worker,
+  IFlowProducer,
+  IJob,
+  IQueue,
+  IQueueEvents,
+  IQueueEventsProducer,
+  IWorker,
   BullMQ,
   type BullMQConfigurer,
   event,
@@ -196,7 +196,7 @@ interface ChargeResult {
 
 const Tenants = queue('tenants', { charge: job<{ tenant: string }, ChargeResult>() })
 
-@Injectable([$job()])
+@Injectable([IJob()])
 @JobScoped()
 @Profile('bullmq-scope-tenants')
 class Tenant implements OnDestroy {
@@ -237,7 +237,7 @@ class TenantAudit {
   }
 }
 
-@QueueProcessor(Tenants, [Tenant, TenantLedger, TenantAudit, $job()], { worker: { concurrency: 16 } })
+@QueueProcessor(Tenants, [Tenant, TenantLedger, TenantAudit, IJob()], { worker: { concurrency: 16 } })
 @JobScoped()
 @Profile('bullmq-scope-tenants')
 class TenantProcessor {
@@ -358,7 +358,7 @@ const kPool = token<Pool>(Symbol('pool'))
 
 class ErrDeclined extends Error {}
 
-@Injectable([kPool, $job()])
+@Injectable([kPool, IJob()])
 @JobScoped()
 @Profile('bullmq-scope-transfers')
 class UnitOfWork implements OnDestroy {
@@ -406,7 +406,7 @@ class UnitOfWork implements OnDestroy {
   }
 }
 
-@Injectable([UnitOfWork, $job()])
+@Injectable([UnitOfWork, IJob()])
 @JobScoped()
 @Profile('bullmq-scope-transfers')
 class TransferLegs {
@@ -467,7 +467,7 @@ describe.skipIf(!redisUp)('BullMQ over Redis', () => {
   it('runs an added job and stores its result', async () => {
     const app = await start(b => b.queue(Emails).worker(Emails, { welcome: ({ data }) => `sent to ${data.userID}` }))
 
-    const added = await app.container.get($queue(Emails)).add('welcome', { userID: '1' })
+    const added = await app.container.get(IQueue(Emails)).add('welcome', { userID: '1' })
     await finished(added)
 
     const stored = await plainQueue('emails').getJob(added.id!)
@@ -491,9 +491,9 @@ describe.skipIf(!redisUp)('BullMQ over Redis', () => {
           },
         }),
     )
-    app.container.get($worker(Bounced)).on('failed', (_job, error) => failures.push(error))
+    app.container.get(IWorker(Bounced)).on('failed', (_job, error) => failures.push(error))
 
-    const added = await app.container.get($queue(Bounced)).add('welcome', {})
+    const added = await app.container.get(IQueue(Bounced)).add('welcome', {})
     await finished(added, 'failed')
     await vi.waitFor(() => expect(failures).toHaveLength(1))
 
@@ -505,7 +505,7 @@ describe.skipIf(!redisUp)('BullMQ over Redis', () => {
   it('completes a job that an error method delayed, with a single attempt allowed', async () => {
     const app = await start(b => b.queue(Throttled), ['bullmq-throttled'])
 
-    const added = await app.container.get($queue(Throttled)).add('call', { userID: '1' }, { attempts: 1 })
+    const added = await app.container.get(IQueue(Throttled)).add('call', { userID: '1' }, { attempts: 1 })
     await finished(added)
 
     const stored = await plainQueue('throttled').getJob(added.id!)
@@ -529,7 +529,7 @@ describe.skipIf(!redisUp)('BullMQ over Redis', () => {
           },
         }),
     )
-    const added = await first.container.get($queue(Slow)).add('work', { id: 1 })
+    const added = await first.container.get(IQueue(Slow)).add('work', { id: 1 })
     await started.promise
 
     await first.close()
@@ -551,7 +551,7 @@ describe.skipIf(!redisUp)('BullMQ over Redis', () => {
     router.get('/report').handler(async () => {
       handling.resolve()
       await release.promise
-      const added = await app.container.get($queue(Reports)).add('build', { id: 1 })
+      const added = await app.container.get(IQueue(Reports)).add('build', { id: 1 })
       return { report: await added.waitUntilFinished(events, 10 * Second) }
     })
     router.get('/other').handler(() => ({ ok: true }))
@@ -568,7 +568,7 @@ describe.skipIf(!redisUp)('BullMQ over Redis', () => {
       .mount(router)
     onTestFinished(() => app.close())
     await app.run({ host: '127.0.0.1', port: 0 })
-    const events = app.container.get($queueEvents(Reports))
+    const events = app.container.get(IQueueEvents(Reports))
 
     const answer = app.request('/report')
     await handling.promise
@@ -613,9 +613,9 @@ describe.skipIf(!redisUp)('BullMQ over Redis', () => {
         },
       }),
     )
-    const events = api.container.get($queueEvents(Builds))
+    const events = api.container.get(IQueueEvents(Builds))
 
-    const added = await api.container.get($queue(Builds)).add('build', { id: 1 })
+    const added = await api.container.get(IQueue(Builds)).add('build', { id: 1 })
     await new Promise<void>(resolve => events.on('progress', ({ jobId }) => jobId === added.id && resolve()))
     const completed = new Promise(resolve =>
       events.on('completed', heard => heard.jobId === added.id && resolve(heard)),
@@ -636,7 +636,7 @@ describe.skipIf(!redisUp)('BullMQ over Redis', () => {
         .queue(Ticks, { settings: { repeatStrategy: millis => millis + 100 } })
         .worker(Ticks, { tick: () => void runs.push(Date.now()) }),
     )
-    const ticks = app.container.get($queue(Ticks))
+    const ticks = app.container.get(IQueue(Ticks))
 
     await ticks.upsertJobScheduler('every-tick', { pattern: 'tick' }, { name: 'tick', data: {} })
     await vi.waitFor(() => expect(runs.length).toBeGreaterThanOrEqual(2), { timeout: 10_000 })
@@ -662,8 +662,8 @@ describe.skipIf(!redisUp)('BullMQ over Redis', () => {
     const production = await run('production')
 
     const jobs = await Promise.all([
-      staging.container.get($queue(Emails)).add('welcome', { userID: 'tester' }),
-      production.container.get($queue(Emails)).add('welcome', { userID: 'customer' }),
+      staging.container.get(IQueue(Emails)).add('welcome', { userID: 'tester' }),
+      production.container.get(IQueue(Emails)).add('welcome', { userID: 'customer' }),
     ])
     await Promise.all(jobs.map(added => finished(added)))
 
@@ -680,7 +680,7 @@ describe.skipIf(!redisUp)('BullMQ over Redis', () => {
     )
 
     const node = await app.container
-      .get($flowProducer())
+      .get(IFlowProducer())
       .add(
         flow(
           Albums.jobs.publish,
@@ -702,7 +702,7 @@ describe.skipIf(!redisUp)('BullMQ over Redis', () => {
         .queue(Albums, { defaultJobOptions: { attempts: 3 } })
         .workers(false),
     )
-    const producer = app.container.get($flowProducer())
+    const producer = app.container.get(IFlowProducer())
 
     const added = await producer.add(
       flow(Albums.jobs.publish, { albumID: '1' }, { children: [flow(Albums.jobs.cover, { albumID: '1a' })] }),
@@ -721,7 +721,7 @@ describe.skipIf(!redisUp)('BullMQ over Redis', () => {
     const file = fileURLToPath(new URL('./_testdata/bullmq_media.cjs', import.meta.url))
     const app = await start(b => b.queue(Media).worker(Media, file))
 
-    const added = await app.container.get($queue(Media)).add('resize', { url: 'abc' })
+    const added = await app.container.get(IQueue(Media)).add('resize', { url: 'abc' })
     await finished(added)
 
     const { returnvalue } = (await plainQueue('media').getJob(added.id!))!
@@ -739,14 +739,14 @@ describe.skipIf(!redisUp)('BullMQ over Redis', () => {
       ['bullmq-heard'],
     )
 
-    const added = await app.container.get($queue(Heard)).add('call', {})
+    const added = await app.container.get(IQueue(Heard)).add('call', {})
 
     await vi.waitFor(() => expect(HeardEvents.completed).toEqual([added.id]), { timeout: 15_000 })
   })
 
   it('replays the stream for a handler class that sets lastEventId', async () => {
     const worker = await start(b => b.queue(Replayed).worker(Replayed, { call: () => undefined }))
-    const added = await worker.container.get($queue(Replayed)).add('call', {})
+    const added = await worker.container.get(IQueue(Replayed)).add('call', {})
     await finished(added)
     await worker.close()
 
@@ -758,7 +758,7 @@ describe.skipIf(!redisUp)('BullMQ over Redis', () => {
   it('delivers a custom event from the producer to a queue event handler', async () => {
     const app = await start(b => b.queue(Announced), ['bullmq-announced'])
 
-    await app.container.get($queueEventsProducer(Announced)).publishEvent({ eventName: 'noted', note: 'hello' })
+    await app.container.get(IQueueEventsProducer(Announced)).publishEvent({ eventName: 'noted', note: 'hello' })
 
     await vi.waitFor(() => expect(AnnouncedEvents.noted).toEqual([{ note: 'hello' }]), { timeout: 15_000 })
   })
@@ -774,7 +774,7 @@ describe.skipIf(!redisUp)('BullMQ over Redis', () => {
         .worker(Emails, { welcome: ({ data }) => data.userID })
     })
 
-    await finished(await app.container.get($queue(Emails)).add('welcome', { userID: '1' }))
+    await finished(await app.container.get(IQueue(Emails)).add('welcome', { userID: '1' }))
     await app.close()
 
     await expect(client.ping()).resolves.toBe('PONG')
@@ -808,7 +808,7 @@ describe.skipIf(!redisUp)('BullMQ over Redis', () => {
         .worker(Emails, { welcome: async () => 'sent' }),
     )
 
-    await app.container.get($queue(Emails)).add('welcome', { userID: '1' }, { jobId: jobID })
+    await app.container.get(IQueue(Emails)).add('welcome', { userID: '1' }, { jobId: jobID })
     await consumed.promise
 
     const ofJob = (kind: SpanKind) =>
@@ -835,7 +835,7 @@ describe.skipIf(!postgresUp)('BullMQ over PostgreSQL', () => {
         .queue(Emails)
         .worker(Emails, { welcome: ({ data }) => `sent to ${data.userID}` }),
     )
-    const emails = app.container.get($queue(Emails))
+    const emails = app.container.get(IQueue(Emails))
 
     const added = await emails.add('welcome', { userID: '1' })
     await finished(added)
@@ -860,7 +860,7 @@ describe.skipIf(!postgresUp)('BullMQ over PostgreSQL', () => {
       ['bullmq-posted'],
     )
 
-    await app.container.get($queueEventsProducer(Posted)).publishEvent({ eventName: 'noted', note: 'hello' })
+    await app.container.get(IQueueEventsProducer(Posted)).publishEvent({ eventName: 'noted', note: 'hello' })
 
     await vi.waitFor(() => expect(PostedEvents.noted).toEqual([{ note: 'hello' }]), { timeout: 15_000 })
     await app.close()
@@ -872,7 +872,7 @@ describe.skipIf(!redisUp)('a job scope over Redis', () => {
     const app = await start(b => b.queue(Tenants), ['bullmq-scope-tenants'])
 
     const added = await app.container
-      .get($queue(Tenants))
+      .get(IQueue(Tenants))
       .addBulk(Array.from({ length: 200 }, (_, i) => ({ name: 'charge' as const, data: { tenant: `t-${i}` } })))
     await settled(plainQueue('tenants'), { completed: 200, failed: 0 })
 
@@ -894,7 +894,7 @@ describe.skipIf(!redisUp)('a job scope over Redis', () => {
   it('gives each attempt of a retried job a scope of its own', async () => {
     const app = await start(b => b.queue(Attempts), ['bullmq-scope-attempts'])
 
-    const added = await app.container.get($queue(Attempts)).add('call', {}, { attempts: 3 })
+    const added = await app.container.get(IQueue(Attempts)).add('call', {}, { attempts: 3 })
     await finished(added)
 
     expect((await plainQueue('attempts').getJob(added.id!))!.returnvalue).toBe(3)
@@ -903,7 +903,7 @@ describe.skipIf(!redisUp)('a job scope over Redis', () => {
 
   it('destroys what a running job built when the application closes under it, and the next application completes the job', async () => {
     const first = await start(b => b.drainTimeout(200 * Millisecond).queue(Holds), ['bullmq-scope-holds'])
-    const added = await first.container.get($queue(Holds)).add('hold', {})
+    const added = await first.container.get(IQueue(Holds)).add('hold', {})
     await HoldProcessor.started.promise
 
     await first.close()
@@ -931,11 +931,11 @@ describe.skipIf(!redisUp)('a job scope over Redis', () => {
     }
     const router = new Router('/')
     router.get('/probe').handler(async () => {
-      const added = await app.container.get($queue(Isolated)).add('probe', {})
+      const added = await app.container.get(IQueue(Isolated)).add('probe', {})
 
       return {
         caller: app.container.get(Caller) instanceof Caller,
-        jobInRequest: outOfScope(() => app.container.get($job())),
+        jobInRequest: outOfScope(() => app.container.get(IJob())),
         added: added.id,
         ...(await added.waitUntilFinished(events, 10 * Second)),
       }
@@ -950,7 +950,7 @@ describe.skipIf(!redisUp)('a job scope over Redis', () => {
             .worker(Isolated, {
               probe: () => ({
                 requestInJob: outOfScope(() => app.container.get(Caller)),
-                job: app.container.get($job()).id,
+                job: app.container.get(IJob()).id,
               }),
             }),
         ),
@@ -958,7 +958,7 @@ describe.skipIf(!redisUp)('a job scope over Redis', () => {
       .mount(router)
     onTestFinished(() => app.close())
     await app.run({ host: '127.0.0.1', port: 0 })
-    const events = app.container.get($queueEvents(Isolated))
+    const events = app.container.get(IQueueEvents(Isolated))
 
     const response = await app.request('/probe')
 
@@ -988,10 +988,10 @@ describe.skipIf(!redisUp || !postgresUp)('a job scope over Redis and PostgreSQL'
       ['bullmq-scope-transfers'],
     )
     const failures: Error[] = []
-    app.container.get($worker(Transfers)).on('failed', (_job, error) => failures.push(error))
+    app.container.get(IWorker(Transfers)).on('failed', (_job, error) => failures.push(error))
 
     const added = await app.container
-      .get($queue(Transfers))
+      .get(IQueue(Transfers))
       .addBulk(Array.from({ length: 60 }, (_, i) => ({ name: 'move' as const, data: { fail: i % 3 === 0 } })))
     await settled(plainQueue('transfers'), { completed: 40, failed: 20 })
     await vi.waitFor(() => expect(failures).toHaveLength(20))

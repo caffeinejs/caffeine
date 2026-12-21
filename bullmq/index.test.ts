@@ -7,17 +7,17 @@ import * as api from './index.js'
 describe('@caffeinejs/bullmq', () => {
   it('exports exactly its public runtime surface', () => {
     expect(Object.keys(api).sort()).toEqual([
-      '$flowProducer',
-      '$job',
-      '$queue',
-      '$queueEvents',
-      '$queueEventsProducer',
-      '$worker',
       'BullMQ',
       'ErrBullMQ',
       'ErrBullMQConfiguration',
       'ErrBullMQInvalidJobData',
       'ErrBullMQUnknownJob',
+      'IFlowProducer',
+      'IJob',
+      'IQueue',
+      'IQueueEvents',
+      'IQueueEventsProducer',
+      'IWorker',
       'JobHandler',
       'JobScope',
       'JobScoped',

@@ -1,6 +1,6 @@
 # Naming
 
-Read this before you name something with an acronym, or use a project term.
+Read this before you name something with an acronym or a function that returns an injection key, or use a project term.
 
 ## Glossary
 
@@ -45,3 +45,24 @@ Exceptions:
 3. **Wire / protocol tokens** stay as the spec writes them (`HttpOnly`, `client_id`, `redirect_uri`). Surrounding TS identifiers still follow this file (`redirectURI`).
 4. **A substring is not an acronym** — `Identity`, `Identifier`, `Candidate`, `Validate`, `Hidden`. Never rewrite them.
 5. **Configuration keys** are spelled the way an environment variable folds: `clientId`, `callbackUrl`, `accessTtl`. `EnvConfigSource` turns `CLIENT_ID` into `clientId`, and only `CLIENT_I_D` would reach `clientID`. The TS identifier a key feeds still follows this file: the key `clientId` is applied with `clientID(...)`.
+
+## Injection key functions
+
+A function that returns a key for an injection list starts with `I`, and the type of the parameter it injects into has the same name. One module declares both.
+
+```ts
+// correct
+export type IQueue<Q> = Q extends QueueRef<infer S> ? QueueView<S> : never
+export function IQueue<S extends JobDefinitions>(queue: QueueRef<S>): NamedToken<QueueView<S>> {}
+
+@Injectable([IQueue(Emails)])
+class Signup {
+  constructor(private readonly emails: IQueue<typeof Emails>) {}
+}
+
+// wrong
+export function $queue<S extends JobDefinitions>(queue: QueueRef<S>): NamedToken<QueueView<S>> {}
+export type TypedQueue<Q> = Q extends QueueRef<infer S> ? QueueView<S> : never
+```
+
+A constant key is not one of these functions and keeps its name. `$` is for helper objects, such as `$i`.
