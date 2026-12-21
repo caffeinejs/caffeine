@@ -131,6 +131,30 @@ b.queue(Media).worker(Media, new URL('./media.js', import.meta.url), { useWorker
 
 A file gets no schema check, no `around`, no `@OnJobError`, no `notRetryable` and no abort when the application stops.
 
+### Limit a queue across processes
+
+A worker's `concurrency` limits that worker only. To limit how many jobs of a queue run at once across every worker of
+every process, set BullMQ's [global concurrency](https://docs.bullmq.io/guide/queues/global-concurrency) at start-up:
+
+```ts
+import { $queue, type TypedQueue } from '@caffeinejs/bullmq'
+import { Injectable, type OnBootstrap } from '@caffeinejs/di'
+
+@Injectable([$queue(Emails)])
+export class EmailLimits implements OnBootstrap {
+  constructor(private readonly emails: TypedQueue<typeof Emails>) {}
+
+  async onBootstrap() {
+    await this.emails.setGlobalConcurrency(5)
+  }
+}
+```
+
+- `onBootstrap` finishes before the application's workers start. Start-up waits while the store does not answer.
+- The store keeps the limit, and every process shares it: the last value set wins. Deleting the class does not remove the
+  limit, `removeGlobalConcurrency()` does.
+- To limit the rate too, call `setGlobalRateLimit(max, duration)` in the same method, with the duration in milliseconds.
+
 ### One instance per job
 
 A processor is a singleton by default. Make it transient for something that must open and close with each job:
