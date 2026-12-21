@@ -298,8 +298,7 @@ export interface KafkaClientConfig {
    * How many times a consumer or the admin client sends a failed request again. Default 3. `false` gives none.
    * `true` retries without end, so start-up can wait without end for brokers that cannot be reached. A group join
    * whose coordinator is still loading is tried again until the rebalance timeout, whatever this says. The producer
-   * has its own, `producer.retries`. From the environment write a number: there the text `true` reads as 1 and
-   * `false` as 0.
+   * has its own, `producer.retries`. From the environment write a number.
    */
   retries?: number | boolean
   /** How long a client waits before each retry. Default 1 second. `producer.retryDelay` wins for the producer. */

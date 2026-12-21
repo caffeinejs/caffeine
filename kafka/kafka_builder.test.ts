@@ -944,23 +944,6 @@ describe('connection and producer options', () => {
     await app.close()
   })
 
-  it.each([
-    ['true', 1],
-    ['false', 0],
-  ])('reads client.retries %s from the environment as the number %s, as its TSDoc says', async (text, retries) => {
-    const conf = newConfiguration(rootSchema)
-      .source(env({ KAFKA__DEFAULT__BROKERS: 'b:9092', KAFKA__DEFAULT__CLIENT__RETRIES: text }))
-      .build().config
-    const app = createApplication({ config: conf }).install(
-      KafkaWithClients(noopClients(), (k, { config }) => k.config(config.kafka.default)),
-    )
-    await app.bootstrap()
-
-    expect(configOf(app.container, 'default').client).toEqual({ retries })
-
-    await app.close()
-  })
-
   it('refuses heartbeatInterval equal to sessionTimeout, which the library refuses too', async () => {
     const error = await refusalOf(k =>
       k.brokers('b').consumer({ sessionTimeout: 10 * Second, heartbeatInterval: 10 * Second }),

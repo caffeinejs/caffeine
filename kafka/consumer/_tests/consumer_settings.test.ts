@@ -188,19 +188,13 @@ describe("a listener's consumer settings", () => {
     expect(broker.created).toEqual([])
   })
 
-  it("fails start-up when a listener's settings break the group timeouts once merged", async () => {
+  it('fails start-up, naming the listener, when its settings break the group timeouts once merged', async () => {
     const { broker, error } = await startError('cs-bad-timeouts', k => k.consumer({ heartbeatInterval: 15 * Second }))
 
     expect(error).toBeInstanceOf(ErrKafkaInvalidDuration)
     expect(error.code).toBe('ERR_KAFKA_INVALID_DURATION')
-    expect(broker.created).toEqual([])
-  })
-
-  it('names the listener when its merged settings break the group timeouts', async () => {
-    const { error } = await startError('cs-bad-timeouts', k => k.consumer({ heartbeatInterval: 15 * Second }))
-
-    expect(error).toBeInstanceOf(ErrKafkaInvalidDuration)
     // The message is the only place the listener is named.
     expect(error.message).toContain('@KafkaListener "onRecord" consumer.')
+    expect(broker.created).toEqual([])
   })
 })
