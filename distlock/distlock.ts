@@ -252,7 +252,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
   // The hand-backs on the wire: disposal waits for them.
   readonly #handBacks = new Set<Promise<unknown>>()
   // The pauses of the callers waiting for each key, so that a lock on it that ends here wakes them.
-  readonly #pauses = new Map<string, Set<AbortController>>()
+  readonly #pauses = new Map<string, Set<() => void>>()
   // Aborts when disposal begins: nothing is granted from then on, and the callers waiting to try again wake.
   readonly #disposal = new AbortController()
   #events: LockEvents | undefined
@@ -469,19 +469,16 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
         return 'taken'
       }
 
-      const woken = new AbortController()
-      const pauses = this.#pauses.get(key) ?? new Set<AbortController>()
+      const pauses = this.#pauses.get(key) ?? new Set<() => void>()
       this.#pauses.set(key, pauses)
-      pauses.add(woken)
       try {
         await sleep(
           Math.min(jittered(pause, this.options.retryJitter), deadline - now, MAX_TIMER_DELAY),
+          pauses,
           this.#disposal.signal,
           signal,
-          woken.signal,
         )
       } finally {
-        pauses.delete(woken)
         if (pauses.size === 0) {
           this.#pauses.delete(key)
         }
@@ -552,8 +549,8 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
 
   // Ends the pauses of the callers waiting for `key`: a lock on it was released here, or its lease was lost.
   #wake(key: string): void {
-    for (const woken of this.#pauses.get(key) ?? []) {
-      woken.abort()
+    for (const wake of this.#pauses.get(key) ?? []) {
+      wake()
     }
   }
 
@@ -767,8 +764,9 @@ function jittered(delayMs: number, jitter: number): number {
   return jitter <= 0 ? delayMs : delayMs + Math.random() * delayMs * jitter
 }
 
-// Resolves after `ms`, or as soon as one of `signals` aborts. Never rejects: the caller looks at what aborted.
-function sleep(ms: Duration, ...signals: Array<AbortSignal | undefined>): Promise<void> {
+// Resolves after `ms`, as soon as one of `signals` aborts, or when the function it adds to `pauses` is called, which
+// leaves `pauses` once the pause is over. Never rejects: the caller looks at what ended it.
+function sleep(ms: Duration, pauses: Set<() => void>, ...signals: Array<AbortSignal | undefined>): Promise<void> {
   if (ms <= 0 || signals.some(signal => signal?.aborted)) {
     return Promise.resolve()
   }
@@ -776,6 +774,7 @@ function sleep(ms: Duration, ...signals: Array<AbortSignal | undefined>): Promis
   return new Promise(resolve => {
     const wake = (): void => {
       clearTimeout(timer)
+      pauses.delete(wake)
       for (const signal of signals) {
         signal?.removeEventListener('abort', wake)
       }
@@ -785,6 +784,7 @@ function sleep(ms: Duration, ...signals: Array<AbortSignal | undefined>): Promis
 
     const timer = setTimeout(wake, ms)
     timer.unref?.()
+    pauses.add(wake)
 
     for (const signal of signals) {
       signal?.addEventListener('abort', wake, { once: true })

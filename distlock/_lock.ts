@@ -122,8 +122,6 @@ export class HeldLock implements Lock {
       return
     }
 
-    // A lock whose loss was announced already said the key may be free.
-    const lost = this.#lost
     this.#end()
 
     // An extension already on the wire has to land first, or its write outlives the release and the key stays
@@ -142,7 +140,8 @@ export class HeldLock implements Lock {
       ctx => this.#releaseLease(ctx),
     )
 
-    if (!lost) {
+    // A lock whose loss was announced already said the key may be free.
+    if (!this.#lost) {
       this.#freed()
     }
   }
