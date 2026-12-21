@@ -8,14 +8,16 @@ export interface DistLockOptions {
   /** How long `acquire` spends retrying when a call does not say. */
   wait: Duration
 
-  /** The pause between two attempts, before jitter. */
+  /**
+   * How long to pause before the second attempt, before jitter. The pause doubles after each attempt that finds the key
+   * held, up to 1 second; a longer `retryDelay` is the pause throughout.
+   */
   retryDelay: Duration
 
   /**
-   * The fraction of `retryDelay` added at random to each pause, between `0` and `1`.
+   * The fraction of each pause added to it at random, between `0` and `1`.
    *
-   * A lock is where retries synchronize: every waiter woke up because the same holder released, so without
-   * jitter they all attempt again on the same tick.
+   * A lock is where retries synchronize: without jitter, waiters on the same schedule keep trying together.
    */
   retryJitter: number
 

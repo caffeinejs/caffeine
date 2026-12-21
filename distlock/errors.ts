@@ -14,7 +14,10 @@ export class ErrDistLock extends Error {
   }
 }
 
-/** Thrown when the feature is installed without a backend, or with a token nothing is bound to. */
+/**
+ * Thrown when the feature is installed without a backend, with a key nothing is bound to or with a setting out of range,
+ * and when a call passes an empty lock key or a `retryDelay` longer than a timer can wait.
+ */
 export class ErrDistLockConfiguration extends ErrDistLock {
   constructor(message: string) {
     super(message, 'ERR_DIST_LOCK_CONFIGURATION')
@@ -27,6 +30,9 @@ export class ErrDistLockConfiguration extends ErrDistLock {
  * without taking the key, and `shutdown` when the lock service is disposed and grants no more locks.
  */
 export class ErrLockNotAcquired extends ErrDistLock {
+  readonly key: string
+  /** The `wait` budget the call had, not the time it spent. `0` from `once`, which does not wait. */
+  readonly wait: Duration
   readonly reason: 'taken' | 'shutdown'
 
   constructor(key: string, wait: Duration, reason: 'taken' | 'shutdown' = 'taken') {
@@ -36,7 +42,7 @@ export class ErrLockNotAcquired extends ErrDistLock {
             'Stop the timers and consumers that take locks before the application closes',
             'Or retry on another instance when error.reason is "shutdown", for example by answering 503',
           )
-        : errMessage(`Cannot acquire lock "${key}": still held after ${wait}ms`).solutions(
+        : errMessage(`Cannot acquire lock "${key}": still held after ${formatDuration(wait)}`).solutions(
             'Raise the wait budget with { wait: 30 * Second }',
             'Or use tryAcquire and handle the undefined it returns',
           )
@@ -46,6 +52,8 @@ export class ErrLockNotAcquired extends ErrDistLock {
       'ERR_LOCK_NOT_ACQUIRED',
     )
     this.name = 'ErrLockNotAcquired'
+    this.key = key
+    this.wait = wait
     this.reason = reason
   }
 }
