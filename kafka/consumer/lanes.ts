@@ -15,8 +15,6 @@ interface Entry {
 }
 
 interface Lane {
-  // The most records of a batch listener's topic handed over at once; undefined for a record listener's topic.
-  readonly batch?: number
   // Records read and not yet passed by the watermark, in offset order.
   readonly entries: Entry[]
   // The highest offset read: a record at or below it is a replay of one already held or handled.
@@ -49,7 +47,8 @@ const laneKey = (message: KafkaMessage): string => `${message.topic}:${message.p
 export class Lanes {
   readonly #concurrency: number
   readonly #parent?: AbortSignal
-  readonly #batches?: ReadonlyMap<string, number>
+  // The most records of a partition handed over at once; undefined when records are handed over one at a time.
+  readonly #batchSize?: number
   readonly #lanes = new Map<string, Lane>()
   // Running records whose partition was revoked: they settle without naming a commit.
   readonly #detached = new Set<KafkaMessage>()
@@ -58,13 +57,13 @@ export class Lanes {
   #assigned?: ReadonlySet<string>
 
   /**
-   * `signal`, when given, aborts every partition's signal with it. `batches` gives the batch size of each topic read in
-   * batches: its partitions are taken with {@link takeBatches}, never {@link take}.
+   * `signal`, when given, aborts every partition's signal with it. `batchSize`, when given, is the batch size of every
+   * partition: they are taken with {@link takeBatches}, never {@link take}.
    */
-  constructor(concurrency: number, signal?: AbortSignal, batches?: ReadonlyMap<string, number>) {
+  constructor(concurrency: number, signal?: AbortSignal, batchSize?: number) {
     this.#concurrency = concurrency
     this.#parent = signal
-    this.#batches = batches
+    this.#batchSize = batchSize
   }
 
   /** Records read and not started, plus records settled while an earlier one of their partition still runs. */
@@ -94,7 +93,6 @@ export class Lanes {
       const abort = new AbortController()
       const signal = this.#parent === undefined ? abort.signal : AbortSignal.any([this.#parent, abort.signal])
       lane = {
-        batch: this.#batches?.get(message.topic),
         entries: [],
         highest: -1n,
         committed: -1n,
@@ -113,11 +111,11 @@ export class Lanes {
 
   /** Marks and returns the records that may start now. */
   take(): KafkaMessage[] {
+    if (this.#batchSize !== undefined) {
+      return []
+    }
     const started: KafkaMessage[] = []
     for (const lane of this.#lanes.values()) {
-      if (lane.batch !== undefined) {
-        continue
-      }
       let running = lane.entries.filter(entry => entry.state === 'running').length
       // Keys of records running or waiting ahead: a later record of one of them must wait its turn.
       const seen = new Set<string>()
@@ -153,8 +151,11 @@ export class Lanes {
 
   /** Whether a partition read in batches has records waiting and none running. */
   get batchReady(): boolean {
+    if (this.#batchSize === undefined) {
+      return false
+    }
     for (const lane of this.#lanes.values()) {
-      if (lane.batch !== undefined && lane.entries[0]?.state === 'queued') {
+      if (lane.entries[0]?.state === 'queued') {
         return true
       }
     }
@@ -163,14 +164,18 @@ export class Lanes {
 
   /** Marks and returns, for each such partition, its next records, up to the batch size, in offset order. */
   takeBatches(): KafkaMessage[][] {
+    const size = this.#batchSize
+    if (size === undefined) {
+      return []
+    }
     const batches: KafkaMessage[][] = []
     for (const lane of this.#lanes.values()) {
       // One batch runs at a time and settles in order, so a running or settled entry is always at the head.
-      if (lane.batch === undefined || lane.entries[0]?.state !== 'queued') {
+      if (lane.entries[0]?.state !== 'queued') {
         continue
       }
       const batch: KafkaMessage[] = []
-      for (const entry of lane.entries.slice(0, lane.batch)) {
+      for (const entry of lane.entries.slice(0, size)) {
         entry.state = 'running'
         batch.push(entry.message)
       }

@@ -2,9 +2,9 @@ import type { Duration } from '@caffeinejs/std/duration'
 import {
   Admin,
   type BaseOptions,
+  compatibilityPartitioner,
   Consumer,
   type ConsumerOptions,
-  defaultConsumerOptions,
   findErrorBy,
   jsonSerializer,
   type MessagesStreamFallbackModeValue,
@@ -20,7 +20,6 @@ import {
   type AdminClient,
   type ConsumerClient,
   type ConsumerStream,
-  REQUEST_MARGIN,
   type KafkaClients,
   type KafkaConsumerEvent,
   type KafkaDeserializers,
@@ -103,9 +102,28 @@ export function connectionOptions(
   return { clientId: config.clientId, bootstrapBrokers: config.brokers, ...config.connection.options() }
 }
 
+type KafkaPartitioner = NonNullable<ProducerOptions<string, unknown, string, KafkaHeaderValue>['partitioner']>
+
 /**
- * The library's producer options. `retries` is set so an idempotent producer, which the library otherwise retries
- * without end, rejects a send during an outage. Durations become whole milliseconds, rounded up.
+ * A partitioner that puts a keyed record where the Java client puts it, so a key has one partition whichever client
+ * writes it. Records without a key take their topic's partitions in turn, as under the library's default
+ * partitioner: its `compatibilityPartitioner` alone puts them all on partition 0.
+ */
+function javaPartitioner(): KafkaPartitioner {
+  const turns = new Map<string, number>()
+  return (message, key) => {
+    if (Buffer.isBuffer(key)) {
+      return compatibilityPartitioner(message, key)
+    }
+    const turn = turns.get(message.topic) ?? 0
+    turns.set(message.topic, turn + 1)
+    return turn
+  }
+}
+
+/**
+ * The library's producer options. `retries` is always set: left unset, the library retries an idempotent producer
+ * without end. Durations become whole milliseconds, rounded up.
  */
 export function producerOptions(
   config: ResolvedKafkaConfig,
@@ -117,8 +135,11 @@ export function producerOptions(
     ...(config.registry === undefined ? {} : { beforeSerialization: config.registry.beforeSerialization }),
     idempotent: producer.idempotent,
     compression: producer.compression,
-    retries: 3,
+    partitioner: javaPartitioner(),
+    retries: producer.retries,
     ...(producer.linger === undefined ? {} : { linger: Math.ceil(producer.linger) }),
+    ...(producer.retryDelay === undefined ? {} : { retryDelay: Math.ceil(producer.retryDelay) }),
+    ...(producer.sendTimeout === undefined ? {} : { sendTimeout: Math.ceil(producer.sendTimeout) }),
     ...(producer.maxBatchSize === undefined ? {} : { batchMaxBytes: producer.maxBatchSize }),
   }
 }
@@ -139,13 +160,6 @@ export function consumerOptions(
   set('rebalanceTimeout', consumer.rebalanceTimeout === undefined ? undefined : Math.ceil(consumer.rebalanceTimeout))
   set('heartbeatInterval', consumer.heartbeatInterval === undefined ? undefined : Math.ceil(consumer.heartbeatInterval))
   set('maxWaitTime', consumer.fetchMaxWait === undefined ? undefined : Math.ceil(consumer.fetchMaxWait))
-  // The broker may hold a fetch up to fetchMaxWait and a group join up to rebalanceTimeout, the library's default
-  // included: once either is set, a request outlives both.
-  if (consumer.fetchMaxWait !== undefined || consumer.rebalanceTimeout !== undefined) {
-    const rebalance = consumer.rebalanceTimeout ?? defaultConsumerOptions.rebalanceTimeout
-    const longestWait = Math.max(consumer.fetchMaxWait ?? 0, rebalance)
-    set('requestTimeout', Math.ceil(longestWait + REQUEST_MARGIN))
-  }
   set('minBytes', consumer.fetchMinSize)
   set('maxBytes', consumer.fetchMaxSize)
   set('maxBytesPerPartition', consumer.fetchMaxPartitionSize)
@@ -252,7 +266,14 @@ export const defaultKafkaClients: KafkaClients = {
       close(force?: boolean): Promise<void> {
         return consumer.close(force)
       },
-      on(event: KafkaConsumerEvent | 'heartbeat', listener): void {
+      on(event: KafkaConsumerEvent | 'heartbeat' | 'lost', listener): void {
+        if (event === 'lost') {
+          // The library reports a membership it gave up on as `consumer:group:lost`, and as `error` too when a
+          // heartbeat started the rejoin. An `error` nobody listens for is thrown.
+          consumer.on('consumer:group:lost', ({ error }) => listener({ groupId, error }))
+          consumer.on('error', error => listener({ groupId, error }))
+          return
+        }
         ;(consumer as unknown as Emitter).on(EVENT_MAP[event], payload => listener({ groupId, detail: payload }))
       },
       startLagMonitoring(topics: string[], interval: Duration): void {

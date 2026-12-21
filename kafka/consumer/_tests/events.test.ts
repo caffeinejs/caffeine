@@ -168,6 +168,52 @@ describe('consumer lifecycle events + status', () => {
     await app.close()
   })
 
+  it('reports failed and reopens a consumer that lost its group membership', async () => {
+    lcHandled = deferred()
+    const broker = new FakeBroker()
+    const { app, engine } = await boot(broker)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const observed = errorsOf(engine)
+    const lost = new ErrBoom('group lost')
+
+    broker.loseGroup('lc-group', lost)
+
+    expect(observed.errors).toHaveLength(1)
+    expect(observed.errors[0].groupId).toBe('lc-group')
+    expect(observed.errors[0].error).toBe(lost)
+    expect(engine.status()).toBe('failed')
+    await flush()
+    expect(broker.closed).toEqual(['lc-group'])
+
+    await vi.advanceTimersByTimeAsync(1000)
+    await broker.consumesOf('lc-group', 2)
+    await flush()
+
+    broker.produce({ topic: 'lc-topic', value: 1 })
+    await lcHandled.promise
+    expect(engine.status()).toBe('running')
+
+    vi.useRealTimers()
+    await app.close()
+  })
+
+  it('reports a lost membership once when it is reported twice', async () => {
+    const broker = new FakeBroker()
+    const { app, engine } = await boot(broker)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const observed = errorsOf(engine)
+    const lost = new ErrBoom('group lost')
+
+    broker.loseGroup('lc-group', lost)
+    broker.loseGroup('lc-group', lost)
+
+    expect(observed.errors).toHaveLength(1)
+    expect(observed.errors[0].error).toBe(lost)
+
+    vi.useRealTimers()
+    await app.close()
+  })
+
   it('backs off exponentially while the consumer fails to reopen', async () => {
     lcHandled = deferred()
     const boom = new ErrBoom('cannot reopen')
@@ -818,6 +864,21 @@ describe('disconnect grace', () => {
 
     expect(engine.status()).toBe('running')
     expect(kafkaAt(log, 'warn')).toEqual([])
+
+    vi.useRealTimers()
+    await app.close()
+  })
+
+  it('takes no lost membership from a consumer the supervisor already replaced', async () => {
+    const log = new RecordingLogger()
+    const { app, engine, broker, first } = await bootReplaced(log)
+    const observed = errorsOf(engine)
+
+    first('lost')({ groupId: 'lc-group', error: new ErrBoom('late') })
+
+    expect(observed.errors).toEqual([])
+    expect(engine.status()).toBe('running')
+    expect(consumeCount(broker)).toBe(2)
 
     vi.useRealTimers()
     await app.close()

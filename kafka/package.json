@@ -42,7 +42,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@platformatic/kafka": "~2.22.0",
+    "@platformatic/kafka": "~2.23.0",
     "secure-json-parse": "^4.1.1"
   },
   "devDependencies": {

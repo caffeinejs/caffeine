@@ -834,6 +834,8 @@ describe.skipIf(!up || !registryUp)('kafka schema registry', () => {
       { timeout: 120_000 },
       async context => {
         const group = `caffeine-e2e-sr-payments-${RUN}`
+        // A recoverer of the application publishes to this topic, so the engine does not create it.
+        await createTopics([`${ORDERS_PIPELINE}-${group}.DLT`], 3)
         const errors: unknown[] = []
         const bad: Array<{ error: ErrKafkaDeserialization; record: KafkaMessage }> = []
         let deadLetter: KafkaRecoverer | undefined

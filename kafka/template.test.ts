@@ -77,7 +77,7 @@ function fakeRuntime(options: FakeRuntimeOptions = {}): {
     brokers: ['localhost:9092'],
     clientId: 'test',
     connection: resolveConnection({}),
-    producer: options.producer ?? { acks: -1, idempotent: true, compression: 'none' },
+    producer: options.producer ?? { acks: -1, idempotent: true, compression: 'none', retries: 3 },
     consumer: {},
     ackMode: 'auto',
     fallbackMode: 'earliest',
@@ -244,7 +244,7 @@ describe('KafkaTemplate', () => {
   })
 
   describe('with acks none', () => {
-    const acksNone = { acks: 0, idempotent: false, compression: 'none' } as const
+    const acksNone = { acks: 0, idempotent: false, compression: 'none', retries: 3 } as const
 
     it('sendMessage resolves undefined', async () => {
       const broker = new FakeBroker()
@@ -304,7 +304,7 @@ describe('KafkaTemplate', () => {
   })
 
   it('sends with the configured acks on every path', async () => {
-    const { runtime, sent } = fakeRuntime({ producer: { acks: 1, idempotent: false, compression: 'none' } })
+    const { runtime, sent } = fakeRuntime({ producer: { acks: 1, idempotent: false, compression: 'none', retries: 3 } })
     const template = new KafkaTemplate(runtime)
 
     await template.send('t', 1)

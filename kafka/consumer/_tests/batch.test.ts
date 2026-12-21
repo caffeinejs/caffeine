@@ -13,12 +13,7 @@ import { KafkaHandler } from '../../decorators/kafka_handler.js'
 import { KafkaListener, type KafkaListenerOptions } from '../../decorators/kafka_listener.js'
 import { KafkaParams } from '../../decorators/kafka_params.js'
 import { KafkaRetry } from '../../decorators/kafka_retry.js'
-import {
-  ErrKafkaBatchRecord,
-  ErrKafkaGroupConflict,
-  ErrKafkaInvalidOption,
-  ErrKafkaInvalidValue,
-} from '../../errors.js'
+import { ErrKafkaBatchRecord, ErrKafkaInvalidOption, ErrKafkaInvalidValue } from '../../errors.js'
 import type { KafkaBuilder } from '../../kafka_builder.js'
 import { RecordingLogger } from '../../log.testkit.js'
 import { KAFKA_CHANNELS, type KafkaFailure, type KafkaHandleContext } from '../../observability/observability.js'
@@ -140,7 +135,7 @@ scenario('b-twice', { topic: undefined, topics: ['b-twice', 'b-twice'], batch: 1
 scenario('b-retry', { batch: 10 }, { attempts: 2 })
 scenario('b-slow', { batch: 10 }, { attempts: 2, backoff: { type: 'fixed', delay: 10 * Second } })
 scenario('b-deser', { batch: 10, deserializers: asText })
-// Every value the `b-schema` schema was handed, in order.
+// Every value the `b-schema` and `b-tombstones` schemas were handed, in order.
 let checked: unknown[] = []
 
 scenario('b-schema', {
@@ -150,6 +145,16 @@ scenario('b-schema', {
       checked.push(v)
       return v === 'bad' ? { issues: [{ message: 'no' }] } : { value: String(v).toUpperCase() }
     }),
+  },
+})
+scenario('b-tombstones', {
+  batch: 10,
+  schema: {
+    value: standard(v => {
+      checked.push(v)
+      return typeof v === 'string' ? { value: v.toUpperCase() } : { issues: [{ message: 'no' }] }
+    }),
+    tombstones: true,
   },
 })
 scenario('b-auto', { batch: 10, autocommit: false })
@@ -220,8 +225,8 @@ class BatchOff {
 }
 
 @KafkaHandler()
-@Profile('b-shared-first')
-class SharedBatchFirst {
+@Profile('b-shared')
+class SharedBatch {
   @KafkaListener({ topic: 'b-shared', groupId: 'b-shared-g', batch: 10 })
   onBatch(): void {}
 
@@ -230,28 +235,8 @@ class SharedBatchFirst {
 }
 
 @KafkaHandler()
-@Profile('b-shared-last')
-class SharedBatchLast {
-  @KafkaListener({ topic: 'b-shared', groupId: 'b-shared-g' })
-  onRecord(): void {}
-
-  @KafkaListener({ topic: 'b-shared', groupId: 'b-shared-g', batch: 10 })
-  onBatch(): void {}
-}
-
-@KafkaHandler()
-@Profile('b-shared-deser')
-class SharedDeserializers {
-  @KafkaListener({ topic: 'b-shared', groupId: 'b-shared-g', deserializers: asText })
-  onRecord(): void {}
-
-  @KafkaListener({ topic: 'b-shared', groupId: 'b-shared-g', batch: 10 })
-  onBatch(): void {}
-}
-
-@KafkaHandler()
-@Profile('b-tier-first')
-class TierBatchFirst {
+@Profile('b-tier')
+class TierBatch {
   @KafkaListener({ topic: 'b-tier-b-tier-g-retry-0', groupId: 'b-tier-g', batch: 10 })
   onBatch(): void {}
 
@@ -260,27 +245,7 @@ class TierBatchFirst {
   onRecord(): void {}
 }
 
-@KafkaHandler()
-@Profile('b-tier-last')
-class TierBatchLast {
-  @KafkaListener({ topic: 'b-tier', groupId: 'b-tier-g' })
-  @KafkaRetry(retryTopics({ attempts: 2 }))
-  onRecord(): void {}
-
-  @KafkaListener({ topic: 'b-tier-b-tier-g-retry-0', groupId: 'b-tier-g', batch: 10 })
-  onBatch(): void {}
-}
-
-const keep = [
-  AsyncPick,
-  Mixed,
-  BatchOff,
-  SharedBatchFirst,
-  SharedBatchLast,
-  SharedDeserializers,
-  TierBatchFirst,
-  TierBatchLast,
-]
+const keep = [AsyncPick, Mixed, BatchOff, SharedBatch, TierBatch]
 void keep
 
 let apps: Array<{ close(): Promise<void> }> = []
@@ -329,6 +294,8 @@ function produce(broker: FakeBroker, topic: string, values: readonly string[], p
     broker.produce({ topic, value, partition })
   }
 }
+
+const consumesOf = (broker: FakeBroker, groupId: string) => broker.consumes.filter(c => c.groupId === groupId)
 
 const numbered = (count: number, from = 0): string[] => Array.from({ length: count }, (_, i) => `v${from + i}`)
 
@@ -721,6 +688,24 @@ describe('batch listeners', () => {
       expect(errors).toHaveLength(1)
       expect(errors[0]).toBeInstanceOf(ErrKafkaInvalidValue)
       expect(checked).toEqual(['a', 'b', 'bad', 'c', 'd'])
+    })
+  })
+
+  describe('a record without a value', () => {
+    it('hands it to the batch listener, unchecked, under tombstones', async () => {
+      const errors: unknown[] = []
+      const { broker, topic } = await boot('b-tombstones', {
+        configure: k => k.recoverer((_record, error) => void errors.push(error)),
+      })
+
+      for (const value of ['a', undefined, 'c']) {
+        broker.produce({ topic, value, partition: 0 })
+      }
+
+      await committedTo(broker, topic, 2n)
+      expect(script.calls.flatMap(call => call.messages.map(m => m.value))).toEqual(['A', undefined, 'C'])
+      expect(checked).toEqual(['a', 'c'])
+      expect(errors).toEqual([])
     })
   })
 
@@ -1143,17 +1128,18 @@ describe('batch listeners', () => {
       expect((error as ErrKafkaInvalidOption).code).toBe('ERR_KAFKA_INVALID_OPTION')
     })
 
-    it.each([
-      ['shares its topic with a later listener of its group', 'b-shared-first'],
-      ['shares its topic with an earlier listener of its group', 'b-shared-last'],
-      ['shares its topic with a listener that has other deserializers', 'b-shared-deser'],
-      ['reads a retry topic of a later listener of its group', 'b-tier-first'],
-      ['reads a retry topic of an earlier listener of its group', 'b-tier-last'],
-    ])('refuses a batch listener that %s', async (_name, profile) => {
-      const error = await startError(profile)
+    it('starts a batch listener that shares its topic with another listener of its group', async () => {
+      const { broker } = await boot('b-shared')
 
-      expect(error).toBeInstanceOf(ErrKafkaGroupConflict)
-      expect((error as ErrKafkaGroupConflict).code).toBe('ERR_KAFKA_GROUP_CONFLICT')
+      expect(consumesOf(broker, 'b-shared-g').map(c => c.topics)).toEqual([['b-shared'], ['b-shared']])
+    })
+
+    it('starts a batch listener that reads a retry topic of another listener of its group', async () => {
+      const { broker } = await boot('b-tier')
+
+      expect(
+        consumesOf(broker, 'b-tier-g').filter(c => c.topics.length === 1 && c.topics[0] === 'b-tier-b-tier-g-retry-0'),
+      ).toHaveLength(1)
     })
 
     it('refuses the instance default of retry topics, unless the listener sets a policy', async () => {

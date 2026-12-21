@@ -88,6 +88,9 @@ const DESER = `caffeine-e2e-deser-${RUN}`
 const PARTS = `caffeine-e2e-concurrency-parts-${RUN}`
 const KEYS = `caffeine-e2e-concurrency-keys-${RUN}`
 const SPLIT = `caffeine-e2e-concurrency-split-${RUN}`
+const PAIR_A = `caffeine-e2e-pair-a-${RUN}`
+const PAIR_B = `caffeine-e2e-pair-b-${RUN}`
+const PAIR_SHARED = `caffeine-e2e-pair-shared-${RUN}`
 const INPLACE = `caffeine-e2e-retry-inplace-${RUN}`
 const TIERS = `caffeine-e2e-retry-tiers-${RUN}`
 const BYTES = `caffeine-e2e-retry-bytes-${RUN}`
@@ -283,6 +286,48 @@ class SplitConsumer {
   @KafkaParams(k => [k.context()])
   onRecord(ctx: KafkaContext): Promise<void> {
     return recorder.record(this, ctx.topic, ctx.value as string, ctx.partition)
+  }
+}
+
+// Two listeners of one group on two topics, one with deserializers of its own.
+@KafkaHandler()
+@Profile('kafka-pair-topics')
+class PairTopicA {
+  @KafkaListener({ topic: PAIR_A })
+  @KafkaParams(k => [k.context()])
+  onRecord(ctx: KafkaContext): Promise<void> {
+    return recorder.record(this, ctx.topic, String(ctx.value), ctx.partition)
+  }
+}
+
+@KafkaHandler()
+@Profile('kafka-pair-topics')
+class PairTopicB {
+  @KafkaListener({ topic: PAIR_B, deserializers: { value: stringDeserializer } })
+  @KafkaParams(k => [k.context()])
+  onRecord(ctx: KafkaContext): Promise<void> {
+    return recorder.record(this, ctx.topic, String(ctx.value), ctx.partition)
+  }
+}
+
+// Two listeners of one group on one topic.
+@KafkaHandler()
+@Profile('kafka-pair-shared')
+class PairSharedA {
+  @KafkaListener({ topic: PAIR_SHARED })
+  @KafkaParams(k => [k.context()])
+  onRecord(ctx: KafkaContext): Promise<void> {
+    return recorder.record(this, ctx.topic, String(ctx.value), ctx.partition)
+  }
+}
+
+@KafkaHandler()
+@Profile('kafka-pair-shared')
+class PairSharedB {
+  @KafkaListener({ topic: PAIR_SHARED })
+  @KafkaParams(k => [k.context()])
+  onRecord(ctx: KafkaContext): Promise<void> {
+    return recorder.record(this, ctx.topic, String(ctx.value), ctx.partition)
   }
 }
 
@@ -504,6 +549,7 @@ describe.skipIf(!up)('kafka', () => {
     await createTopics([ROUNDTRIP, RESTART, MIDBATCH, START, DRAIN, PAUSE, DESER], 1)
     await createTopics([PARTS], 2)
     await createTopics([SPLIT], 4)
+    await createTopics([PAIR_A, PAIR_B, PAIR_SHARED], 2)
     await createTopics([KEYS, INPLACE, TIERS, BYTES, FATAL, RECOVER, ISOLATION], 1)
     await createTopics(
       [SECURE, HEADERS, RESTRICTED, IDEMPOTENT, LOST_ACK, LOST_ACK_CONTROL, ...CODECS.map(codecTopic)],
@@ -567,6 +613,48 @@ describe.skipIf(!up)('kafka', () => {
         .filter(metric => metric.descriptor.name === name)
         .flatMap(metric => metric.dataPoints as Array<{ attributes: Attributes; value: unknown }>)
         .filter(point => point.attributes['messaging.consumer.group.name'] === group)
+  }
+
+  // Resolves once `group` has `members` members, each owning a partition, that own `partitions` between them. Checks
+  // again at each join `engine` sees, and rejects when `deadline` aborts.
+  async function assigned(
+    engine: KafkaListenerContainer,
+    group: string,
+    members: number,
+    partitions: readonly number[],
+    deadline: AbortSignal,
+  ): Promise<void> {
+    const wanted = [...partitions].sort((a, b) => a - b).join()
+    // One promise per join: a join between two checks resolves the promise the next check already holds.
+    let joined = Promise.withResolvers<void>()
+    const onJoin = (): void => {
+      const { resolve } = joined
+      joined = Promise.withResolvers<void>()
+      resolve()
+    }
+    engine.on('join', onJoin)
+    try {
+      for (;;) {
+        const event = joined.promise
+        const owned = await groupAssignment(group)
+        const all = [...owned.values()].flat().sort((a, b) => a - b)
+        if (owned.size === members && [...owned.values()].every(own => own.length > 0) && all.join() === wanted) {
+          return
+        }
+        // Fails the test past the deadline; each wait removes its own listener when the join comes first.
+        deadline.throwIfAborted()
+        const expired = Promise.withResolvers<void>()
+        const onExpired = (): void => expired.resolve()
+        deadline.addEventListener('abort', onExpired, { once: true })
+        try {
+          await Promise.race([event, expired.promise])
+        } finally {
+          deadline.removeEventListener('abort', onExpired)
+        }
+      }
+    } finally {
+      engine.off('join', onJoin)
+    }
   }
 
   it('writes what KafkaTemplate sends with its key, value and headers', async ({ onTestFinished, signal }) => {
@@ -765,35 +853,10 @@ describe.skipIf(!up)('kafka', () => {
       await sendMessages(batch('a'))
       await recorder.received(firstHandler, SPLIT, 8)
 
-      // One promise per join: a join between two checks resolves the promise the next check already holds.
-      let joined = Promise.withResolvers<void>()
-      first.engine.on('join', () => {
-        const { resolve } = joined
-        joined = Promise.withResolvers<void>()
-        resolve()
-      })
+      const split = assigned(first.engine, group, 2, [0, 1, 2, 3], AbortSignal.timeout(60_000))
       const second = await startDelivery(context, group, k => k, 'kafka-split')
       const secondHandler = second.app.container.get(SplitConsumer)
-
-      const deadline = AbortSignal.timeout(60_000)
-      for (;;) {
-        const event = joined.promise
-        const owned = await groupAssignment(group)
-        const partitions = [...owned.values()].flat().sort((a, b) => a - b)
-        if (owned.size === 2 && [...owned.values()].every(own => own.length > 0) && partitions.join() === '0,1,2,3') {
-          break
-        }
-        // Fails the test past the deadline; each wait removes its own listener when the join comes first.
-        deadline.throwIfAborted()
-        const expired = Promise.withResolvers<void>()
-        const onExpired = (): void => expired.resolve()
-        deadline.addEventListener('abort', onExpired, { once: true })
-        try {
-          await Promise.race([event, expired.promise])
-        } finally {
-          deadline.removeEventListener('abort', onExpired)
-        }
-      }
+      await split
 
       const later = batch('b')
       await sendMessages(later)
@@ -808,6 +871,59 @@ describe.skipIf(!up)('kafka', () => {
       expect(bySecond).not.toEqual([])
       expect(byFirst.filter(partition => bySecond.includes(partition))).toEqual([])
     })
+  })
+
+  describe('listeners of one group', () => {
+    it(
+      'hands each listener of a group every record of its own topic, whatever its deserializers',
+      { timeout: 60_000 },
+      async context => {
+        const group = `caffeine-e2e-pair-topics-${RUN}`
+        const { app: pair, engine } = await startDelivery(context, group, k => k, 'kafka-pair-topics')
+        const a = pair.container.get(PairTopicA)
+        const b = pair.container.get(PairTopicB)
+        await assigned(engine, group, 2, [0, 0, 1, 1], AbortSignal.timeout(30_000))
+
+        const values = (prefix: string): string[] => Array.from({ length: 10 }, (_, index) => `${prefix}${index}`)
+        await sendMessages([
+          ...values('a').map((value, index) => ({ topic: PAIR_A, value, partition: index % 2 })),
+          ...values('b').map((value, index) => ({ topic: PAIR_B, value, partition: index % 2 })),
+        ])
+
+        expect((await recorder.received(a, PAIR_A, 10)).sort()).toEqual(values('a').sort())
+        // B reads the JSON text of each value, quotes included.
+        expect((await recorder.received(b, PAIR_B, 10)).sort()).toEqual(
+          values('b')
+            .map(value => `"${value}"`)
+            .sort(),
+        )
+      },
+    )
+
+    it(
+      'splits a topic between two listeners of one group, so each record reaches one of them',
+      { timeout: 60_000 },
+      async context => {
+        const group = `caffeine-e2e-pair-shared-${RUN}`
+        const { app: pair, engine } = await startDelivery(context, group, k => k, 'kafka-pair-shared')
+        const a = pair.container.get(PairSharedA)
+        const b = pair.container.get(PairSharedB)
+        await assigned(engine, group, 2, [0, 1], AbortSignal.timeout(30_000))
+
+        const values = Array.from({ length: 10 }, (_, index) => `s${index}`)
+        await sendMessages(values.map((value, index) => ({ topic: PAIR_SHARED, value, partition: index % 2 })))
+        await recorder.receivedDistinct([a, b], PAIR_SHARED, 10)
+
+        expect([...recorder.values(a, PAIR_SHARED), ...recorder.values(b, PAIR_SHARED)].sort()).toEqual(
+          [...values].sort(),
+        )
+        const byA = recorder.partitions(a, PAIR_SHARED, values)
+        const byB = recorder.partitions(b, PAIR_SHARED, values)
+        expect(byA).toHaveLength(1)
+        expect(byB).toHaveLength(1)
+        expect(byA).not.toEqual(byB)
+      },
+    )
   })
 
   describe('pause and resume', () => {

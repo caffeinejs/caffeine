@@ -60,7 +60,7 @@ export type KafkaDeliveryRunner = <T>(fn: () => T) => T
 
 export interface KafkaHandleContext extends KafkaRecordEvent {
   /**
-   * Runs this record's, or this batch's, delivery (every listener, retries, forwards, recovery) inside `runner`. Only
+   * Runs this record's, or this batch's, delivery (the listener, retries, forwards, recovery) inside `runner`. Only
    * while `start` is published; later calls are ignored. Several runners nest, the first outermost. The record is
    * delivered once whatever a runner does: one that throws, or returns without calling `fn`, is bypassed.
    *
@@ -143,8 +143,7 @@ export interface KafkaLagMessage {
   readonly groupId: string
   /**
    * The consumer that sampled: its group id and its number in the group, such as `orders#1`, the same for as long as
-   * the instance runs. A group has several consumers when its listeners take different deserializers; each reports the
-   * partitions it owns.
+   * the instance runs. A group has one consumer per listener; each reports the partitions it owns.
    */
   readonly consumer: string
   /** Every topic the consumer reads: a topic with no partition below is one with no sample this time. */

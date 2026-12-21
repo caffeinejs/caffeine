@@ -144,7 +144,7 @@ export type KafkaRecoverer = (record: KafkaMessage, error: unknown, ctx: Recover
 
 /** Options for the built-in dead-letter recoverer. */
 export interface DeadLetterOptions {
-  /** Target topic; defaults to `${sourceTopic}-${groupId}.DLT`. */
+  /** Target topic; defaults to `${sourceTopic}-${groupId}.DLT`. Naming a topic here does not have it created. */
   topic?: (record: KafkaMessage) => string
   /** Extra headers to add, merged over the default exception headers. */
   headers?: (record: KafkaMessage, error: unknown) => Record<string, KafkaHeaderValue>
@@ -162,7 +162,8 @@ export interface DeadLetterOptions {
 export function deadLetterRecoverer(template: KafkaTemplate, options: DeadLetterOptions = {}): KafkaRecoverer {
   return async (record, error, ctx) => {
     // On a retry topic the record's own topic is the group's retry topic; the dead-letter topic and provenance track
-    // the source topic, not the last retry tier, and the coordinates are those the first forward stamped.
+    // the source topic, not the last retry tier, and the coordinates and the timestamp are those the first forward
+    // stamped.
     const topic = options.topic?.(record) ?? `${ctx.sourceTopic}-${ctx.groupId}.DLT`
     const original = (name: string, own: string): string =>
       (record.topic !== ctx.sourceTopic ? record.headers.get(name)?.toString() : undefined) ?? own
@@ -174,6 +175,7 @@ export function deadLetterRecoverer(template: KafkaTemplate, options: DeadLetter
       'x-original-topic': ctx.sourceTopic,
       'x-original-partition': original('x-original-partition', String(record.partition)),
       'x-original-offset': original('x-original-offset', String(record.offset)),
+      'x-original-timestamp': original('x-original-timestamp', String(record.timestamp)),
       'x-attempts': String(ctx.attempt),
       ...(options.stackTrace === true && err.stack !== undefined ? { 'x-exception-stacktrace': err.stack } : {}),
       ...(options.headers?.(record, error) ?? {}),

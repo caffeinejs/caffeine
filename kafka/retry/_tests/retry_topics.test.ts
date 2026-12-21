@@ -298,6 +298,25 @@ describe('non-blocking retry topics (end to end)', () => {
     }
   })
 
+  it('dead-letters the timestamp the record was produced with', async () => {
+    const broker = new FakeBroker()
+    const app = createApplication({ profiles: ['coords'] }).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId(GROUP).deadLetter()),
+    )
+    await app.run()
+
+    try {
+      broker.produce({ topic: 'co', value: { x: 1 }, timestamp: 1_700_000_000_000n })
+
+      const [dlt] = await broker.sentTo('co-co-g.DLT', 1)
+      expect((dlt.headers as Record<string, string>)['x-original-timestamp']).toBe('1700000000000')
+      // The dead letter's own timestamp is left to the producer.
+      expect(dlt.timestamp).toBe(undefined)
+    } finally {
+      await app.close()
+    }
+  })
+
   it('dead-letters to the topic it provisioned, even when the namer would name another later', async () => {
     namings = 0
     const broker = new FakeBroker()
@@ -333,6 +352,32 @@ describe('non-blocking retry topics (end to end)', () => {
       expect(headers.get('x-original-partition')).toBe('0')
       expect(headers.get('x-original-offset')).toBe('0')
       expect(headers.get(RetryHeaders.ORIGINAL_TOPIC)).toBe('rc')
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('forwards the timestamp the record was produced with through every retry topic, over one its producer stamped', async () => {
+    const broker = new FakeBroker()
+    const app = createApplication({ profiles: ['retry-coords'] }).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId(GROUP)),
+    )
+    await app.run()
+
+    try {
+      broker.produce({
+        topic: 'rc',
+        value: { x: 1 },
+        timestamp: 1_700_000_000_000n,
+        headers: { 'x-original-timestamp': '1' },
+      })
+
+      const [first] = await broker.sentTo('rc-rc-g-retry-0', 1)
+      const [second] = await broker.sentTo('rc-rc-g-retry-1', 1)
+      expect((first.headers as SentHeaders).get('x-original-timestamp')?.toString()).toBe('1700000000000')
+      expect((second.headers as SentHeaders).get('x-original-timestamp')?.toString()).toBe('1700000000000')
+      // A forwarded record's own timestamp is left to the producer.
+      expect([first.timestamp, second.timestamp]).toEqual([undefined, undefined])
     } finally {
       await app.close()
     }

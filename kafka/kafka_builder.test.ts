@@ -10,7 +10,7 @@ import { EnvConfigSource } from '@caffeinejs/application/config/env'
 import { InlineConfigSource } from '@caffeinejs/application/config/inline'
 import { $t } from '@caffeinejs/application/schema'
 import { $i, type Container, Profile, type Provider } from '@caffeinejs/di'
-import { MAX_TIMER_DELAY, Millisecond, Second } from '@caffeinejs/std/duration'
+import { MAX_TIMER_DELAY, Millisecond, Minute, Second } from '@caffeinejs/std/duration'
 import { ConfluentSchemaRegistry, UserError } from '@platformatic/kafka'
 import { describe, expect, it } from 'vitest'
 
@@ -604,6 +604,9 @@ describe('connection and producer options', () => {
       compression: 'none',
       linger: undefined,
       maxBatchSize: undefined,
+      retries: 3,
+      retryDelay: undefined,
+      sendTimeout: undefined,
     })
     expect(config.consumer).toEqual({})
     expect(config.connection.options()).toEqual({})
@@ -652,13 +655,94 @@ describe('connection and producer options', () => {
     expect(config.producer.acks).toBe(number)
   })
 
+  it("keeps the producer's retries, retry delay and send timeout as set", async () => {
+    const config = await resolveWith(k =>
+      k.brokers('b').producer({ retries: 10, retryDelay: 500 * Millisecond, sendTimeout: 2 * Minute }),
+    )
+
+    expect(config.producer).toMatchObject({ retries: 10, retryDelay: 500 * Millisecond, sendTimeout: 2 * Minute })
+  })
+
+  it.each([true, false])(
+    'keeps producer.retries %s on an idempotent producer: the library retries without end, or never',
+    async retries => {
+      const config = await resolveWith(k => k.brokers('b').producer({ retries }))
+
+      expect(config.producer.retries).toBe(retries)
+    },
+  )
+
+  it('reads a boolean producer.retries from the configuration tree', async () => {
+    const conf = newConfiguration(rootSchema)
+      .source(new InlineConfigSource({ kafka: { default: { brokers: ['b:9092'], producer: { retries: false } } } }))
+      .build().config
+    const app = createApplication({ config: conf }).install(
+      KafkaWithClients(noopClients(), (k, { config }) => k.config(config.kafka.default)),
+    )
+    await app.bootstrap()
+
+    expect(configOf(app.container, 'default').producer.retries).toBe(false)
+
+    await app.close()
+  })
+
+  it.each([
+    ['1', 1],
+    ['0', 0],
+    ['true', 1],
+    ['false', 0],
+  ])('reads producer.retries %s from the environment as the number %s, never as a boolean', async (text, retries) => {
+    const conf = newConfiguration(rootSchema)
+      .source(
+        env({
+          KAFKA__DEFAULT__BROKERS: 'b:9092',
+          KAFKA__DEFAULT__PRODUCER__IDEMPOTENT: 'false',
+          KAFKA__DEFAULT__PRODUCER__RETRIES: text,
+        }),
+      )
+      .build().config
+    const app = createApplication({ config: conf }).install(
+      KafkaWithClients(noopClients(), (k, { config }) => k.config(config.kafka.default)),
+    )
+    await app.bootstrap()
+
+    expect(configOf(app.container, 'default').producer.retries).toBe(retries)
+
+    await app.close()
+  })
+
+  it.each([-1, 1.5, Number.NaN])('refuses producer.retries %s', async retries => {
+    const error = await refusalOf(k => k.brokers('b').producer({ retries, idempotent: false }))
+
+    expect(error).toMatchObject({ code: 'ERR_KAFKA_INVALID_OPTION' })
+  })
+
+  it.each([0, 1])(
+    'refuses %s retries on an idempotent producer, which the library would retry without end',
+    async retries => {
+      const error = await refusalOf(k => k.brokers('b').producer({ retries }))
+
+      expect(error).toMatchObject({ code: 'ERR_KAFKA_INVALID_OPTION' })
+    },
+  )
+
+  it.each([0, 1])('accepts %s retries with idempotence off', async retries => {
+    const config = await resolveWith(k => k.brokers('b').producer({ retries, idempotent: false }))
+
+    expect(config.producer.retries).toBe(retries)
+  })
+
   it.each([
     ['producer.linger', { producer: { linger: -0.5 } }],
     ['producer.linger', { producer: { linger: MAX_TIMER_DELAY + 1 } }],
+    ['producer.retryDelay', { producer: { retryDelay: -1 } }],
+    ['producer.sendTimeout', { producer: { sendTimeout: 0 } }],
+    ['producer.sendTimeout', { producer: { sendTimeout: MAX_TIMER_DELAY + 1 } }],
     ['retry.backoff.delay', { retry: { attempts: 2, backoff: { type: 'fixed' as const, delay: -0.5 } } }],
     ['consumer.sessionTimeout', { consumer: { sessionTimeout: 0 } }],
     ['consumer.rebalanceTimeout', { consumer: { rebalanceTimeout: Number.NaN } }],
     ['consumer.heartbeatInterval', { consumer: { heartbeatInterval: -1 } }],
+    ['consumer.rebalanceTimeout', { consumer: { rebalanceTimeout: MAX_TIMER_DELAY + 1 } }],
     ['consumer.fetchMaxWait', { consumer: { fetchMaxWait: MAX_TIMER_DELAY + 1 } }],
   ])('refuses %s out of range', async (_option, settings) => {
     const error = await refusalOf(k => k.brokers('b').config(settings))
@@ -804,16 +888,13 @@ describe('connection and producer options', () => {
     expect(config.consumer.fetchMaxWait).toBe(0)
   })
 
-  it('refuses a fetchMaxWait the request timeout above it cannot wait', async () => {
-    const error = await refusalOf(k => k.brokers('b').consumer({ fetchMaxWait: MAX_TIMER_DELAY - 30 * Second + 1 }))
+  it.each([
+    ['fetchMaxWait', { fetchMaxWait: MAX_TIMER_DELAY }],
+    ['rebalanceTimeout', { rebalanceTimeout: MAX_TIMER_DELAY }],
+  ])('accepts %s up to the longest timer', async (_option, consumer) => {
+    const config = await resolveWith(k => k.brokers('b').consumer(consumer))
 
-    expect(error).toMatchObject({ code: 'ERR_KAFKA_INVALID_DURATION' })
-  })
-
-  it('refuses a rebalanceTimeout the request timeout above it cannot wait', async () => {
-    const error = await refusalOf(k => k.brokers('b').consumer({ rebalanceTimeout: MAX_TIMER_DELAY - 30 * Second + 1 }))
-
-    expect(error).toMatchObject({ code: 'ERR_KAFKA_INVALID_DURATION' })
+    expect(config.consumer).toEqual(consumer)
   })
 
   it('reads tls true from the environment', async () => {
@@ -846,6 +927,9 @@ describe('connection and producer options', () => {
           KAFKA__DEFAULT__PRODUCER__LINGER: '5ms',
           KAFKA__DEFAULT__PRODUCER__IDEMPOTENT: 'false',
           KAFKA__DEFAULT__PRODUCER__MAX_BATCH_SIZE: '16kb',
+          KAFKA__DEFAULT__PRODUCER__RETRIES: '5',
+          KAFKA__DEFAULT__PRODUCER__RETRY_DELAY: '250ms',
+          KAFKA__DEFAULT__PRODUCER__SEND_TIMEOUT: '2m',
         }),
       )
       .build().config
@@ -863,6 +947,9 @@ describe('connection and producer options', () => {
       compression: 'zstd',
       linger: 5 * Millisecond,
       maxBatchSize: 16_384,
+      retries: 5,
+      retryDelay: 250 * Millisecond,
+      sendTimeout: 2 * Minute,
     })
 
     await app.close()

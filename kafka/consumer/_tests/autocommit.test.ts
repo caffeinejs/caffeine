@@ -1,32 +1,40 @@
 import { createApplication } from '@caffeinejs/application'
-import { stringDeserializer } from '@platformatic/kafka'
+import { Profile } from '@caffeinejs/di'
 import { describe, expect, it } from 'vitest'
 
 import { FakeBroker, KafkaWithClients } from '../../broker.testkit.js'
 import type { KafkaAckMode } from '../../config.js'
 import { KafkaHandler } from '../../decorators/kafka_handler.js'
 import { KafkaListener } from '../../decorators/kafka_listener.js'
-import { ErrKafkaGroupConflict } from '../../errors.js'
+import { ErrKafkaInvalidOption } from '../../errors.js'
 
-// Kafka commits per group and partition, so these two listeners of group "ac" cannot commit differently. They live
-// in their own file because every app built here runs them, and their conflict fails every start. Their deserializers
-// differ, so they run on two consumers: the conflict is per Kafka group id, not per consumer.
+// The two listeners of group "ac" each read with a consumer of their own, so they commit differently. Each handler has
+// its own profile: its autocommit fails every start under an ack mode other than auto.
 
 @KafkaHandler()
+@Profile('ac')
 class AcFirst {
   @KafkaListener({ topic: 'ac-a', groupId: 'ac', autocommit: 500 })
   onA(): void {}
 }
 
 @KafkaHandler()
+@Profile('ac')
 class AcSecond {
-  @KafkaListener({ topic: 'ac-b', groupId: 'ac', deserializers: { value: stringDeserializer } })
+  @KafkaListener({ topic: 'ac-b', groupId: 'ac' })
   onB(): void {}
 }
 
-async function startError(ackMode?: KafkaAckMode): Promise<Error & { code?: string }> {
+@KafkaHandler()
+@Profile('ac-off')
+class AcOff {
+  @KafkaListener({ topic: 'ac-off', groupId: 'ac', autocommit: false })
+  onOff(): void {}
+}
+
+async function startError(ackMode?: KafkaAckMode, profile = 'ac'): Promise<Error & { code?: string }> {
   const broker = new FakeBroker()
-  const app = createApplication({}).install(
+  const app = createApplication({ profiles: [profile] }).install(
     KafkaWithClients(broker.clients(), k => (ackMode === undefined ? k.brokers('b') : k.brokers('b').ackMode(ackMode))),
   )
   try {
@@ -36,19 +44,26 @@ async function startError(ackMode?: KafkaAckMode): Promise<Error & { code?: stri
   } finally {
     await app.close()
   }
-  throw new Error('run() resolved, but a conflicting autocommit must fail the start')
+  throw new Error('run() resolved, but autocommit under another ack mode must fail the start')
 }
 
-const firstLine = (error: Error) => error.message.split('\n')[0]
-
 describe('listener autocommit', () => {
-  it('refuses to start when listeners of one group disagree on autocommit', async () => {
-    const error = await startError('auto')
+  it('starts listeners of one group with their own autocommit', async () => {
+    const broker = new FakeBroker()
+    const app = createApplication({ profiles: ['ac'] }).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b').ackMode('auto')),
+    )
+    await app.run()
 
-    expect(error.code).toBe('ERR_KAFKA_GROUP_CONFLICT')
-    expect(error).toBeInstanceOf(ErrKafkaGroupConflict)
-    // Either listener can be met first; both diagnostics name the autocommit value that differs.
-    expect(firstLine(error)).toContain('500ms')
+    expect(broker.consumes.map(c => [c.topics, c.autocommit])).toEqual(
+      expect.arrayContaining([
+        [['ac-a'], 500],
+        [['ac-b'], undefined],
+      ]),
+    )
+    expect(broker.consumes).toHaveLength(2)
+
+    await app.close()
   })
 
   it.each(['record', 'manual'] as const)(
@@ -56,10 +71,15 @@ describe('listener autocommit', () => {
     async ackMode => {
       const error = await startError(ackMode === 'record' ? undefined : ackMode)
 
-      expect(error.code).toBe('ERR_KAFKA_GROUP_CONFLICT')
-      expect(firstLine(error)).toBe(
-        `Cannot start Kafka listener "onA": autocommit is set but the ack mode is "${ackMode}"`,
-      )
+      expect(error).toBeInstanceOf(ErrKafkaInvalidOption)
+      expect(error.code).toBe('ERR_KAFKA_INVALID_OPTION')
     },
   )
+
+  it('refuses autocommit false under ackMode record too', async () => {
+    const error = await startError(undefined, 'ac-off')
+
+    expect(error).toBeInstanceOf(ErrKafkaInvalidOption)
+    expect(error.code).toBe('ERR_KAFKA_INVALID_OPTION')
+  })
 })

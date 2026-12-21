@@ -168,21 +168,11 @@ export class ErrKafkaBatchRecord extends ErrKafka {
 }
 
 /**
- * Thrown at start when listeners sharing a group id disagree on `autocommit`, `concurrency` or `maxBuffered`, or set
- * `autocommit` outside `ackMode: 'auto'`, or when a batch listener shares a topic with another listener of its group or
- * reads one of the group's retry topics. Kafka commits per group, so one listener's setting would change another's
- * delivery.
+ * Thrown when an option is out of its range, or does not apply where it is set. The rule and the solutions come from
+ * the throw site.
  */
-export class ErrKafkaGroupConflict extends ErrKafka {
-  constructor(message: string) {
-    super(message, 'ERR_KAFKA_GROUP_CONFLICT')
-    this.name = 'ErrKafkaGroupConflict'
-  }
-}
-
-/** Thrown when a numeric option is out of its range. The rule and the solutions come from the throw site. */
 export class ErrKafkaInvalidOption extends ErrKafka {
-  constructor(option: string, value: number, rule: string, ...solutions: string[]) {
+  constructor(option: string, value: number | boolean | string, rule: string, ...solutions: string[]) {
     super(
       errMessage(`Cannot configure Kafka ${option}: ${value} ${rule}`)
         .solutions(...solutions)

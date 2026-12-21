@@ -26,7 +26,7 @@ const standard = (validate: StandardSchema['~standard']['validate']): StandardSc
   '~standard': { version: 1, vendor: 'test', validate },
 })
 
-// What the listeners of this file received, in order. A record is committed once every listener of it returned.
+// What the listeners of this file received, in order. A record is committed once its listener returned.
 let received: unknown[] = []
 // Makes `v-typed` throw on its first attempt.
 let failFirst = false
@@ -34,6 +34,8 @@ let failFirst = false
 let standardChecks = 0
 // How many values the `v-counted` schema checked.
 let countedChecks = 0
+// How many values the `v-tombstones` schema checked.
+let tombstoneChecks = 0
 // What the `v-throws` and `v-rejects` schemas fail with.
 const schemaDown = new ErrBoom('schema down')
 
@@ -46,6 +48,7 @@ beforeEach(() => {
   failFirst = false
   standardChecks = 0
   countedChecks = 0
+  tombstoneChecks = 0
 })
 
 @KafkaHandler()
@@ -120,6 +123,26 @@ class CountedConsumer {
 }
 
 @KafkaHandler()
+@Profile('v-tombstones')
+class TombstonesConsumer {
+  @KafkaListener({
+    topic: 'v-tombstones',
+    groupId: 'v-tombstones-g',
+    schema: {
+      // Refuses every value it is handed.
+      value: standard(() => {
+        tombstoneChecks++
+        return { issues: [{ message: 'no' }] }
+      }),
+      tombstones: true,
+    },
+  })
+  onOrder(message: KafkaMessage): void {
+    record(message.value)
+  }
+}
+
+@KafkaHandler()
 @Profile('v-async')
 class AsyncConsumer {
   @KafkaListener({
@@ -180,7 +203,7 @@ class SharedConsumer {
     record(['a', message.value])
   }
 
-  @KafkaListener({ topic: 'v-shared', groupId: 'v-shared-g' })
+  @KafkaListener({ topic: 'v-shared', groupId: 'v-shared-b-g' })
   onB(message: KafkaMessage): void {
     record(['b', message.value])
   }
@@ -252,6 +275,42 @@ describe('a listener schema', () => {
 
     expect((await broker.committedOn('v-standard', 1))[0]!.value).toBe('a')
     expect(received).toStrictEqual([{ upper: 'A' }])
+  })
+
+  it('refuses a record without a value, as any value its schema does not accept', async () => {
+    const errors: unknown[] = []
+    const broker = await boot('v-typed', k => k.recoverer((_record, error) => void errors.push(error)))
+
+    broker.produce({ topic: 'v-typed', value: undefined })
+
+    await broker.committedOn('v-typed', 1)
+    expect(received).toStrictEqual([])
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toBeInstanceOf(ErrKafkaInvalidValue)
+  })
+
+  it('hands the listener a record without a value, unchecked, under tombstones', async () => {
+    const broker = await boot('v-tombstones')
+
+    broker.produce({ topic: 'v-tombstones', value: undefined })
+
+    await broker.committedOn('v-tombstones', 1)
+    expect(received).toStrictEqual([undefined])
+    expect(tombstoneChecks).toBe(0)
+    expect(committedCount(broker, 'v-tombstones')).toBe(1)
+  })
+
+  it('still checks a record that has a value under tombstones', async () => {
+    const errors: unknown[] = []
+    const broker = await boot('v-tombstones', k => k.recoverer((_record, error) => void errors.push(error)))
+
+    broker.produce({ topic: 'v-tombstones', value: Buffer.from('{"qty":"x"}') })
+
+    await broker.committedOn('v-tombstones', 1)
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toBeInstanceOf(ErrKafkaInvalidValue)
+    expect(tombstoneChecks).toBe(1)
+    expect(received).toStrictEqual([])
   })
 
   it('awaits a Standard Schema that answers with a promise', async () => {
@@ -371,25 +430,13 @@ describe('a listener schema', () => {
     expect(received).toStrictEqual([{ qty: 3, note: 'none' }])
   })
 
-  it('never writes a schema output back to the record another listener reads', async () => {
-    const broker = await boot('v-shared')
-
-    broker.produce({ topic: 'v-shared', value: Buffer.from('{"n":1}') })
-
-    await broker.committedOn('v-shared', 1)
-    expect(received).toStrictEqual([
-      ['a', { n: 2 }],
-      ['b', { n: 1 }],
-    ])
-  })
-
   it('recovers a refused value for its own listener only', async () => {
     const broker = await boot('v-shared')
 
     broker.produce({ topic: 'v-shared', value: Buffer.from('{"n":0}') })
 
     await broker.sentTo('v-shared-a.DLT', 1)
-    await broker.committedOn('v-shared', 1)
+    await broker.committedOn('v-shared', 2)
     expect(received).toStrictEqual([['b', { n: 0 }]])
   })
 })

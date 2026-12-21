@@ -141,8 +141,9 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Producer settings: `acks`, idempotence, compression, linger and batch size. The producer is idempotent with acks
-   * `all` by default; `acks` `leader` or `none` needs `idempotent: false`. Replaces any `producer` the block sets.
+   * Producer settings: `acks`, idempotence, compression, linger, batch size, retries, the retry delay and the send
+   * timeout. The producer is idempotent with acks `all` by default; `acks` `leader` or `none` needs `idempotent: false`.
+   * Replaces any `producer` the block sets.
    */
   producer(options: KafkaProducerConfig): this {
     this.#producer = options
@@ -224,7 +225,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Commit strategy: `record` (default) commits each record once every listener on it settled, `manual` commits on
+   * Commit strategy: `record` (default) commits each record once its listener settled, `manual` commits on
    * `ctx.ack()`, and `auto` hands offsets to `@platformatic/kafka` autocommit.
    */
   ackMode(mode: KafkaAckMode): this {
@@ -262,13 +263,19 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
-  /** Non-blocking retry via per-level topics (`${topic}-${groupId}-retry-N`), then dead-letter. */
+  /**
+   * Non-blocking retry via per-level topics (`${topic}-${groupId}-retry-N`), then recovery: the dead-letter topic under
+   * `deadLetter`.
+   */
   retryTopics(policy: RetryPolicy, options?: RetryTopicOptions): this {
     this.#retryStrategy = retryTopics(policy, options)
     return this
   }
 
-  /** Configures auto-creation of the retry/dead-letter topics (partitions/replicas, or opt-out). */
+  /**
+   * Configures auto-creation of the retry topics a non-blocking retry strategy declares, and of its dead-letter topic
+   * when `deadLetter` publishes to it (partitions/replicas, or opt-out).
+   */
   topicProvisioning(options: TopicProvisioning): this {
     this.#topicProvisioning = options
     return this
@@ -277,6 +284,11 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   /**
    * Enables dead-letter recovery (default `${topic}-${groupId}.DLT`) once retries are exhausted, or when a record is
    * refused before the listener ran.
+   *
+   * The topic must exist. It is created at start only when the retry strategy declares it, as `retryTopics` does;
+   * blocking retry declares none, naming a topic with `topic` does not have it created, and the producer never has the
+   * broker create one. While the topic is missing the publish fails, and what follows is what {@link recoverer} says of
+   * a recoverer that rejects.
    */
   deadLetter(options: DeadLetterOptions | boolean = true): this {
     this.#deadLetter = options
@@ -304,7 +316,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   /**
    * Terminal recoverer invoked after retries are exhausted, and for a record refused before the listener ran
    * (`ErrKafkaDeserialization`, `ErrKafkaInvalidValue`, `ErrKafkaInvalidRetryAttempt`). Overrides the built-in
-   * dead-letter recoverer.
+   * dead-letter recoverer. No topic is created for it: one it publishes to must exist.
    *
    * Under the `record` and `manual` ack modes, when it rejects, until `maxRecoveryFailures` is reached, the record
    * stays uncommitted, the consume loop fails, and the reopened consumer reads again from the group's committed offset,
@@ -333,7 +345,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
    * order, and a record without a key waits for every earlier record of its partition and holds back later ones. Under
    * `record` and `manual` ack modes a record is committed only once every earlier record of its partition settled;
    * under `auto` the library commits. A record that leaves for a retry topic no longer holds back later records of its
-   * key. Every listener of a group must resolve to the same value.
+   * key.
    */
   concurrency(concurrency: number): this {
     this.#concurrency = concurrency
@@ -343,7 +355,6 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   /**
    * Records a consumer holds ahead of its commits: read and not started, or finished while an earlier record of their
    * partition still runs. Past it the consumer stops reading, which holds back every partition it reads. Default 1024.
-   * Every listener of a group must resolve to the same value.
    */
   maxBuffered(maxBuffered: number): this {
     this.#maxBuffered = maxBuffered
