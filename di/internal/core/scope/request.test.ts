@@ -14,6 +14,21 @@ import { ErrIllegalScopeState, ErrOutOfScope } from '../../../errors.js'
 import { CaffeineIoC, Scopes } from '../../../index.nodejs.js'
 import { token } from '../../../key.js'
 
+class Session {}
+
+/** A container with `Session` request-scoped, and `hook` as its destroy hook. */
+async function containerWith(hook?: (session: Session) => void | Promise<void>) {
+  const di = new CaffeineIoC({ decorators: false })
+  di.bind(Session, t => {
+    const spec = t.toSelf().lifetime(Scopes.REQUEST)
+    if (hook !== undefined) {
+      spec.preDestroy(hook)
+    }
+  })
+  await di.init()
+  return di
+}
+
 describe('Request Scope', function () {
   describe('common cases', function () {
     const ctorSpy = vi.fn()
@@ -191,27 +206,14 @@ describe('Request Scope', function () {
 })
 
 describe('RequestScopeManager.enter', function () {
-  async function containerWith(hook?: (session: object) => void | Promise<void>) {
-    class Session {}
-    const di = new CaffeineIoC({ decorators: false })
-    di.bind(Session, t => {
-      const spec = t.toSelf().lifetime(Scopes.REQUEST)
-      if (hook !== undefined) {
-        spec.preDestroy(hook)
-      }
-    })
-    await di.init()
-    return { di, Session }
-  }
-
   it('returns what its callback returns, synchronously', async function () {
-    const { di } = await containerWith()
+    const di = await containerWith()
 
     expect(di.requestScopeManager.enter(() => 42)).toBe(42)
   })
 
   it('resolves a request-scoped key to one instance per scope', async function () {
-    const { di, Session } = await containerWith()
+    const di = await containerWith()
     let first: [object, object] | undefined
     let second: object | undefined
 
@@ -229,7 +231,7 @@ describe('RequestScopeManager.enter', function () {
   })
 
   it('ends with nothing to wait for when no destroy hook was registered', async function () {
-    const { di, Session } = await containerWith()
+    const di = await containerWith()
     let ending: unknown = 'not ended'
 
     di.requestScopeManager.enter(end => {
@@ -242,7 +244,7 @@ describe('RequestScopeManager.enter', function () {
 
   it('ends with a promise that settles after an async destroy hook', async function () {
     const order: string[] = []
-    const { di, Session } = await containerWith(async () => {
+    const di = await containerWith(async () => {
       await Promise.resolve()
       order.push('hook')
     })
@@ -259,7 +261,7 @@ describe('RequestScopeManager.enter', function () {
   })
 
   it('refuses to resolve a request-scoped key once the scope has ended', async function () {
-    const { di, Session } = await containerWith()
+    const di = await containerWith()
     let resolveLate: (() => unknown) | undefined
 
     di.requestScopeManager.enter(end => {
@@ -271,7 +273,7 @@ describe('RequestScopeManager.enter', function () {
   })
 
   it('keeps the scope across an await in the callback', async function () {
-    const { di, Session } = await containerWith()
+    const di = await containerWith()
 
     const same = await di.requestScopeManager.enter(async end => {
       const before = di.get(Session)
@@ -285,7 +287,7 @@ describe('RequestScopeManager.enter', function () {
   })
 
   it('refuses a scope inside another, even one opened from a fresh context', async function () {
-    const { di } = await containerWith()
+    const di = await containerWith()
 
     await di.requestScopeManager.run(() => {
       expect(() => di.requestScopeManager.enter(() => 1, ExecutionContext.ROOT)).toThrow(ErrIllegalScopeState)
@@ -299,7 +301,7 @@ describe('RequestScopeManager.enter', function () {
 
   it('runs the destroy hooks once however often end is called, handing back the same result', async function () {
     let runs = 0
-    const { di, Session } = await containerWith(() => {
+    const di = await containerWith(() => {
       runs++
     })
     let endings: unknown[] = []
@@ -315,7 +317,7 @@ describe('RequestScopeManager.enter', function () {
   })
 
   it('makes the slots of the context it is given readable in the callback', async function () {
-    const { di } = await containerWith()
+    const di = await containerWith()
     const kTenant = contextKey<string>('tenant')
 
     const tenant = di.requestScopeManager.enter(
@@ -332,7 +334,7 @@ describe('RequestScopeManager.enter', function () {
   // The scope is the caller's to end from the moment the callback runs, even when it throws.
   it('leaves the scope open when the callback throws, until end is called', async function () {
     let runs = 0
-    const { di, Session } = await containerWith(() => {
+    const di = await containerWith(() => {
       runs++
     })
     let ender: (() => void | Promise<void>) | undefined
@@ -354,7 +356,7 @@ describe('RequestScopeManager.enter', function () {
   it('runs a destroy hook inside the frame of its request, wherever end is called from', async function () {
     const kTenant = contextKey<string>('tenant')
     let seen: string | undefined
-    const { di, Session } = await containerWith(() => {
+    const di = await containerWith(() => {
       seen = di.get(ContextStorage).getStore()?.get(kTenant)
     })
 
@@ -374,7 +376,7 @@ describe('RequestScopeManager.enter', function () {
 
   // A server answering at once ends the scope before the callback returns.
   it('ends the scope from inside its own callback', async function () {
-    const { di, Session } = await containerWith()
+    const di = await containerWith()
 
     const late = di.requestScopeManager.enter(end => {
       di.get(Session)
@@ -392,7 +394,7 @@ describe('RequestScopeManager.enter', function () {
 
   // Work a request started can outlive its scope: its continuation still carries the ended scope's frame.
   it('opens a new scope from work that outlives an ended one', async function () {
-    const { di, Session } = await containerWith()
+    const di = await containerWith()
     const later = Promise.withResolvers<unknown>()
 
     di.requestScopeManager.enter(end => {
@@ -411,20 +413,6 @@ describe('RequestScopeManager.enter', function () {
 })
 
 describe('resetting a request-scoped key inside its request', function () {
-  class Session {}
-
-  async function containerWith(hook?: (session: Session) => void | Promise<void>) {
-    const di = new CaffeineIoC({ decorators: false })
-    di.bind(Session, t => {
-      const spec = t.toSelf().lifetime(Scopes.REQUEST)
-      if (hook !== undefined) {
-        spec.preDestroy(hook)
-      }
-    })
-    await di.init()
-    return di
-  }
-
   it.each<[string, (di: CaffeineIoC) => void | Promise<void>]>([
     ['resetInstance()', di => di.resetInstance(Session)],
     ['resetBinding()', di => di.resetBinding(di.getBinding(Session)!)],
