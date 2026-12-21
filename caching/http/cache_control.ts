@@ -1057,10 +1057,11 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
           }
         }
 
-        if (streamed) {
-          answered = copied(ctx, state, payload, declared, write, skip)
-        } else if (isBody) {
+        if (isBody) {
           await write(body, size!)
+        } else {
+          // Neither text nor bytes, so the stream this block was entered for.
+          answered = copied(ctx, state, payload as ReadableStream<Uint8Array>, declared, write, skip)
         }
       }
     }

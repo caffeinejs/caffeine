@@ -268,6 +268,32 @@ describe('a streamed answer on a cached route', () => {
     expect(store.writes.count).toBe(status === 'HIT' ? 1 : 0)
   })
 
+  it('reports once that it was not stored, when its client leaves after it passed the limit', async () => {
+    const source = manual()
+    const { get, skips, skipped } = await start([() => source.body], { caching: { maxEntrySize: 10 } })
+
+    const reader = (await get()).body!.getReader()
+    source.send('x'.repeat(11))
+    await reader.read()
+    await skipped.reached(1)
+    await reader.cancel()
+    await source.cancelled.reached(1)
+
+    expect(skips.map(skip => skip.reason)).toEqual(['entry-too-large'])
+  })
+
+  // Such a request keeps no state of its own on a route without tags.
+  it('is stored when it answers a request that asked for a fresh one, on a route without tags', async () => {
+    const { get, store } = await start([() => Readable.from(['first']), () => Readable.from(['second'])])
+    await (await get()).text()
+
+    await (await get({ headers: { 'cache-control': 'no-cache' } })).text()
+
+    const hit = await get()
+    expect([hit.headers.get('x-cache'), await hit.text()]).toEqual(['HIT', 'second'])
+    expect(store.writes.count).toBe(2)
+  })
+
   it('goes on whole after it passes the limit midway', async () => {
     const { get, skips, store } = await start([() => Readable.from(['x'.repeat(8), 'y'.repeat(8), 'z'.repeat(8)])], {
       caching: { maxEntrySize: 10 },
