@@ -65,7 +65,11 @@ export type CacheSkipReason =
   | 'uncovered-vary'
   /** The payload is larger than `maxEntrySize`. */
   | 'entry-too-large'
-  /** The payload is a stream, which is neither hashed nor stored. */
+  /**
+   * The payload is a stream the cache has no whole copy of: the client left, the source failed, its length is not its
+   * `Content-Length`, it answered a `HEAD` or a `304` and was never read, or the request had waited on another's handler
+   * run.
+   */
   | 'stream'
   /** The response has no body: nothing to hash, nothing to replay. Not reported for a `HEAD`. */
   | 'empty'
@@ -172,7 +176,8 @@ export interface CacheErrorEvent {
  *
  * Every method is optional and called synchronously, inside the request's own hook, so whatever the request's
  * async context holds — an active tracing span, for one — is still current, except `onError` for a failed lock
- * release, called when the release settles. `HTTPCaching` catches a method that
+ * release, called when the release settles, and `onStore`, `onSkip` and the `put` error of a streamed response, called
+ * as its body is sent. `HTTPCaching` catches a method that
  * throws, or whose returned promise rejects, logs the first from each method on the application logger, and never
  * lets it reach the response. A returned promise is not awaited.
  *

@@ -1,5 +1,5 @@
 import { createServer, type Server } from 'node:http'
-import { Readable, Stream } from 'node:stream'
+import { PassThrough, Readable, Stream } from 'node:stream'
 import { finished } from 'node:stream/promises'
 import { runInNewContext } from 'node:vm'
 import { gzipSync } from 'node:zlib'
@@ -1131,6 +1131,28 @@ describe('a Node stream answer read as web bytes', () => {
  * The Node application pipes a handler's Node stream as it is. An `onSend` hook is handed it as web bytes, which read
  * nothing until read: what a hook leaves alone still goes out as the stream, and what it read is not sent again.
  */
+// Its chunks are text, which the queue of bytes behind a web stream cannot measure: it threw where nothing caught it,
+// and the process ended.
+describe('a Node stream answer read with an encoding', () => {
+  it('goes out whole when it is read as web bytes', async () => {
+    const app = createWebApplication({ adapter: adapter() }).mount(
+      new Router('/encoded').get('/').handler(() => {
+        const text = new PassThrough({ encoding: 'utf8' })
+        text.write('caf')
+        text.write('é, ')
+        text.write('again')
+        text.end()
+        return text
+      }),
+    )
+    await app.bootstrap()
+
+    expect(await (await app.request('/encoded')).text()).toBe('café, again')
+
+    await app.close()
+  })
+})
+
 describe('a Node stream answer an onSend hook is handed', () => {
   const streams = new Router('/k')
   streams

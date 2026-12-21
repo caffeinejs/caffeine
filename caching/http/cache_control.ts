@@ -8,9 +8,10 @@ import {
   type RouteDefinition,
   type SendPayload,
 } from '@caffeinejs/http'
-import type { ByteSize } from '@caffeinejs/std/bytes'
+import { type ByteSize, MiB } from '@caffeinejs/std/bytes'
 import { type Duration, Second } from '@caffeinejs/std/duration'
 
+import { copyStream } from './_copy_stream.js'
 import { cacheRouteResolver } from './_observe.js'
 import {
   applyStoredHeaders,
@@ -28,7 +29,7 @@ import {
 } from './_util.js'
 import { Flight, type FlightOutcome, type FlightTable } from './flight.js'
 import { acquireLock, lockKey, releaseLock, type HTTPCacheLease, type HTTPCacheLock } from './lock.js'
-import type { CacheBypassReason, CacheMissReason, CacheObserver, CacheRoute } from './observer.js'
+import type { CacheBypassReason, CacheMissReason, CacheObserver, CacheRoute, CacheSkipReason } from './observer.js'
 import type { HTTPCacheEntry, HTTPCacheRead, HTTPCacheStore, HTTPCacheTagVersions } from './store.js'
 import { withStoreSignal } from './store_signal.js'
 
@@ -41,6 +42,7 @@ declare module '@caffeinejs/http' {
 
 const DEFAULT_METHODS = ['GET', 'HEAD']
 const DEFAULT_STATUS_CODES = [200]
+const DEFAULT_MAX_ENTRY_SIZE = 24 * MiB
 
 // Cache-status values reported via the status header (default `X-Cache`).
 const CACHE_HIT = 'HIT'
@@ -176,9 +178,9 @@ export interface CacheControlOptions {
   etag?: boolean
   /**
    * `false` lets every concurrent miss run the handler. On by default: the first miss for a key runs the handler
-   * and the others wait, up to the install's `lockTimeout`, for what it stores. A route whose response streams
-   * should turn it off: such a response is never stored, so the others wait until the handler returns the stream,
-   * and then run the handler themselves.
+   * and the others wait, up to the install's `lockTimeout`, for what it stores. For a response that streams they wait
+   * until its whole body was sent to the first client: turn it off where that client may read slowly, or the stream
+   * does not end.
    */
   lock?: boolean
   /**
@@ -228,7 +230,10 @@ export interface CacheDeps {
   storeTimeout?: Duration
   /** The query parameters a store key carries, for a route that does not list its own. Unset: the whole query. */
   varyByQuery?: readonly string[]
-  /** The largest payload stored. A larger payload is not stored, and `observer.onSkip` is told. Unset: no limit. */
+  /**
+   * The largest payload stored. A larger payload is not stored, and `observer.onSkip` is told. Defaults to 24 MiB. A
+   * streamed response is held in memory up to this size while it is sent.
+   */
   maxEntrySize?: ByteSize
   /** The install's flights, one table per install. Absent, with `lockTimeout`, concurrent misses each run the handler. */
   flights?: FlightTable
@@ -265,6 +270,13 @@ interface CacheRequestState {
   restore: (() => void) | null
   /** The lease this request holds while it runs the handler. */
   lease?: HTTPCacheLease
+  /** Waited on another's handler run: a stream this request answers with is not copied. */
+  followed: boolean
+  /**
+   * The response is copied as it is sent: the copy ends the flight and the lease, not the store hook nor the end of the
+   * request.
+   */
+  copying: boolean
   /** The miss a leader owes while it waits for the lock: told once, by whichever comes first. */
   pendingMiss?: CacheMissReason
 }
@@ -279,8 +291,12 @@ interface CacheRequestState {
  * and the response is not stored. `noStore` and `@CacheControl(false)` are the exceptions, and overwrite it.
  *
  * Not stored either, and reported to `observer.onSkip`: a response larger than `maxEntrySize`, one that sets a cookie
- * unless the route is `public`, a stream, one with no body at all unless it answers a `HEAD`, and one on a route with
- * tags whose versions the store did not answer before the handler ran.
+ * unless the route is `public`, a stream cut before its end or whose length is not its `Content-Length`, a stream that
+ * answers a `HEAD` or a request that waited on another's run, one with no body at all unless it answers a `HEAD`, and one
+ * on a route with tags whose versions the store did not answer before the handler ran.
+ *
+ * A stream is copied as it is sent, and its body ends for the client once the entry is written. It gets no generated
+ * `ETag`, and the `Last-Modified` the cache stamps goes to the entry alone.
  *
  * A store read is bounded by the request's own signal and by `storeTimeout`; a write is bounded by
  * `storeTimeout` alone, since the entry is for the requests that follow.
@@ -288,17 +304,17 @@ interface CacheRequestState {
  * Concurrent misses for one key run the handler once. The first leads and the rest wait on its flight; when
  * it stored, they are served the entry (`coalesced` on the hit event), otherwise they run the handler themselves
  * (`not-coalesced` on the miss event, or `unacceptable-coding` when it stored a coding the request does not
- * accept). The leader settles the flight from its store hook, and a flight settles itself at `lockTimeout` for a
- * leader whose store hook never runs. A follower whose own request ends first stops waiting.
+ * accept). The leader settles the flight from its store hook, or once the body it streams has ended, and a flight settles
+ * itself at `lockTimeout` for a leader that has done neither. A follower whose own request ends first stops waiting.
  *
  * With `lock`, the first miss on each replica also takes the lock, under `http-cache:` and a hash of the store key,
  * then reads the store once more: it is served an entry another replica stored meanwhile, or runs the handler and
- * releases the lock once its write settled. The lock decides how long it waits; the cache stops waiting at
- * `lockTimeout`, and gives back a lease that comes later. A lock that rejects or does not answer by then is reported to
- * `observer.onError` as `lock`, and the request runs the handler without it. A request `staleWhileRevalidate` lets be
- * answered stale never takes the lock. A leader whose client leaves while it waits stops waiting, and the handler the
- * server still runs for it answers its followers; one whose handler timeout answers it runs no handler. This relies on
- * a store that returns the latest write it acknowledged.
+ * releases the lock once its write settled, or, for a stream, once its flight settled. The lock decides how long it
+ * waits; the cache stops waiting at `lockTimeout`, and gives back a lease that comes later. A lock that rejects or does
+ * not answer by then is reported to `observer.onError` as `lock`, and the request runs the handler without it. A
+ * request `staleWhileRevalidate` lets be answered stale never takes the lock. A leader whose client leaves while it
+ * waits stops waiting, and the handler the server still runs for it answers its followers; one whose handler timeout
+ * answers it runs no handler. This relies on a store that returns the latest write it acknowledged.
  *
  * A conditional request is answered `304` in two shapes. From the store, the `304` carries only what guides a
  * cache update: `Cache-Control`, `Content-Location`, `ETag`, `Expires`, `Last-Modified` and `Vary`. When the
@@ -314,7 +330,8 @@ interface CacheRequestState {
  *   its URL.
  */
 export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptions | false, deps: CacheDeps): void {
-  const { store, etagGenerator, statusHeader, observer, storeTimeout, maxEntrySize, flights, lockTimeout, lock } = deps
+  const { store, etagGenerator, statusHeader, observer, storeTimeout, flights, lockTimeout, lock } = deps
+  const maxEntrySize = deps.maxEntrySize ?? DEFAULT_MAX_ENTRY_SIZE
 
   // Resolved here, once per route. Every call site below is `observer?.onX?.({...})`: the optional call
   // short-circuits before its argument is built, so an unobserved route allocates no event.
@@ -402,6 +419,8 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
         flight: null,
         stale: null,
         restore: null,
+        followed: false,
+        copying: false,
       }
       states.set(ctx, state)
     }
@@ -743,6 +762,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
   }
 
   async function follow(ctx: IContext, key: string, directives: RequestCacheControl, flight: Flight): Promise<void> {
+    stateOf(ctx).followed = true
     const outcome = await flight.wait(ctx.signal)
     let reason: CacheMissReason = 'not-coalesced'
 
@@ -875,7 +895,11 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
       return
     }
 
-    return send(ctx, state, payload, handlerDecides).finally(() => finish(ctx, state, 'not-stored'))
+    return send(ctx, state, payload, handlerDecides).finally(() => {
+      if (state?.copying !== true) {
+        finish(ctx, state, 'not-stored')
+      }
+    })
   }
 
   // The entry goes out as it was stored: its status, its headers over the error's, its payload. `Retry-After`
@@ -939,6 +963,15 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
 
     const handlerLastModified = ctx.getHeader('last-modified')
 
+    // The response just produced is the current representation, so a client that already holds it is told so.
+    // The cache's own Last-Modified is left out: stamped this second, it would match a copy from earlier in the
+    // same second whatever had changed since.
+    const notModified =
+      (ctx.req.method === 'GET' || ctx.req.method === 'HEAD') &&
+      ctx.statusCode >= 200 &&
+      ctx.statusCode < 300 &&
+      isNotModified(ctx.req, etag, handlerLastModified)
+
     // ETag and storage are independent — etag: false must not prevent caching
     // A response that belongs to one client is not stored, unless the route says it is every client's
     // RFC 9111 §4.1 — Vary: * means the response must never be cached
@@ -951,100 +984,154 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
       !handlerDecides &&
       !parseRequestCacheControl(ctx.req.header('cache-control')).noStore
 
-    // A stream is neither hashed nor stored — a handler's, or one an earlier `onSend` hook made — and the observer is
-    // told, since the response would have been stored otherwise.
-    if (wanted && payload instanceof ReadableStream) {
-      observer?.onSkip?.({ route: routeOf(ctx), key: state?.key ?? keyOf(ctx), reason: 'stream' })
-    }
-
     // A handler that returned nothing: the server sends an empty body, and there is nothing to hash or replay.
     // Reported, since the route asked for the response to be stored and it will be a miss again next time.
     if (wanted && body === null) {
       observer?.onSkip?.({ route: routeOf(ctx), key: state?.key ?? keyOf(ctx), reason: 'empty', size: 0 })
     }
 
-    if (wanted && isBody) {
+    // A handler's stream, or one an earlier `onSend` hook made: copied as it is sent, and stored once it ends.
+    const streamed = payload instanceof ReadableStream
+    let answered: SendPayload = payload
+
+    if (wanted && (isBody || streamed)) {
       // The read hook derived it unless it returned before getting that far.
       const key = state?.key ?? keyOf(ctx)
       const versions = state?.versions ?? undefined
-      const size = typeof body === 'string' ? Buffer.byteLength(body) : body.byteLength
+      const size = typeof body === 'string' ? Buffer.byteLength(body) : isBody ? body.byteLength : undefined
+      const declared = streamed ? ctx.getHeader('content-length') : undefined
+      const skip = (reason: CacheSkipReason): void => {
+        observer?.onSkip?.({ route: routeOf(ctx), key, reason, ...(size !== undefined && { size }) })
+      }
 
       if (read.privacy !== 'public' && ctx.hasHeader('set-cookie')) {
         // A response that sets a cookie is taken for one client's, unless the route said `public`.
-        observer?.onSkip?.({ route: routeOf(ctx), key, reason: 'set-cookie', size })
+        skip('set-cookie')
       } else if (read.key === undefined && !keyedOnCoding && coded(ctx.getHeader('content-encoding'))) {
         // RFC 9111 §4.1: coded bytes, such as a compressor wrote, answer only the requests that accept that coding,
         // which a key without Accept-Encoding cannot tell apart.
-        observer?.onSkip?.({ route: routeOf(ctx), key, reason: 'uncovered-vary', size })
-      } else if (maxEntrySize !== undefined && size > maxEntrySize) {
-        observer?.onSkip?.({ route: routeOf(ctx), key, reason: 'entry-too-large', size })
+        skip('uncovered-vary')
+      } else if ((size ?? Number(declared ?? 0)) > maxEntrySize) {
+        skip('entry-too-large')
       } else if (tagsOf !== undefined && versions === undefined && state?.tags?.length !== 0) {
         // An eviction while the handler ran could not be told from one before it.
-        observer?.onSkip?.({ route: routeOf(ctx), key, reason: 'unknown-tag-versions', size })
+        skip('unknown-tag-versions')
+      } else if (streamed && (head || notModified || state?.followed === true)) {
+        // The server never reads a HEAD's stream, nor this hook one it answers with a 304. The requests a run let go
+        // all run the handler at once: a copy each would hold as many bodies in memory.
+        skip('stream')
       } else {
         const lastModified = handlerLastModified ?? new Date().toUTCString()
-        if (handlerLastModified === undefined) {
+        if (handlerLastModified === undefined && !streamed) {
           ctx.header('Last-Modified', lastModified)
         }
 
+        // Taken now: the head of a stream has gone by the time its body ends.
         const headers = storedHeadersOf(ctx, statusHeaderName)
+        if (streamed && handlerLastModified === undefined) {
+          headers['last-modified'] = lastModified
+        }
         const contentLength = ctx.getHeader('content-length')
         if (head && contentLength !== undefined) {
           headers['content-length'] = contentLength
         }
+        const { statusCode } = ctx
+        const storedAt = Date.now()
 
         // Bounded by `storeTimeout` alone: the entry is for the requests that follow, whatever became of this one.
-        try {
-          await withStoreSignal('put', undefined, storeTimeout, signal =>
-            store.put(
-              key,
-              {
-                payload: body,
-                statusCode: ctx.statusCode,
-                etag,
-                lastModified,
-                storedAt: Date.now(),
-                headers,
-              },
-              { ttl: retentionSeconds! * Second, tags: versions, signal },
-            ),
-          )
+        const write = async (stored: string | Uint8Array, bytes: ByteSize): Promise<void> => {
+          try {
+            await withStoreSignal('put', undefined, storeTimeout, signal =>
+              store.put(
+                key,
+                { payload: stored, statusCode, etag, lastModified, storedAt, headers },
+                { ttl: retentionSeconds! * Second, tags: versions, signal },
+              ),
+            )
 
-          finish(ctx, state, 'stored')
-          observer?.onStore?.({ route: routeOf(ctx), key, size, ttl: read.ttl!, tags: state?.tags })
-        } catch (error) {
-          // Nothing was stored; the response the handler produced still goes out.
-          observer?.onError?.({ route: routeOf(ctx), operation: 'put', error })
+            finish(ctx, state, 'stored')
+            observer?.onStore?.({ route: routeOf(ctx), key, size: bytes, ttl: read.ttl!, tags: state?.tags })
+          } catch (error) {
+            // Nothing was stored; the response the handler produced still goes out.
+            observer?.onError?.({ route: routeOf(ctx), operation: 'put', error })
+          }
+        }
+
+        if (isBody) {
+          await write(body, size!)
+        } else {
+          // Neither text nor bytes, so the stream this block was entered for.
+          answered = copied(ctx, state, payload as ReadableStream<Uint8Array>, declared, write, skip)
         }
       }
     }
 
-    // The response just produced is the current representation, so a client that already holds it is told so.
-    // The cache's own Last-Modified is left out: stamped this second, it would match a copy from earlier in the
-    // same second whatever had changed since.
-    if (
-      (ctx.req.method === 'GET' || ctx.req.method === 'HEAD') &&
-      ctx.statusCode >= 200 &&
-      ctx.statusCode < 300 &&
-      isNotModified(ctx.req, etag, handlerLastModified)
-    ) {
+    if (notModified) {
       ctx.status(304)
       discard(payload)
 
       return null
     }
 
-    return payload
+    return answered
+  }
+
+  // The stream a leader answers with, copied as it is sent: its requests wait until the copy is written or lost.
+  function copied(
+    ctx: IContext,
+    state: CacheRequestState | undefined,
+    payload: ReadableStream<Uint8Array>,
+    declared: string | undefined,
+    write: (stored: Uint8Array, bytes: ByteSize) => Promise<void>,
+    skip: (reason: CacheSkipReason) => void,
+  ): ReadableStream<Uint8Array> {
+    const lost = (reason: 'entry-too-large' | 'stream'): void => {
+      finish(ctx, state, 'not-stored')
+      skip(reason)
+    }
+
+    if (state !== undefined) {
+      state.copying = true
+      // At `lockTimeout` too: a client that reads slowly must not keep the key from the other replicas.
+      void state.flight?.done.then(() => giveBack(ctx, state))
+    }
+
+    const copy = copyStream(payload, maxEntrySize, {
+      async whole(stored) {
+        if (declared !== undefined && Number(declared) !== stored.byteLength) {
+          lost('stream')
+          return
+        }
+
+        try {
+          await write(stored, stored.byteLength)
+        } finally {
+          finish(ctx, state, 'not-stored')
+        }
+      },
+      lost,
+    })
+
+    if (declared !== undefined) {
+      // The copy has the bytes of its source: written again, their length stands.
+      ctx.header('content-length', declared)
+    }
+
+    return copy
   }
 
   route.onRequest(onRequest)
   route.onSend(onSend)
 
   // A lease the store hook did not give back: a send hook before it failed twice, or a forced close cut the request.
-  // The request ends once its answer went through the store hook, so this never comes ahead of it.
+  // The request ends once its answer went through the store hook, so this never comes ahead of it. The write of a
+  // copied stream may outlast a request whose client left: its lease goes back with the flight.
   if (lock !== undefined && lockable) {
     route.onRequestEnd(ctx => {
-      giveBack(ctx, states.get(ctx))
+      const state = states.get(ctx)
+      if (state?.copying !== true) {
+        giveBack(ctx, state)
+      }
     })
   }
 }

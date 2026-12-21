@@ -85,8 +85,8 @@ A response is stored when all of these hold:
 - the route does not vary on `*`
 - the handler did not write its own `Cache-Control` header
 - the response sets no cookie, unless the route says `privacy: 'public'`
-- the payload is a string or a `Buffer`, not a stream, and no larger than `maxEntrySize`; a response with no body at all is
-  stored for a `HEAD` only
+- the payload is no larger than `maxEntrySize`; a response with no body at all is stored for a `HEAD` only
+- a payload that streams, such as a `ReadableStream`, a Node stream or a `Blob`, was sent whole: see "Streamed responses"
 - on a route with tags, the store gave the tags' versions before the handler ran. A read that failed, or a request with
   `Range`, `If-Match` or `If-Unmodified-Since`, leaves them unknown: the response is not stored, and `onSkip` hears
   `unknown-tag-versions`
@@ -99,6 +99,25 @@ earlier hook already set for the current request is kept over the stored one, an
 A route with no `ttl` stores nothing. It still sends an `ETag`, so clients can revalidate, and whatever policy it
 declared: `@CacheControl({ noCache: true })` sends `Cache-Control: no-cache`, while `@CacheControl()` alone has no
 directive to send and sends no `Cache-Control`.
+
+### Streamed responses
+
+A stream is copied while it is sent, and stored when it ends. The client sees the end of the body once the entry is
+written, so a request sent after that is a hit. A client that knows the length has its last byte a moment earlier: one
+that closes its connection right then may leave before the stream ends, and nothing is stored.
+
+Nothing is stored when the client leaves midway, when the source fails, or when the body does not have the length its
+`Content-Length` announced. A stream that announces more than `maxEntrySize` is not copied at all, and one that turns out
+larger is sent on while its copy is dropped. A `HEAD` of a route that streams is never stored.
+
+The headers leave before the body is known, so the cache generates no `ETag` for a stream: write one in the handler when
+you have it. A hit carries a `Last-Modified`, as any other does.
+
+Under Bun, the response that fills the cache is sent without its `Content-Length`: Bun drops it from a streamed body. A
+hit carries it.
+
+`SSE()` writes its own `Cache-Control`, so an event stream is never copied. For any other stream that does not end, write
+one in the handler too.
 
 ### Private requests
 
@@ -334,9 +353,9 @@ leader stored nothing — a private response, an error, a cookie, a write that f
 themselves. The wait is in this process: with several replicas, each runs the handler once, unless `lock` is given:
 see "One handler run per miss, across replicas".
 
-`@CacheControl({ lock: false })` takes a route out of it. A route whose handler streams
-should: such a response is never stored, so its followers wait until the handler returns the stream, and then
-run the handler themselves.
+`@CacheControl({ lock: false })` takes a route out of it. When the handler streams, the requests behind the leader wait
+until its whole body was sent, or until it passes `maxEntrySize`: turn the lock off where the first client may read
+slowly. A request that waited in vain runs the handler, and does not store a stream of its own.
 
 ## One handler run per miss, across replicas
 
@@ -385,7 +404,8 @@ from a lagging replica hides the holder's write, and the waiting replicas then r
 ### Sizing `lockTimeout`
 
 On a replica, the lock's wait, the store read, the handler run and the write all count against `lockTimeout`, from the
-first miss. Size it for the lock's wait plus the handler run, and make the lock wait on a replica longer than the
+first miss. A run whose response streams lasts until its body was sent; its lease goes back at `lockTimeout` even when the
+client is still reading. Size it for the lock's wait plus the handler run, and make the lock wait on a replica longer than the
 holder's run:
 
 - Other replicas are served the holder's entry only when their lock's wait outlasts the holder's run. A replica's own
@@ -463,17 +483,17 @@ context, with the `container` and the application `logger`.
 )
 ```
 
-| Option          | Meaning                                                                                                                                                       |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `store`         | The `HTTPCacheStore`, or a token it is bound under. Required.                                                                                                 |
-| `etagGenerator` | The function hashing a payload into an `ETag`, or a token. Defaults to an internal SHA-1 hash.                                                                |
-| `observer`      | A `CacheObserver`, or a token. See "Observing".                                                                                                               |
-| `statusHeader`  | The cache status header's name. Default `X-Cache`.                                                                                                            |
-| `varyByQuery`   | The query parameters a key carries, for every route that does not list its own.                                                                               |
-| `maxEntrySize`  | The largest payload stored, a count of bytes such as `1 * MiB`; `'1mb'` in configuration. A larger response goes out and is not stored, and `onSkip` is told. |
-| `storeTimeout`  | How long one store call may take. Default two seconds. See "When the store fails".                                                                            |
-| `lockTimeout`   | How long a request waits for another's handler run. Default ten seconds. With `lock`, also the longest the cache waits for it.                                |
-| `lock`          | A lock the replicas share, or a token. See "One handler run per miss, across replicas".                                                                       |
+| Option          | Meaning                                                                                                                                                                       |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `store`         | The `HTTPCacheStore`, or a token it is bound under. Required.                                                                                                                 |
+| `etagGenerator` | The function hashing a payload into an `ETag`, or a token. Defaults to an internal SHA-1 hash.                                                                                |
+| `observer`      | A `CacheObserver`, or a token. See "Observing".                                                                                                                               |
+| `statusHeader`  | The cache status header's name. Default `X-Cache`.                                                                                                                            |
+| `varyByQuery`   | The query parameters a key carries, for every route that does not list its own.                                                                                               |
+| `maxEntrySize`  | The largest payload stored, a count of bytes such as `1 * MiB`; `'1mb'` in configuration. Default 24 MiB. A larger response goes out and is not stored, and `onSkip` is told. |
+| `storeTimeout`  | How long one store call may take. Default two seconds. See "When the store fails".                                                                                            |
+| `lockTimeout`   | How long a request waits for another's handler run. Default ten seconds. With `lock`, also the longest the cache waits for it.                                                |
+| `lock`          | A lock the replicas share, or a token. See "One handler run per miss, across replicas".                                                                                       |
 
 `store`, `etagGenerator`, `observer` and `lock` each take the value or a container token. A token bound to nothing fails
 at `app.bootstrap()`, and so does a missing `store`. Nothing is bound into the container for you.
@@ -738,16 +758,16 @@ const metrics: CacheObserver = {
 HTTPCaching((b, { logger }) => b.store(store).observer(composeObservers(metrics, loggingCacheObserver(logger))))
 ```
 
-| Method           | When                                                                                                                                                                                                                                                                             |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `onHit`          | Answered from the store. `revalidated` for a `304`, `stale` for an entry past its `ttl`, `coalesced` for a request served what another's handler run stored.                                                                                                                     |
-| `onMiss`         | Nothing to serve: `absent`, `expired`, `stale-for-request`, `only-if-cached` (answered `504`), `not-coalesced` (waited on a handler run that stored nothing it could use), or `unacceptable-coding` (stored in a content coding the request does not accept).                    |
-| `onBypass`       | Not answered from the store: `method`, `disabled`, `private`, `authorization`, `authenticated`, `vary-any`, `range`, `precondition`, `no-cache`, `no-store`, `max-age-0`, `pragma-no-cache`.                                                                                     |
-| `onStore`        | The store took a response, with its `size` in bytes and its tags. An eviction since the request began may already hide it.                                                                                                                                                       |
-| `onSkip`         | A response the policy would have stored, left out: `set-cookie`, `uncovered-vary`, `entry-too-large`, `stream`, `empty` (no body at all, a `HEAD` excepted), or `unknown-tag-versions` (the route has tags, and the store did not answer their versions before the handler ran). |
-| `onInvalidate`   | An eviction went through, with its tags.                                                                                                                                                                                                                                         |
-| `onStaleIfError` | A `5xx` was replaced by a stale entry. The miss was already reported; this is not a second hit.                                                                                                                                                                                  |
-| `onError`        | A store or lock call rejected or timed out: `get`, `put`, `evict` or `lock`, with its tags for an `evict`. A failed `lock` release is told when it settles, which may be after the response.                                                                                     |
+| Method           | When                                                                                                                                                                                                                                                                                                                                                                        |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `onHit`          | Answered from the store. `revalidated` for a `304`, `stale` for an entry past its `ttl`, `coalesced` for a request served what another's handler run stored.                                                                                                                                                                                                                |
+| `onMiss`         | Nothing to serve: `absent`, `expired`, `stale-for-request`, `only-if-cached` (answered `504`), `not-coalesced` (waited on a handler run that stored nothing it could use), or `unacceptable-coding` (stored in a content coding the request does not accept).                                                                                                               |
+| `onBypass`       | Not answered from the store: `method`, `disabled`, `private`, `authorization`, `authenticated`, `vary-any`, `range`, `precondition`, `no-cache`, `no-store`, `max-age-0`, `pragma-no-cache`.                                                                                                                                                                                |
+| `onStore`        | The store took a response, with its `size` in bytes and its tags. An eviction since the request began may already hide it.                                                                                                                                                                                                                                                  |
+| `onSkip`         | A response the policy would have stored, left out: `set-cookie`, `uncovered-vary`, `entry-too-large`, `stream` (cut, not of its `Content-Length`, never read, or the request had waited on another's run), `empty` (no body at all, a `HEAD` excepted), or `unknown-tag-versions` (the route has tags, and the store did not answer their versions before the handler ran). |
+| `onInvalidate`   | An eviction went through, with its tags.                                                                                                                                                                                                                                                                                                                                    |
+| `onStaleIfError` | A `5xx` was replaced by a stale entry. The miss was already reported; this is not a second hit.                                                                                                                                                                                                                                                                             |
+| `onError`        | A store or lock call rejected or timed out: `get`, `put`, `evict` or `lock`, with its tags for an `evict`. A failed `lock` release is told when it settles, which may be after the response.                                                                                                                                                                                |
 
 `event.key` holds the query string and the value of every `vary` header, credentials included when a route
 varies on one. Do not use it as a metric attribute. `loggingCacheObserver` leaves keys out unless
@@ -783,6 +803,13 @@ uncached.
     if absent, so that marker replaced the eviction's.
   - On `KeyvHTTPCacheStore`, the store's second look at the marker failed, and the backend reported a miss. A `Keyv` built
     with `throwOnErrors: true` reports the failure instead, and nothing is stored.
+- A response that streams is held in memory while it is sent, up to `maxEntrySize`, and for a moment twice that as it is
+  stored. The first request for a key holds one; on a route with `lock: false`, and for requests that say `no-cache`, each
+  does.
+- `MemoryHTTPCacheStore` keeps 500 entries whatever their size unless `maxSize` is given: give it one where responses are
+  large.
+- Writing a response of 24 MiB within the default `storeTimeout` of two seconds takes about 12 MiB/s. A slower store fails
+  the write, and the end of a streamed body then comes two seconds late.
 - A stale entry is served only while a handler run is under way for it (`staleWhileRevalidate`) or once one
   failed (`staleIfError`). Nothing refreshes an entry in the background.
 - `max-stale` reaches only what the route keeps: a route without a stale window has nothing past `ttl` to serve.

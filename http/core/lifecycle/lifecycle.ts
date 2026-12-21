@@ -26,6 +26,9 @@ export type RequestHook<V = Record<never, never>, C = Record<never, never>> = (
  * Runs once the request is answered, before the answer goes out: may write the status and headers, and replace the
  * body. Returning `undefined` keeps the payload; returning `null` sends no body.
  *
+ * A hook that replaces the body drops the `Content-Length` written so far. One that answers with a stream of a known
+ * length sets it in the same call.
+ *
  * When the hooks answer with a value that is not a stream, the stream the first hook was handed is cancelled, unless a
  * hook locked it by piping it or taking a reader. Any other stream a hook is handed and answers in place of, and one it
  * locked, is the hook's to cancel or read.
@@ -429,13 +432,17 @@ function runFrom<X extends Answerable>(entries: readonly HookEntry<X>[], ctx: X,
  * Hands `payload` through `entries` in order, sync-first: an entry returning `undefined` keeps it. A throw or a
  * rejection is left to the caller, which holds `payload` alone: a stream an earlier entry returned in its place, often
  * piped from it, is cancelled first, so its source is released.
+ *
+ * `after` is called once each entry has settled, before the next one runs, with whether it replaced the payload; not for
+ * an entry that failed.
  */
 export function runSendHooks<X>(
   entries: readonly SendEntry<X>[],
   ctx: X,
   payload: SendPayload,
+  after?: (ctx: X, replaced: boolean) => void,
 ): SendPayload | Promise<SendPayload> {
-  return sendFrom(entries, ctx, payload, 0, payload)
+  return sendFrom(entries, ctx, payload, 0, payload, after)
 }
 
 function sendFrom<X>(
@@ -444,6 +451,7 @@ function sendFrom<X>(
   payload: SendPayload,
   from: number,
   origin: SendPayload,
+  after: ((ctx: X, replaced: boolean) => void) | undefined,
 ): SendPayload | Promise<SendPayload> {
   let current = payload
 
@@ -459,7 +467,11 @@ function sendFrom<X>(
     if (isThenable(result)) {
       const before = current
       return Promise.resolve(result).then(
-        next => sendFrom(entries, ctx, next === undefined ? before : next, i + 1, origin),
+        next => {
+          const kept = next === undefined ? before : next
+          after?.(ctx, kept !== before)
+          return sendFrom(entries, ctx, kept, i + 1, origin, after)
+        },
         (err: unknown) => {
           abandon(before, origin, err)
           throw err
@@ -467,9 +479,9 @@ function sendFrom<X>(
       )
     }
 
-    if (result !== undefined) {
-      current = result
-    }
+    const kept = result === undefined ? current : result
+    after?.(ctx, kept !== current)
+    current = kept
   }
 
   return current

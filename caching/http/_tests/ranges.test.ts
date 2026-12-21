@@ -114,14 +114,14 @@ describe('a cached route that serves ranges', () => {
     expect(await bytesOf(whole)).toEqual(REPORT)
   })
 
-  // A Blob goes out as a stream, which the cache does not keep: holding one would read the whole of it into memory.
-  it('keeps no Blob it streamed, so a second full request is a miss again', async () => {
+  // A Blob goes out as a stream, copied as it is sent.
+  it('keeps a Blob it streamed whole, and serves the next full request from it', async () => {
     const app = await start()
 
     await (await app.request('/cached-downloads/blob')).arrayBuffer()
     const second = await app.request('/cached-downloads/blob')
 
-    expect(second.headers.get('x-cache')).toBe('MISS')
+    expect(second.headers.get('x-cache')).toBe('HIT')
     expect(await bytesOf(second)).toEqual(REPORT)
   })
 

@@ -660,6 +660,18 @@ describe('stale-if-error, served by the store', () => {
       return undefined
     }
 
+    @CacheControl({ ttl: 60 * Second, staleIfError: 300 * Second })
+    @Head('/declared')
+    @Args([$p.context()])
+    declared(ctx: IContext) {
+      if (failing) {
+        ctx.status(503)
+        return 'down'
+      }
+      ctx.header('Content-Length', '1234')
+      return undefined
+    }
+
     @CacheControl({ ttl: 60 * Second, staleIfError: 300 * Second, etag: false })
     @Get('/described')
     @Args([$p.context()])
@@ -872,6 +884,20 @@ describe('stale-if-error, served by the store', () => {
     expect(head.status).toBe(200)
     expect(head.headers.get('x-cache')).toBe('STALE')
     expect(head.headers.get('content-length')).toBeNull()
+  })
+
+  it('gives a stale HEAD with no body the length its handler declared, not that of the error', async () => {
+    const { app } = await start()
+
+    await app.request('/sie/declared', { method: 'HEAD' })
+    age(100)
+    failing = true
+
+    const head = await app.request('/sie/declared', { method: 'HEAD' })
+
+    expect(head.status).toBe(200)
+    expect(head.headers.get('x-cache')).toBe('STALE')
+    expect(head.headers.get('content-length')).toBe('1234')
   })
 
   it('answers a failing HEAD the 500 when only the GET has an entry', async () => {

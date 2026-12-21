@@ -669,7 +669,10 @@ function webStreamOf(stream: object): ReadableStream<unknown> {
     return stream.stream() as ReadableStream<unknown>
   }
   if (stream instanceof Readable) {
-    return Readable.toWeb(stream) as ReadableStream<unknown>
+    // Read with an encoding, its chunks are text, which the byte count `toWeb` queues by cannot measure: that throws where
+    // nothing catches it. Counted by the chunk instead.
+    const text = stream.readableEncoding !== null && !stream.readableObjectMode
+    return Readable.toWeb(stream, text ? { strategy: { highWaterMark: 1 } } : undefined) as ReadableStream<unknown>
   }
   return ReadableStream.from(stream as AsyncIterable<unknown>)
 }

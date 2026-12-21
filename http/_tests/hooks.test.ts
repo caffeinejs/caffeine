@@ -12,6 +12,7 @@ import {
   Responder,
   type RouteDefinition,
   Router,
+  type SendPayload,
 } from '../index.js'
 import { adapter, type NodeAdapter } from '../platform/adapter.testkit.js'
 
@@ -172,6 +173,174 @@ describe('lifecycle hooks', () => {
 
     expect(await res.text()).toBe('HELLO!')
     expect(res.headers.get('content-length')).toBe('6')
+  })
+
+  // A hook that copies a stream, such as a cache's, leaves its bytes and their number as they were.
+  describe.each([
+    ['at once', <T>(value: T): T | Promise<T> => value],
+    ['later', <T>(value: T): T | Promise<T> => Promise.resolve(value)],
+  ])('the length of a stream onSend answers with %s', (_name, settle) => {
+    const FILE = new Blob(['0123456789'])
+    const piped = (payload: SendPayload) => (payload as ReadableStream<Uint8Array>).pipeThrough(new TransformStream())
+    const file = () => new Router('/file').get('/').handler(() => FILE)
+
+    it('goes out when the hook writes it', async () => {
+      const a = await boot(a =>
+        a
+          .onSend((ctx, payload) => {
+            ctx.header('content-length', '10')
+            return settle(piped(payload))
+          })
+          .mount(file()),
+      )
+
+      const res = await a.request('/file')
+
+      expect(res.headers.get('content-length')).toBe('10')
+      expect(await res.text()).toBe('0123456789')
+    })
+
+    it('goes out when the hook appends it, as one that forwards every header does, and none was there', async () => {
+      const a = await boot(a =>
+        a
+          .onSend((ctx, payload) => {
+            ctx.header('content-length', '10', { append: true })
+            return settle(payload === 'text' ? new Blob(['0123456789']).stream() : undefined)
+          })
+          .mount(new Router('/file').get('/').handler(() => 'text')),
+      )
+
+      const res = await a.request('/file')
+
+      expect(res.headers.get('content-length')).toBe('10')
+      expect(await res.text()).toBe('0123456789')
+    })
+
+    // Two lengths on one answer are refused by a client, and by Node.
+    it('is left out when the hook appends it to the one that was there', async () => {
+      const a = await boot(a =>
+        a
+          .onSend((ctx, payload) => {
+            ctx.header('content-length', '10', { append: true })
+            return settle(piped(payload))
+          })
+          .mount(file()),
+      )
+
+      const res = await a.request('/file')
+
+      expect(res.headers.get('content-length')).toBeNull()
+      expect(await res.text()).toBe('0123456789')
+    })
+
+    it('is left out when the hook does not write it', async () => {
+      const a = await boot(a => a.onSend((_ctx, payload) => settle(piped(payload))).mount(file()))
+
+      const res = await a.request('/file')
+
+      expect(res.headers.get('content-length')).toBeNull()
+      expect(await res.text()).toBe('0123456789')
+    })
+
+    it('is left out when a later hook answers with another stream and does not write it', async () => {
+      const a = await boot(a =>
+        a
+          .onSend((ctx, payload) => {
+            ctx.header('content-length', '10')
+            return settle(piped(payload))
+          })
+          .onSend((_ctx, payload) => settle(piped(payload)))
+          .mount(file()),
+      )
+
+      const res = await a.request('/file')
+
+      expect(res.headers.get('content-length')).toBeNull()
+      expect(await res.text()).toBe('0123456789')
+    })
+
+    it('is gone for the hooks after one that did not write it', async () => {
+      const seen: unknown[] = []
+      const a = await boot(a =>
+        a
+          .onSend((ctx, payload) => {
+            seen.push(ctx.getHeader('content-length'))
+            return settle(piped(payload))
+          })
+          .onSend(ctx => {
+            seen.push(ctx.getHeader('content-length'))
+          })
+          .mount(file()),
+      )
+
+      await (await a.request('/file')).text()
+
+      expect(seen).toEqual(['10', undefined])
+    })
+
+    // The length was written for the payload the hook kept, not for the one that came after.
+    it('is left out when the hook that wrote it kept the payload and a later one replaced it', async () => {
+      const a = await boot(a =>
+        a
+          .onSend(ctx => {
+            ctx.header('content-length', '10')
+            return settle(undefined)
+          })
+          .onSend((_ctx, payload) => settle(piped(payload)))
+          .mount(file()),
+      )
+
+      const res = await a.request('/file')
+
+      expect(res.headers.get('content-length')).toBeNull()
+      expect(await res.text()).toBe('0123456789')
+    })
+  })
+
+  it('measures the text onSend answers with, whatever length the hook wrote', async () => {
+    const a = await boot(a =>
+      a
+        .onSend(ctx => {
+          ctx.header('content-length', '99')
+          return 'text'
+        })
+        .mount(new Router('/x').get('/').handler(() => 'hello')),
+    )
+
+    const res = await a.request('/x')
+
+    expect(await res.text()).toBe('text')
+    expect(res.headers.get('content-length')).toBe('4')
+  })
+
+  // The error's answer goes through the hooks again: what the failed pass wrote says nothing about it.
+  it('forgets the length a hook wrote before it threw when the hooks run over the error answer', async () => {
+    @Catch(Error)
+    class FileHandler implements ErrorHandler<Error> {
+      handle(ctx: IContext): ActionResult {
+        return ctx.status(500).body(new Blob(['failed']))
+      }
+    }
+
+    let pass = 0
+    const a = await boot(a =>
+      a
+        .errorHandling(e => e.globalHandlers(FileHandler))
+        .onSend((ctx, payload) => {
+          if (++pass === 1) {
+            ctx.header('content-length', '99')
+            throw new Error('send')
+          }
+          return (payload as ReadableStream<Uint8Array>).pipeThrough(new TransformStream())
+        })
+        .mount(new Router('/x').get('/').handler(() => 'hello')),
+    )
+
+    const res = await a.request('/x')
+
+    expect(res.status).toBe(500)
+    expect(await res.text()).toBe('failed')
+    expect(res.headers.get('content-length')).toBeNull()
   })
 
   it('sends no body when onSend returns null', async () => {
