@@ -215,6 +215,8 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   #trailers: Map<string, TrailerValue> | undefined
   /** While `onSend` runs: the status and headers may still be written. */
   #sending = false
+  /** Whether the `onSend` hook running now wrote `Content-Length`: it stands for the payload that hook answers with. */
+  #lengthWritten = false
 
   #signal?: AbortController
   /** What stops the platform watching the client: set while it watches. */
@@ -501,6 +503,11 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
 
     const name = key.toLowerCase()
 
+    if (name === 'content-length') {
+      // A value appended to an older length makes two, which stand for no payload.
+      this.#lengthWritten = opts?.append !== true || this.#headers[name] === undefined
+    }
+
     // An append adds a value, and so does a cookie: it is a value of its own, never a replacement for another.
     if (opts?.append || (name === 'set-cookie' && this.#headers[name] !== undefined)) {
       return this.#append(name, value)
@@ -760,18 +767,24 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   /** Opens the `onSend` window: the status and headers may be written again, a body still may not. */
   openSending(): void {
     this.#sending = true
+    this.#lengthWritten = false
   }
 
   closeSending(): void {
     this.#sending = false
   }
 
-  /** Puts what `onSend` returned in place of the payload. A new payload's length is the engine's to write again. */
-  replacePayload(payload: SendPayload): void {
-    if (payload !== this.#payload) {
+  /** Called after each `onSend` hook. The length of a payload the hook replaced goes, unless it wrote one itself. */
+  afterSendHook(replaced: boolean): void {
+    if (replaced && !this.#lengthWritten) {
       delete this.#headers['content-length']
     }
 
+    this.#lengthWritten = false
+  }
+
+  /** Puts what `onSend` returned in place of the payload. */
+  replacePayload(payload: SendPayload): void {
     this.#payload = payload
   }
 

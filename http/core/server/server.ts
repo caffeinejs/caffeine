@@ -1298,7 +1298,7 @@ class Pipeline<N, R> {
     const origin = ctx.payload ?? null
     let sent: SendPayload | Promise<SendPayload>
     try {
-      sent = runSendHooks(onSend, ctx, origin)
+      sent = runSendHooks(onSend, ctx, origin, afterSend)
     } catch (err) {
       return this.#sendFailed(err)
     }
@@ -1596,6 +1596,11 @@ function runContextHooks(hooks: readonly ContextHook[], ctx: Context, failure: E
     first ??= refused
   }
   return first
+}
+
+// One function for every request: the runner calls it after each `onSend` hook.
+function afterSend(ctx: Context, replaced: boolean): void {
+  ctx.afterSendHook(replaced)
 }
 
 // A body that will not go out: a stream is cancelled, so its source stops.

@@ -123,6 +123,38 @@ describe('compression() on the server with HTTPCaching on a router, the order it
     expect(await identity.text()).toBe(JSON_TEXT)
   })
 
+  // The length the handler declared is that of the identity bytes: no longer the answer's once they are coded.
+  it('stores a coded stream whose handler declared its length, on a route that varies on the coding', async () => {
+    let runs = 0
+    const router = new Router('/export')
+    router
+      .get('/')
+      .config({ cache: { ttl: 10 * Minute, vary: ['Accept-Encoding'] } })
+      .handler(() => {
+        runs++
+        return new Response(new Blob([JSON_TEXT]).stream(), {
+          headers: { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(JSON_TEXT)) },
+        })
+      })
+    const app = newApp()
+      .use(compression())
+      .mount(router.use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore()))))
+    close = () => app.close()
+    await app.bootstrap()
+    const gzip = { headers: { 'accept-encoding': 'gzip' } }
+
+    const miss = await app.request('/export', gzip)
+    const missed = gunzipSync(Buffer.from(await miss.arrayBuffer())).toString()
+    const hit = await app.request('/export', gzip)
+
+    expect(miss.headers.get('content-length')).toBe(null)
+    expect(missed).toBe(JSON_TEXT)
+    expect(hit.headers.get('x-cache')).toBe('HIT')
+    expect(hit.headers.get('content-encoding')).toBe('gzip')
+    expect(gunzipSync(Buffer.from(await hit.arrayBuffer())).toString()).toBe(JSON_TEXT)
+    expect(runs).toBe(1)
+  })
+
   it('answers a 5xx compression coded with the stale identity entry, labelled as identity', async () => {
     let failing = false
     const router = new Router('/flaky')

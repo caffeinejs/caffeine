@@ -55,7 +55,7 @@ export interface HTTPCachingOptions {
    * How long a request waits for another's handler run on the same key before running the handler itself.
    * Defaults to ten seconds. Concurrent misses for one key run the handler once: the first leads, the rest wait for
    * what it stores. `@CacheControl({ lock: false })` takes a route out of it. With `lock`, also the longest the cache
-   * waits for it.
+   * waits for it. A handler run whose response streams lasts until its body was sent.
    */
   lockTimeout?: Duration
   /**
@@ -75,7 +75,7 @@ export interface HTTPCachingOptions {
   varyByQuery?: readonly string[]
   /**
    * The largest payload stored, such as `1 * MiB`. A larger response goes out and is not stored, reported to
-   * `observer.onSkip`. Unset, there is no limit.
+   * `observer.onSkip`. Defaults to 24 MiB. A streamed response is held in memory up to this size while it is sent.
    */
   maxEntrySize?: ByteSize
 }

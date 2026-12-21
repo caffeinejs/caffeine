@@ -426,6 +426,95 @@ describe('a lock across replicas', () => {
     expect(log).toEqual(['put', 'release'])
   })
 
+  it('releases the lock of a streamed answer only after its body ended and the write settled', async () => {
+    const log: string[] = []
+    const lock = new SharedLock(log)
+    const body = newGate()
+    const handler = async function* () {
+      yield 'hello '
+      await body.hold()
+      yield 'world'
+    }
+    const a = await replica({ store: new LoggedStore(log), lock, handler })
+
+    const response = await a.app.request('/data')
+    const text = response.text()
+    await body.seen
+    await turn()
+    expect(log).toEqual([])
+
+    body.open()
+    expect(await text).toBe('hello world')
+    expect(log).toEqual(['put', 'release'])
+  })
+
+  // A client that reads slowly would otherwise keep the key from every replica until its download ends.
+  it('releases the lock of a streamed answer at lockTimeout while its body is still sent', async () => {
+    const lock = new SharedLock()
+    const body = newGate()
+    const handler = async function* () {
+      yield 'hello '
+      await body.hold()
+      yield 'world'
+    }
+    const a = await replica({ store: new LoggedStore([]), lock, handler, lockTimeout: 5 * Second })
+    fakeClock()
+
+    const response = await a.app.request('/data')
+    const text = response.text()
+    await body.seen
+    await vi.advanceTimersByTimeAsync(5 * Second - 1)
+    expect(lock.releases.count).toBe(0)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(lock.releases.count).toBe(1)
+
+    body.open()
+    expect(await text).toBe('hello world')
+    expect(lock.releases.count).toBe(1)
+  })
+
+  // Another replica would find neither the lock held nor the entry stored, and run the handler.
+  it('keeps the lock until a streamed answer is written, though its client left once it had every byte', async () => {
+    const lock = new SharedLock()
+    const write = newGate()
+    const store = new LoggedStore([])
+    const put = store.put.bind(store)
+    store.put = async (key, entry, options) => {
+      await write.hold()
+      return put(key, entry, options)
+    }
+    const left = counter()
+    const a = await replica({
+      store,
+      lock,
+      handler: () => new Blob(['hello']),
+      beforeCache: app => {
+        app.onRequestEnd(() => left.tick())
+      },
+      listen: true,
+    })
+
+    const socket = await rawGet(a.port)
+    let received = ''
+    await new Promise<void>(resolve => {
+      socket.on('data', chunk => {
+        received += chunk.toString()
+        if (received.endsWith('\r\n\r\nhello')) {
+          resolve()
+        }
+      })
+    })
+    await write.seen
+    socket.destroy()
+    await left.reached(1)
+    await turn()
+    expect(lock.releases.count).toBe(0)
+
+    write.open()
+    await lock.releases.reached(1)
+    expect((await a.app.request('/data')).headers.get('x-cache')).toBe('HIT')
+  })
+
   it('takes the lock under the hashed key, with a signal and nothing else', async () => {
     const lock = new SharedLock()
     const a = await replica({ store: new LoggedStore([]), lock, handler: () => ({ ok: true }) })

@@ -1,8 +1,19 @@
-import { Readable } from 'node:stream'
 import { brotliCompressSync, gzipSync } from 'node:zlib'
 
-import { Controller, ErrConfiguration, Get, Header, Post, Status, cors, createWebApplication } from '@caffeinejs/http'
+import { CaffeineIoC } from '@caffeinejs/di'
+import {
+  Controller,
+  ErrConfiguration,
+  Get,
+  Header,
+  Post,
+  Router,
+  Status,
+  cors,
+  createWebApplication,
+} from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
+import { MiB } from '@caffeinejs/std/bytes'
 import { MAX_TIMER_DELAY, Millisecond, Second } from '@caffeinejs/std/duration'
 import { LRUCache } from 'lru-cache'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -246,12 +257,6 @@ describe('a response left out of the store', () => {
     }
 
     @CacheControl({ ttl: 60 * Second })
-    @Get('/stream')
-    stream() {
-      return Readable.from(['str', 'eam'])
-    }
-
-    @CacheControl({ ttl: 60 * Second })
     @Get('/empty')
     empty() {}
 
@@ -304,6 +309,30 @@ describe('a response left out of the store', () => {
       { route: { url: '/skip/large' }, reason: 'entry-too-large', size: 200 },
       { route: { url: '/skip/large' }, reason: 'entry-too-large', size: 200 },
     ])
+  })
+
+  it.each([
+    [24 * MiB, 'HIT', []],
+    [24 * MiB + 1, 'MISS', ['entry-too-large', 'entry-too-large']],
+  ])('of %i bytes, with no maxEntrySize given, is then a %s', async (size, status, reasons) => {
+    const text = 'x'.repeat(size)
+    const router = new Router('')
+    router
+      .get('/default-limit')
+      .config({ cache: { ttl: 60 * Second } })
+      .handler(() => text)
+    const skips: CacheSkipEvent[] = []
+    const app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
+      .use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).observer({ onSkip: e => skips.push(e) })))
+      .mount(router)
+    close = () => app.close()
+    await app.bootstrap()
+
+    await app.request('/default-limit')
+    const second = await app.request('/default-limit')
+
+    expect(second.headers.get('x-cache')).toBe(status)
+    expect(skips.map(skip => skip.reason)).toEqual(reasons)
   })
 
   it('sets a cookie: it is reported the same way', async () => {
@@ -388,32 +417,6 @@ describe('a response left out of the store', () => {
     expect(skips).toEqual([])
   })
 
-  // A compressor installed ahead of the cache hands it a stream on every response: without a report the cache
-  // is silently empty.
-  it('is a stream: it goes out, is not stored, and is reported without a size', async () => {
-    const skips: CacheSkipEvent[] = []
-    const app = createWebApplication({ adapter: node() }).use(
-      HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).observer({ onSkip: e => skips.push(e) })),
-    )
-    close = () => app.close()
-    await app.bootstrap()
-
-    const first = await app.request('/skip/stream')
-    const second = await app.request('/skip/stream')
-
-    expect(await first.text()).toBe('stream')
-    expect(second.headers.get('x-cache')).toBe('MISS')
-    expect(skips).toHaveLength(2)
-    for (const skip of skips) {
-      expect(skip).toEqual({
-        route: expect.objectContaining({ url: '/skip/stream' }),
-        key: expect.any(String),
-        reason: 'stream',
-      })
-      expect(skip).not.toHaveProperty('size')
-    }
-  })
-
   // A handler that returned nothing: the server sends an empty body, and there is nothing to hash or replay.
   // Without a report the route is a miss forever, indistinguishable from a store that keeps rejecting.
   it('has no body: it goes out, is not stored, and is reported with a size of zero', async () => {
@@ -451,13 +454,13 @@ describe('a response left out of the store', () => {
     close = () => app.close()
     await app.bootstrap()
 
-    for (const path of ['/skip/stream', '/skip/empty']) {
+    for (const path of ['/skip/cookie', '/skip/empty']) {
       await app.request(path)
       const bypassed = await app.request(path, { headers: { 'cache-control': 'no-cache' } })
       expect(bypassed.headers.get('x-cache')).toBe('BYPASS')
     }
 
-    expect(skips.map(skip => skip.reason)).toEqual(['stream', 'stream', 'empty', 'empty'])
+    expect(skips.map(skip => skip.reason)).toEqual(['set-cookie', 'set-cookie', 'empty', 'empty'])
     expect(skips[1].key).toBe(skips[0].key)
     expect(skips[3].key).toBe(skips[2].key)
   })
