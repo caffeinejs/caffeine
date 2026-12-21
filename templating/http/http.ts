@@ -67,8 +67,6 @@ class ViewResult extends Responder {
       )
     }
 
-    // A view can render while its route's timeout is being answered, on the same response: the engine drops the view, and
-    // a content type it set would land on that answer. One that answers the timeout itself starts expired.
     const expired = ctx.expired
 
     return templates

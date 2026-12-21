@@ -1125,7 +1125,10 @@ class Pipeline<N, R> {
         this.#timedOut = true
         ctx.expire()
         ctx.abort(err)
-        this.#finish(true, err)
+        // An `abort` listener may have answered just now: what its `onSend` hooks still write is then not late.
+        if (!this.#done) {
+          ctx.answerTimeout(this.#hooks.frame, () => this.#finish(true, err))
+        }
       }, Math.ceil(timeout))
     }
 

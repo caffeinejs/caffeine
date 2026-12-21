@@ -167,8 +167,6 @@ class HTMLResult extends Responder {
       return bodyOf(ctx, this.node, doctype)
     }
 
-    // A page can settle while its route's timeout is being answered, on the same response: the engine drops the page,
-    // and a content type it set would land on that answer. One that answers the timeout itself starts expired.
     const expired = ctx.expired
 
     return this.node.then(rendered => (ctx.expired && !expired ? rendered : bodyOf(ctx, rendered, doctype)))

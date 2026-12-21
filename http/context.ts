@@ -164,6 +164,10 @@ export interface IContext<
    * answer was taken back because an `onSend` hook failed or its cookies could not be signed. Another answer is on its
    * way, and what the handler settles with later is not sent. Unlike {@link signal}, a client that left does not set
    * it.
+   *
+   * From when the error handlers start to answer the timeout, what the handler still writes to the response is refused,
+   * as it is after the answer. A callback that lost the request's async context is not recognized: check this there
+   * before writing.
    */
   get expired(): boolean
 
@@ -275,7 +279,8 @@ export interface IContext<
    *
    * @throws ErrInvalidCookie when a browser would drop or misread the cookie.
    * @throws ErrCookieConfiguration when it is to be signed and there is no secret to sign with.
-   * @throws ErrCookieTooLate when the response's headers are already sent.
+   * @throws ErrCookieTooLate when the response's headers are already sent, or, from the handler, once the error handlers
+   * answer its timeout.
    * @throws ErrCookiesDisabled when the server has cookies off.
    */
   cookie(name: string, value: string, opts?: CookieSerializeOptions): this
@@ -285,7 +290,8 @@ export interface IContext<
    * `partitioned`, it was set with: a browser drops only the cookie they match.
    *
    * @throws ErrInvalidCookie when a browser would ignore the deletion, as one of a `__Host-` cookie without `Secure`.
-   * @throws ErrCookieTooLate when the response's headers are already sent.
+   * @throws ErrCookieTooLate when the response's headers are already sent, or, from the handler, once the error handlers
+   * answer its timeout.
    * @throws ErrCookiesDisabled when the server has cookies off.
    */
   deleteCookie(name: string, opts?: CookieSerializeOptions): this

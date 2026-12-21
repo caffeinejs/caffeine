@@ -1,6 +1,6 @@
 import type { ConfigSnapshot, ConfigStore } from '@caffeinejs/application/config'
 import type { Logger } from '@caffeinejs/application/logger'
-import { type ContextStorage, ExecutionContext } from '@caffeinejs/di'
+import { contextKey, type ContextStorage, ExecutionContext } from '@caffeinejs/di'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 
 import { resolveAppURL } from '../../base_path.js'
@@ -67,6 +67,10 @@ export interface BodyDecoder {
 
 /** The engine's `Set-Cookie` writer on a context: see {@link Context}. */
 export const kAppendCookies = Symbol('caffeine.http.cookies.append')
+
+// Marks the frame a request's timeout is answered in: what tells it from the handler that timed out, which writes to
+// the same context. The mark is never the context: a timer that captured the frame would keep the request.
+const kTimeoutAnswer = contextKey<object>('@caffeinejs/http:timeout-answer')
 
 /** What every context of one server shares. Built once per server by `HTTPServer`. */
 export interface ServerShared extends Pick<
@@ -204,6 +208,8 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   #responded = false
   #scopeEnded = false
   #expired = false
+  /** The mark of the frame the timeout is answered in, once it fired. */
+  #timeoutAnswer: object | undefined
   #onAnswered: (() => void) | undefined
   #connectionFields = false
   #trailers: Map<string, TrailerValue> | undefined
@@ -598,7 +604,8 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
    * Sets a cookie, written as the answer goes out, ahead of every `onSend` hook.
    *
    * @throws ErrCookiesDisabled when the server's cookies are off.
-   * @throws ErrCookieTooLate once the answer was handed over, or the error answer's own cookies failed to sign.
+   * @throws ErrCookieTooLate once the answer was handed over, or the error answer's own cookies failed to sign, and
+   * from the handler once the error handlers answer its timeout.
    */
   cookie(name: string, value: string, opts?: CookieSerializeOptions): this {
     return this.#queueCookie('set', name, value, opts)
@@ -733,6 +740,23 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     this.#expired = true
   }
 
+  /**
+   * Runs `answer`, which answers the request's timeout, in a frame of its own made from `frame`. From then on a write
+   * from another frame, such as the handler's, is late. One from outside every frame is not: what answers the timeout
+   * may write from a callback that lost its own.
+   */
+  answerTimeout(frame: ExecutionContext | undefined, answer: () => void): void {
+    const storage = this.#shared.storage
+    if (storage === undefined || frame === undefined) {
+      answer()
+      return
+    }
+
+    const mark = {}
+    this.#timeoutAnswer = mark
+    storage.run(frame.with(kTimeoutAnswer, mark), answer)
+  }
+
   /** Opens the `onSend` window: the status and headers may be written again, a body still may not. */
   openSending(): void {
     this.#sending = true
@@ -807,8 +831,9 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
 
   #queueCookie(op: CookieOperation, name: string, value: string, opts: CookieSerializeOptions | undefined): this {
     // Too late once handed to the platform, or once the error answer's own cookies failed to sign: the 500 that
-    // answers then gets no cookie pass. A first failure reopens the jar for the error chain's answer.
-    const late = this.#responded || this[kCookieFlush] === 'failed'
+    // answers then gets no cookie pass. A first failure reopens the jar for the error chain's answer. Too late as well
+    // for a handler that timed out: the jar is the timeout's answer's.
+    const late = this.#responded || this[kCookieFlush] === 'failed' || this.#overtaken()
     const secure = this.req.protocol === 'https'
 
     requireCookies(this.#shared.cookies, `${op} cookies`).queue(this, op, name, value, opts, { secure, late })
@@ -822,9 +847,21 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     callback?.()
   }
 
-  // A write once the request is answered cannot reach the answer: it is final at `ctx.body`.
+  // Whether the timeout is being answered, and by another frame than this one.
+  #overtaken(): boolean {
+    const mark = this.#timeoutAnswer
+    if (mark === undefined) {
+      return false
+    }
+
+    const frame = this.#shared.storage?.getStore()
+    return frame !== undefined && frame.get(kTimeoutAnswer) !== mark
+  }
+
+  // A write once the request is answered cannot reach the answer: it is final at `ctx.body`. Nor can one of a handler
+  // that timed out, even while `onSend` runs over the timeout's answer.
   #late(method: string): boolean {
-    if (!this.#answered || this.#sending) {
+    if (!this.#overtaken() && (!this.#answered || this.#sending)) {
       return false
     }
 
@@ -833,7 +870,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   }
 
   #alreadyAnswered(): boolean {
-    if (!this.#answered) {
+    if (!this.#answered && !this.#overtaken()) {
       return false
     }
 
@@ -850,7 +887,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
    */
   #fail(statusCode: number, code: string, method: string, body?: unknown): this {
     // `#send` refuses a late answer, with the one warning.
-    if (body !== undefined || this.#answered) {
+    if (body !== undefined || this.#answered || this.#overtaken()) {
       return this.#send(method, body, statusCode)
     }
 

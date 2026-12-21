@@ -21,6 +21,7 @@ import { ErrWaitUntilClosed, IContext } from '../../context.js'
 import { Catch, Controller, Get, Prefix } from '../../decorators/index.js'
 import type { HTTPPlugin } from '../../plugin.js'
 import { Responder, type ActionResult, type ResponderKit } from '../../response.js'
+import { ErrCookieTooLate } from '../cookie/errors.js'
 import { CookieSigner, type CookieUnsignResult } from '../cookie/signer.js'
 import { ErrConfiguration } from '../error/common.js'
 import type { ErrorHandler } from '../error/handler.js'
@@ -503,6 +504,266 @@ describe('HTTPServer', () => {
 
     expect(res.status).toBe(503)
     expect(await res.json()).toEqual({ caught: true })
+  })
+
+  // The handler and the catch handler that answers its timeout write to one context: only the second may shape the 503.
+  describe('while a catch handler answers the timeout', () => {
+    interface TimedOut {
+      readonly res: Response
+      readonly logger: ReturnType<typeof capturing>
+      /** The trailers the catch handler found once the late write was over. */
+      readonly trailers: { kept: boolean; late: boolean }
+      /** What the late write threw. */
+      readonly thrown: unknown
+    }
+
+    // Answers a request whose handler makes `write` after its timeout, before the catch handler goes on.
+    async function writeLate(write: (ctx: IContext) => unknown): Promise<TimedOut> {
+      const logger = capturing()
+      const handlerHeld = latch()
+      const wrote = latch()
+      const catching = latch()
+      const catchHeld = latch()
+      const trailers = { kept: false, late: false }
+      let thrown: unknown
+
+      @Catch(ErrHTTPServiceUnavailable)
+      class SlowTimeoutHandler implements ErrorHandler<ErrHTTPServiceUnavailable> {
+        async handle(ctx: IContext): Promise<string> {
+          ctx
+            .status(503)
+            .header('x-caught', '1')
+            .trailer('x-kept', () => 'kept')
+          catching.release()
+          await catchHeld.promise
+          trailers.kept = ctx.hasTrailer('x-kept')
+          trailers.late = ctx.hasTrailer('x-late')
+          return 'too slow'
+        }
+      }
+
+      const served = await serve(
+        new Router('/s')
+          .get('/slow')
+          .timeout(50 * Millisecond)
+          .handler(async ctx => {
+            await handlerHeld.promise
+            try {
+              write(ctx as unknown as IContext)
+            } catch (err) {
+              thrown = err
+            }
+            wrote.release()
+          }),
+        a =>
+          a
+            .cookie(() => undefined)
+            .errorHandling(e => e.globalHandlers(SlowTimeoutHandler))
+            .logger(b => b.use(logger)),
+      )
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+      const pending = fetchOn(served, '/s/slow')
+      await vi.advanceTimersByTimeAsync(50)
+      await catching.promise
+      handlerHeld.release()
+      await wrote.promise
+      catchHeld.release()
+      return { res: await pending, logger, trailers, thrown }
+    }
+
+    it.each<[string, (ctx: IContext) => unknown]>([
+      ['status()', ctx => ctx.status(201)],
+      ['header()', ctx => ctx.header('content-type', 'text/html')],
+      ['headers()', ctx => ctx.headers({ 'x-late': '1' })],
+      ['removeHeader()', ctx => ctx.removeHeader('x-caught')],
+      ['trailer()', ctx => ctx.trailer('x-late', () => 'late')],
+      ['removeTrailer()', ctx => ctx.removeTrailer('x-kept')],
+      ['body()', ctx => ctx.body('late')],
+      ['redirect()', ctx => ctx.redirect('/late')],
+      ['badRequest()', ctx => ctx.badRequest()],
+      ['notFound()', ctx => ctx.notFound()],
+      ['unprocessableContent()', ctx => ctx.unprocessableContent()],
+      ['internalServerError()', ctx => ctx.internalServerError('late')],
+    ])('keeps a late %s of the handler off its answer, and warns once', async (_name, write) => {
+      const { res, logger, trailers, thrown } = await writeLate(write)
+
+      expect(res.status).toBe(503)
+      expect(await res.text()).toBe('too slow')
+      expect(res.headers.get('content-type')).toBe('text/plain; charset=utf-8')
+      expect(res.headers.get('x-caught')).toBe('1')
+      expect(res.headers.get('x-late')).toBe(null)
+      expect(res.headers.get('location')).toBe(null)
+      expect(trailers).toEqual({ kept: true, late: false })
+      expect(thrown).toBe(undefined)
+      expect(logger.warn).toHaveBeenCalledTimes(1)
+    })
+
+    it.each<[string, (ctx: IContext) => unknown]>([
+      ['cookie()', ctx => ctx.cookie('late', '1')],
+      ['deleteCookie()', ctx => ctx.deleteCookie('late')],
+    ])('refuses a late %s of the handler, as once the answer is sent', async (_name, write) => {
+      const { res, thrown } = await writeLate(write)
+
+      expect(thrown).toBeInstanceOf(ErrCookieTooLate)
+      expect(res.status).toBe(503)
+      expect(await res.text()).toBe('too slow')
+      expect(res.headers.get('set-cookie')).toBe(null)
+    })
+
+    it('sends what the onError hooks, the catch handler and the onSend hooks write after an await', async () => {
+      const never = latch()
+      @Catch(ErrHTTPServiceUnavailable)
+      class AwaitingTimeoutHandler implements ErrorHandler<ErrHTTPServiceUnavailable> {
+        async handle(ctx: IContext): Promise<string> {
+          await tick()
+          ctx.status(504).header('x-caught', '1').cookie('caught', '1')
+          return 'too slow'
+        }
+      }
+      const plugin: HTTPPlugin = ({ server }) => {
+        server.onError(async ctx => {
+          await tick()
+          ctx.header('x-on-error', '1')
+        })
+        server.onSend(async (ctx, payload) => {
+          await tick()
+          ctx.header('x-on-send', '1')
+          return payload
+        })
+      }
+      const served = await serve(
+        new Router('/s')
+          .get('/slow')
+          .timeout(50 * Millisecond)
+          .handler(() => never.promise),
+        a =>
+          a
+            .cookie(() => undefined)
+            .use(plugin)
+            .errorHandling(e => e.globalHandlers(AwaitingTimeoutHandler)),
+      )
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+      const pending = fetchOn(served, '/s/slow')
+      await vi.advanceTimersByTimeAsync(50)
+      const res = await pending
+
+      expect(res.status).toBe(504)
+      expect(await res.text()).toBe('too slow')
+      expect(res.headers.get('x-on-error')).toBe('1')
+      expect(res.headers.get('x-caught')).toBe('1')
+      expect(res.headers.get('x-on-send')).toBe('1')
+      expect(res.headers.get('set-cookie')).toBe('caught=1; Path=/; SameSite=Lax')
+    })
+
+    // The hooks reopen the head for themselves alone: the handler must not slip a header in while one of them waits.
+    it('keeps a late header of the handler off its answer while an async onSend hook holds it', async () => {
+      const logger = capturing()
+      const handlerHeld = latch()
+      const wrote = latch()
+      const sending = latch()
+      const sendHeld = latch()
+      const plugin: HTTPPlugin = ({ server }) => {
+        server.onSend(async (ctx, payload) => {
+          sending.release()
+          await sendHeld.promise
+          ctx.header('x-on-send', '1')
+          return payload
+        })
+      }
+      const served = await serve(
+        new Router('/s')
+          .get('/slow')
+          .timeout(50 * Millisecond)
+          .handler(async ctx => {
+            await handlerHeld.promise
+            ctx.header('x-late', '1')
+            wrote.release()
+          }),
+        a => a.use(plugin).logger(b => b.use(logger)),
+      )
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+      const pending = fetchOn(served, '/s/slow')
+      await vi.advanceTimersByTimeAsync(50)
+      await sending.promise
+      handlerHeld.release()
+      await wrote.promise
+      sendHeld.release()
+      const res = await pending
+
+      expect(res.status).toBe(503)
+      expect(res.headers.get('x-on-send')).toBe('1')
+      expect(res.headers.get('x-late')).toBe(null)
+      expect(logger.warn).toHaveBeenCalledTimes(1)
+    })
+
+    // The answer is the listener's, not the timeout's: a compressor's Content-Encoding must not be taken for a late write.
+    // On the real clock: a faked timer fires outside the request's async context, where no write is ever late.
+    it('sends what an async onSend hook writes over an answer the handler gave as its signal aborted', async () => {
+      const never = latch()
+      const plugin: HTTPPlugin = ({ server }) => {
+        server.onSend(async (ctx, payload) => {
+          await tick()
+          ctx.header('x-on-send', '1')
+          return payload
+        })
+      }
+      const served = await serve(
+        new Router('/s')
+          .get('/slow')
+          .timeout(1 * Millisecond)
+          .handler(ctx => {
+            ctx.signal.addEventListener('abort', () => ctx.status(504).body('gave up'), { once: true })
+            return never.promise
+          }),
+        a => a.use(plugin),
+      )
+
+      const res = await fetchOn(served, '/s/slow')
+
+      expect(res.status).toBe(504)
+      expect(await res.text()).toBe('gave up')
+      expect(res.headers.get('x-on-send')).toBe('1')
+    })
+
+    // A callback API may call back outside the request's async context: the catch handler answers from there all the same.
+    it('sends what the catch handler writes from a callback outside the request', async () => {
+      const never = latch()
+      const catching = latch()
+      let callback!: () => void
+      @Catch(ErrHTTPServiceUnavailable)
+      class CallbackTimeoutHandler implements ErrorHandler<ErrHTTPServiceUnavailable> {
+        handle(ctx: IContext): Promise<string> {
+          return new Promise(resolve => {
+            callback = () => {
+              ctx.status(504).header('x-caught', '1')
+              resolve('too slow')
+            }
+            catching.release()
+          })
+        }
+      }
+      const served = await serve(
+        new Router('/s')
+          .get('/slow')
+          .timeout(50 * Millisecond)
+          .handler(() => never.promise),
+        a => a.errorHandling(e => e.globalHandlers(CallbackTimeoutHandler)),
+      )
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+      const pending = fetchOn(served, '/s/slow')
+      await vi.advanceTimersByTimeAsync(50)
+      await catching.promise
+      callback()
+      const res = await pending
+
+      expect(res.status).toBe(504)
+      expect(await res.text()).toBe('too slow')
+      expect(res.headers.get('x-caught')).toBe('1')
+    })
   })
 
   // The timeout expires the request at once, but a catch handler may still be writing its 503: a stage that was
