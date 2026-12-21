@@ -20,6 +20,7 @@ import {
   type AdminClient,
   type ConsumerClient,
   type ConsumerStream,
+  type KafkaClientOptions,
   type KafkaClients,
   type KafkaConsumerEvent,
   type KafkaDeserializers,
@@ -95,11 +96,53 @@ interface Emitter {
   on(event: string, listener: (payload: unknown) => void): unknown
 }
 
-/** What every client connects with: the client id, the brokers, and the `sasl` and `tls` options. */
-export function connectionOptions(
-  config: ResolvedKafkaConfig,
-): Pick<BaseOptions, 'clientId' | 'bootstrapBrokers' | 'sasl' | 'tls'> {
-  return { clientId: config.clientId, bootstrapBrokers: config.brokers, ...config.connection.options() }
+// An option left unset is left out, so the library's own default applies.
+function withoutUnset<T extends object>(options: T): T {
+  return Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined)) as T
+}
+
+// Durations become whole milliseconds, rounded up.
+const millis = (value: Duration | undefined): number | undefined => (value === undefined ? undefined : Math.ceil(value))
+
+function clientTuning(client: KafkaClientOptions): Partial<BaseOptions> {
+  return withoutUnset({
+    timeout: millis(client.timeout),
+    connectTimeout: millis(client.connectTimeout),
+    requestTimeout: millis(client.requestTimeout),
+    maxInflights: client.maxInflights,
+    maxResponseBytes: client.maxResponseSize,
+    keepAlive:
+      client.keepAlive === undefined
+        ? undefined
+        : withoutUnset({
+            initialDelay: millis(client.keepAlive.initialDelay),
+            interval: millis(client.keepAlive.interval),
+            count: client.keepAlive.count,
+          }),
+    connectionsMaxIdle: millis(client.connectionsMaxIdle),
+    handleBackPressure: client.handleBackPressure,
+    metadataMaxAge: millis(client.metadataMaxAge),
+    knownBrokersMaxAge: millis(client.knownBrokersMaxAge),
+    maxAbsentKnownBrokers: client.maxAbsentKnownBrokers,
+    maxRetryErrors: client.maxRetryErrors,
+    strict: client.strict,
+    socketFactory: client.socketFactory,
+    metrics: client.metrics,
+    apiVersions: client.apiVersions,
+  })
+}
+
+/**
+ * What every client connects with: the client id, the brokers, the `sasl`, `tls` and `tlsServerName` options, and the
+ * instance's `client` settings.
+ */
+export function connectionOptions(config: ResolvedKafkaConfig): BaseOptions {
+  return {
+    clientId: config.clientId,
+    bootstrapBrokers: config.brokers,
+    ...config.connection.options(),
+    ...clientTuning(config.client),
+  }
 }
 
 type KafkaPartitioner = NonNullable<ProducerOptions<string, unknown, string, KafkaHeaderValue>['partitioner']>
@@ -141,6 +184,13 @@ export function producerOptions(
     ...(producer.retryDelay === undefined ? {} : { retryDelay: Math.ceil(producer.retryDelay) }),
     ...(producer.sendTimeout === undefined ? {} : { sendTimeout: Math.ceil(producer.sendTimeout) }),
     ...(producer.maxBatchSize === undefined ? {} : { batchMaxBytes: producer.maxBatchSize }),
+    ...withoutUnset({
+      autocreateTopics: producer.autocreateTopics,
+      repeatOnStaleMetadata: producer.repeatOnStaleMetadata,
+      maxBufferedMessages: producer.maxBufferedMessages,
+      maxBufferedBytes: producer.maxBufferedSize,
+      orderedSends: producer.orderedSends,
+    }),
   }
 }
 
@@ -163,7 +213,12 @@ export function consumerOptions(
   set('minBytes', consumer.fetchMinSize)
   set('maxBytes', consumer.fetchMaxSize)
   set('maxBytesPerPartition', consumer.fetchMaxPartitionSize)
-  return { ...connectionOptions(config), groupId: groupID, ...tuning }
+  return {
+    ...connectionOptions(config),
+    groupId: groupID,
+    ...tuning,
+    ...withoutUnset({ clientRack: consumer.clientRack, checkCrcs: consumer.checkCrcs }),
+  }
 }
 
 /**
@@ -204,6 +259,9 @@ export function sendFailure(error: unknown): string {
   const id = brokerErrorID(error)
   if (id !== undefined) {
     return id
+  }
+  if (findErrorBy(error as Error, 'code', 'PLT_KFK_BUFFER_FULL') !== null) {
+    return 'the send would exceed the producer buffer limit'
   }
   if (findErrorBy(error as Error, 'code', 'PLT_KFK_NETWORK') !== null) {
     return 'the broker cannot be reached'

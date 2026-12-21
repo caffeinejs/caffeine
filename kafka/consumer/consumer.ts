@@ -7,6 +7,7 @@ import { errMessage } from '@caffeinejs/std/err'
 
 import { authenticationFailure } from '../clients.js'
 import {
+  checkID,
   type ConsumerClient,
   type ConsumerStream,
   isPositiveInteger,
@@ -1049,6 +1050,12 @@ export class KafkaListenerContainer {
 
         const { config } = this.#runtime
         const handler = String(spec.handlerName)
+        checkID(
+          'groupId',
+          groupID,
+          config.client,
+          `Set the group id of @KafkaListener "${handler}", or the instance's, without whitespace, such as "orders"`,
+        )
         checkListenerOption(handler, 'concurrency', spec.concurrency)
         checkListenerOption(handler, 'maxBuffered', spec.maxBuffered)
         this.#checkAutocommit(spec)

@@ -82,11 +82,18 @@
             "passphrase": {
               "writeOnly": true,
               "type": "string"
-            },
-            "servername": {
-              "type": "string"
             }
           }
+        }
+      ]
+    },
+    "tlsServerName": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "string"
         }
       ]
     },
@@ -161,6 +168,22 @@
         "sendTimeout": {
           "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
           "type": "string"
+        },
+        "autocreateTopics": {
+          "type": "boolean"
+        },
+        "repeatOnStaleMetadata": {
+          "type": "boolean"
+        },
+        "maxBufferedMessages": {
+          "type": "number"
+        },
+        "maxBufferedSize": {
+          "pattern": "^\\d+(?:[bB]|[kKmMgGtTpP][bB]?)?$",
+          "type": "string"
+        },
+        "orderedSends": {
+          "type": "boolean"
         }
       }
     },
@@ -194,6 +217,76 @@
         "fetchMaxWait": {
           "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
           "type": "string"
+        },
+        "clientRack": {
+          "type": "string"
+        },
+        "checkCrcs": {
+          "type": "boolean"
+        }
+      }
+    },
+    "client": {
+      "type": "object",
+      "properties": {
+        "timeout": {
+          "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+          "type": "string"
+        },
+        "connectTimeout": {
+          "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+          "type": "string"
+        },
+        "requestTimeout": {
+          "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+          "type": "string"
+        },
+        "maxInflights": {
+          "type": "number"
+        },
+        "maxResponseSize": {
+          "pattern": "^\\d+(?:[bB]|[kKmMgGtTpP][bB]?)?$",
+          "type": "string"
+        },
+        "keepAlive": {
+          "type": "object",
+          "properties": {
+            "initialDelay": {
+              "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+              "type": "string"
+            },
+            "interval": {
+              "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+              "type": "string"
+            },
+            "count": {
+              "type": "number"
+            }
+          }
+        },
+        "connectionsMaxIdle": {
+          "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+          "type": "string"
+        },
+        "handleBackPressure": {
+          "type": "boolean"
+        },
+        "metadataMaxAge": {
+          "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+          "type": "string"
+        },
+        "knownBrokersMaxAge": {
+          "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+          "type": "string"
+        },
+        "maxAbsentKnownBrokers": {
+          "type": "number"
+        },
+        "maxRetryErrors": {
+          "type": "number"
+        },
+        "strict": {
+          "type": "boolean"
         }
       }
     },

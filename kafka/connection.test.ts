@@ -42,9 +42,18 @@ function refusal(run: () => unknown): unknown {
 
 describe('resolveConnection', () => {
   it('keeps the CA and certificate text as given', () => {
-    const { tls } = resolveConnection({ tls: { ca: CA, cert: CERT, servername: 'kafka' } }).options()
+    const options = resolveConnection({ tls: { ca: CA, cert: CERT }, tlsServerName: 'kafka' }).options()
 
-    expect(tls).toEqual({ ca: CA, cert: CERT, servername: 'kafka' })
+    expect(options).toEqual({ tls: { ca: CA, cert: CERT }, tlsServerName: 'kafka' })
+  })
+
+  it('keeps the server name beside tls, false included, and leaves it out when unset', () => {
+    expect(resolveConnection({ tls: true, tlsServerName: 'kafka.internal' }).options()).toEqual({
+      tls: {},
+      tlsServerName: 'kafka.internal',
+    })
+    expect(resolveConnection({ tls: true, tlsServerName: false }).options()).toEqual({ tls: {}, tlsServerName: false })
+    expect(Object.keys(resolveConnection({ tls: true }).options())).toEqual(['tls'])
   })
 
   it('reads caFile and certFile', async context => {
@@ -69,19 +78,13 @@ describe('resolveConnection', () => {
   it('drops the credentials beside a secure context given in code, which Node would not read anyway', () => {
     const secureContext = createSecureContext({ key: KEY, passphrase: PASSPHRASE })
 
-    const { tls } = resolveConnection({
-      tls: {
-        secureContext,
-        key: KEY,
-        passphrase: PASSPHRASE,
-        pfx: Buffer.from('pfx'),
-        cert: CERT,
-        ca: CA,
-        servername: 'kafka',
-      },
+    const { tls, tlsServerName } = resolveConnection({
+      tls: { secureContext, key: KEY, passphrase: PASSPHRASE, pfx: Buffer.from('pfx'), cert: CERT, ca: CA },
+      tlsServerName: 'kafka',
     }).options()
 
-    expect(tls).toEqual({ secureContext, servername: 'kafka' })
+    expect(tls).toEqual({ secureContext })
+    expect(tlsServerName).toBe('kafka')
     expect(tls?.secureContext).toBe(secureContext)
   })
 
@@ -182,6 +185,12 @@ describe('resolveConnection', () => {
 describe('tlsFromConfig', () => {
   it('drops keys outside the data shape, so a configuration block cannot turn certificate checks off', () => {
     const tls = tlsFromConfig({ ca: CA, rejectUnauthorized: false } as never)
+
+    expect(tls).toEqual({ ca: CA })
+  })
+
+  it('drops a servername, which is set with tlsServerName', () => {
+    const tls = tlsFromConfig({ ca: CA, servername: 'kafka' } as never)
 
     expect(tls).toEqual({ ca: CA })
   })

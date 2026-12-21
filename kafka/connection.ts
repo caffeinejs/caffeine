@@ -26,7 +26,7 @@ export interface KafkaTLSFiles {
 }
 
 /**
- * TLS settings a configuration block can carry: PEM text or files, the key's passphrase, and the server name to verify.
+ * TLS settings a configuration block can carry: PEM text or files, and the key's passphrase.
  * A certificate is always verified: `rejectUnauthorized` and the other Node options are taken from code only, through
  * `k.tls(...)`.
  */
@@ -35,22 +35,25 @@ export interface KafkaTLSConfig extends KafkaTLSFiles {
   cert?: string
   key?: string
   passphrase?: string
-  servername?: string
-}
-
-/** What `k.tls(...)` takes: Node's own TLS options, plus the PEM files of {@link KafkaTLSFiles}. */
-export type KafkaTLSOptions = ConnectionOptions & KafkaTLSFiles
-
-/** The connection security every client gets: the library's `sasl` and `tls` options. */
-export interface KafkaConnectionOptions {
-  sasl?: SASLOptions & { mechanism: KafkaSASLMechanism }
-  tls?: ConnectionOptions
 }
 
 /**
- * Holds the library's `sasl` and `tls` options in a private field, so printing the resolved configuration, with
- * `JSON.stringify` or `util.inspect`, shows no password, key or passphrase. The options themselves hold none as text
- * either: the library keeps them on every client it builds, where `console.dir` prints them.
+ * What `k.tls(...)` takes: Node's own TLS options, plus the PEM files of {@link KafkaTLSFiles}. The server name is set
+ * with `k.tlsServerName(...)`.
+ */
+export type KafkaTLSOptions = Omit<ConnectionOptions, 'servername'> & KafkaTLSFiles
+
+/** The connection security every client gets: the library's `sasl`, `tls` and `tlsServerName` options. */
+export interface KafkaConnectionOptions {
+  sasl?: SASLOptions & { mechanism: KafkaSASLMechanism }
+  tls?: ConnectionOptions
+  tlsServerName?: string | boolean
+}
+
+/**
+ * Holds the library's `sasl`, `tls` and `tlsServerName` options in a private field, so printing the resolved
+ * configuration, with `JSON.stringify` or `util.inspect`, shows no password, key or passphrase. The options themselves
+ * hold none as text either: the library keeps them on every client it builds, where `console.dir` prints them.
  */
 export class KafkaConnection {
   readonly #options: KafkaConnectionOptions
@@ -70,7 +73,7 @@ export class KafkaConnection {
   }
 }
 
-const DATA_KEYS = ['ca', 'caFile', 'cert', 'certFile', 'key', 'keyFile', 'passphrase', 'servername'] as const
+const DATA_KEYS = ['ca', 'caFile', 'cert', 'certFile', 'key', 'keyFile', 'passphrase'] as const
 
 const FILES = [
   ['ca', 'caFile'],
@@ -97,9 +100,9 @@ export function tlsFromConfig(tls: boolean | KafkaTLSConfig | undefined): boolea
 }
 
 /**
- * Builds the library's `sasl` and `tls` options, reading each PEM file once. The password goes to the library as a
- * function it calls, and a key, its passphrase or a `pfx` are loaded into a secure context here, so no secret stays in
- * the options as text.
+ * Builds the library's `sasl`, `tls` and `tlsServerName` options, reading each PEM file once. The password goes to the
+ * library as a function it calls, and a key, its passphrase or a `pfx` are loaded into a secure context here, so no
+ * secret stays in the options as text.
  *
  * @throws ErrKafkaInvalidTLS when a value and its file are both set, a file cannot be read, or the key cannot be
  *   loaded.
@@ -107,6 +110,7 @@ export function tlsFromConfig(tls: boolean | KafkaTLSConfig | undefined): boolea
 export function resolveConnection(options: {
   sasl?: KafkaSASLConfig
   tls?: boolean | KafkaTLSOptions
+  tlsServerName?: string | boolean
 }): KafkaConnection {
   const connection: KafkaConnectionOptions = {}
 
@@ -137,6 +141,10 @@ export function resolveConnection(options: {
       resolved[value] = readPEM(file, path)
     }
     connection.tls = withoutSecrets(resolved)
+  }
+
+  if (options.tlsServerName !== undefined) {
+    connection.tlsServerName = options.tlsServerName
   }
 
   return new KafkaConnection(connection)
