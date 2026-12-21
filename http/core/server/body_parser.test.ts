@@ -82,6 +82,18 @@ describe('normalizeMediaType', () => {
     expect(normalizeMediaType(value)).toBe(expected)
   })
 
+  it('keeps a quoted value of exactly one qdtext character', () => {
+    const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i)
+    const kept: number[] = []
+    for (let code = 0; code <= 0x100; code++) {
+      const c = String.fromCharCode(code)
+      if (normalizeMediaType(`a/b; x="${c}"`) === `a/b; x="${c.replace(/["\\]/, '\\$&')}"`) {
+        kept.push(code)
+      }
+    }
+    expect(kept).toEqual([0x09, 0x20, 0x21, ...range(0x23, 0x5b), ...range(0x5d, 0x7e), ...range(0x80, 0xff)])
+  })
+
   it.each(['', 'nonsense', 'application /json', '/json', 'a/'])('reads %j as no media type', value => {
     expect(normalizeMediaType(value)).toBe(undefined)
   })
