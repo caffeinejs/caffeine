@@ -595,6 +595,70 @@ BullMQ(b => b.connection({ host: 'localhost' }).telemetry(otel()).queue(Emails))
 Spans and metrics go to the SDK registered with the OpenTelemetry API, or to the `tracerProvider` and `meterProvider` passed
 to `otel(...)`. `.telemetry(key)` takes a BullMQ `Telemetry` bound in the container instead.
 
+## Test without a server
+
+`fakeBullMQ()` returns BullMQ classes that connect to nothing and keep what they are given. Keep the instance's setup
+in a function, so a test can run it and then hand the fake classes to `backend(...)`:
+
+```ts
+import type { BullMQConfigurer } from '@caffeinejs/bullmq'
+
+export const emailQueues: BullMQConfigurer = b =>
+  b
+    .connection({ host: 'localhost' })
+    .queue(Emails)
+    .worker(Emails, {
+      welcome: job => sendWelcome(job.data.userID),
+      digest: job => sendDigest(job.data.day),
+    })
+```
+
+The application installs `BullMQ(emailQueues)`. A test installs the same setup on the fakes, runs the code under test,
+then checks what it added and runs a job on its handler:
+
+```ts
+import { createApplication } from '@caffeinejs/application'
+import { BullMQ } from '@caffeinejs/bullmq'
+import { fakeBullMQ } from '@caffeinejs/bullmq/testing'
+
+const bull = fakeBullMQ()
+const app = createApplication().install(
+  BullMQ((b, kit) => {
+    emailQueues(b, kit)
+    b.backend(bull.classes)
+  }),
+)
+await app.run()
+
+// Run the code under test here, such as a request to the route that signs a user up.
+
+const emails = bull.queues.find(queue => queue.name === 'emails')!
+const worker = bull.workers.find(worker => worker.name === 'emails')!
+
+expect(emails.jobs.map(({ name, data }) => ({ name, data }))).toEqual([{ name: 'welcome', data: { userID: '42' } }])
+await worker.deliver(emails.jobs[0]!)
+
+await app.close()
+```
+
+- A queue is in `bull.queues` once something injects it. A worker is in `bull.workers` once something injects it or
+  the application starts it, which `workers(false)` and `autorun: false` prevent.
+- When a `@QueueProcessor` class processes the queue, leave `worker(...)` out of the setup and import the class in the
+  test.
+- `deliver` runs the job as the worker does, with its schema check, `around`, `@OnJobError` and `notRetryable`, and
+  resolves with the job's result. It needs a processor in this process, not a file.
+- The fake queue has `add`, `addBulk` and `upsertJobScheduler`, and keeps schedulers in `schedulers`. They resolve with
+  a record of the job, not a BullMQ `Job`. A job is kept with the options it was added with, without the queue's
+  `defaultJobOptions`.
+- The fake flow producer keeps what `add` and `addBulk` are given in `calls`, each node with its queue's
+  `defaultJobOptions`, and resolves with nothing. The fake events producer keeps what `publishEvent` is given in
+  `published`.
+- BullMQ's other methods that read or change the store are missing: calling one throws a `TypeError`.
+- Running a job or publishing an event emits nothing: `emit` the event on a fake worker or on one of
+  `bull.queueEvents` to reach its listener.
+- Retries, backoff, delays, rate limits, a scheduler's runs, flows and stalled jobs happen in the store. Test them
+  against a real Redis or PostgreSQL.
+
 ## Before production
 
 - Redis needs `maxmemory-policy noeviction`, or it can drop jobs.
