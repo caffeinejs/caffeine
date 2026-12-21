@@ -1,4 +1,5 @@
 import { $t } from '@caffeinejs/application/schema'
+import { Millisecond } from '@caffeinejs/std/duration'
 import { describe, it, expect } from 'vitest'
 
 import { ErrKafkaListenerConfiguration } from '../errors.js'
@@ -162,6 +163,8 @@ describe('@KafkaListener', () => {
 
   it('reads the options a class provides through getters', () => {
     let schemaReads = 0
+    let consumerReads = 0
+    const settings = { fetchMaxWait: 900 * Millisecond }
 
     class Options implements KafkaListenerOptions {
       get topics() {
@@ -171,6 +174,11 @@ describe('@KafkaListener', () => {
       get schema() {
         schemaReads++
         return { value: Order }
+      }
+
+      get consumer() {
+        consumerReads++
+        return settings
       }
 
       get groupID() {
@@ -188,6 +196,29 @@ describe('@KafkaListener', () => {
     expect([spec?.topics, spec?.groupID]).toEqual([['orders'], 'orders-service'])
     expect(schemaReads).toBe(1)
     expect(spec?.schema?.value).toBe(Order)
+    expect(consumerReads).toBe(1)
+    expect(spec?.consumer).toEqual(settings)
+  })
+
+  it('carries consumer in the spec as a copy, and leaves it unset otherwise', () => {
+    const settings = { fetchMaxWait: 900 * Millisecond }
+
+    @KafkaHandler()
+    class ConsumerSettings {
+      @KafkaListener({ topics: 'a', consumer: settings })
+      onA() {}
+
+      @KafkaListener({ topics: 'b' })
+      onB() {}
+    }
+
+    const consumerOf = (name: string) =>
+      getHandlerListeners(ConsumerSettings, {}).find(s => s.handlerName === name)?.consumer
+    expect(consumerOf('onA')).toEqual({ fetchMaxWait: 900 * Millisecond })
+    expect(consumerOf('onA')).not.toBe(settings)
+    settings.fetchMaxWait = 1
+    expect(consumerOf('onA')).toEqual({ fetchMaxWait: 900 * Millisecond })
+    expect(consumerOf('onB')).toBe(undefined)
   })
 
   it('takes every option a callback writes', () => {
@@ -220,6 +251,20 @@ describe('@KafkaListener', () => {
     })
     expect(spec?.deserializers).toBe(deserializers)
     expect(spec?.schema?.value).toBe(Order)
+  })
+
+  it("takes consumer from a callback's configuration", () => {
+    @KafkaHandler()
+    class ConsumerCallback {
+      @KafkaListener<{ wait: number }>((o, { config }) => {
+        o.topics = 'orders'
+        o.consumer = { fetchMaxWait: config.wait }
+      })
+      onOrder() {}
+    }
+
+    const [spec] = getHandlerListeners(ConsumerCallback, { wait: 900 })
+    expect(spec?.consumer).toEqual({ fetchMaxWait: 900 })
   })
 
   it('lets the decorator written first win where two on one method set the same option', () => {

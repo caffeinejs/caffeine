@@ -738,6 +738,24 @@ describe('connection and producer options', () => {
     expect(error).toMatchObject({ code: 'ERR_KAFKA_INVALID_OPTION' })
   })
 
+  it.each([-1, 1.5, Number.NaN])('refuses client.retries %s', async retries => {
+    const error = await refusalOf(k => k.brokers('b').client({ retries }))
+
+    expect(error).toMatchObject({ code: 'ERR_KAFKA_INVALID_OPTION' })
+  })
+
+  it.each([0, 1.5, Number.NaN])('refuses consumer.highWaterMark %s', async highWaterMark => {
+    const error = await refusalOf(k => k.brokers('b').consumer({ highWaterMark }))
+
+    expect(error).toMatchObject({ code: 'ERR_KAFKA_INVALID_OPTION' })
+  })
+
+  it.each([true, false, 0, 7])('accepts client.retries %s', async retries => {
+    const config = await resolveWith(k => k.brokers('b').client({ retries }))
+
+    expect(config.client).toEqual({ retries })
+  })
+
   it.each([0, 1])(
     'refuses %s retries on an idempotent producer, which the library would retry without end',
     async retries => {
@@ -765,6 +783,14 @@ describe('connection and producer options', () => {
     ['consumer.heartbeatInterval', { consumer: { heartbeatInterval: -1 } }],
     ['consumer.rebalanceTimeout', { consumer: { rebalanceTimeout: MAX_TIMER_DELAY + 1 } }],
     ['consumer.fetchMaxWait', { consumer: { fetchMaxWait: MAX_TIMER_DELAY + 1 } }],
+    ['client.retryDelay', { client: { retryDelay: -1 } }],
+    ['client.retryDelay', { client: { retryDelay: MAX_TIMER_DELAY + 1 } }],
+    ['consumer.fetchErrorBackoff', { consumer: { fetchErrorBackoff: -1 } }],
+    ['consumer.fetchErrorBackoff', { consumer: { fetchErrorBackoff: MAX_TIMER_DELAY + 1 } }],
+    ['consumer.heartbeatStallTimeout', { consumer: { heartbeatStallTimeout: -1 } }],
+    ['consumer.heartbeatStallTimeout', { consumer: { heartbeatStallTimeout: MAX_TIMER_DELAY + 1 } }],
+    ['consumer.leaveGroupTimeout', { consumer: { leaveGroupTimeout: -1 } }],
+    ['consumer.leaveGroupTimeout', { consumer: { leaveGroupTimeout: MAX_TIMER_DELAY + 1 } }],
     ['client.timeout', { client: { timeout: 0 } }],
     ['client.connectTimeout', { client: { connectTimeout: 0 } }],
     ['client.requestTimeout', { client: { requestTimeout: MAX_TIMER_DELAY + 1 } }],
@@ -877,6 +903,60 @@ describe('connection and producer options', () => {
     })
     expect(config.connection.options().tlsServerName).toBe('kafka.internal')
     expect(config.producer.autocreateTopics).toBe(true)
+
+    await app.close()
+  })
+
+  it('reads the fetch, stall, leave and retry settings from the environment', async () => {
+    const conf = newConfiguration(rootSchema)
+      .source(
+        env({
+          KAFKA__DEFAULT__BROKERS: 'b:9092',
+          KAFKA__DEFAULT__CONSUMER__AUTOCREATE_TOPICS: 'true',
+          KAFKA__DEFAULT__CONSUMER__FETCH_ERROR_BACKOFF: '250ms',
+          KAFKA__DEFAULT__CONSUMER__RECOVER_FETCH_ERRORS: 'true',
+          KAFKA__DEFAULT__CONSUMER__ISOLATION_LEVEL: 'read_uncommitted',
+          KAFKA__DEFAULT__CONSUMER__HIGH_WATER_MARK: '256',
+          KAFKA__DEFAULT__CONSUMER__HEARTBEAT_STALL_TIMEOUT: '30s',
+          KAFKA__DEFAULT__CONSUMER__LEAVE_GROUP_TIMEOUT: '5s',
+          KAFKA__DEFAULT__CLIENT__RETRIES: '5',
+          KAFKA__DEFAULT__CLIENT__RETRY_DELAY: '2s',
+        }),
+      )
+      .build().config
+    const app = createApplication({ config: conf }).install(
+      KafkaWithClients(noopClients(), (k, { config }) => k.config(config.kafka.default)),
+    )
+    await app.bootstrap()
+
+    const config = configOf(app.container, 'default')
+    expect(config.consumer).toEqual({
+      autocreateTopics: true,
+      fetchErrorBackoff: 250 * Millisecond,
+      recoverFetchErrors: true,
+      isolationLevel: 'read_uncommitted',
+      highWaterMark: 256,
+      heartbeatStallTimeout: 30 * Second,
+      leaveGroupTimeout: 5 * Second,
+    })
+    expect(config.client).toEqual({ retries: 5, retryDelay: 2 * Second })
+
+    await app.close()
+  })
+
+  it.each([
+    ['true', 1],
+    ['false', 0],
+  ])('reads client.retries %s from the environment as the number %s, as its TSDoc says', async (text, retries) => {
+    const conf = newConfiguration(rootSchema)
+      .source(env({ KAFKA__DEFAULT__BROKERS: 'b:9092', KAFKA__DEFAULT__CLIENT__RETRIES: text }))
+      .build().config
+    const app = createApplication({ config: conf }).install(
+      KafkaWithClients(noopClients(), (k, { config }) => k.config(config.kafka.default)),
+    )
+    await app.bootstrap()
+
+    expect(configOf(app.container, 'default').client).toEqual({ retries })
 
     await app.close()
   })
@@ -1019,9 +1099,26 @@ describe('connection and producer options', () => {
     expect(config.consumer.fetchMaxWait).toBe(0)
   })
 
+  it('accepts 0 for the fetch backoff, the stall timeout and the leave timeout', async () => {
+    const config = await resolveWith(k =>
+      k.brokers('b').consumer({ fetchErrorBackoff: 0, heartbeatStallTimeout: 0, leaveGroupTimeout: 0 }),
+    )
+
+    expect(config.consumer).toEqual({ fetchErrorBackoff: 0, heartbeatStallTimeout: 0, leaveGroupTimeout: 0 })
+  })
+
+  it.each([0, MAX_TIMER_DELAY])('accepts client.retryDelay %s', async retryDelay => {
+    const config = await resolveWith(k => k.brokers('b').client({ retryDelay }))
+
+    expect(config.client).toEqual({ retryDelay })
+  })
+
   it.each([
     ['fetchMaxWait', { fetchMaxWait: MAX_TIMER_DELAY }],
     ['rebalanceTimeout', { rebalanceTimeout: MAX_TIMER_DELAY }],
+    ['fetchErrorBackoff', { fetchErrorBackoff: MAX_TIMER_DELAY }],
+    ['heartbeatStallTimeout', { heartbeatStallTimeout: MAX_TIMER_DELAY }],
+    ['leaveGroupTimeout', { leaveGroupTimeout: MAX_TIMER_DELAY }],
   ])('accepts %s up to the longest timer', async (_option, consumer) => {
     const config = await resolveWith(k => k.brokers('b').consumer(consumer))
 

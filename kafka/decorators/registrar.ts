@@ -2,7 +2,7 @@ import type { ConfigSnapshot } from '@caffeinejs/application/config'
 import type { ParameterPickOptions } from '@caffeinejs/application/framework'
 import type { Duration } from '@caffeinejs/std/duration'
 
-import type { KafkaDeserializers, KafkaMessage } from '../config.js'
+import type { KafkaConsumerConfig, KafkaDeserializers, KafkaMessage } from '../config.js'
 import { ErrKafkaListenerConfiguration } from '../errors.js'
 import type { DeadLetterOptions, RetryPolicy } from '../retry/error_handling.js'
 import type { RetryStrategy } from '../retry/retry.js'
@@ -73,6 +73,8 @@ export interface ListenerSpec {
   batch?: boolean | number
   /** The value schema from `@KafkaListener` `schema`; checked before the listener runs. */
   schema?: KafkaListenerOptions['schema']
+  /** This listener's consumer settings, over the instance's. */
+  consumer?: KafkaConsumerConfig
 }
 
 /**
@@ -94,6 +96,7 @@ export class ListenerBuilder {
   #maxBuffered?: number
   #batch?: boolean | number
   #schema?: KafkaListenerOptions['schema']
+  #consumer?: KafkaConsumerConfig
 
   handler(handler: string | symbol): this {
     this.#handlerName = handler
@@ -162,6 +165,11 @@ export class ListenerBuilder {
     return this
   }
 
+  consumer(consumer: KafkaConsumerConfig): this {
+    this.#consumer = consumer
+    return this
+  }
+
   toListener(): ListenerSpec {
     return {
       handlerName: this.#handlerName ?? '',
@@ -177,6 +185,7 @@ export class ListenerBuilder {
       maxBuffered: this.#maxBuffered,
       batch: this.#batch,
       schema: this.#schema,
+      consumer: this.#consumer,
     }
   }
 }

@@ -1,7 +1,7 @@
 import { Console } from 'node:console'
 import { generateKeyPairSync } from 'node:crypto'
 import { subscribe, unsubscribe } from 'node:diagnostics_channel'
-import { type EventEmitter, once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { type AddressInfo, connect, createServer, type Socket } from 'node:net'
 import { PassThrough, type Readable } from 'node:stream'
 import { createSecureContext, createServer as createTLSServer, type TLSSocket } from 'node:tls'
@@ -92,6 +92,24 @@ const consumeWith = async (autocommit: boolean | number) => {
   return consume
 }
 
+// The adapter's client and the library consumer it built, which the library announces as it creates it.
+function trackedConsumer() {
+  const created: Array<{ type: string; instance: unknown }> = []
+  const collect = (event: unknown): void => {
+    created.push(event as (typeof created)[number])
+  }
+  subscribe(instancesChannel.name, collect)
+  let client: ReturnType<typeof defaultKafkaClients.createConsumer>
+  try {
+    client = defaultKafkaClients.createConsumer(config, 'clients-test', 'default')
+  } finally {
+    unsubscribe(instancesChannel.name, collect)
+  }
+  const consumers = created.filter(event => event.type === 'consumer')
+  expect(consumers).toHaveLength(1)
+  return { client, consumer: consumers[0]!.instance as EventEmitter }
+}
+
 describe('defaultKafkaClients consumer', () => {
   afterEach(() => {
     vi.restoreAllMocks()
@@ -122,20 +140,62 @@ describe('defaultKafkaClients consumer', () => {
     return client.close(true)
   })
 
-  it('maps heartbeat to the library heartbeat end, with the group id and the payload as detail', () => {
-    const on = vi.spyOn(Consumer.prototype, 'on')
-    const client = defaultKafkaClients.createConsumer(config, 'clients-test', 'default')
+  it.each(['consumer:heartbeat:end', 'consumer:group:join', 'consumer:lag:error'] as const)(
+    'forwards %s from the consumer under that name, with the group id and the payload as detail',
+    event => {
+      const { client, consumer } = trackedConsumer()
+      const seen: Array<{ groupID: string; detail?: unknown }> = []
+      client.on?.(event, payload => seen.push(payload))
+      const detail = { groupId: 'clients-test', memberId: 'm1', generationId: 2 }
+
+      consumer.emit(event, detail)
+
+      expect(seen).toHaveLength(1)
+      expect(seen[0]!.groupID).toBe('clients-test')
+      expect(seen[0]!.detail).toBe(detail)
+      return client.close(true)
+    },
+  )
+
+  it('forwards consumer:rejoin, which the library emits without a payload, with an undefined detail', () => {
+    const { client, consumer } = trackedConsumer()
     const seen: unknown[] = []
+    client.on?.('consumer:rejoin', payload => seen.push(payload))
 
-    client.on?.('heartbeat', payload => seen.push(payload))
+    consumer.emit('consumer:rejoin')
 
-    const registered = on.mock.calls.filter(([event]) => event === 'consumer:heartbeat:end')
-    expect(registered).toHaveLength(1)
-    const detail = { groupId: 'clients-test', memberId: 'm1', generationId: 2 }
-    ;(registered[0]![1] as (payload: unknown) => void)(detail)
-    expect(seen).toStrictEqual([{ groupID: 'clients-test', detail }])
+    expect(seen).toStrictEqual([{ groupID: 'clients-test', detail: undefined }])
     return client.close(true)
   })
+
+  it.each(['offsetRecovered', 'partitionError', 'fetchError', 'topicDeleted'] as const)(
+    'forwards %s from the stream the consumer opens, and subscribes to it on no consumer',
+    async event => {
+      const stream = new EventEmitter()
+      vi.spyOn(Consumer.prototype, 'consume').mockImplementation(((
+        _options: unknown,
+        callback: (error: null, stream: object) => void,
+      ) => callback(null, stream)) as never)
+      const { client, consumer } = trackedConsumer()
+      const seen: Array<{ groupID: string; detail?: unknown }> = []
+      const detail = { event }
+      let onConsumer: number
+
+      try {
+        client.on?.(event, payload => seen.push(payload))
+        await client.consume({ topics: ['t'], fallbackMode: 'earliest' })
+        stream.emit(event, detail)
+        onConsumer = consumer.listenerCount(event)
+      } finally {
+        await client.close(true)
+      }
+
+      expect(seen).toHaveLength(1)
+      expect(seen[0]!.groupID).toBe('clients-test')
+      expect(seen[0]!.detail).toBe(detail)
+      expect(onConsumer).toBe(0)
+    },
+  )
 
   it('reports a lost group membership from the group-lost event and from the consumer error event', () => {
     // The library's own consumer, as it announces every client it creates.
@@ -439,6 +499,53 @@ describe('client options', () => {
     expect(producerOptions(resolve({ producer: { retries } })).retries).toBe(retries)
   })
 
+  it('hands a consumer its topic creation, fetch recovery, isolation level, buffer, stall and leave settings, and the producer none', () => {
+    const settings = {
+      autocreateTopics: true,
+      fetchErrorBackoff: 250.5 * Millisecond,
+      recoverFetchErrors: true,
+      isolationLevel: 'read_uncommitted',
+      highWaterMark: 256,
+      heartbeatStallTimeout: 30_000.5 * Millisecond,
+      leaveGroupTimeout: 0,
+    } as const
+    const tuned = resolve({ consumer: settings })
+
+    expect(consumerOptions(tuned, 'g')).toMatchObject({
+      autocreateTopics: true,
+      fetchErrorBackoff: 251,
+      recoverFetchErrors: true,
+      isolationLevel: 0,
+      highWaterMark: 256,
+      heartbeatStallTimeout: 30_001,
+      leaveGroupTimeout: 0,
+    })
+    for (const key of Object.keys(settings)) {
+      expect(Object.keys(producerOptions(tuned))).not.toContain(key)
+    }
+    expect(consumerOptions(resolve({ consumer: { isolationLevel: 'read_committed' } }), 'g').isolationLevel).toBe(1)
+  })
+
+  it('rounds a leave timeout under a millisecond up, so only 0 skips the leave request', () => {
+    const options = consumerOptions(resolve({ consumer: { leaveGroupTimeout: 0.5 * Millisecond } }), 'g')
+
+    expect(options.leaveGroupTimeout).toBe(1)
+  })
+
+  it('hands the consumers and the admin client the client retries, and the producer its own', () => {
+    const tuned = resolve({ client: { retries: 7, retryDelay: 250.5 * Millisecond } })
+
+    expect(consumerOptions(tuned, 'g')).toMatchObject({ retries: 7, retryDelay: 251 })
+    expect(connectionOptions(tuned)).toMatchObject({ retries: 7, retryDelay: 251 })
+    expect(producerOptions(tuned)).toMatchObject({ retries: 3, retryDelay: 251 })
+
+    const own = resolve({
+      client: { retries: 7, retryDelay: 250.5 * Millisecond },
+      producer: { retryDelay: 100 * Millisecond },
+    })
+    expect(producerOptions(own).retryDelay).toBe(100)
+  })
+
   it('leaves unset tuning to the library', () => {
     const producer = producerOptions(config)
     const consumer = consumerOptions(config, 'g')
@@ -450,8 +557,16 @@ describe('client options', () => {
     for (const key of ['sessionTimeout', 'rebalanceTimeout', 'heartbeatInterval', 'maxWaitTime', 'minBytes']) {
       expect(Object.keys(consumer)).not.toContain(key)
     }
+    expect(Object.keys(consumer)).not.toContain('retries')
+    expect(Object.keys(consumer)).not.toContain('retryDelay')
     for (const key of [
       'autocreateTopics',
+      'fetchErrorBackoff',
+      'recoverFetchErrors',
+      'isolationLevel',
+      'highWaterMark',
+      'heartbeatStallTimeout',
+      'leaveGroupTimeout',
       'repeatOnStaleMetadata',
       'maxBufferedMessages',
       'maxBufferedBytes',
@@ -567,8 +682,18 @@ describe('client options', () => {
 
   it('creates a consumer and an admin client in strict mode', async () => {
     const strict = resolve({
-      client: { strict: true, keepAlive: { initialDelay: 30 * Second } },
-      consumer: { clientRack: 'rack-1', checkCrcs: true },
+      client: { strict: true, keepAlive: { initialDelay: 30 * Second }, retries: 2, retryDelay: 1 * Second },
+      consumer: {
+        clientRack: 'rack-1',
+        checkCrcs: true,
+        autocreateTopics: true,
+        fetchErrorBackoff: 250 * Millisecond,
+        recoverFetchErrors: true,
+        isolationLevel: 'read_uncommitted',
+        highWaterMark: 256,
+        heartbeatStallTimeout: 30 * Second,
+        leaveGroupTimeout: 5 * Second,
+      },
     })
     const consumer = defaultKafkaClients.createConsumer(strict, 'g', 'default')
     const admin = defaultKafkaClients.createAdmin!(strict, 'default')
