@@ -1722,11 +1722,7 @@ export class KafkaListenerContainer {
   // for the revoked ones and drop what was fetched for a partition before it was acquired.
   #rejoined(w: Worker, lanes: Lanes, s: Session | undefined, payload: KafkaConsumerEventPayload): void {
     const detail = payload.detail as
-      | {
-          generationId?: number
-          memberId?: string | null
-          assignments?: Array<{ topic: string; partitions: number[] }> | null
-        }
+      | { generationId?: number; assignments?: Array<{ topic: string; partitions: number[] }> | null }
       | undefined
     if (detail?.assignments === undefined || detail.assignments === null) {
       return
@@ -1734,18 +1730,17 @@ export class KafkaListenerContainer {
     const assigned = new Set(
       detail.assignments.flatMap(({ topic, partitions }) => partitions.map(partition => `${topic}:${partition}`)),
     )
-    const renewed = lanes.rejoin(detail.generationId ?? 0, assigned, detail.memberId ?? undefined)
-    // A partition this consumer lost counts its records' recovery failures afresh if it comes back. Under a new member
-    // id that is every partition.
+    lanes.rejoin(detail.generationId ?? 0, assigned)
+    // A partition this consumer lost counts its records' recovery failures afresh if it comes back.
     for (const id of [...w.recoveryFailures.keys()]) {
-      if (renewed || !assigned.has(id)) {
+      if (!assigned.has(id)) {
         w.recoveryFailures.delete(id)
       }
     }
     if (s !== undefined) {
       // A commit waiting for a slot is no longer this consumer's to make once its partition is revoked.
       for (const id of [...s.held.keys()]) {
-        if (renewed || !assigned.has(id)) {
+        if (!assigned.has(id)) {
           s.held.delete(id)
         }
       }
