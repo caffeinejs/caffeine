@@ -17,7 +17,7 @@ Install every `@caffeinejs/*` package at the same exact version:
 | `@caffeinejs/idempotency`                 | `Idempotency()`, `IdempotencyService`, `IdempotencyContext`, types      |
 | `@caffeinejs/idempotency/http`            | The `idempotency()` plugin, `@HTTPIdempotent`, `HTTPIdempotencyContext` |
 | `@caffeinejs/idempotency/aop`             | `@Idempotent` for any service method                                    |
-| `@caffeinejs/idempotency/store/postgres`  | `PostgresIdempotencyStore`, for every instance to share                 |
+| `@caffeinejs/idempotency/store/postgres`  | `PostgresIdempotencyStore`, the reference store, for instances to share |
 | `@caffeinejs/idempotency/store/memory`    | `MemoryIdempotencyStore`, for one process: development and tests        |
 | `@caffeinejs/idempotency/store/encrypted` | `EncryptedIdempotencyStore`, which seals what another store keeps       |
 | `@caffeinejs/idempotency/testing`         | `idempotencyStoreContract`, the checks a custom store must pass         |
@@ -166,7 +166,10 @@ a new operation.
 ## Completing inside your transaction
 
 Without a transaction, a crash between the effect and the completion lets a retry run the work again. Completing the
-record in the transaction that writes the effect makes both commit or roll back together:
+record in the transaction that writes the effect makes both commit or roll back together.
+
+`transaction` goes to the store unchanged, and each store says what it accepts. With `PostgresIdempotencyStore` and
+`pg`, it is the client that ran `BEGIN`:
 
 ```ts
 @Controller('/payments', [$i.provide(HTTPIdempotencyContext)])
@@ -195,6 +198,25 @@ class PaymentsController {
   }
 }
 ```
+
+With any other library, wrap its transaction as a `PostgresClient`: one `query(text, values)` that runs in the
+transaction and resolves `{ rows }`. With Prisma:
+
+```ts
+import type { PostgresClient } from '@caffeinejs/idempotency/store/postgres'
+
+function prismaTransaction(tx: Prisma.TransactionClient): PostgresClient {
+  return { query: async (text, values = []) => ({ rows: await tx.$queryRawUnsafe<unknown[]>(text, ...values) }) }
+}
+
+await prisma.$transaction(async tx => {
+  const payment = await tx.payment.create({ data })
+  await execution.complete(payment, { transaction: prismaTransaction(tx), status: 201 })
+})
+```
+
+Wrap the object that runs in your transaction, never the client or the pool it came from: the store cannot tell a
+wrapped one apart, and the record would survive a rollback.
 
 Roll the transaction back whenever `complete` rejects, whatever the error: it rejects with `ErrIdempotencyLeaseLost`
 once the handler timeout fired, or when the lease was taken over. Pass the client that ran `BEGIN`, never the pool,
@@ -268,8 +290,9 @@ application that passes a key to `.store(key)` builds the wrapper inside the bin
 
 ## PostgreSQL
 
-The store takes a `pg` pool, or any client with `query(text, values)`, and never connects or closes it. Create its
-table in a migration:
+`PostgresIdempotencyStore` is the reference implementation of `IdempotencyStore`. It imports no driver: it takes a `pg`
+pool, or the client of any library wrapped as a `PostgresClient`, and never connects or closes it. Create its table in
+a migration:
 
 ```ts
 for (const statement of PostgresIdempotencyStore.schema('idempotency_records')) {
@@ -308,7 +331,12 @@ schedule.
 
 A store implements `IdempotencyStore`: an atomic `acquire`, and `extend`, `complete` and `release` fenced by the
 lease's owner. A `complete` repeated by the owner that already completed the record answers `true` and changes nothing;
-inside a transaction it answers `false`, so the caller rolls back. Run the contract in your test runner:
+inside a transaction it answers `false`, so the caller rolls back.
+
+The store decides what a `transaction` is for its database. It receives the one given to `execution.complete`
+unchanged, through `EncryptedIdempotencyStore` too, and rejects one it cannot join.
+
+Run the contract in your test runner:
 
 ```ts
 import { idempotencyStoreContract } from '@caffeinejs/idempotency/testing'
