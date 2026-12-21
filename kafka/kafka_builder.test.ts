@@ -663,6 +663,54 @@ describe('connection and producer options', () => {
     expect(config.producer).toMatchObject({ retries: 10, retryDelay: 500 * Millisecond, sendTimeout: 2 * Minute })
   })
 
+  it.each([true, false])(
+    'keeps producer.retries %s on an idempotent producer: the library retries without end, or never',
+    async retries => {
+      const config = await resolveWith(k => k.brokers('b').producer({ retries }))
+
+      expect(config.producer.retries).toBe(retries)
+    },
+  )
+
+  it('reads a boolean producer.retries from the configuration tree', async () => {
+    const conf = newConfiguration(rootSchema)
+      .source(new InlineConfigSource({ kafka: { default: { brokers: ['b:9092'], producer: { retries: false } } } }))
+      .build().config
+    const app = createApplication({ config: conf }).install(
+      KafkaWithClients(noopClients(), (k, { config }) => k.config(config.kafka.default)),
+    )
+    await app.bootstrap()
+
+    expect(configOf(app.container, 'default').producer.retries).toBe(false)
+
+    await app.close()
+  })
+
+  it.each([
+    ['1', 1],
+    ['0', 0],
+    ['true', 1],
+    ['false', 0],
+  ])('reads producer.retries %s from the environment as the number %s, never as a boolean', async (text, retries) => {
+    const conf = newConfiguration(rootSchema)
+      .source(
+        env({
+          KAFKA__DEFAULT__BROKERS: 'b:9092',
+          KAFKA__DEFAULT__PRODUCER__IDEMPOTENT: 'false',
+          KAFKA__DEFAULT__PRODUCER__RETRIES: text,
+        }),
+      )
+      .build().config
+    const app = createApplication({ config: conf }).install(
+      KafkaWithClients(noopClients(), (k, { config }) => k.config(config.kafka.default)),
+    )
+    await app.bootstrap()
+
+    expect(configOf(app.container, 'default').producer.retries).toBe(retries)
+
+    await app.close()
+  })
+
   it.each([-1, 1.5, Number.NaN])('refuses producer.retries %s', async retries => {
     const error = await refusalOf(k => k.brokers('b').producer({ retries, idempotent: false }))
 

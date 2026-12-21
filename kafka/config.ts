@@ -145,10 +145,12 @@ export interface KafkaProducerConfig {
    */
   maxBatchSize?: ByteSize
   /**
-   * How many times the producer sends a failed request again before the send rejects. Default 3. An idempotent
-   * producer needs at least 2: `@platformatic/kafka` turns 0 and 1 into retries without end.
+   * How many times the producer sends a failed request again before the send rejects. Default 3. `true` retries
+   * without end and `false` never retries. As a number, an idempotent producer needs at least 2:
+   * `@platformatic/kafka` turns 0 and 1 into retries without end. From the environment write a number: there the
+   * text `true` reads as 1 and `false` as 0.
    */
-  retries?: number
+  retries?: number | boolean
   /** How long the producer waits before each retry. Default 1 second. */
   retryDelay?: Duration
   /**
@@ -262,7 +264,7 @@ export interface ResolvedKafkaConfig {
     compression: KafkaCompression
     linger?: Duration
     maxBatchSize?: ByteSize
-    retries: number
+    retries: number | boolean
     retryDelay?: Duration
     sendTimeout?: Duration
   }
@@ -494,22 +496,24 @@ function resolveProducer(producer: KafkaProducerConfig = {}): ResolvedKafkaConfi
     throw new ErrKafkaIdempotentAcks(acks)
   }
   const retries = producer.retries ?? 3
-  if (!isIntegerIn(retries, 0, Number.MAX_SAFE_INTEGER)) {
-    throw new ErrKafkaInvalidOption(
-      'producer.retries',
-      retries,
-      'is not an integer of at least 0',
-      'Set producer.retries to an integer such as 3',
-    )
-  }
-  if (idempotent && retries < 2) {
-    throw new ErrKafkaInvalidOption(
-      'producer.retries',
-      retries,
-      'is below 2 on an idempotent producer, which @platformatic/kafka would then retry without end',
-      'Set producer.retries to at least 2',
-      'Or set producer.idempotent to false',
-    )
+  if (typeof retries !== 'boolean') {
+    if (!isIntegerIn(retries, 0, Number.MAX_SAFE_INTEGER)) {
+      throw new ErrKafkaInvalidOption(
+        'producer.retries',
+        retries,
+        'is not an integer of at least 0',
+        'Set producer.retries to an integer such as 3',
+      )
+    }
+    if (idempotent && retries < 2) {
+      throw new ErrKafkaInvalidOption(
+        'producer.retries',
+        retries,
+        'is below 2 on an idempotent producer, which @platformatic/kafka would then retry without end',
+        'Set producer.retries to at least 2',
+        'Or set producer.idempotent to false',
+      )
+    }
   }
   checkDuration(
     'producer.retryDelay',

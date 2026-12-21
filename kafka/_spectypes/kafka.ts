@@ -58,7 +58,8 @@ export const KafkaConfigSchema = $t.Object({
       compression: $t.Optional($t.UnionEnum(['none', 'gzip', 'snappy', 'lz4', 'zstd'])),
       linger: $t.Optional($t.Duration()),
       maxBatchSize: $t.Optional($t.Bytes()),
-      retries: $t.Optional($t.Number()),
+      // The number first: text from the environment converts through the first member that takes it, so `1` stays 1.
+      retries: $t.Optional($t.Union([$t.Number(), $t.Boolean()])),
       retryDelay: $t.Optional($t.Duration()),
       sendTimeout: $t.Optional($t.Duration()),
     }),

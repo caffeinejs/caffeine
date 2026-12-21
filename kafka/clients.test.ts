@@ -430,6 +430,10 @@ describe('client options', () => {
     expect(producerOptions(tuned)).toMatchObject({ retries: 7, retryDelay: 101, sendTimeout: 2001 })
   })
 
+  it.each([true, false])('hands the library a boolean retries as it is: %s', retries => {
+    expect(producerOptions(resolve({ producer: { retries } })).retries).toBe(retries)
+  })
+
   it('leaves unset tuning to the library', () => {
     const producer = producerOptions(config)
     const consumer = consumerOptions(config, 'g')
