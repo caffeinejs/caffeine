@@ -129,6 +129,16 @@ describe('buildClassifier', () => {
     expect(classify(new ErrBad(), 1)).toBe(false)
   })
 
+  it('matches an error by an abstract class it extends, in either list', () => {
+    abstract class ErrDomain extends Error {}
+    class ErrOrder extends ErrDomain {}
+
+    expect(buildClassifier({ notRetryable: [ErrDomain] })(new ErrOrder(), 1)).toBe(false)
+    const allowed = buildClassifier({ retryable: [ErrDomain] })
+    expect(allowed(new ErrOrder(), 1)).toBe(true)
+    expect(allowed(new ErrBad(), 1)).toBe(false)
+  })
+
   it('honours a custom classifier over the lists', () => {
     const classify = buildClassifier({ notRetryable: [ErrTransient], classifier: () => true })
     expect(classify(new ErrTransient(), 1)).toBe(true)

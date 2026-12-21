@@ -7,13 +7,13 @@ import { type HandlerObject, type HandlerRef, Handlers } from './handlers.js'
 
 @KafkaHandler()
 class DefaultHandler {
-  @KafkaListener({ topic: 'h-default', groupId: 'h' })
+  @KafkaListener({ topics: 'h-default', groupID: 'h' })
   on(): void {}
 }
 
 @KafkaHandler({ instance: 'h-orders' })
 class OrdersHandler {
-  @KafkaListener({ topic: 'h-orders', groupId: 'h' })
+  @KafkaListener({ topics: 'h-orders', groupID: 'h' })
   on(): void {}
 }
 

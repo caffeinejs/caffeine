@@ -1,4 +1,4 @@
-import type { Ctor } from '@caffeinejs/di'
+import type { AbstractCtor } from '@caffeinejs/di'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 import { type Duration, MAX_TIMER_DELAY, Second } from '@caffeinejs/std/duration'
 import {
@@ -97,19 +97,20 @@ export interface TopicProvisioning {
 }
 
 /** A record accepted by the producer/template. */
-export type KafkaOutboundMessage<Value = unknown> = MessageToProduce<
-  string,
-  Value,
-  string,
-  KafkaHeaderValue | undefined
->
+export interface KafkaOutboundMessage<Value = unknown> extends Omit<
+  MessageToProduce<string, Value, string, KafkaHeaderValue | undefined>,
+  'metadata'
+> {
+  /** Names, by id, the schema a schema registry writes the value with. */
+  metadata?: { schemas?: { value?: number } }
+}
 
 /**
  * Key and value serializers used by the producer. String key, arbitrary value (JSON by default). Headers are always
  * written as UTF-8 keys and their values as given, so the retry and dead-letter headers stay readable.
  */
 export type KafkaSerializers = Partial<
-  Pick<Serializers<string, unknown, string, KafkaHeaderValue | undefined>, 'key' | 'value'>
+  Pick<Serializers<string, any, string, KafkaHeaderValue | undefined>, 'key' | 'value'>
 >
 
 /** Key and value deserializers used by consumers. String key, arbitrary value (JSON by default). Headers stay bytes. */
@@ -219,7 +220,7 @@ export interface KafkaConfig {
    */
   topicProvisioning?: TopicProvisioning
   /**
-   * Enables dead-letter recovery (default `${topic}-${groupId}.DLT`). `true` enables the built-in dead-letter
+   * Enables dead-letter recovery (default `${topic}-${groupID}.DLT`). `true` enables the built-in dead-letter
    * recoverer; its options are set with the builder's `deadLetter(...)`. The topic must exist, as the builder's
    * `deadLetter(...)` says.
    */
@@ -282,8 +283,8 @@ export interface ResolvedKafkaConfig {
   // `partitions` stays optional: unset means "inherit the source topic's partition count" at provisioning time.
   topicProvisioning: { autoCreate: boolean; partitions?: number; replicas?: number }
   deadLetter?: DeadLetterOptions | boolean
-  notRetryable?: Ctor<Error>[]
-  retryable?: Ctor<Error>[]
+  notRetryable?: AbstractCtor<Error>[]
+  retryable?: AbstractCtor<Error>[]
   classifier?: ErrorClassifier
   recoverer?: KafkaRecoverer
   maxRecoveryFailures?: number
@@ -362,7 +363,7 @@ export interface ConsumerClient {
   close(force?: boolean): Promise<void>
   /**
    * Subscribes to a normalized lifecycle event, to `heartbeat`, a heartbeat the group accepted, or to `lost`, a group
-   * membership the client gave up on, whose payload is `{ groupId, error }`. Optional — fakes may omit it.
+   * membership the client gave up on, whose payload is `{ groupID, error }`. Optional — fakes may omit it.
    */
   on?(event: KafkaConsumerEvent | 'heartbeat' | 'lost', listener: (payload: KafkaConsumerEventPayload) => void): void
   /** Reports the lag of the given topics every `interval`, as `lag` events, until the consumer closes. Optional — fakes may omit it. */
@@ -374,7 +375,7 @@ export type KafkaConsumerEvent = 'join' | 'leave' | 'rebalance' | 'connect' | 'd
 
 /** Payload carried by a normalized consumer lifecycle event. */
 export interface KafkaConsumerEventPayload {
-  groupId: string
+  groupID: string
   [key: string]: unknown
 }
 
@@ -404,7 +405,7 @@ export interface AdminClient {
 export interface KafkaClients {
   /** `instance` is the name of the Kafka instance the client belongs to. */
   createProducer(config: ResolvedKafkaConfig, instance: string): ProducerClient
-  createConsumer(config: ResolvedKafkaConfig, groupId: string, instance: string): ConsumerClient
+  createConsumer(config: ResolvedKafkaConfig, groupID: string, instance: string): ConsumerClient
   /** Creates an admin client for topic provisioning. Optional — fakes/minimal setups may omit it. */
   createAdmin?(config: ResolvedKafkaConfig, instance: string): AdminClient
 }

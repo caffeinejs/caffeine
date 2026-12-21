@@ -9,7 +9,7 @@ import { KafkaHandler } from '../../decorators/kafka_handler.js'
 import { KafkaListener } from '../../decorators/kafka_listener.js'
 import type { KafkaBuilder } from '../../kafka_builder.js'
 import { RecordingLogger } from '../../log.testkit.js'
-import { kafkaListenerContainer } from '../../symbols.js'
+import { IKafkaListenerContainer } from '../../symbols.js'
 import { KafkaListenerContainer } from '../consumer.js'
 
 let lcHandled = deferred<void>()
@@ -17,7 +17,7 @@ let lcHeld: Promise<void> = Promise.resolve()
 
 @KafkaHandler()
 class LifecycleConsumer {
-  @KafkaListener({ topic: 'lc-topic' })
+  @KafkaListener({ topics: 'lc-topic' })
   async onEvent(): Promise<void> {
     lcHandled.resolve()
     await lcHeld
@@ -28,7 +28,7 @@ class LifecycleConsumer {
 @KafkaHandler()
 @Profile('lc-two')
 class SecondConsumer {
-  @KafkaListener({ topic: 'lc-two-topic', groupId: 'lc-two' })
+  @KafkaListener({ topics: 'lc-two-topic', groupID: 'lc-two' })
   onEvent(): void {}
 }
 
@@ -51,10 +51,10 @@ interface BootOptions {
 async function boot(broker: FakeBroker, options: BootOptions = {}) {
   const configure = options.configure ?? (k => k)
   const app = createApplication({ profiles: options.profiles ?? [], logger: options.log }).install(
-    KafkaWithClients(options.clients ?? broker.clients(), k => configure(k.brokers('b').groupId('lc-group'))),
+    KafkaWithClients(options.clients ?? broker.clients(), k => configure(k.brokers('b').groupID('lc-group'))),
   )
   await app.run()
-  const engine = app.container.get<KafkaListenerContainer>(kafkaListenerContainer('default'))
+  const engine = app.container.get<KafkaListenerContainer>(IKafkaListenerContainer('default'))
   return { app, engine }
 }
 
@@ -77,7 +77,7 @@ function errorsOf(engine: KafkaListenerContainer) {
   }
 }
 
-const consumeCount = (broker: FakeBroker) => broker.consumes.filter(c => c.groupId === 'lc-group').length
+const consumeCount = (broker: FakeBroker) => broker.consumes.filter(c => c.groupID === 'lc-group').length
 
 describe('consumer lifecycle events + status', () => {
   afterEach(() => {
@@ -95,7 +95,7 @@ describe('consumer lifecycle events + status', () => {
 
     broker.fireEvent('rebalance', 'lc-group')
     expect(engine.status()).toBe('rebalancing')
-    expect(events).toStrictEqual([{ groupId: 'lc-group', detail: undefined }])
+    expect(events).toStrictEqual([{ groupID: 'lc-group', detail: undefined }])
 
     broker.fireEvent('join', 'lc-group')
     expect(engine.status()).toBe('running')
@@ -132,7 +132,7 @@ describe('consumer lifecycle events + status', () => {
     broker.failStream('lc-group', boom)
     await failed
 
-    expect(observed.errors).toEqual([{ groupId: 'lc-group', error: boom }])
+    expect(observed.errors).toEqual([{ groupID: 'lc-group', error: boom }])
     expect(engine.status()).toBe('failed')
     await flush()
     expect(broker.closed).toEqual(['lc-group'])
@@ -160,7 +160,7 @@ describe('consumer lifecycle events + status', () => {
     await failed
 
     expect(observed.errors).toHaveLength(1)
-    expect(observed.errors[0].groupId).toBe('lc-group')
+    expect(observed.errors[0].groupID).toBe('lc-group')
     expect((observed.errors[0].error as { code?: string }).code).toBe('ERR_KAFKA_STREAM_ENDED')
     expect(engine.status()).toBe('failed')
 
@@ -179,7 +179,7 @@ describe('consumer lifecycle events + status', () => {
     broker.loseGroup('lc-group', lost)
 
     expect(observed.errors).toHaveLength(1)
-    expect(observed.errors[0].groupId).toBe('lc-group')
+    expect(observed.errors[0].groupID).toBe('lc-group')
     expect(observed.errors[0].error).toBe(lost)
     expect(engine.status()).toBe('failed')
     await flush()
@@ -273,7 +273,7 @@ describe('consumer lifecycle events + status', () => {
 
   it('closes the stream of a consumer that finishes reopening after the container stopped', async () => {
     const gate = deferred<void>()
-    const broker = new FakeBroker({ consumeGate: (_groupId, attempt) => (attempt === 2 ? gate.promise : undefined) })
+    const broker = new FakeBroker({ consumeGate: (_groupID, attempt) => (attempt === 2 ? gate.promise : undefined) })
     const { app, engine } = await boot(broker)
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     broker.failStream('lc-group', new ErrBoom('stream lost'))
@@ -295,14 +295,14 @@ describe('consumer lifecycle events + status', () => {
 
   it('stops even when the stream that finishes reopening after it cannot be closed', async () => {
     const gate = deferred<void>()
-    const broker = new FakeBroker({ consumeGate: (_groupId, attempt) => (attempt === 2 ? gate.promise : undefined) })
+    const broker = new FakeBroker({ consumeGate: (_groupID, attempt) => (attempt === 2 ? gate.promise : undefined) })
     const clients = broker.clients()
     let closes = 0
     const { app, engine } = await boot(broker, {
       clients: {
         ...clients,
-        createConsumer: (config, groupId, instance) => {
-          const consumer = clients.createConsumer(config, groupId, instance)
+        createConsumer: (config, groupID, instance) => {
+          const consumer = clients.createConsumer(config, groupID, instance)
           return {
             ...consumer,
             consume: async options => {
@@ -350,8 +350,8 @@ describe('consumer lifecycle events + status', () => {
       clients: {
         ...clients,
         // The last call of an opening: the container stops while the reopen is about to finish.
-        createConsumer: (config, groupId, instance) => {
-          const consumer = clients.createConsumer(config, groupId, instance)
+        createConsumer: (config, groupID, instance) => {
+          const consumer = clients.createConsumer(config, groupID, instance)
           return {
             ...consumer,
             startLagMonitoring: () => {
@@ -394,8 +394,8 @@ describe('consumer lifecycle events + status', () => {
   it('neither reports nor retries a reopen that fails after the container stopped', async () => {
     const gate = deferred<void>()
     const broker = new FakeBroker({
-      consumeGate: (_groupId, attempt) => (attempt === 2 ? gate.promise : undefined),
-      consumeError: (_groupId, attempt) => (attempt === 2 ? new ErrBoom('cannot reopen') : undefined),
+      consumeGate: (_groupID, attempt) => (attempt === 2 ? gate.promise : undefined),
+      consumeError: (_groupID, attempt) => (attempt === 2 ? new ErrBoom('cannot reopen') : undefined),
     })
     const { app, engine } = await boot(broker)
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -426,8 +426,8 @@ describe('consumer lifecycle events + status', () => {
     const { app, engine } = await boot(broker, {
       clients: {
         ...clients,
-        createConsumer: (config, groupId, instance) => {
-          const consumer = clients.createConsumer(config, groupId, instance)
+        createConsumer: (config, groupID, instance) => {
+          const consumer = clients.createConsumer(config, groupID, instance)
           return {
             ...consumer,
             close: force => {
@@ -456,15 +456,15 @@ describe('consumer lifecycle events + status', () => {
   it('keeps trying to reopen when a reopen fails and its consumer cannot be closed either', async () => {
     const cannotReopen = new ErrBoom('cannot reopen')
     const broker = new FakeBroker({
-      consumeError: (_groupId, attempt) => (attempt === 2 ? cannotReopen : undefined),
+      consumeError: (_groupID, attempt) => (attempt === 2 ? cannotReopen : undefined),
     })
     const clients = broker.clients()
     let consumers = 0
     const { app, engine } = await boot(broker, {
       clients: {
         ...clients,
-        createConsumer: (config, groupId, instance) => {
-          const consumer = clients.createConsumer(config, groupId, instance)
+        createConsumer: (config, groupID, instance) => {
+          const consumer = clients.createConsumer(config, groupID, instance)
           consumers++
           return consumers === 2 ? { ...consumer, close: () => Promise.reject(new ErrBoom('cannot close')) } : consumer
         },
@@ -549,7 +549,7 @@ describe('consumer lifecycle events + status', () => {
     gate.resolve()
     await stopping
 
-    expect(observed.errors).toEqual([{ groupId: 'lc-group', error: boom }])
+    expect(observed.errors).toEqual([{ groupID: 'lc-group', error: boom }])
 
     await app.close()
   })
@@ -629,7 +629,7 @@ describe('consumer lifecycle events + status', () => {
 
     broker.fireEvent('leave', 'lc-group', { reason: 'leaving' })
 
-    expect(events).toStrictEqual([{ groupId: 'lc-group', detail: { reason: 'leaving' } }])
+    expect(events).toStrictEqual([{ groupID: 'lc-group', detail: { reason: 'leaving' } }])
     expect(engine.status()).toBe('running')
     expect(kafkaAt(log, 'info').filter(record => 'groupId' in record.fields)).toEqual([])
     expect(kafkaAt(log, 'warn')).toEqual([])
@@ -807,8 +807,8 @@ describe('disconnect grace', () => {
     const kept: Array<Array<[string, (payload: KafkaConsumerEventPayload) => void]>> = []
     const clients: KafkaClients = {
       ...base,
-      createConsumer: (config, groupId, instance): ConsumerClient => {
-        const consumer = base.createConsumer(config, groupId, instance)
+      createConsumer: (config, groupID, instance): ConsumerClient => {
+        const consumer = base.createConsumer(config, groupID, instance)
         const listeners: Array<[string, (payload: KafkaConsumerEventPayload) => void]> = []
         kept.push(listeners)
         return {
@@ -845,7 +845,7 @@ describe('disconnect grace', () => {
       await vi.advanceTimersByTimeAsync(10 * Second)
       expect(engine.status()).toBe('disconnected')
 
-      first(event)({ groupId: 'lc-group' })
+      first(event)({ groupID: 'lc-group' })
 
       expect(engine.status()).toBe('disconnected')
       expect(kafkaAt(log, 'info').filter(record => Object.keys(record.fields).join() === 'groupId')).toEqual([])
@@ -859,7 +859,7 @@ describe('disconnect grace', () => {
     const log = new RecordingLogger()
     const { app, engine, first } = await bootReplaced(log)
 
-    first('disconnect')({ groupId: 'lc-group', detail: {} })
+    first('disconnect')({ groupID: 'lc-group', detail: {} })
     await vi.advanceTimersByTimeAsync(10 * Second)
 
     expect(engine.status()).toBe('running')
@@ -874,7 +874,7 @@ describe('disconnect grace', () => {
     const { app, engine, broker, first } = await bootReplaced(log)
     const observed = errorsOf(engine)
 
-    first('lost')({ groupId: 'lc-group', error: new ErrBoom('late') })
+    first('lost')({ groupID: 'lc-group', error: new ErrBoom('late') })
 
     expect(observed.errors).toEqual([])
     expect(engine.status()).toBe('running')
@@ -955,13 +955,13 @@ describe('disconnect grace', () => {
 
   it('stays starting until every consumer opened, whatever a join of the first says', async () => {
     const gate = deferred<void>()
-    const broker = new FakeBroker({ consumeGate: groupId => (groupId === 'lc-two' ? gate.promise : undefined) })
+    const broker = new FakeBroker({ consumeGate: groupID => (groupID === 'lc-two' ? gate.promise : undefined) })
     const app = createApplication({ profiles: ['lc-two'] }).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('lc-group')),
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupID('lc-group')),
     )
     const running = app.run()
     await broker.consumesOf('lc-two', 1)
-    const engine = app.container.get<KafkaListenerContainer>(kafkaListenerContainer('default'))
+    const engine = app.container.get<KafkaListenerContainer>(IKafkaListenerContainer('default'))
 
     broker.fireEvent('join', 'lc-group')
     expect(engine.status()).toBe('starting')

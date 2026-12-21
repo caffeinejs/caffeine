@@ -13,7 +13,7 @@ import type { KafkaBuilder } from '../../kafka_builder.js'
 import { RecordingLogger } from '../../log.testkit.js'
 import { KAFKA_CHANNELS, type KafkaLagMessage } from '../../observability/observability.js'
 import { retryTopics } from '../../retry/retry.js'
-import { kafkaListenerContainer } from '../../symbols.js'
+import { IKafkaListenerContainer } from '../../symbols.js'
 import type { KafkaListenerContainer } from '../consumer.js'
 
 // --- handlers (module scope; the profile of each test picks the ones it boots) ----------------------------------
@@ -21,21 +21,21 @@ import type { KafkaListenerContainer } from '../consumer.js'
 @KafkaHandler()
 @Profile('lg-one', 'lg-two')
 class LagFirst {
-  @KafkaListener({ topic: 'lg-t', groupId: 'lg-g' })
+  @KafkaListener({ topics: 'lg-t', groupID: 'lg-g' })
   on(): void {}
 }
 
 @KafkaHandler()
 @Profile('lg-two')
 class LagSecond {
-  @KafkaListener({ topic: 'lg-u', groupId: 'lg-h' })
+  @KafkaListener({ topics: 'lg-u', groupID: 'lg-h' })
   on(): void {}
 }
 
 @KafkaHandler()
 @Profile('lg-retry')
 class LagRetried {
-  @KafkaListener({ topic: 'lg-r', groupId: 'lg-rg' })
+  @KafkaListener({ topics: 'lg-r', groupID: 'lg-rg' })
   @KafkaRetry(retryTopics({ attempts: 2 }))
   on(): void {}
 }
@@ -44,14 +44,14 @@ class LagRetried {
 @KafkaHandler()
 @Profile('lg-split')
 class LagSplitPlain {
-  @KafkaListener({ topic: 'lg-s', groupId: 'lg-sg' })
+  @KafkaListener({ topics: 'lg-s', groupID: 'lg-sg' })
   on(): void {}
 }
 
 @KafkaHandler()
 @Profile('lg-split')
 class LagSplitRaw {
-  @KafkaListener({ topic: 'lg-s', groupId: 'lg-sg' })
+  @KafkaListener({ topics: 'lg-s', groupID: 'lg-sg' })
   on(): void {}
 }
 
@@ -101,7 +101,7 @@ describe('lag monitoring', () => {
     const seen = observeLag()
     const { broker, app } = await boot('lg-one')
 
-    expect(broker.consumes.map(call => call.groupId)).toEqual(['lg-g'])
+    expect(broker.consumes.map(call => call.groupID)).toEqual(['lg-g'])
     expect(broker.lagMonitors).toEqual([])
 
     await app.close()
@@ -112,16 +112,16 @@ describe('lag monitoring', () => {
   it('monitors every main consumer with its topics and the interval', async () => {
     const { broker } = await boot('lg-two', k => k.lagInterval(30 * Second))
 
-    expect(broker.lagMonitors.toSorted((a, b) => a.groupId.localeCompare(b.groupId))).toEqual([
-      { groupId: 'lg-g', topics: ['lg-t'], interval: 30 * Second },
-      { groupId: 'lg-h', topics: ['lg-u'], interval: 30 * Second },
+    expect(broker.lagMonitors.toSorted((a, b) => a.groupID.localeCompare(b.groupID))).toEqual([
+      { groupID: 'lg-g', topics: ['lg-t'], interval: 30 * Second },
+      { groupID: 'lg-h', topics: ['lg-u'], interval: 30 * Second },
     ])
   })
 
   it('takes the interval from the configuration block', async () => {
     const { broker } = await boot('lg-one', k => k.config({ lagInterval: 5 * Second }))
 
-    expect(broker.lagMonitors).toEqual([{ groupId: 'lg-g', topics: ['lg-t'], interval: 5 * Second }])
+    expect(broker.lagMonitors).toEqual([{ groupID: 'lg-g', topics: ['lg-t'], interval: 5 * Second }])
   })
 
   it('monitors no retry consumer, and reports none closing', async () => {
@@ -129,12 +129,12 @@ describe('lag monitoring', () => {
     const { broker, app } = await boot('lg-retry', k => k.lagInterval(1 * Second))
 
     // The listener has a retry consumer of its own, and only the main one is monitored.
-    expect(broker.consumes.map(call => call.groupId)).toHaveLength(2)
-    expect(broker.lagMonitors).toEqual([{ groupId: 'lg-rg', topics: ['lg-r'], interval: 1 * Second }])
+    expect(broker.consumes.map(call => call.groupID)).toHaveLength(2)
+    expect(broker.lagMonitors).toEqual([{ groupID: 'lg-rg', topics: ['lg-r'], interval: 1 * Second }])
 
     await app.close()
 
-    expect(seen.map(message => message.groupId)).toEqual(['lg-rg'])
+    expect(seen.map(message => message.groupID)).toEqual(['lg-rg'])
   })
 
   it('publishes the samples of the consumer that fired, leaving out the partitions it holds no offset for', async () => {
@@ -146,7 +146,7 @@ describe('lag monitoring', () => {
     expect(seen).toStrictEqual([
       {
         instance: 'default',
-        groupId: 'lg-g',
+        groupID: 'lg-g',
         consumer: 'lg-g#1',
         topics: ['lg-t'],
         partitions: [
@@ -164,7 +164,7 @@ describe('lag monitoring', () => {
 
     await app.close()
 
-    expect(seen.map(message => [message.groupId, message.topics, message.partitions])).toEqual([
+    expect(seen.map(message => [message.groupID, message.topics, message.partitions])).toEqual([
       ['lg-g', ['lg-t'], [{ topic: 'lg-t', partition: 0, lag: 7n }]],
       ['lg-g', ['lg-t'], []],
       ['lg-h', ['lg-u'], []],
@@ -177,7 +177,7 @@ describe('lag monitoring', () => {
 
     broker.fireLag('lg-sg', new Map([['lg-s', [4n]]]))
 
-    expect(seen.map(message => [message.groupId, message.consumer, message.partitions])).toEqual([
+    expect(seen.map(message => [message.groupID, message.consumer, message.partitions])).toEqual([
       ['lg-sg', 'lg-sg#1', [{ topic: 'lg-s', partition: 0, lag: 4n }]],
       ['lg-sg', 'lg-sg#2', [{ topic: 'lg-s', partition: 0, lag: 4n }]],
     ])
@@ -185,14 +185,14 @@ describe('lag monitoring', () => {
 
   it('starts no monitoring for a consumer whose open finishes after the stop', async () => {
     const gate = deferred<void>()
-    const broker = new FakeBroker({ consumeGate: groupId => (groupId === 'lg-g' ? gate.promise : undefined) })
+    const broker = new FakeBroker({ consumeGate: groupID => (groupID === 'lg-g' ? gate.promise : undefined) })
     const app = createApplication({ profiles: ['lg-one'], logger: new RecordingLogger() }).install(
       KafkaWithClients(broker.clients(), k => k.brokers('b').lagInterval(30 * Second)),
     )
     running.push(app)
     const starting = app.run()
     await broker.consumesOf('lg-g', 1)
-    const engine = app.container.get<KafkaListenerContainer>(kafkaListenerContainer('default'))
+    const engine = app.container.get<KafkaListenerContainer>(IKafkaListenerContainer('default'))
 
     const stopping = engine.stop()
     gate.resolve()

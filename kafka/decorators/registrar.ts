@@ -25,7 +25,7 @@ export interface ListenerSpec {
    * to have it receive every record. They also share that topic's retry topics, so a record one of them failed may be
    * retried by another.
    */
-  groupId?: string
+  groupID?: string
   /**
    * The `@platformatic/kafka` autocommit of this listener's consumer, used only under `ackMode: 'auto'`. Unset or
    * `true` commits each fetched batch as it arrives, before its records are handled. A `Duration` of at least
@@ -83,7 +83,7 @@ export interface ListenerSpec {
 export class ListenerBuilder {
   #handlerName?: string | symbol
   #topics?: string[]
-  #groupId?: string
+  #groupID?: string
   #autocommit?: boolean | Duration
   #parameters?: ParameterPickOptions<KafkaMessage>[]
   #retry?: RetryPolicy
@@ -106,8 +106,8 @@ export class ListenerBuilder {
     return this
   }
 
-  groupId(groupId: string): this {
-    this.#groupId = groupId
+  groupID(groupID: string): this {
+    this.#groupID = groupID
     return this
   }
 
@@ -166,7 +166,7 @@ export class ListenerBuilder {
     return {
       handlerName: this.#handlerName ?? '',
       topics: [...(this.#topics ?? [])],
-      groupId: this.#groupId,
+      groupID: this.#groupID,
       autocommit: this.#autocommit,
       parameters: this.#parameters === undefined ? undefined : [...this.#parameters],
       retry: this.#retry,

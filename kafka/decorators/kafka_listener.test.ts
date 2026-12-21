@@ -13,19 +13,19 @@ describe('@KafkaListener', () => {
   it('records a listener spec per decorated method', () => {
     @KafkaHandler()
     class OrdersConsumer {
-      @KafkaListener({ topic: 'orders', groupId: 'orders-service' })
+      @KafkaListener({ topics: 'orders', groupID: 'orders-service' })
       onOrder() {}
     }
 
     const [spec, ...rest] = getHandlerListeners(OrdersConsumer, {})
     expect(rest).toHaveLength(0)
-    expect(spec).toMatchObject({ handlerName: 'onOrder', topics: ['orders'], groupId: 'orders-service' })
+    expect(spec).toMatchObject({ handlerName: 'onOrder', topics: ['orders'], groupID: 'orders-service' })
   })
 
   it('supports multiple listener methods on one handler class', () => {
     @KafkaHandler()
     class MultiConsumer {
-      @KafkaListener({ topic: 'a' })
+      @KafkaListener({ topics: 'a' })
       onA() {}
 
       @KafkaListener({ topics: ['b', 'c'], autocommit: false })
@@ -43,10 +43,10 @@ describe('@KafkaListener', () => {
   it('carries concurrency and maxBuffered in the spec, and leaves them unset otherwise', () => {
     @KafkaHandler()
     class TunedConsumer {
-      @KafkaListener({ topic: 'a', concurrency: 4, maxBuffered: 200 })
+      @KafkaListener({ topics: 'a', concurrency: 4, maxBuffered: 200 })
       onA() {}
 
-      @KafkaListener({ topic: 'b' })
+      @KafkaListener({ topics: 'b' })
       onB() {}
     }
 
@@ -60,16 +60,16 @@ describe('@KafkaListener', () => {
   it('carries batch in the spec as given, and leaves it unset otherwise', () => {
     @KafkaHandler()
     class BatchConsumer {
-      @KafkaListener({ topic: 'a', batch: 10 })
+      @KafkaListener({ topics: 'a', batch: 10 })
       onA() {}
 
-      @KafkaListener({ topic: 'b', batch: true })
+      @KafkaListener({ topics: 'b', batch: true })
       onB() {}
 
-      @KafkaListener({ topic: 'c', batch: false })
+      @KafkaListener({ topics: 'c', batch: false })
       onC() {}
 
-      @KafkaListener({ topic: 'd' })
+      @KafkaListener({ topics: 'd' })
       onD() {}
     }
 
@@ -80,10 +80,10 @@ describe('@KafkaListener', () => {
   it('carries schema in the spec as given, and leaves it unset otherwise', () => {
     @KafkaHandler()
     class SchemaConsumer {
-      @KafkaListener({ topic: 'a', schema: { value: Order } })
+      @KafkaListener({ topics: 'a', schema: { value: Order } })
       onA() {}
 
-      @KafkaListener({ topic: 'b' })
+      @KafkaListener({ topics: 'b' })
       onB() {}
     }
 
@@ -95,10 +95,10 @@ describe('@KafkaListener', () => {
   it('carries schema.tombstones in the spec, and leaves it unset otherwise', () => {
     @KafkaHandler()
     class TombstoneConsumer {
-      @KafkaListener({ topic: 'a', schema: { value: Order, tombstones: true } })
+      @KafkaListener({ topics: 'a', schema: { value: Order, tombstones: true } })
       onA() {}
 
-      @KafkaListener({ topic: 'b', schema: { value: Order } })
+      @KafkaListener({ topics: 'b', schema: { value: Order } })
       onB() {}
     }
 
@@ -109,7 +109,7 @@ describe('@KafkaListener', () => {
   })
 
   it('keeps the options each class was given when the object is reused', () => {
-    const options: KafkaListenerOptions = { topic: 'first', schema: { value: Order } }
+    const options: KafkaListenerOptions = { topics: 'first', schema: { value: Order } }
     const topics = ['x']
 
     @KafkaHandler()
@@ -117,7 +117,7 @@ describe('@KafkaListener', () => {
       @KafkaListener(options)
       onFirst() {}
     }
-    options.topic = 'second'
+    options.topics = 'second'
     options.schema!.value = Other
 
     @KafkaHandler()
@@ -140,7 +140,7 @@ describe('@KafkaListener', () => {
   })
 
   it('keeps the options each class had when it was decorated, with one decorator applied twice', () => {
-    const options: KafkaListenerOptions = { topic: 'orders', groupId: 'first' }
+    const options: KafkaListenerOptions = { topics: 'orders', groupID: 'first' }
     const listen = KafkaListener(options)
 
     @KafkaHandler()
@@ -148,7 +148,7 @@ describe('@KafkaListener', () => {
       @listen
       onFirst() {}
     }
-    options.groupId = 'second'
+    options.groupID = 'second'
 
     @KafkaHandler()
     class Second {
@@ -156,15 +156,15 @@ describe('@KafkaListener', () => {
       onSecond() {}
     }
 
-    expect(getHandlerListeners(First, {})[0]?.groupId).toBe('first')
-    expect(getHandlerListeners(Second, {})[0]?.groupId).toBe('second')
+    expect(getHandlerListeners(First, {})[0]?.groupID).toBe('first')
+    expect(getHandlerListeners(Second, {})[0]?.groupID).toBe('second')
   })
 
   it('reads the options a class provides through getters', () => {
     let schemaReads = 0
 
     class Options implements KafkaListenerOptions {
-      get topic() {
+      get topics() {
         return 'orders'
       }
 
@@ -173,7 +173,7 @@ describe('@KafkaListener', () => {
         return { value: Order }
       }
 
-      get groupId() {
+      get groupID() {
         return 'orders-service'
       }
     }
@@ -185,7 +185,7 @@ describe('@KafkaListener', () => {
     }
 
     const [spec] = getHandlerListeners(GetterConsumer, {})
-    expect([spec?.topics, spec?.groupId]).toEqual([['orders'], 'orders-service'])
+    expect([spec?.topics, spec?.groupID]).toEqual([['orders'], 'orders-service'])
     expect(schemaReads).toBe(1)
     expect(spec?.schema?.value).toBe(Order)
   })
@@ -196,8 +196,8 @@ describe('@KafkaListener', () => {
     @KafkaHandler()
     class CallbackConsumer {
       @KafkaListener<{ tuning: { concurrency: number; maxBuffered: number } }>((o, { config }) => {
-        o.topic = 'orders'
-        o.groupId = 'orders-service'
+        o.topics = 'orders'
+        o.groupID = 'orders-service'
         o.autocommit = false
         o.deserializers = deserializers
         o.concurrency = config.tuning.concurrency
@@ -212,7 +212,7 @@ describe('@KafkaListener', () => {
     const [spec] = getHandlerListeners(CallbackConsumer, config)
     expect(spec).toMatchObject({
       topics: ['orders'],
-      groupId: 'orders-service',
+      groupID: 'orders-service',
       autocommit: false,
       concurrency: 4,
       maxBuffered: 200,
@@ -226,17 +226,17 @@ describe('@KafkaListener', () => {
     @KafkaHandler()
     class StackedConsumer {
       @KafkaListener(o => {
-        o.topic = 'from-callback'
-        o.groupId = 'first'
+        o.topics = 'from-callback'
+        o.groupID = 'first'
       })
-      @KafkaListener({ topic: 'from-options', groupId: 'second', concurrency: 2 })
+      @KafkaListener({ topics: 'from-options', groupID: 'second', concurrency: 2 })
       onOrder() {}
     }
 
     const [spec, ...rest] = getHandlerListeners(StackedConsumer, {})
     expect(rest).toEqual([])
     expect(spec?.topics).toEqual(['from-options', 'from-callback'])
-    expect([spec?.groupId, spec?.concurrency]).toEqual(['first', 2])
+    expect([spec?.groupID, spec?.concurrency]).toEqual(['first', 2])
   })
 
   it('reports the callback that threw on a method named by a symbol', () => {

@@ -21,7 +21,7 @@ export class ErrKafkaMissingTopic extends ErrKafka {
   constructor(handler: string) {
     super(
       errMessage(`Cannot register Kafka listener "${handler}": no topic declared`)
-        .solutions('Pass a topic to @KafkaListener, for example @KafkaListener({ topic: "orders" })')
+        .solutions('Pass a topic to @KafkaListener, for example @KafkaListener({ topics: "orders" })')
         .reference('@caffeinejs/kafka', ErrKafkaMissingTopic)
         .build(),
       'ERR_KAFKA_MISSING_TOPIC',
@@ -139,7 +139,7 @@ export class ErrKafkaNackExhausted extends ErrKafka {
  *
  * @example
  * ```ts
- * @KafkaListener({ topic: 'orders', batch: true })
+ * @KafkaListener({ topics: 'orders', batch: true })
  * async onOrders(messages: KafkaMessage<Order>[]) {
  *   for (const [index, message] of messages.entries()) {
  *     try {
@@ -444,9 +444,9 @@ export class ErrKafkaInvalidParameter extends ErrKafka {
 
 /** Carried by the container's `error` event when a consumer's message stream ends while the container runs. */
 export class ErrKafkaStreamEnded extends ErrKafka {
-  constructor(groupId: string) {
+  constructor(groupID: string) {
     super(
-      errMessage(`Cannot consume Kafka group "${groupId}": the message stream ended while the container was running`)
+      errMessage(`Cannot consume Kafka group "${groupID}": the message stream ended while the container was running`)
         .reference('@caffeinejs/kafka', ErrKafkaStreamEnded)
         .build(),
       'ERR_KAFKA_STREAM_ENDED',

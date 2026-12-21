@@ -26,7 +26,7 @@ function fakeMessage(commit: () => void = () => {}): KafkaMessage {
 function makeContext(message: KafkaMessage, template: KafkaTemplate): KafkaContext {
   return new KafkaContext({
     message,
-    groupId: 'g1',
+    groupID: 'g1',
     instance: 'orders',
     consumer: {} as ConsumerClient,
     stream: {} as ConsumerStream,
@@ -44,7 +44,7 @@ describe('KafkaContext', () => {
     expect(ctx.key).toBe('k1')
     expect(ctx.value).toEqual({ id: 7 })
     expect(ctx.headers.get('h')).toEqual(Buffer.from('v'))
-    expect(ctx.groupId).toBe('g1')
+    expect(ctx.groupID).toBe('g1')
     expect(ctx.instance).toBe('orders')
     expect(ctx.attempt).toBe(1)
   })
@@ -122,7 +122,7 @@ describe('KafkaContext', () => {
     const message = { ...fakeMessage(), topic: 'orders-g1-retry-0' }
     const init = {
       message,
-      groupId: 'g1',
+      groupID: 'g1',
       instance: 'orders',
       consumer: {} as ConsumerClient,
       stream: {} as ConsumerStream,
@@ -138,7 +138,7 @@ describe('KafkaContext', () => {
     const stream = {} as ConsumerStream
     const ctx = new KafkaContext({
       message: fakeMessage(),
-      groupId: 'g1',
+      groupID: 'g1',
       instance: 'orders',
       consumer,
       stream,

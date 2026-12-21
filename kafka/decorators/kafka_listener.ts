@@ -6,12 +6,10 @@ import type { Duration } from '@caffeinejs/std/duration'
 import type { KafkaDeserializers } from '../config.js'
 import { configureListener } from './registrar.js'
 
-/** Options for a `@KafkaListener` method. Either `topic` or `topics` is required. */
+/** Options for a `@KafkaListener` method. */
 export interface KafkaListenerOptions {
-  /** A single topic to subscribe to. */
-  topic?: string
-  /** Multiple topics to subscribe to. */
-  topics?: readonly string[]
+  /** The topic, or the topics, to subscribe to. */
+  topics: string | readonly string[]
   /**
    * Consumer group id; falls back to the instance's `groupId` when omitted.
    *
@@ -20,7 +18,7 @@ export interface KafkaListenerOptions {
    * to have it receive every record. They also share that topic's retry topics, so a record one of them failed may be
    * retried by another.
    */
-  groupId?: string
+  groupID?: string
   /**
    * The `@platformatic/kafka` autocommit of this listener's consumer, used only under `ackMode: 'auto'`. Unset or
    * `true` commits each fetched batch as it arrives, before its records are handled. A `Duration` of at least
@@ -87,17 +85,18 @@ export interface KafkaListenerOptions {
  * the listener. It must be synchronous. What it throws fails start-up with `ErrKafkaListenerConfiguration`.
  */
 export type KafkaListenerConfigurer<C = unknown> = (
-  options: KafkaListenerOptions,
+  options: Partial<KafkaListenerOptions>,
   kit: Pick<FeatureConfigureKit<C>, 'config'>,
 ) => void | undefined
 
 // Read field by field, so what a getter answers is kept, and with the topics copied: an options object reused and
 // changed for another class must not change this listener.
-function read(options: KafkaListenerOptions) {
+function read(options: Partial<KafkaListenerOptions>) {
+  const topics = options.topics
   const schema = options.schema
   return {
-    topics: [...(options.topics ?? (options.topic !== undefined ? [options.topic] : []))],
-    groupId: options.groupId,
+    topics: typeof topics === 'string' ? [topics] : [...(topics ?? [])],
+    groupID: options.groupID,
     autocommit: options.autocommit,
     deserializers: options.deserializers,
     concurrency: options.concurrency,
@@ -112,7 +111,7 @@ function read(options: KafkaListenerOptions) {
  * subscribed topic(s). The class must be decorated with `@KafkaHandler`.
  *
  * ```ts
- * @KafkaListener({ topic: 'orders', groupId: 'orders-service' })
+ * @KafkaListener({ topics: 'orders', groupID: 'orders-service' })
  * onOrder(message: KafkaMessage) { ... }
  * ```
  *
@@ -121,7 +120,7 @@ function read(options: KafkaListenerOptions) {
  *
  * ```ts
  * @KafkaListener<AppConfig>((o, { config }) => {
- *   o.topic = config.topics.orders
+ *   o.topics = config.topics.orders
  * })
  * onOrder(message: KafkaMessage<Order>) { ... }
  * ```
@@ -133,15 +132,15 @@ export function KafkaListener<C = unknown>(options: KafkaListenerOptions | Kafka
     configureListener(context, (builder, config) => {
       let own: ReturnType<typeof read>
       if (typeof given === 'function') {
-        const written: KafkaListenerOptions = {}
+        const written: Partial<KafkaListenerOptions> = {}
         given(written, { config: config as ConfigSnapshot<C> })
         own = read(written)
       } else {
         own = given
       }
       builder.handler(context.name).topics(own.topics)
-      if (own.groupId !== undefined) {
-        builder.groupId(own.groupId)
+      if (own.groupID !== undefined) {
+        builder.groupID(own.groupID)
       }
       if (own.autocommit !== undefined) {
         builder.autocommit(own.autocommit)

@@ -26,11 +26,11 @@ export type KafkaRetryConfigurer<C = unknown> = (
  * one) for non-blocking retry on just this listener.
  *
  * ```ts
- * @KafkaListener({ topic: 'orders' })
+ * @KafkaListener({ topics: 'orders' })
  * @KafkaRetry({ attempts: 3, backoff: { type: 'exponential', delay: 500 * Millisecond } })   // blocking
  * onOrder(order: Order) { ... }
  *
- * @KafkaListener({ topic: 'emails' })
+ * @KafkaListener({ topics: 'emails' })
  * @KafkaRetry(retryTopics({ attempts: 4, backoff: { type: 'fixed', delay: 1 * Second } }))   // non-blocking
  * onEmail(email: Email) { ... }
  * ```
@@ -39,7 +39,7 @@ export type KafkaRetryConfigurer<C = unknown> = (
  * know which application it runs in, so name the configuration's type.
  *
  * ```ts
- * @KafkaListener({ topic: 'orders' })
+ * @KafkaListener({ topics: 'orders' })
  * @KafkaRetry<AppConfig>(({ config }) => retryTopics(config.retry))
  * onOrder(message: KafkaMessage<Order>) { ... }
  * ```

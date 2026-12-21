@@ -8,7 +8,7 @@ import { configureListener } from './registrar.js'
  * array of records.
  *
  * ```ts
- * @KafkaListener({ topic: 'orders' })
+ * @KafkaListener({ topics: 'orders' })
  * @KafkaParams(k => [k.value(), k.key(), k.header('trace')])
  * onOrder(order: Order, key: string, trace: string) { ... }
  * ```

@@ -18,7 +18,7 @@ import { ErrKafkaDeserialization, ErrKafkaSchemaFetch, ErrKafkaSchemaFormat } fr
 import type { KafkaBuilder } from '../kafka_builder.js'
 import type { KafkaFailure } from '../observability/observability.js'
 import { encodeJSON, startRegistry, type StubRegistry } from '../schema_registry.testkit.js'
-import { kafkaListenerContainer, RetryHeaders } from '../symbols.js'
+import { IKafkaListenerContainer, RetryHeaders } from '../symbols.js'
 
 const ORDER_V1 = JSON.stringify({
   type: 'object',
@@ -44,7 +44,7 @@ let batches: KafkaMessage[][] = []
 @KafkaHandler()
 @Profile('sr-orders')
 class OrdersConsumer {
-  @KafkaListener({ topic: 'sr-orders', groupId: 'sr-g' })
+  @KafkaListener({ topics: 'sr-orders', groupID: 'sr-g' })
   onOrder(message: KafkaMessage): void {
     handled.push(message)
   }
@@ -57,7 +57,7 @@ class ErrBoom extends Error {
 @KafkaHandler()
 @Profile('sr-retry')
 class RetryConsumer {
-  @KafkaListener({ topic: 'sr-retry', groupId: 'sr-retry-g' })
+  @KafkaListener({ topics: 'sr-retry', groupID: 'sr-retry-g' })
   onOrder(message: KafkaMessage): void {
     handled.push(message)
     throw new ErrBoom('cannot place the order')
@@ -67,7 +67,7 @@ class RetryConsumer {
 @KafkaHandler()
 @Profile('sr-batch')
 class BatchConsumer {
-  @KafkaListener({ topic: 'sr-batch', groupId: 'sr-batch-g', batch: 10 })
+  @KafkaListener({ topics: 'sr-batch', groupID: 'sr-batch-g', batch: 10 })
   @KafkaParams(k => [k.message()])
   onOrders(messages: KafkaMessage[]): void {
     batches.push(messages)
@@ -77,12 +77,12 @@ class BatchConsumer {
 @KafkaHandler()
 @Profile('sr-opt-out')
 class OptOutConsumer {
-  @KafkaListener({ topic: 'sr-plain', groupId: 'sr-plain-g', deserializers: { value: jsonDeserializer as never } })
+  @KafkaListener({ topics: 'sr-plain', groupID: 'sr-plain-g', deserializers: { value: jsonDeserializer as never } })
   onPlain(message: KafkaMessage): void {
     handled.push(message)
   }
 
-  @KafkaListener({ topic: 'sr-raw', groupId: 'sr-raw-g', deserializers: { value: ((data: Buffer) => data) as never } })
+  @KafkaListener({ topics: 'sr-raw', groupID: 'sr-raw-g', deserializers: { value: ((data: Buffer) => data) as never } })
   onRaw(message: KafkaMessage): void {
     handled.push(message)
   }
@@ -91,7 +91,7 @@ class OptOutConsumer {
 @KafkaHandler()
 @Profile('sr-opt-out-retry')
 class OptOutRetryConsumer {
-  @KafkaListener({ topic: 'sr-raw', groupId: 'sr-raw-g', deserializers: { value: ((data: Buffer) => data) as never } })
+  @KafkaListener({ topics: 'sr-raw', groupID: 'sr-raw-g', deserializers: { value: ((data: Buffer) => data) as never } })
   onRaw(message: KafkaMessage): void {
     handled.push(message)
     throw new ErrBoom('cannot place the order')
@@ -102,8 +102,8 @@ class OptOutRetryConsumer {
 @Profile('sr-own-key')
 class OwnKeyConsumer {
   @KafkaListener({
-    topic: 'sr-own-key',
-    groupId: 'sr-own-key-g',
+    topics: 'sr-own-key',
+    groupID: 'sr-own-key-g',
     deserializers: { key: ((data?: Buffer) => `key:${data?.toString()}`) as never },
   })
   onOrder(message: KafkaMessage): void {
@@ -148,7 +148,7 @@ describe('a schema registry through the engine', () => {
     )
     await app.run()
     running = app
-    const container = app.container.get<KafkaListenerContainer>(kafkaListenerContainer('default'))
+    const container = app.container.get<KafkaListenerContainer>(IKafkaListenerContainer('default'))
     return { broker, container }
   }
 

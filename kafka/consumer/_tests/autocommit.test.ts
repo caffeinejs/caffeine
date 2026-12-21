@@ -14,21 +14,21 @@ import { ErrKafkaInvalidOption } from '../../errors.js'
 @KafkaHandler()
 @Profile('ac')
 class AcFirst {
-  @KafkaListener({ topic: 'ac-a', groupId: 'ac', autocommit: 500 })
+  @KafkaListener({ topics: 'ac-a', groupID: 'ac', autocommit: 500 })
   onA(): void {}
 }
 
 @KafkaHandler()
 @Profile('ac')
 class AcSecond {
-  @KafkaListener({ topic: 'ac-b', groupId: 'ac' })
+  @KafkaListener({ topics: 'ac-b', groupID: 'ac' })
   onB(): void {}
 }
 
 @KafkaHandler()
 @Profile('ac-off')
 class AcOff {
-  @KafkaListener({ topic: 'ac-off', groupId: 'ac', autocommit: false })
+  @KafkaListener({ topics: 'ac-off', groupID: 'ac', autocommit: false })
   onOff(): void {}
 }
 

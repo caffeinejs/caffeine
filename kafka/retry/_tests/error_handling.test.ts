@@ -11,7 +11,7 @@ class ErrBad extends Error {
   override name = 'ErrBad'
 }
 
-const context = { attempt: 1, sourceTopic: 'orders', groupId: 'g', instance: 'default' }
+const context = { attempt: 1, sourceTopic: 'orders', groupID: 'g', instance: 'default' }
 
 // A consumed record that kept no bytes, so its dead letter is sent from its deserialized key and value.
 function withoutBytes(): KafkaMessage {
@@ -65,7 +65,7 @@ describe('deadLetterRecoverer', () => {
     expect(broker.sent.map(message => message.topic)).toEqual(['orders-g.DLT'])
   })
 
-  it('publishes to ${sourceTopic}-${groupId}.DLT with exception + provenance headers', async () => {
+  it('publishes to ${sourceTopic}-${groupID}.DLT with exception + provenance headers', async () => {
     const broker = new FakeBroker()
     const template = templateOn(broker)
     const recover = deadLetterRecoverer(template)
@@ -73,7 +73,7 @@ describe('deadLetterRecoverer', () => {
     await recover(withoutBytes(), new ErrBad('boom'), {
       attempt: 3,
       sourceTopic: 'orders',
-      groupId: 'g',
+      groupID: 'g',
       instance: 'default',
     })
 
@@ -99,7 +99,7 @@ describe('deadLetterRecoverer', () => {
     const recover = deadLetterRecoverer(template, { stackTrace: true })
     const error = new ErrBad('boom')
 
-    await recover(withoutBytes(), error, { attempt: 1, sourceTopic: 'orders', groupId: 'g', instance: 'default' })
+    await recover(withoutBytes(), error, { attempt: 1, sourceTopic: 'orders', groupID: 'g', instance: 'default' })
 
     expect((broker.sent[0]!.headers as Record<string, unknown>)['x-exception-stacktrace']).toBe(error.stack)
   })
@@ -119,7 +119,7 @@ describe('deadLetterRecoverer', () => {
       ]),
     }
 
-    await recover(record, new ErrBad('boom'), { attempt: 2, sourceTopic: 'orders', groupId: 'g', instance: 'default' })
+    await recover(record, new ErrBad('boom'), { attempt: 2, sourceTopic: 'orders', groupID: 'g', instance: 'default' })
 
     const message = broker.sent[0]!
     const headers = message.headers as Record<string, unknown>
@@ -140,7 +140,7 @@ describe('deadLetterRecoverer', () => {
       ]),
     }
 
-    await recover(record, new ErrBad('boom'), { attempt: 1, sourceTopic: 'orders', groupId: 'g', instance: 'default' })
+    await recover(record, new ErrBad('boom'), { attempt: 1, sourceTopic: 'orders', groupID: 'g', instance: 'default' })
 
     const headers = broker.sent[0]!.headers as Record<string, unknown>
     expect(headers['x-original-partition']?.toString()).toBe('3')
@@ -157,7 +157,7 @@ describe('deadLetterRecoverer', () => {
       headers: new Map([['x-original-timestamp', Buffer.from('1')]]),
     }
 
-    await recover(record, new ErrBad('boom'), { attempt: 1, sourceTopic: 'orders', groupId: 'g', instance: 'default' })
+    await recover(record, new ErrBad('boom'), { attempt: 1, sourceTopic: 'orders', groupID: 'g', instance: 'default' })
 
     const headers = broker.sent[0]!.headers as Record<string, unknown>
     expect(headers['x-original-timestamp']?.toString()).toBe('1700000000000')
@@ -174,7 +174,7 @@ describe('deadLetterRecoverer', () => {
       headers: new Map([['x-original-timestamp', Buffer.from('1700000000000')]]),
     }
 
-    await recover(record, new ErrBad('boom'), { attempt: 2, sourceTopic: 'orders', groupId: 'g', instance: 'default' })
+    await recover(record, new ErrBad('boom'), { attempt: 2, sourceTopic: 'orders', groupID: 'g', instance: 'default' })
 
     const headers = broker.sent[0]!.headers as Record<string, unknown>
     expect(headers['x-original-timestamp']?.toString()).toBe('1700000000000')
@@ -187,7 +187,7 @@ describe('deadLetterRecoverer', () => {
     const raw: RawRecord = { captured: true, orderKey: 'k1', key: Buffer.from('k1'), value: Buffer.from([0xff, 0x00]) }
     const record: KafkaMessage = { ...withoutBytes(), metadata: { [kRaw]: raw } }
 
-    await recover(record, new ErrBad('boom'), { attempt: 1, sourceTopic: 'orders', groupId: 'g', instance: 'default' })
+    await recover(record, new ErrBad('boom'), { attempt: 1, sourceTopic: 'orders', groupID: 'g', instance: 'default' })
 
     expect(broker.sent).toHaveLength(1)
     const message = broker.sent[0]!
@@ -220,7 +220,7 @@ describe('deadLetterRecoverer', () => {
     const raw: RawRecord = { captured: true, key: Buffer.from('k1'), value: null }
     const record: KafkaMessage = { ...withoutBytes(), value: undefined, metadata: { [kRaw]: raw } }
 
-    await recover(record, new ErrBad('boom'), { attempt: 1, sourceTopic: 'orders', groupId: 'g', instance: 'default' })
+    await recover(record, new ErrBad('boom'), { attempt: 1, sourceTopic: 'orders', groupID: 'g', instance: 'default' })
 
     expect(broker.sent[0]!.value).toBe(null)
   })
@@ -232,7 +232,7 @@ describe('deadLetterRecoverer', () => {
     const raw: RawRecord = { captured: false, orderKey: 'k1' }
     const record: KafkaMessage = { ...withoutBytes(), metadata: { [kRaw]: raw } }
 
-    await recover(record, new ErrBad('boom'), { attempt: 1, sourceTopic: 'orders', groupId: 'g', instance: 'default' })
+    await recover(record, new ErrBad('boom'), { attempt: 1, sourceTopic: 'orders', groupID: 'g', instance: 'default' })
 
     expect(broker.sent).toHaveLength(1)
     expect(broker.sent[0]!.key).toBe('k1')
@@ -247,7 +247,7 @@ describe('deadLetterRecoverer', () => {
     await recover(withoutBytes(), new Error('x'), {
       attempt: 1,
       sourceTopic: 'orders',
-      groupId: 'g',
+      groupID: 'g',
       instance: 'default',
     })
 

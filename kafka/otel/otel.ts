@@ -341,7 +341,7 @@ export function instrumentKafka(options: KafkaInstrumentationOptions = {}): () =
       'messaging.operation.type': 'process',
       'messaging.operation.name': 'process',
       'messaging.destination.name': ctx.topic,
-      'messaging.consumer.group.name': ctx.groupId,
+      'messaging.consumer.group.name': ctx.groupID,
       'messaging.destination.partition.id': String(ctx.partition),
       ...(batch ? { 'messaging.batch.message_count': ctx.records.length } : {}),
       ...(!batch && ctx.offset <= BigInt(Number.MAX_SAFE_INTEGER)
@@ -361,7 +361,7 @@ export function instrumentKafka(options: KafkaInstrumentationOptions = {}): () =
       'messaging.operation.name': 'process',
       'messaging.destination.name': ctx.topic,
       'messaging.destination.partition.id': String(ctx.partition),
-      'messaging.consumer.group.name': ctx.groupId,
+      'messaging.consumer.group.name': ctx.groupID,
     })
     const active = trace.setSpan(parent, span)
     ctx.wrap(fn => context.with(active, fn))
@@ -374,7 +374,7 @@ export function instrumentKafka(options: KafkaInstrumentationOptions = {}): () =
         ...SYSTEM,
         'messaging.operation.name': 'process',
         'messaging.destination.name': ctx.topic,
-        'messaging.consumer.group.name': ctx.groupId,
+        'messaging.consumer.group.name': ctx.groupID,
       }
       const started = open.get(ctx)
       // A delivery whose start was not recorded, after a stop or a tracer that threw, records nothing.
@@ -426,31 +426,31 @@ export function instrumentKafka(options: KafkaInstrumentationOptions = {}): () =
   // it names, for the consumer that sampled.
   const lags = new Map<
     string,
-    { instance: string; groupId: string; consumer: string; partitions: readonly KafkaPartitionLag[] }
+    { instance: string; groupID: string; consumer: string; partitions: readonly KafkaPartitionLag[] }
   >()
 
   on<KafkaLagMessage>(KAFKA_CHANNELS.lag, message => {
-    const { instance, groupId, consumer } = message
+    const { instance, groupID, consumer } = message
     for (const topic of message.topics) {
-      const key = JSON.stringify([instance, groupId, consumer, topic])
+      const key = JSON.stringify([instance, groupID, consumer, topic])
       const partitions = message.partitions.filter(partition => partition.topic === topic)
       if (partitions.length === 0) {
         lags.delete(key)
       } else {
-        lags.set(key, { instance, groupId, consumer, partitions })
+        lags.set(key, { instance, groupID, consumer, partitions })
       }
     }
   })
 
   const observeLag: ObservableCallback = result => {
-    for (const { instance, groupId, consumer, partitions } of lags.values()) {
+    for (const { instance, groupID, consumer, partitions } of lags.values()) {
       for (const { topic, partition, lag } of partitions) {
         result.observe(Number(lag), {
           'kafka.instance': instance,
           'kafka.consumer.id': consumer,
           'messaging.destination.name': topic,
           'messaging.destination.partition.id': String(partition),
-          'messaging.consumer.group.name': groupId,
+          'messaging.consumer.group.name': groupID,
         })
       }
     }
@@ -465,7 +465,7 @@ export function instrumentKafka(options: KafkaInstrumentationOptions = {}): () =
 
   const ownerAttributes = (owner: KafkaClientOwner): Attributes => ({
     'kafka.instance': owner.instance,
-    ...(owner.groupId === undefined ? {} : { 'messaging.consumer.group.name': owner.groupId }),
+    ...(owner.groupID === undefined ? {} : { 'messaging.consumer.group.name': owner.groupID }),
   })
 
   // An own `error` once the operation failed.

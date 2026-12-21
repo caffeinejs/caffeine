@@ -33,7 +33,7 @@ beforeEach(() => {
 @Lifetime(Scopes.TRANSIENT)
 @Profile('lt-transient-below')
 class TransientBelowConsumer {
-  @KafkaListener({ topic: 'lt', groupId: 'lt' })
+  @KafkaListener({ topics: 'lt', groupID: 'lt' })
   on(): void {}
 }
 
@@ -41,14 +41,14 @@ class TransientBelowConsumer {
 @KafkaHandler()
 @Profile('lt-transient-above')
 class TransientAboveConsumer {
-  @KafkaListener({ topic: 'lt', groupId: 'lt' })
+  @KafkaListener({ topics: 'lt', groupID: 'lt' })
   on(): void {}
 }
 
 @KafkaHandler()
 @Profile('lt-default')
 class DefaultConsumer extends Recorder {
-  @KafkaListener({ topic: 'lt', groupId: 'lt' })
+  @KafkaListener({ topics: 'lt', groupID: 'lt' })
   on(): void {
     this.record()
   }
@@ -58,7 +58,7 @@ class DefaultConsumer extends Recorder {
 @Lifetime(Scopes.REFRESH)
 @Profile('lt-refresh')
 class RefreshConsumer extends Recorder {
-  @KafkaListener({ topic: 'lt', groupId: 'lt' })
+  @KafkaListener({ topics: 'lt', groupID: 'lt' })
   on(): void {
     this.record()
   }
@@ -68,7 +68,7 @@ class RefreshConsumer extends Recorder {
 @Lifetime(Scopes.REFRESH)
 @Profile('lt-refresh-batch')
 class RefreshBatchConsumer extends Recorder {
-  @KafkaListener({ topic: 'lt', groupId: 'lt', batch: true })
+  @KafkaListener({ topics: 'lt', groupID: 'lt', batch: true })
   on(): void {
     this.record()
   }
@@ -78,7 +78,7 @@ class RefreshBatchConsumer extends Recorder {
 @Lifetime(Scopes.REQUEST)
 @Profile('lt-request')
 class RequestConsumer extends Recorder {
-  @KafkaListener({ topic: 'lt', groupId: 'lt' })
+  @KafkaListener({ topics: 'lt', groupID: 'lt' })
   on(): void {
     this.record()
   }
@@ -95,7 +95,7 @@ class FailingRefreshConsumer {
     throw boom
   }
 
-  @KafkaListener({ topic: 'lt', groupId: 'lt' })
+  @KafkaListener({ topics: 'lt', groupID: 'lt' })
   on(): void {}
 }
 

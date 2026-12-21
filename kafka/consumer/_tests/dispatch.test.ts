@@ -120,7 +120,7 @@ const singletonReceived = deferred<KafkaMessage>()
 
 @KafkaHandler()
 class SingletonConsumer {
-  @KafkaListener({ topic: 'kt-orders' })
+  @KafkaListener({ topics: 'kt-orders' })
   onOrder(message: KafkaMessage): void {
     singletonReceived.resolve(message)
   }
@@ -131,7 +131,7 @@ let ktThrown: unknown
 
 @KafkaHandler()
 class ThrowingConsumer {
-  @KafkaListener({ topic: 'kt-err' })
+  @KafkaListener({ topics: 'kt-err' })
   onEvent(): void {
     ktThrown = new Error('boom')
     throw ktThrown
@@ -142,7 +142,7 @@ const paramsReceived = deferred<{ value: unknown; key: string }>()
 
 @KafkaHandler()
 class ParamsConsumer {
-  @KafkaListener({ topic: 'kt-params' })
+  @KafkaListener({ topics: 'kt-params' })
   @KafkaParams(k => [k.value(), k.key()])
   onEvent(value: unknown, key: string): void {
     paramsReceived.resolve({ value, key })
@@ -153,7 +153,7 @@ const pickReceived = deferred<unknown[]>()
 
 @KafkaHandler()
 class PickListConsumer {
-  @KafkaListener({ topic: 'kt-picks' })
+  @KafkaListener({ topics: 'kt-picks' })
   @KafkaParams([$k.key(), $k.value()])
   onEvent(...args: unknown[]): void {
     pickReceived.resolve(args)
@@ -166,7 +166,7 @@ describe('KafkaListenerContainer', () => {
   it('dispatches a produced message to the matching @KafkaListener (singleton)', async () => {
     const broker = new FakeBroker()
     const app = createApplication({}).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('localhost:9092').groupId(GROUP)),
+      KafkaWithClients(broker.clients(), k => k.brokers('localhost:9092').groupID(GROUP)),
     )
 
     const built = app
@@ -187,7 +187,7 @@ describe('KafkaListenerContainer', () => {
       KafkaWithClients(broker.clients(), k =>
         k
           .brokers('localhost:9092')
-          .groupId(GROUP)
+          .groupID(GROUP)
           .onFailure(failure => failureSeen.resolve(failure)),
       ),
     )
@@ -213,7 +213,7 @@ describe('KafkaListenerContainer', () => {
   it('extracts handler arguments via @KafkaParams', async () => {
     const broker = new FakeBroker()
     const app = createApplication({}).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('localhost:9092').groupId(GROUP)),
+      KafkaWithClients(broker.clients(), k => k.brokers('localhost:9092').groupID(GROUP)),
     )
 
     const built = app
@@ -230,7 +230,7 @@ describe('KafkaListenerContainer', () => {
   it('takes the @KafkaParams pickers as a list, in argument order', async () => {
     const broker = new FakeBroker()
     const built = createApplication({}).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('localhost:9092').groupId(GROUP)),
+      KafkaWithClients(broker.clients(), k => k.brokers('localhost:9092').groupID(GROUP)),
     )
     await built.run()
 

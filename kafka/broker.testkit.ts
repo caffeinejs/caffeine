@@ -22,7 +22,7 @@ import { DEFAULT_INSTANCE } from './symbols.js'
 
 /** One call to a fake consumer's `consume`, as the engine made it. */
 export interface ConsumeCall {
-  groupId: string
+  groupID: string
   topics: string[]
   autocommit?: boolean | Duration
   fallbackMode?: KafkaFallbackMode
@@ -30,7 +30,7 @@ export interface ConsumeCall {
 
 /** One call to a fake consumer's `startLagMonitoring`, as the engine made it. */
 export interface LagMonitor {
-  groupId: string
+  groupID: string
   topics: string[]
   interval: Duration
 }
@@ -42,7 +42,7 @@ export interface FakeBrokerOptions {
   /** Existing topics' partition counts, returned by the fake admin's `partitionCounts` (retry-topic inheritance). */
   partitions?: Record<string, number>
   /** Makes `consume` reject for a group: `attempt` is the 1-based consume count of that group id. */
-  consumeError?: (groupId: string, attempt: number) => Error | undefined
+  consumeError?: (groupID: string, attempt: number) => Error | undefined
   /** When true, a commit lands only on {@link FakeBroker.releaseCommits}; until then its promise stays pending. */
   holdCommits?: boolean
   /** When it returns an error, the commit of `message` rejects with it and records nothing. */
@@ -50,7 +50,7 @@ export interface FakeBrokerOptions {
   /** When set, every consumer's `close()` waits for it before it resolves. */
   closeGate?: Promise<void>
   /** When it returns a promise, `consume` waits for it before it resolves or rejects (`attempt` as for `consumeError`). */
-  consumeGate?: (groupId: string, attempt: number) => Promise<void> | undefined
+  consumeGate?: (groupID: string, attempt: number) => Promise<void> | undefined
   /**
    * When it returns anything but `undefined`, the producer's `send` rejects with it and records nothing. `attempt` is
    * the 1-based count of sends to `message.topic`, rejected ones included.
@@ -88,12 +88,12 @@ interface StreamHooks {
 }
 
 interface LiveConsumer {
-  readonly groupId: string
-  readonly listeners: Array<[KafkaConsumerEvent | 'heartbeat' | 'lost', (payload: { groupId: string }) => void]>
+  readonly groupID: string
+  readonly listeners: Array<[KafkaConsumerEvent | 'heartbeat' | 'lost', (payload: { groupID: string }) => void]>
 }
 
 class FakeStream implements ConsumerStream {
-  readonly groupId: string
+  readonly groupID: string
   readonly topics: Set<string>
   /** The group generation stamped as `metadata.consumer.generationId` on records delivered from now on. */
   generation = 0
@@ -113,13 +113,13 @@ class FakeStream implements ConsumerStream {
   #failure?: { error: unknown }
 
   constructor(
-    groupId: string,
+    groupID: string,
     topics: string[],
     hooks: StreamHooks,
     deserializers?: KafkaDeserializers,
     beforeDeserialization?: BeforeDeserializationHook,
   ) {
-    this.groupId = groupId
+    this.groupID = groupID
     this.topics = new Set(topics)
     this.#hooks = hooks
     this.#deserializers = deserializers
@@ -343,11 +343,11 @@ export class FakeBroker {
   readonly #partitions: Record<string, number>
   readonly #adminError: FakeBrokerOptions['adminError']
   readonly #adminCloseError: FakeBrokerOptions['adminCloseError']
-  readonly #consumeError?: (groupId: string, attempt: number) => Error | undefined
+  readonly #consumeError?: (groupID: string, attempt: number) => Error | undefined
   readonly #holdCommits: boolean
   readonly #commitError?: (message: KafkaMessage) => Error | undefined
   readonly #closeGate?: Promise<void>
-  readonly #consumeGate?: (groupId: string, attempt: number) => Promise<void> | undefined
+  readonly #consumeGate?: (groupID: string, attempt: number) => Promise<void> | undefined
   readonly #sendError?: (message: KafkaOutboundMessage, attempt: number) => unknown
   readonly #sendGate?: Promise<void>
   readonly #sendsTo = new Map<string, number>()
@@ -368,68 +368,68 @@ export class FakeBroker {
     this.#adminCloseError = options.adminCloseError
   }
 
-  /** Fires a lifecycle event, or `heartbeat`, with `{ groupId, detail }` to the listeners of `groupId`'s live consumers. */
-  fireEvent(event: KafkaConsumerEvent | 'heartbeat', groupId = 'g', detail?: unknown): void {
+  /** Fires a lifecycle event, or `heartbeat`, with `{ groupID, detail }` to the listeners of `groupID`'s live consumers. */
+  fireEvent(event: KafkaConsumerEvent | 'heartbeat', groupID = 'g', detail?: unknown): void {
     for (const consumer of this.#liveConsumers) {
-      if (consumer.groupId !== groupId) {
+      if (consumer.groupID !== groupID) {
         continue
       }
       for (const [registered, listener] of consumer.listeners) {
         if (registered === event) {
-          listener({ groupId, detail } as { groupId: string })
+          listener({ groupID, detail } as { groupID: string })
         }
       }
     }
   }
 
-  /** Fires `lag` with `{ groupId, detail: lag }` to the live consumers of `groupId` only. */
-  fireLag(groupId: string, lag: Map<string, bigint[]>): void {
+  /** Fires `lag` with `{ groupID, detail: lag }` to the live consumers of `groupID` only. */
+  fireLag(groupID: string, lag: Map<string, bigint[]>): void {
     for (const consumer of this.#liveConsumers) {
-      if (consumer.groupId !== groupId) {
+      if (consumer.groupID !== groupID) {
         continue
       }
       for (const [registered, listener] of consumer.listeners) {
         if (registered === 'lag') {
-          listener({ groupId, detail: lag } as { groupId: string })
+          listener({ groupID, detail: lag } as { groupID: string })
         }
       }
     }
   }
 
-  /** Fires `lost` with `{ groupId, error }` to the live consumers of `groupId` only: their group membership is gone. */
-  loseGroup(groupId: string, error: unknown): void {
+  /** Fires `lost` with `{ groupID, error }` to the live consumers of `groupID` only: their group membership is gone. */
+  loseGroup(groupID: string, error: unknown): void {
     for (const consumer of this.#liveConsumers) {
-      if (consumer.groupId !== groupId) {
+      if (consumer.groupID !== groupID) {
         continue
       }
       for (const [registered, listener] of consumer.listeners) {
         if (registered === 'lost') {
-          listener({ groupId, error } as { groupId: string })
+          listener({ groupID, error } as { groupID: string })
         }
       }
     }
   }
 
   /**
-   * Starts a new group generation: stamps `detail.generationId`, when given, on the records `groupId`'s open streams
-   * deliver from now on, and fires `join` with `{ groupId, detail }` to that group's live consumers only.
+   * Starts a new group generation: stamps `detail.generationId`, when given, on the records `groupID`'s open streams
+   * deliver from now on, and fires `join` with `{ groupID, detail }` to that group's live consumers only.
    */
   rejoin(
-    groupId: string,
+    groupID: string,
     detail: { generationId?: number; assignments?: Array<{ topic: string; partitions: number[] }> },
   ): void {
     for (const stream of this.streams) {
-      if (detail.generationId !== undefined && stream.groupId === groupId && !stream.isClosed) {
+      if (detail.generationId !== undefined && stream.groupID === groupID && !stream.isClosed) {
         stream.generation = detail.generationId
       }
     }
     for (const consumer of this.#liveConsumers) {
-      if (consumer.groupId !== groupId) {
+      if (consumer.groupID !== groupID) {
         continue
       }
       for (const [registered, listener] of consumer.listeners) {
         if (registered === 'join') {
-          listener({ groupId, detail } as { groupId: string })
+          listener({ groupID, detail } as { groupID: string })
         }
       }
     }
@@ -472,9 +472,9 @@ export class FakeBroker {
     return this.#until(() => this.sent.filter(m => m.topic === topic), count)
   }
 
-  /** Resolves once `groupId` has made `count` consume calls (rejected calls count), with those calls. */
-  consumesOf(groupId: string, count: number): Promise<readonly ConsumeCall[]> {
-    return this.#until(() => this.consumes.filter(c => c.groupId === groupId), count)
+  /** Resolves once `groupID` has made `count` consume calls (rejected calls count), with those calls. */
+  consumesOf(groupID: string, count: number): Promise<readonly ConsumeCall[]> {
+    return this.#until(() => this.consumes.filter(c => c.groupID === groupID), count)
   }
 
   /** Resolves once streams have handed out `count` records of `topic` to their readers, with those records. */
@@ -482,9 +482,9 @@ export class FakeBroker {
     return this.#until(() => this.delivered.filter(m => m.topic === topic), count)
   }
 
-  /** Resolves once a stream of `groupId` has been paused, as the engine does when it starts to stop. */
-  async pausedOf(groupId: string): Promise<void> {
-    await this.#until(() => this.paused.filter(g => g === groupId), 1)
+  /** Resolves once a stream of `groupID` has been paused, as the engine does when it starts to stop. */
+  async pausedOf(groupID: string): Promise<void> {
+    await this.#until(() => this.paused.filter(g => g === groupID), 1)
   }
 
   /** How many commits `holdCommits` is holding. */
@@ -499,14 +499,14 @@ export class FakeBroker {
     }
   }
 
-  /** Makes the newest open stream of `groupId` reject its pending or next read with `error`. */
-  failStream(groupId: string, error: unknown): void {
-    this.#newestOpenStream(groupId).fail(error)
+  /** Makes the newest open stream of `groupID` reject its pending or next read with `error`. */
+  failStream(groupID: string, error: unknown): void {
+    this.#newestOpenStream(groupID).fail(error)
   }
 
-  /** Makes the newest open stream of `groupId` end its pending or next read. */
-  endStream(groupId: string): void {
-    this.#newestOpenStream(groupId).end()
+  /** Makes the newest open stream of `groupID` end its pending or next read. */
+  endStream(groupID: string): void {
+    this.#newestOpenStream(groupID).end()
   }
 
   // A producer's send: rejects with the first error `sendError` gives for its messages, else records and delivers them.
@@ -553,36 +553,36 @@ export class FakeBroker {
           },
         }
       },
-      createConsumer: (_config, groupId): ConsumerClient => {
-        const live: LiveConsumer = { groupId, listeners: [] }
+      createConsumer: (_config, groupID): ConsumerClient => {
+        const live: LiveConsumer = { groupID, listeners: [] }
         this.#liveConsumers.add(live)
         return {
           consume: async options => {
             this.consumes.push({
-              groupId,
+              groupID,
               topics: [...options.topics],
               autocommit: options.autocommit,
               fallbackMode: options.fallbackMode,
             })
             this.#settle()
-            const attempt = this.consumes.filter(c => c.groupId === groupId).length
-            await this.#consumeGate?.(groupId, attempt)
-            const error = this.#consumeError?.(groupId, attempt)
+            const attempt = this.consumes.filter(c => c.groupID === groupID).length
+            await this.#consumeGate?.(groupID, attempt)
+            const error = this.#consumeError?.(groupID, attempt)
             if (error !== undefined) {
               throw error
             }
 
             const stream = new FakeStream(
-              groupId,
+              groupID,
               options.topics,
               {
-                onCommit: (message, gone) => this.#commit(groupId, message, gone),
+                onCommit: (message, gone) => this.#commit(groupID, message, gone),
                 onDelivered: message => {
                   this.delivered.push(message)
                   this.#settle()
                 },
                 onPause: () => {
-                  this.paused.push(groupId)
+                  this.paused.push(groupID)
                   this.#settle()
                 },
               },
@@ -590,20 +590,20 @@ export class FakeBroker {
               this.#applyDeserializers ? options.beforeDeserialization : undefined,
             )
             this.streams.push(stream)
-            this.#replay(stream, groupId, options.topics, options.fallbackMode)
+            this.#replay(stream, groupID, options.topics, options.fallbackMode)
             return stream
           },
           close: async () => {
             await this.#closeGate
             live.listeners.length = 0
             this.#liveConsumers.delete(live)
-            this.closed.push(groupId)
+            this.closed.push(groupID)
           },
           on: (event, listener) => {
-            live.listeners.push([event, listener as (payload: { groupId: string }) => void])
+            live.listeners.push([event, listener as (payload: { groupID: string }) => void])
           },
           startLagMonitoring: (topics, interval) => {
-            this.lagMonitors.push({ groupId, topics: [...topics], interval })
+            this.lagMonitors.push({ groupID, topics: [...topics], interval })
           },
         }
       },
@@ -643,8 +643,8 @@ export class FakeBroker {
   // Replays each subscribed partition from the group's position. A partition without a position follows the
   // fallback mode: `earliest` replays it all, `latest` (and the library default, `undefined`) nothing, `fail` fails
   // the stream.
-  #replay(stream: FakeStream, groupId: string, topics: string[], fallbackMode: KafkaFallbackMode | undefined): void {
-    const positions = this.#positions.get(groupId)
+  #replay(stream: FakeStream, groupID: string, topics: string[], fallbackMode: KafkaFallbackMode | undefined): void {
+    const positions = this.#positions.get(groupID)
     for (const topic of topics) {
       const logged = this.#log.get(topic)
       const count = Math.max(this.#partitions[topic] ?? 1, ...[...(logged?.keys() ?? [])].map(p => p + 1))
@@ -668,43 +668,43 @@ export class FakeBroker {
     }
   }
 
-  #newestOpenStream(groupId: string): FakeStream {
-    const stream = this.streams.findLast(s => s.groupId === groupId && !s.isClosed)
+  #newestOpenStream(groupID: string): FakeStream {
+    const stream = this.streams.findLast(s => s.groupID === groupID && !s.isClosed)
     if (stream === undefined) {
-      throw new Error(`No open stream for group "${groupId}"`)
+      throw new Error(`No open stream for group "${groupID}"`)
     }
     return stream
   }
 
-  #commit(groupId: string, message: KafkaMessage, gone: () => boolean): Promise<void> {
+  #commit(groupID: string, message: KafkaMessage, gone: () => boolean): Promise<void> {
     const error = this.#commitError?.(message)
     if (error !== undefined) {
       return Promise.reject(error)
     }
     if (!this.#holdCommits) {
-      this.#land(groupId, message, gone())
+      this.#land(groupID, message, gone())
       return Promise.resolve()
     }
     const { promise, resolve } = Promise.withResolvers<void>()
     this.#heldCommits.push(() => {
-      this.#land(groupId, message, gone())
+      this.#land(groupID, message, gone())
       resolve()
     })
     return promise
   }
 
   // A commit whose stream is gone by the time it lands is lost, as on a real broker: it is kept in `lateCommits`.
-  #land(groupId: string, message: KafkaMessage, late: boolean): void {
+  #land(groupID: string, message: KafkaMessage, late: boolean): void {
     if (late) {
       this.lateCommits.push(message)
       this.#settle()
       return
     }
     this.committed.push(message)
-    let positions = this.#positions.get(groupId)
+    let positions = this.#positions.get(groupID)
     if (positions === undefined) {
       positions = new Map()
-      this.#positions.set(groupId, positions)
+      this.#positions.set(groupID, positions)
     }
     const key = `${message.topic}:${message.partition}`
     const next = message.offset + 1n

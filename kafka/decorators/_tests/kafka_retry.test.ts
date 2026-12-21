@@ -28,7 +28,7 @@ let dispatched = deferred<unknown>()
 @KafkaHandler()
 @Profile('kr-attempts')
 class AttemptsConsumer {
-  @KafkaListener({ topic: 'kr-attempts' })
+  @KafkaListener({ topics: 'kr-attempts' })
   @KafkaRetry<AppConfig>(({ config }) => ({ attempts: config.retry.attempts }))
   onOrder(): void {
     attempted++
@@ -39,7 +39,7 @@ class AttemptsConsumer {
 @KafkaHandler()
 @Profile('kr-topics')
 class TopicsConsumer {
-  @KafkaListener({ topic: 'kr-topics' })
+  @KafkaListener({ topics: 'kr-topics' })
   @KafkaRetry<AppConfig>(({ config }) => retryTopics(config.retry))
   onOrder(message: KafkaMessage): void {
     if (message.topic === 'kr-topics') {
@@ -64,7 +64,7 @@ class ClassStrategy {
 @KafkaHandler()
 @Profile('kr-function')
 class FunctionStrategyConsumer {
-  @KafkaListener({ topic: 'kr-function' })
+  @KafkaListener({ topics: 'kr-function' })
   @KafkaRetry(ClassStrategy)
   onOrder(): void {}
 }
@@ -74,7 +74,7 @@ const boom = new Error('the callback failed')
 @KafkaHandler()
 @Profile('kr-throws')
 class ThrowingConsumer {
-  @KafkaListener({ topic: 'kr-throws' })
+  @KafkaListener({ topics: 'kr-throws' })
   @KafkaRetry(() => {
     throw boom
   })
@@ -85,7 +85,7 @@ describe('@KafkaRetry with a callback', () => {
   it('fails start-up when the callback throws, rather than start without its retries', async () => {
     const broker = new FakeBroker()
     const app = createApplication({ config: configOf(3), profiles: ['kr-throws'] }).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('kr')),
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupID('kr')),
     )
 
     const error: unknown = await app.run().catch((reason: unknown) => reason)
@@ -100,7 +100,7 @@ describe('@KafkaRetry with a callback', () => {
     attempted = 0
     const broker = new FakeBroker()
     const app = createApplication({ config: configOf(3), profiles: ['kr-attempts'] }).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('kr')),
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupID('kr')),
     )
     await app.run()
 
@@ -115,7 +115,7 @@ describe('@KafkaRetry with a callback', () => {
     retried = deferred<string>()
     const broker = new FakeBroker()
     const app = createApplication({ config: configOf(2), profiles: ['kr-topics'] }).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('kr')),
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupID('kr')),
     )
     await app.run()
 
@@ -130,7 +130,7 @@ describe('@KafkaRetry with a callback', () => {
     dispatched = deferred<unknown>()
     const broker = new FakeBroker()
     const app = createApplication({ config: configOf(2), profiles: ['kr-function'] }).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('kr')),
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupID('kr')),
     )
     await app.run()
 

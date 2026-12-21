@@ -13,18 +13,18 @@ import { KafkaListener } from '../kafka_listener.js'
 
 @KafkaHandler()
 class DeadLetterConsumer {
-  @KafkaListener({ topic: 'kdl-plain' })
+  @KafkaListener({ topics: 'kdl-plain' })
   onPlain(): void {
     throw new Error('always')
   }
 
-  @KafkaListener({ topic: 'kdl-default' })
+  @KafkaListener({ topics: 'kdl-default' })
   @KafkaDeadLetter()
   onDefault(): void {
     throw new Error('always')
   }
 
-  @KafkaListener({ topic: 'kdl-own' })
+  @KafkaListener({ topics: 'kdl-own' })
   @KafkaDeadLetter({ topic: () => 'kdl-own-dead' })
   onOwn(): void {
     throw new Error('always')
@@ -37,7 +37,7 @@ type AppConfig = InferConfig<typeof schema>
 @KafkaHandler()
 @Profile('kdl-config')
 class ConfiguredConsumer {
-  @KafkaListener({ topic: 'kdl-config' })
+  @KafkaListener({ topics: 'kdl-config' })
   @KafkaDeadLetter<AppConfig>((o, { config }) => {
     o.topic = () => config.dead
   })
@@ -51,7 +51,7 @@ const boom = new Error('the callback failed')
 @KafkaHandler()
 @Profile('kdl-throws')
 class ThrowingConsumer {
-  @KafkaListener({ topic: 'kdl-throws' })
+  @KafkaListener({ topics: 'kdl-throws' })
   @KafkaDeadLetter(() => {
     throw boom
   })
@@ -61,7 +61,7 @@ class ThrowingConsumer {
 describe('@KafkaDeadLetter', () => {
   it('dead-letters the records of its listener only, when the instance dead-letters none', async () => {
     const broker = new FakeBroker()
-    const app = createApplication({}).install(KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('kdl')))
+    const app = createApplication({}).install(KafkaWithClients(broker.clients(), k => k.brokers('b').groupID('kdl')))
     await app.run()
 
     broker.produce({ topic: 'kdl-plain', value: 'plain' })
@@ -78,7 +78,7 @@ describe('@KafkaDeadLetter', () => {
       KafkaWithClients(broker.clients(), k =>
         k
           .brokers('b')
-          .groupId('kdl')
+          .groupID('kdl')
           .deadLetter({ topic: () => 'kdl-instance-dead' }),
       ),
     )
@@ -100,7 +100,7 @@ describe('@KafkaDeadLetter', () => {
   it('fails start-up when the callback throws, rather than dead-letter to the default topic', async () => {
     const broker = new FakeBroker()
     const app = createApplication({ profiles: ['kdl-throws'] }).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('kdl')),
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupID('kdl')),
     )
 
     const error: unknown = await app.run().catch((reason: unknown) => reason)
@@ -117,7 +117,7 @@ describe('@KafkaDeadLetter', () => {
       .source(new InlineConfigSource({ dead: 'kdl-config-dead' }))
       .build().config
     const app = createApplication({ config, profiles: ['kdl-config'] }).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('kdl')),
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupID('kdl')),
     )
     await app.run()
 

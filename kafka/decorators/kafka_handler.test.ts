@@ -27,7 +27,7 @@ describe('@KafkaHandler', () => {
   it('puts a class that names no instance on the default one', () => {
     @KafkaHandler()
     class UnnamedConsumer {
-      @KafkaListener({ topic: 't' })
+      @KafkaListener({ topics: 't' })
       on() {}
     }
 
@@ -37,7 +37,7 @@ describe('@KafkaHandler', () => {
   it('puts a class on the instance it names', () => {
     @KafkaHandler({ instance: 'orders' })
     class OrdersConsumer {
-      @KafkaListener({ topic: 't' })
+      @KafkaListener({ topics: 't' })
       on() {}
     }
 
@@ -71,7 +71,7 @@ describe('@KafkaHandler', () => {
 @KafkaHandler()
 @Profile('kafka')
 class ProfiledConsumer {
-  @KafkaListener({ topic: 't' })
+  @KafkaListener({ topics: 't' })
   on(): void {}
 }
 

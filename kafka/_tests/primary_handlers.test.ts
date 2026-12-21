@@ -13,7 +13,7 @@ const user = deferred<string>()
 @KafkaHandler()
 @Primary()
 class OrdersConsumer {
-  @KafkaListener({ topic: 'primary-orders', groupId: 'primary-orders' })
+  @KafkaListener({ topics: 'primary-orders', groupID: 'primary-orders' })
   on(message: KafkaMessage<string>): void {
     order.resolve(message.value)
   }
@@ -22,7 +22,7 @@ class OrdersConsumer {
 @KafkaHandler()
 @Primary()
 class UsersConsumer {
-  @KafkaListener({ topic: 'primary-users', groupId: 'primary-users' })
+  @KafkaListener({ topics: 'primary-users', groupID: 'primary-users' })
   on(message: KafkaMessage<string>): void {
     user.resolve(message.value)
   }

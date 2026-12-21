@@ -23,7 +23,7 @@ describe('@KafkaParams', () => {
 
     @KafkaHandler()
     class First {
-      @KafkaListener({ topic: 'first' })
+      @KafkaListener({ topics: 'first' })
       @params()
       onFirst(_value: unknown) {}
     }
@@ -31,7 +31,7 @@ describe('@KafkaParams', () => {
 
     @KafkaHandler()
     class Second {
-      @KafkaListener({ topic: 'second' })
+      @KafkaListener({ topics: 'second' })
       @params()
       onSecond(_key: unknown) {}
     }

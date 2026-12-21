@@ -60,7 +60,7 @@ describe('KAFKA_CHANNELS', () => {
 
     try {
       const failure = { stage: 'retry' }
-      const lag = { groupId: 'g' }
+      const lag = { groupID: 'g' }
       failureChannel.publish(failure)
       lagChannel.publish(lag)
 
@@ -167,8 +167,8 @@ describe('recordEvent', () => {
 
     const event = recordEvent('default', 'g', record)
 
-    expect(Object.keys(event)).toStrictEqual(['instance', 'groupId', 'topic', 'partition', 'offset'])
-    expect({ ...event }).toStrictEqual({ instance: 'default', groupId: 'g', topic: 'orders', partition: 3, offset: 7n })
+    expect(Object.keys(event)).toStrictEqual(['instance', 'groupID', 'topic', 'partition', 'offset'])
+    expect({ ...event }).toStrictEqual({ instance: 'default', groupID: 'g', topic: 'orders', partition: 3, offset: 7n })
     expect(event.record).toBe(record)
     expect(Object.getOwnPropertyDescriptor(event, 'record')?.enumerable).toBe(false)
     expect(Object.getOwnPropertyDescriptor(event, 'records')?.enumerable).toBe(false)
@@ -212,7 +212,7 @@ describe('recordEvent', () => {
     const event = recordEvent('default', 'g', record)
     const control = {
       instance: 'default',
-      groupId: 'g',
+      groupID: 'g',
       topic: 'orders',
       partition: 3,
       offset: 7n,

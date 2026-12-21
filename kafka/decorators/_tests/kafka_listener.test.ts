@@ -29,7 +29,7 @@ let onceCalls = 0
 @Profile('kl-topic')
 class TopicConsumer {
   @KafkaListener<AppConfig>((o, { config }) => {
-    o.topic = config.topic
+    o.topics = config.topic
   })
   onOrder(message: KafkaMessage): void {
     handled.resolve(message.value)
@@ -41,7 +41,7 @@ class TopicConsumer {
 class ListConsumer {
   @KafkaListener<AppConfig>((o, { config }) => {
     o.topics = config.topics
-    o.groupId = config.group
+    o.groupID = config.group
   })
   onOrder(): void {}
 }
@@ -51,7 +51,7 @@ class ListConsumer {
 class OnceConsumer {
   @KafkaListener<AppConfig>((o, { config }) => {
     onceCalls++
-    o.topic = config.topic
+    o.topics = config.topic
   })
   onOrder(): void {}
 }
@@ -69,7 +69,7 @@ class ThrowingConsumer {
 @Profile('kl-no-topic')
 class NoTopicConsumer {
   @KafkaListener<AppConfig>((o, { config }) => {
-    o.groupId = config.group
+    o.groupID = config.group
   })
   onOrder(): void {}
 }
@@ -82,12 +82,12 @@ async function refusalOf(profile: string, config: AppConfig) {
     KafkaWithClients(
       {
         ...clients,
-        createConsumer: (consumerConfig, groupId, instance) => {
-          created.push(groupId)
-          return clients.createConsumer(consumerConfig, groupId, instance)
+        createConsumer: (consumerConfig, groupID, instance) => {
+          created.push(groupID)
+          return clients.createConsumer(consumerConfig, groupID, instance)
         },
       },
-      k => k.brokers('b').groupId('kl'),
+      k => k.brokers('b').groupID('kl'),
     ),
   )
   const error: unknown = await app.run().then(
@@ -110,7 +110,7 @@ describe('@KafkaListener with a callback', () => {
     handled = deferred<unknown>()
     const broker = new FakeBroker()
     const app = createApplication({ config: configOf(values()), profiles: ['kl-topic'] }).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('kl')),
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupID('kl')),
     )
     await app.run()
 
@@ -124,22 +124,22 @@ describe('@KafkaListener with a callback', () => {
   it('takes a list of topics and the group from the configuration', async () => {
     const broker = new FakeBroker()
     const app = createApplication({ config: configOf(values()), profiles: ['kl-list'] }).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('kl')),
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupID('kl')),
     )
     await app.run()
     await app.close()
 
-    expect(broker.consumes.map(call => [call.groupId, call.topics])).toEqual([['kl-group', ['kl-a', 'kl-b']]])
+    expect(broker.consumes.map(call => [call.groupID, call.topics])).toEqual([['kl-group', ['kl-a', 'kl-b']]])
   })
 
   it('gives each application the topic of its own configuration', async () => {
     const first = new FakeBroker()
     const second = new FakeBroker()
     const one = createApplication({ config: configOf(values({ topic: 'kl-one' })), profiles: ['kl-once'] }).install(
-      KafkaWithClients(first.clients(), k => k.brokers('b').groupId('kl')),
+      KafkaWithClients(first.clients(), k => k.brokers('b').groupID('kl')),
     )
     const two = createApplication({ config: configOf(values({ topic: 'kl-two' })), profiles: ['kl-once'] }).install(
-      KafkaWithClients(second.clients(), k => k.brokers('b').groupId('kl')),
+      KafkaWithClients(second.clients(), k => k.brokers('b').groupID('kl')),
     )
     await Promise.all([one.run(), two.run()])
     await Promise.all([one.close(), two.close()])
@@ -159,7 +159,7 @@ describe('@KafkaListener with a callback', () => {
     const { config } = newConfiguration(schema).source(source).build()
     const broker = new FakeBroker()
     const app = createApplication({ config, profiles: ['kl-once'] }).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('kl')),
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupID('kl')),
     )
     await app.run()
     const store = app.container.get(config.storeToken)

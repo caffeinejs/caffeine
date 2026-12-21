@@ -79,7 +79,7 @@ let otHeld: Promise<void> = Promise.resolve()
 @KafkaHandler()
 @Profile('ot-basic')
 class BasicConsumer {
-  @KafkaListener({ topic: 'ot-t', groupId: 'ot-g' })
+  @KafkaListener({ topics: 'ot-t', groupID: 'ot-g' })
   async on(): Promise<void> {
     otStarted.resolve()
     await otHeld
@@ -95,7 +95,7 @@ class ChildrenConsumer {
     this.#template = template
   }
 
-  @KafkaListener({ topic: 'ot-c', groupId: 'ot-cg' })
+  @KafkaListener({ topics: 'ot-c', groupID: 'ot-cg' })
   @KafkaParams(k => [k.context()])
   async on(ctx: KafkaContext): Promise<void> {
     trace.getTracer('x').startSpan('inner').end()
@@ -107,7 +107,7 @@ class ChildrenConsumer {
 @KafkaHandler()
 @Profile('ot-retry')
 class RetryConsumer {
-  @KafkaListener({ topic: 'ot-r', groupId: 'ot-rg' })
+  @KafkaListener({ topics: 'ot-r', groupID: 'ot-rg' })
   @KafkaRetry(retryTopics({ attempts: 2 }))
   @KafkaParams(k => [k.context()])
   on(ctx: KafkaContext): void {
@@ -121,7 +121,7 @@ class RetryConsumer {
 @KafkaHandler()
 @Profile('ot-fail')
 class FailingConsumer {
-  @KafkaListener({ topic: 'ot-f', groupId: 'ot-fg' })
+  @KafkaListener({ topics: 'ot-f', groupID: 'ot-fg' })
   on(message: KafkaMessage): void {
     const error = new ErrListener(`cannot handle ${String(message.value)}`, { cause: new Error('root cause') })
     thrown.push(error)
@@ -132,7 +132,7 @@ class FailingConsumer {
 @KafkaHandler()
 @Profile('ot-batch')
 class BatchConsumer {
-  @KafkaListener({ topic: 'ot-b', groupId: 'ot-bg', batch: 3 })
+  @KafkaListener({ topics: 'ot-b', groupID: 'ot-bg', batch: 3 })
   on(): void {}
 }
 
@@ -600,7 +600,7 @@ describe('instrumentKafka', () => {
     const send = tracingChannel<KafkaSendContext>(KAFKA_CHANNELS.send)
     const ctx = {
       instance: 'default',
-      groupId: 'g',
+      groupID: 'g',
       topic: 't',
       partition: 0,
       offset: 1n,
@@ -646,7 +646,7 @@ describe('instrumentKafka', () => {
     })
     await tracingChannel<KafkaHandleContext>(KAFKA_CHANNELS.handle).tracePromise(async () => undefined, {
       instance: 'default',
-      groupId: 'g',
+      groupID: 'g',
       topic: 'ot-late',
       partition: 0,
       offset: 0n,
@@ -719,7 +719,7 @@ describe('instrumentKafka', () => {
       instance: string,
       consumer: string,
       partitions: KafkaLagMessage['partitions'],
-    ): KafkaLagMessage => ({ instance, groupId: 'g', consumer, topics: ['t'], partitions })
+    ): KafkaLagMessage => ({ instance, groupID: 'g', consumer, topics: ['t'], partitions })
 
     lag.publish(sample('a', 'g#1', [{ topic: 't', partition: 0, lag: 1n }]))
     lag.publish(sample('b', 'g#1', [{ topic: 't', partition: 0, lag: 2n }]))
@@ -741,7 +741,7 @@ describe('instrumentKafka', () => {
     const handle = tracingChannel<KafkaHandleContext>(KAFKA_CHANNELS.handle)
     const ctx = {
       instance: 'default',
-      groupId: 'g',
+      groupID: 'g',
       topic: 't',
       partition: 0,
       offset: 9007199254740993n,
@@ -847,7 +847,7 @@ describe('instrumentKafka', () => {
 
     channel(KAFKA_CHANNELS.failure).publish({
       instance: 'default',
-      groupId: 'g',
+      groupID: 'g',
       topic: 't',
       partition: 0,
       offset: 0n,
@@ -870,7 +870,7 @@ describe('instrumentKafka', () => {
         // oxlint-disable-next-line prefer-promise-reject-errors -- a listener may reject with anything
         .tracePromise(() => Promise.reject(error), {
           instance: 'default',
-          groupId: 'g',
+          groupID: 'g',
           topic,
           partition: 0,
           offset: 0n,
@@ -1054,7 +1054,7 @@ describe('instrumentKafka', () => {
     it('records nothing for a client no instance created', async () => {
       instrument()
 
-      for (const context of [undefined, { instance: 'orders', groupId: 'g1' }]) {
+      for (const context of [undefined, { instance: 'orders', groupID: 'g1' }]) {
         operate(consumerCommitsChannel.name, clientEvent('commit', context))
         operate(consumerFetchesChannel.name, clientEvent('fetch', context))
         operate(consumerGroupChannel.name, clientEvent('joinGroup', context))

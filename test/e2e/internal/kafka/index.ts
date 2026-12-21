@@ -81,12 +81,16 @@ export async function deleteTopics(run: string): Promise<void> {
 }
 
 /**
- * The sum of the next offsets `groupId` committed on `partitions` of `topic` (partition 0 by default), or `-1n` when it
+ * The sum of the next offsets `groupID` committed on `partitions` of `topic` (partition 0 by default), or `-1n` when it
  * committed none of them. Reads the group's commits without joining it, so it never takes a partition from a consumer
  * of that group.
  */
-export async function committedOffset(groupId: string, topic: string, partitions: number[] = [0]): Promise<bigint> {
-  const consumer = new Consumer({ groupId, clientId: 'caffeine-e2e-offsets', bootstrapBrokers: [KAFKA_BROKER] })
+export async function committedOffset(groupID: string, topic: string, partitions: number[] = [0]): Promise<bigint> {
+  const consumer = new Consumer({
+    groupId: groupID,
+    clientId: 'caffeine-e2e-offsets',
+    bootstrapBrokers: [KAFKA_BROKER],
+  })
 
   try {
     const committed = (await consumer.listCommittedOffsets({ topics: [{ topic, partitions }] })).get(topic) ?? []
@@ -207,12 +211,12 @@ export async function recordBatches(topic: string): Promise<RecordsBatch[]> {
   }
 }
 
-/** The partitions each member of `groupId` owns, by member id. Reads the group without joining it. */
-export async function groupAssignment(groupId: string): Promise<Map<string, number[]>> {
+/** The partitions each member of `groupID` owns, by member id. Reads the group without joining it. */
+export async function groupAssignment(groupID: string): Promise<Map<string, number[]>> {
   const admin = new Admin({ clientId: 'caffeine-e2e-group', bootstrapBrokers: [KAFKA_BROKER] })
 
   try {
-    const group = (await admin.describeGroups({ groups: [groupId] })).get(groupId)
+    const group = (await admin.describeGroups({ groups: [groupID] })).get(groupID)
     const owned = new Map<string, number[]>()
     for (const [id, member] of group?.members ?? []) {
       owned.set(

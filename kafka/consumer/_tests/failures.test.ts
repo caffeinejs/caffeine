@@ -16,7 +16,7 @@ import type { KafkaBuilder } from '../../kafka_builder.js'
 import { type LogRecord, RecordingLogger } from '../../log.testkit.js'
 import { KAFKA_CHANNELS, type KafkaFailure, type KafkaHandleContext } from '../../observability/observability.js'
 import type { RetryDelivery, RetryStrategy } from '../../retry/retry.js'
-import { kafkaListenerContainer, RetryHeaders } from '../../symbols.js'
+import { IKafkaListenerContainer, RetryHeaders } from '../../symbols.js'
 import type { KafkaListenerContainer } from '../consumer.js'
 import type { KafkaContext } from '../context.js'
 
@@ -36,7 +36,7 @@ let thrown: unknown[] = []
 @KafkaHandler()
 @Profile('fl-forward')
 class ForwardConsumer {
-  @KafkaListener({ topic: 'fl-forward', groupId: 'fl-g' })
+  @KafkaListener({ topics: 'fl-forward', groupID: 'fl-g' })
   on(message: KafkaMessage): void {
     const error = new ErrListener(`cannot handle ${String(message.value)}`, {
       cause: new Error(`root of ${String(message.value)}`),
@@ -50,7 +50,7 @@ class ForwardConsumer {
 @KafkaHandler()
 @Profile('fl-block')
 class BlockConsumer {
-  @KafkaListener({ topic: 'fl-block', groupId: 'fl-bg' })
+  @KafkaListener({ topics: 'fl-block', groupID: 'fl-bg' })
   @KafkaParams(k => [k.context()])
   on(ctx: KafkaContext): void {
     if (ctx.attempt < 3) {
@@ -70,7 +70,7 @@ function syntaxDeserializer(data: unknown): never {
 @KafkaHandler()
 @Profile('fl-deser')
 class DeserConsumer {
-  @KafkaListener({ topic: 'fl-deser', groupId: 'fl-dg', deserializers: { value: syntaxDeserializer as never } })
+  @KafkaListener({ topics: 'fl-deser', groupID: 'fl-dg', deserializers: { value: syntaxDeserializer as never } })
   on(): void {}
 }
 
@@ -78,7 +78,7 @@ class DeserConsumer {
 @KafkaHandler()
 @Profile('fl-upstream')
 class UpstreamConsumer {
-  @KafkaListener({ topic: 'fl-upstream', groupId: 'fl-ug' })
+  @KafkaListener({ topics: 'fl-upstream', groupID: 'fl-ug' })
   on(): void {
     const answer = JSON.parse('{"toString":"unavailable"}') as unknown
     thrown.push(answer)
@@ -143,7 +143,7 @@ async function boot(profiles: string[], configure: (k: KafkaBuilder) => KafkaBui
   )
   running.push(app)
   await app.run()
-  const engine = app.container.get<KafkaListenerContainer>(kafkaListenerContainer('default'))
+  const engine = app.container.get<KafkaListenerContainer>(IKafkaListenerContainer('default'))
   const errored = deferred<unknown>()
   engine.on('error', payload => errored.resolve(payload.error))
   const kafkaLogs = (): LogRecord[] => rec.records.filter(record => record.bindings.name === 'kafka')
@@ -191,7 +191,7 @@ function expectFailures(
     const severe = failure.stage !== 'retry'
     expect(logs[index]!.level).toBe(severe ? 'error' : 'warn')
     expect(logs[index]!.fields).toStrictEqual({
-      groupId: failure.groupId,
+      groupId: failure.groupID,
       stage: failure.stage,
       topic: failure.topic,
       partition: failure.partition,
@@ -235,7 +235,7 @@ describe('failure reporting', () => {
       ],
       [thrown[0], sendError],
     )
-    expect(failures.seen.map(f => f.groupId)).toEqual(['fl-g', 'fl-g'])
+    expect(failures.seen.map(f => f.groupID)).toEqual(['fl-g', 'fl-g'])
     expect(failures.seen[0]!.record.value).toBe('f1')
     expect(failures.seen[1]!.record).toBe(failures.seen[0]!.record)
     // The forward's error is the loop's: it is logged once, as the record's failure.
@@ -396,7 +396,7 @@ describe('failure reporting', () => {
       [['recover', 0, false, 'fl-forward-fl-g-retry-0', 0n]],
       [error],
     )
-    expect(failures.seen[0]!.groupId).toBe('fl-g.fl-forward-fl-g-retry-0')
+    expect(failures.seen[0]!.groupID).toBe('fl-g.fl-forward-fl-g-retry-0')
     expect(thrown).toEqual([])
   })
 

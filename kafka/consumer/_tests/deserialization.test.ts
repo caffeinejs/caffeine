@@ -13,7 +13,7 @@ import type { KafkaConfigurer } from '../../feature.js'
 import type { KafkaFailure } from '../../observability/observability.js'
 import type { RecoverContext } from '../../retry/error_handling.js'
 import { blockingRetry, retryTopics, type RetryStrategy } from '../../retry/retry.js'
-import { kafkaListenerContainer } from '../../symbols.js'
+import { IKafkaListenerContainer } from '../../symbols.js'
 import { KafkaTemplate } from '../../template.js'
 import type { KafkaListenerContainer } from '../consumer.js'
 
@@ -38,7 +38,7 @@ let delivered: KafkaMessage | undefined
 @KafkaHandler()
 @Profile('deser-error')
 class DeserConsumer {
-  @KafkaListener({ topic: 'de-topic', deserializers: { value: throwingDeserializer as never } })
+  @KafkaListener({ topics: 'de-topic', deserializers: { value: throwingDeserializer as never } })
   onEvent(message: KafkaMessage): void {
     delivered = message
   }
@@ -49,7 +49,7 @@ let partDelivered = 0
 @KafkaHandler()
 @Profile('deser-part')
 class BadPartConsumer {
-  @KafkaListener({ topic: 'dp-topic', groupId: 'dp-group' })
+  @KafkaListener({ topics: 'dp-topic', groupID: 'dp-group' })
   onEvent(): void {
     partDelivered++
   }
@@ -61,11 +61,11 @@ const bothFail = { value: throwingDeserializer as never }
 @KafkaHandler()
 @Profile('deser-two')
 class TwoListenersConsumer {
-  @KafkaListener({ topic: 'd2-topic', groupId: 'd2-group', deserializers: bothFail })
+  @KafkaListener({ topics: 'd2-topic', groupID: 'd2-group', deserializers: bothFail })
   @KafkaDeadLetter({ topic: () => 'd2-a.DLT' })
   onA(): void {}
 
-  @KafkaListener({ topic: 'd2-topic', groupId: 'd2-group', deserializers: bothFail })
+  @KafkaListener({ topics: 'd2-topic', groupID: 'd2-group', deserializers: bothFail })
   @KafkaDeadLetter({ topic: () => 'd2-b.DLT' })
   onB(): void {}
 }
@@ -80,7 +80,7 @@ describe('deserialization-error path', () => {
       KafkaWithClients(broker.clients(), k =>
         k
           .brokers('b')
-          .groupId('de-group')
+          .groupID('de-group')
           .recoverer((record, error, ctx) => received.resolve({ record, error, ctx })),
       ),
     )
@@ -108,7 +108,7 @@ describe('deserialization-error path', () => {
       KafkaWithClients(broker.clients(), k =>
         k
           .brokers('b')
-          .groupId('de-group')
+          .groupID('de-group')
           .recoverer(record => received.resolve(record)),
       ),
     )
@@ -169,7 +169,7 @@ describe('deserialization-error path', () => {
       KafkaWithClients(broker.clients(), k =>
         k
           .brokers('b')
-          .groupId('de-group')
+          .groupID('de-group')
           .retry({ attempts: 3 })
           .classifier(() => true)
           .onFailure(failure => void failures.push(failure))
@@ -196,7 +196,7 @@ describe('deserialization-error path', () => {
   it('sends a record that cannot be deserialized to the dead-letter topic with the bytes the broker sent', async () => {
     const broker = new FakeBroker({ applyDeserializers: true })
     const app = createApplication({ profiles: ['deser-error'] }).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('de-group').deadLetter()),
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupID('de-group').deadLetter()),
     )
     await app.run()
 
@@ -241,7 +241,7 @@ let rejectedDelivered = 0
 @KafkaHandler()
 @Profile('deser-rejects')
 class DeserRejectsConsumer {
-  @KafkaListener({ topic: 'dr-topic', groupId: 'dr-group', deserializers: { value: throwingDeserializer as never } })
+  @KafkaListener({ topics: 'dr-topic', groupID: 'dr-group', deserializers: { value: throwingDeserializer as never } })
   onEvent(): void {
     rejectedDelivered++
   }
@@ -278,7 +278,7 @@ describe('failed deserialization-error handling', () => {
     running = app
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const errored = deferred<void>()
-    app.container.get<KafkaListenerContainer>(kafkaListenerContainer('default')).on('error', () => errored.resolve())
+    app.container.get<KafkaListenerContainer>(IKafkaListenerContainer('default')).on('error', () => errored.resolve())
 
     broker.produce({ topic: 'dr-topic', value: 'not-decodable' })
     await errored.promise
@@ -328,7 +328,7 @@ describe('deserialization failure without a recoverer', () => {
     expect(observed[0]!.record.topic).toBe('dr-topic')
     expect({ ...observed[0]!, error: undefined }).toStrictEqual({
       instance: 'default',
-      groupId: 'dr-group',
+      groupID: 'dr-group',
       topic: 'dr-topic',
       partition: 0,
       offset: 0n,
@@ -355,7 +355,7 @@ describe('deserialization failure without a recoverer', () => {
     await app.run()
     running = app
     app.container
-      .get<KafkaListenerContainer>(kafkaListenerContainer('default'))
+      .get<KafkaListenerContainer>(IKafkaListenerContainer('default'))
       .on('error', error => errors.push(error))
 
     broker.produce({ topic: 'dr-topic', value: 'not-decodable' })
@@ -378,12 +378,12 @@ const avroReceived = deferred<KafkaMessage>()
 @KafkaHandler()
 @Profile('per-listener-deser')
 class MixedFormatConsumer {
-  @KafkaListener({ topic: 'pld-json' })
+  @KafkaListener({ topics: 'pld-json' })
   onJson(message: KafkaMessage): void {
     jsonReceived.resolve(message)
   }
 
-  @KafkaListener({ topic: 'pld-avro', deserializers: { value: avroValue as never } })
+  @KafkaListener({ topics: 'pld-avro', deserializers: { value: avroValue as never } })
   onAvro(message: KafkaMessage): void {
     avroReceived.resolve(message)
   }
@@ -400,7 +400,7 @@ describe('per-listener deserializers', () => {
         kfk(k =>
           k
             .brokers('b')
-            .groupId('pld-group')
+            .groupID('pld-group')
             .deserializers({ value: ((d: unknown) => d) as never }),
         ),
       )
@@ -429,8 +429,8 @@ let bytesHandled = deferred<void>()
 @Profile('retry-bytes')
 class RetryBytesConsumer {
   @KafkaListener({
-    topic: 'rb-topic',
-    groupId: 'rb-group',
+    topics: 'rb-topic',
+    groupID: 'rb-group',
     deserializers: { value: ((data: Buffer) => ({ text: data.toString() })) as never },
   })
   @KafkaRetry(retryTopics({ attempts: 2 }))
@@ -490,8 +490,8 @@ const composedForward: RetryStrategy = {
 @Profile('composed-forward')
 class ComposedForwardConsumer {
   @KafkaListener({
-    topic: 'cf-topic',
-    groupId: 'cf-group',
+    topics: 'cf-topic',
+    groupID: 'cf-group',
     deserializers: { value: ((data: Buffer) => data.toString()) as never },
   })
   @KafkaRetry(composedForward)
@@ -528,7 +528,7 @@ describe('forward from a group that keeps no bytes', () => {
       KafkaWithClients(broker.clients(), k => k.brokers('b').onSendError(e => seen.push(e))),
     )
     await app.run()
-    const engine = app.container.get<KafkaListenerContainer>(kafkaListenerContainer('default'))
+    const engine = app.container.get<KafkaListenerContainer>(IKafkaListenerContainer('default'))
     const errored = deferred<unknown>()
     engine.on('error', payload => errored.resolve(payload.error))
 

@@ -265,7 +265,7 @@ class SuiteConsumer {
 @KafkaHandler()
 @Profile('kafka-sr-outage')
 class OutageConsumer {
-  @KafkaListener({ topic: OUTAGE })
+  @KafkaListener({ topics: OUTAGE })
   @KafkaParams(k => [k.context()])
   onRecord(ctx: KafkaContext): void {
     recorder.record(this, seen(ctx))
@@ -275,7 +275,7 @@ class OutageConsumer {
 @KafkaHandler()
 @Profile('kafka-sr-shutdown')
 class ShutdownConsumer {
-  @KafkaListener({ topic: SHUTDOWN })
+  @KafkaListener({ topics: SHUTDOWN })
   @KafkaParams(k => [k.context()])
   onRecord(ctx: KafkaContext): void {
     recorder.record(this, seen(ctx))
@@ -286,7 +286,7 @@ class ShutdownConsumer {
 @KafkaHandler()
 @Profile('kafka-sr-payments')
 class PaymentsConsumer {
-  @KafkaListener({ topic: ORDERS_PIPELINE })
+  @KafkaListener({ topics: ORDERS_PIPELINE })
   @KafkaParams(k => [k.context()])
   onRecord(ctx: KafkaContext): void {
     const order = ctx.value as { id: string }
@@ -336,8 +336,8 @@ describe.skipIf(!up || !registryUp)('kafka schema registry', () => {
     Kafka(k =>
       k
         .brokers(KAFKA_BROKER)
-        .clientId('caffeine-e2e-sr')
-        .groupId(`caffeine-e2e-sr-${RUN}`)
+        .clientID('caffeine-e2e-sr')
+        .groupID(`caffeine-e2e-sr-${RUN}`)
         .schemaRegistry(newRegistry()),
     ),
   )
@@ -390,7 +390,7 @@ describe.skipIf(!up || !registryUp)('kafka schema registry', () => {
     configure: (k: KafkaBuilder) => KafkaBuilder,
   ) {
     const started = createApplication({ profiles: [profile] }).install(
-      Kafka(k => configure(k.brokers(KAFKA_BROKER).clientId('caffeine-e2e-sr').groupId(group))),
+      Kafka(k => configure(k.brokers(KAFKA_BROKER).clientID('caffeine-e2e-sr').groupID(group))),
     )
     onTestFinished(() => started.close())
     await started.run()
