@@ -71,6 +71,30 @@ expectTypeOf<kafka.KafkaContext['key']>().toEqualTypeOf<string | undefined>()
 const headerSerializer: kafka.KafkaSerializers = { headerValue: stringSerializer }
 void headerSerializer
 
+// A value serializer can be typed: the application names the value it serializes.
+kafka.Kafka(k => k.serializers({ value: stringSerializer }))
+
+// A batch can be a readonly array.
+expectTypeOf<Parameters<kafka.KafkaTemplate['sendBatch']>[0]>().toEqualTypeOf<readonly kafka.KafkaOutboundMessage[]>()
+
+// An outbound record's metadata names the schema a registry writes the value with.
+expectTypeOf<kafka.KafkaOutboundMessage['metadata']>().toEqualTypeOf<{ schemas?: { value?: number } } | undefined>()
+
+// @ts-expect-error — a misspelled schema key.
+const misspelled: kafka.KafkaOutboundMessage = { topic: 'orders', metadata: { schema: { valeu: 42 } } }
+void misspelled
+
+// send() takes the rest of the record besides its topic and value.
+expectTypeOf<keyof kafka.SendOptions>().toEqualTypeOf<'key' | 'partition' | 'timestamp' | 'headers' | 'metadata'>()
+
+// A consumed record's headers can be sent on.
+expectTypeOf<kafka.KafkaContext['headers']>().toExtend<kafka.SendOptions['headers']>()
+expectTypeOf<Parameters<kafka.KafkaContext['send']>[2]>().toEqualTypeOf<kafka.SendOptions | undefined>()
+
+// The retry lists take an abstract error class.
+abstract class ErrDomain extends Error {}
+void ErrDomain
+
 // The registry is the library's own object: the builder takes it as it is made, and no settings for one.
 kafka.Kafka(k => k.schemaRegistry(new ConfluentSchemaRegistry({ url: 'http://localhost:8081' })))
 
@@ -130,6 +154,14 @@ declare const builder: kafka.KafkaBuilder
 
 // @ts-expect-error — a wrapper cannot await before the delivery.
 builder.wrap(async (_event, fn) => fn())
+
+builder.notRetryable(ErrDomain)
+builder.retryable(ErrDomain)
+
+// An identifier spells its acronym in capitals; only the configuration keys keep `groupId` and `clientId`.
+builder.clientID('svc').groupID('orders')
+expectTypeOf<kafka.KafkaContext['groupID']>().toEqualTypeOf<string>()
+expectTypeOf<kafka.KafkaListenerOptions['groupID']>().toEqualTypeOf<string | undefined>()
 
 // The health options and the status they drive.
 expectTypeOf<keyof kafka.KafkaHealthOptions>().toEqualTypeOf<'disconnectGrace'>()

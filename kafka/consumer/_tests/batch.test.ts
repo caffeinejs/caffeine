@@ -19,7 +19,7 @@ import { RecordingLogger } from '../../log.testkit.js'
 import { KAFKA_CHANNELS, type KafkaFailure, type KafkaHandleContext } from '../../observability/observability.js'
 import type { RetryPolicy } from '../../retry/error_handling.js'
 import { blockingRetry, type RetryStrategy, retryTopics } from '../../retry/retry.js'
-import { kafkaListenerContainer } from '../../symbols.js'
+import { IKafkaListenerContainer } from '../../symbols.js'
 import type { KafkaBatchContext } from '../batch.js'
 import type { KafkaListenerContainer } from '../consumer.js'
 
@@ -88,7 +88,7 @@ function scenario(name: string, options: Partial<KafkaListenerOptions>, retry?: 
   @KafkaHandler()
   @Profile(name)
   class Scenario {
-    @KafkaListener({ topic: name, groupId: `${name}-g`, ...options })
+    @KafkaListener({ topics: name, groupID: `${name}-g`, ...options })
     @KafkaParams(k => [k.message(), k.context()])
     onBatch(messages: KafkaMessage[], ctx: KafkaBatchContext): Promise<void> {
       return script.receive(messages, ctx)
@@ -100,7 +100,7 @@ function scenario(name: string, options: Partial<KafkaListenerOptions>, retry?: 
     @KafkaHandler()
     @Profile(`${name}-retry`)
     class RetryScenario {
-      @KafkaListener({ topic: name, groupId: `${name}-g`, ...options })
+      @KafkaListener({ topics: name, groupID: `${name}-g`, ...options })
       @KafkaRetry(strategy)
       @KafkaParams(k => [k.message(), k.context()])
       onBatch(messages: KafkaMessage[], ctx: KafkaBatchContext): Promise<void> {
@@ -131,7 +131,7 @@ function readText(data: Buffer): string {
 scenario('b-ten', { batch: 10 })
 scenario('b-true', { batch: true })
 scenario('b-full', { batch: 4, maxBuffered: 4 })
-scenario('b-twice', { topic: undefined, topics: ['b-twice', 'b-twice'], batch: 10 })
+scenario('b-twice', { topics: ['b-twice', 'b-twice'], batch: 10 })
 scenario('b-retry', { batch: 10 }, { attempts: 2 })
 scenario('b-slow', { batch: 10 }, { attempts: 2, backoff: { type: 'fixed', delay: 10 * Second } })
 scenario('b-deser', { batch: 10, deserializers: asText })
@@ -183,7 +183,7 @@ scenario(
 @KafkaHandler()
 @Profile('b-pick')
 class AsyncPick {
-  @KafkaListener({ topic: 'b-pick', groupId: 'b-pick-g', batch: 10 })
+  @KafkaListener({ topics: 'b-pick', groupID: 'b-pick-g', batch: 10 })
   @KafkaParams(k => [k.message(), k.context(), k.pick(async m => script.pick(m), { async: true })])
   onBatch(messages: KafkaMessage[], ctx: KafkaBatchContext): Promise<void> {
     return script.receive(messages, ctx)
@@ -197,13 +197,13 @@ let singles = Promise.withResolvers<void>()
 @KafkaHandler()
 @Profile('b-mixed')
 class Mixed {
-  @KafkaListener({ topic: 'b-mixed', groupId: 'b-mixed-g', batch: 10 })
+  @KafkaListener({ topics: 'b-mixed', groupID: 'b-mixed-g', batch: 10 })
   @KafkaParams(k => [k.message(), k.context()])
   onBatch(messages: KafkaMessage[], ctx: KafkaBatchContext): Promise<void> {
     return script.receive(messages, ctx)
   }
 
-  @KafkaListener({ topic: 'b-mixed-one', groupId: 'b-mixed-g' })
+  @KafkaListener({ topics: 'b-mixed-one', groupID: 'b-mixed-g' })
   onRecord(message: KafkaMessage): void {
     single.push(message.value)
     if (single.length === 2) {
@@ -215,7 +215,7 @@ class Mixed {
 @KafkaHandler()
 @Profile('b-record-off')
 class BatchOff {
-  @KafkaListener({ topic: 'b-record-off', groupId: 'b-record-off-g', batch: false })
+  @KafkaListener({ topics: 'b-record-off', groupID: 'b-record-off-g', batch: false })
   onRecord(message: KafkaMessage): void {
     single.push(message.value)
     if (single.length === 2) {
@@ -227,20 +227,20 @@ class BatchOff {
 @KafkaHandler()
 @Profile('b-shared')
 class SharedBatch {
-  @KafkaListener({ topic: 'b-shared', groupId: 'b-shared-g', batch: 10 })
+  @KafkaListener({ topics: 'b-shared', groupID: 'b-shared-g', batch: 10 })
   onBatch(): void {}
 
-  @KafkaListener({ topic: 'b-shared', groupId: 'b-shared-g' })
+  @KafkaListener({ topics: 'b-shared', groupID: 'b-shared-g' })
   onRecord(): void {}
 }
 
 @KafkaHandler()
 @Profile('b-tier')
 class TierBatch {
-  @KafkaListener({ topic: 'b-tier-b-tier-g-retry-0', groupId: 'b-tier-g', batch: 10 })
+  @KafkaListener({ topics: 'b-tier-b-tier-g-retry-0', groupID: 'b-tier-g', batch: 10 })
   onBatch(): void {}
 
-  @KafkaListener({ topic: 'b-tier', groupId: 'b-tier-g' })
+  @KafkaListener({ topics: 'b-tier', groupID: 'b-tier-g' })
   @KafkaRetry(retryTopics({ attempts: 2 }))
   onRecord(): void {}
 }
@@ -285,7 +285,7 @@ async function boot(profile: string, { configure = k => k, broker: options, back
   )
   apps.push(app)
   await app.run()
-  const engine = app.container.get<KafkaListenerContainer>(kafkaListenerContainer('default'))
+  const engine = app.container.get<KafkaListenerContainer>(IKafkaListenerContainer('default'))
   return { broker, engine, log, topic: name, group: `${name}-g`, dlt: `${name}-${name}-g.DLT` }
 }
 
@@ -295,7 +295,7 @@ function produce(broker: FakeBroker, topic: string, values: readonly string[], p
   }
 }
 
-const consumesOf = (broker: FakeBroker, groupId: string) => broker.consumes.filter(c => c.groupId === groupId)
+const consumesOf = (broker: FakeBroker, groupID: string) => broker.consumes.filter(c => c.groupID === groupID)
 
 const numbered = (count: number, from = 0): string[] => Array.from({ length: count }, (_, i) => `v${from + i}`)
 

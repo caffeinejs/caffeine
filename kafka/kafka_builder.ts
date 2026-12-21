@@ -8,7 +8,7 @@ import {
 } from '@caffeinejs/application'
 import { HealthIndicator } from '@caffeinejs/application/health'
 import { Logger, newNoopLogger } from '@caffeinejs/application/logger'
-import { $i, type Ctor, type NamedToken, Scopes, token } from '@caffeinejs/di'
+import { $i, type AbstractCtor, type NamedToken, Scopes, token } from '@caffeinejs/di'
 import type { Duration } from '@caffeinejs/std/duration'
 import type { ConfluentSchemaRegistry } from '@platformatic/kafka'
 
@@ -35,12 +35,12 @@ import type { KafkaErrorDetail, KafkaFailure, KafkaRecordEvent } from './observa
 import type { DeadLetterOptions, ErrorClassifier, KafkaRecoverer, RetryPolicy } from './retry/error_handling.js'
 import { retryTopics, type RetryStrategy, type RetryTopicOptions } from './retry/retry.js'
 import type { KafkaRuntime } from './runtime.js'
-import { DEFAULT_INSTANCE, kafkaListenerContainer, kafkaTemplate, kListenerContainer } from './symbols.js'
+import { DEFAULT_INSTANCE, IKafkaListenerContainer, IKafkaTemplate, kListenerContainer } from './symbols.js'
 import { KafkaTemplate } from './template.js'
 
 /**
  * Fluent configuration for one (optionally named) Kafka integration. Follows the repo feature-builder
- * convention (`.install(Kafka(k => k.brokers(...).groupId(...)))`): it accumulates settings, then at `bootstrap()`
+ * convention (`.install(Kafka(k => k.brokers(...).groupID(...)))`): it accumulates settings, then at `bootstrap()`
  * time its `configure()` binds this instance's runtime, `KafkaTemplate`, and `KafkaListenerContainer` into
  * the container under per-instance keys. A second integration is `.install(Kafka('orders', k => ...))`.
  *
@@ -57,12 +57,12 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   readonly #handlersKey: NamedToken<Handlers>
   readonly #clients: KafkaClients
   #brokers?: string | readonly string[]
-  #clientId?: string
+  #clientID?: string
   #sasl?: KafkaSASLConfig
   #tls?: boolean | KafkaTLSOptions
   #producer?: KafkaProducerConfig
   #consumer?: KafkaConsumerConfig
-  #groupId?: string
+  #groupID?: string
   #serializers?: KafkaSerializers
   #deserializers?: KafkaDeserializers
   #schemaRegistry?: ConfluentSchemaRegistry<any, any, any, any>
@@ -73,8 +73,8 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   #retryStrategy?: RetryStrategy
   #topicProvisioning?: TopicProvisioning
   #deadLetter?: DeadLetterOptions | boolean
-  #notRetryable?: Ctor<Error>[]
-  #retryable?: Ctor<Error>[]
+  #notRetryable?: AbstractCtor<Error>[]
+  #retryable?: AbstractCtor<Error>[]
   #classifier?: ErrorClassifier
   #recoverer?: KafkaRecoverer
   #maxRecoveryFailures?: number
@@ -112,8 +112,8 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /** Client identifier reported to the broker. */
-  clientId(clientId: string): this {
-    this.#clientId = clientId
+  clientID(clientID: string): this {
+    this.#clientID = clientID
     return this
   }
 
@@ -160,8 +160,8 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /** Default consumer group id for listeners that do not declare their own. */
-  groupId(groupId: string): this {
-    this.#groupId = groupId
+  groupID(groupID: string): this {
+    this.#groupID = groupID
     return this
   }
 
@@ -181,9 +181,9 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
    * Encodes and decodes record values with the schemas of a Confluent-compatible registry: Avro, Protobuf or JSON
    * Schema. The registry object holds the URL, the credentials and the retries, and caches each schema it fetched.
    *
-   * A record names its schema by id, in `metadata.schemas.value` of `sendMessage` and `sendBatch`; without one its value
-   * is written as JSON. A `null` value is written as a tombstone, and a tombstone is read as `undefined`. Keys and
-   * headers never go through the registry: a key written with a schema is not decoded.
+   * A record names its schema by id, in `metadata.schemas.value` of the record, or of the options of `send`; without one
+   * its value is written as JSON. A `null` value is written as a tombstone, and a tombstone is read as `undefined`. Keys
+   * and headers never go through the registry: a key written with a schema is not decoded.
    *
    * A value whose Avro schema is only `bytes` is a `Buffer`, written and read with no length before it, as Confluent's
    * Java serializer does. A plain `@platformatic/kafka` client writes the length first, so the two do not exchange values
@@ -264,7 +264,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Non-blocking retry via per-level topics (`${topic}-${groupId}-retry-N`), then recovery: the dead-letter topic under
+   * Non-blocking retry via per-level topics (`${topic}-${groupID}-retry-N`), then recovery: the dead-letter topic under
    * `deadLetter`.
    */
   retryTopics(policy: RetryPolicy, options?: RetryTopicOptions): this {
@@ -282,7 +282,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Enables dead-letter recovery (default `${topic}-${groupId}.DLT`) once retries are exhausted, or when a record is
+   * Enables dead-letter recovery (default `${topic}-${groupID}.DLT`) once retries are exhausted, or when a record is
    * refused before the listener ran.
    *
    * The topic must exist. It is created at start only when the retry strategy declares it, as `retryTopics` does;
@@ -296,13 +296,13 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /** Exceptions that must never be retried. */
-  notRetryable(...errors: Ctor<Error>[]): this {
+  notRetryable(...errors: AbstractCtor<Error>[]): this {
     this.#notRetryable = [...(this.#notRetryable ?? []), ...errors]
     return this
   }
 
   /** If set, only these exceptions are retried. */
-  retryable(...errors: Ctor<Error>[]): this {
+  retryable(...errors: AbstractCtor<Error>[]): this {
     this.#retryable = [...(this.#retryable ?? []), ...errors]
     return this
   }
@@ -467,7 +467,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     const config = this.#resolve()
     const rKey = token<KafkaRuntime>(Symbol(`@caffeinejs/kafka:runtime:${this.#name}`))
     const logger = this.#logger
-    const tKey = kafkaTemplate(this.#name)
+    const tKey = IKafkaTemplate(this.#name)
 
     // Every binding here names its scope: each is one per instance, whatever the container's default scope.
     kit.container.bind(rKey, t =>
@@ -503,7 +503,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
       )
     }
 
-    const cKey = kafkaListenerContainer(this.#name)
+    const cKey = IKafkaListenerContainer(this.#name)
 
     kit.container.bind(this.#handlersKey, t =>
       t
@@ -555,11 +555,11 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   protected override onRun({ container }: BootstrapKit<C>): Promise<void> {
-    return container.get(kafkaListenerContainer(this.#name)).start()
+    return container.get(IKafkaListenerContainer(this.#name)).start()
   }
 
   protected override onStop({ container, timeLeft }: StopKit<C>): Promise<void> {
-    return container.get(kafkaListenerContainer(this.#name)).stop(timeLeft)
+    return container.get(IKafkaListenerContainer(this.#name)).stop(timeLeft)
   }
 
   /**
@@ -583,12 +583,12 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     return resolveConfig(
       {
         brokers,
-        clientId: this.#clientId ?? this.#config?.clientId,
+        clientId: this.#clientID ?? this.#config?.clientId,
         sasl: this.#sasl ?? this.#config?.sasl,
         tls: this.#tls ?? tlsFromConfig(this.#config?.tls),
         producer: this.#producer ?? this.#config?.producer,
         consumer: this.#consumer ?? this.#config?.consumer,
-        groupId: this.#groupId ?? this.#config?.groupId,
+        groupId: this.#groupID ?? this.#config?.groupId,
         ackMode: this.#ackMode ?? this.#config?.ackMode,
         drainTimeout: this.#drainTimeout ?? this.#config?.drainTimeout,
         fallbackMode: this.#fallbackMode ?? this.#config?.fallbackMode,

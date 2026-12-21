@@ -28,7 +28,7 @@ export interface ContextSignals {
 /** Construction input for a {@link KafkaContext}. */
 export interface KafkaContextInit {
   message: KafkaMessage
-  groupId: string
+  groupID: string
   instance: string
   consumer: ConsumerClient
   stream: ConsumerStream
@@ -46,7 +46,7 @@ export interface KafkaContextInit {
  */
 export class KafkaContext<Value = unknown> {
   readonly #message: KafkaMessage<Value>
-  readonly #groupId: string
+  readonly #groupID: string
   readonly #instance: string
   readonly #consumer: ConsumerClient
   readonly #stream: ConsumerStream
@@ -58,7 +58,7 @@ export class KafkaContext<Value = unknown> {
 
   constructor(init: KafkaContextInit) {
     this.#message = init.message as KafkaMessage<Value>
-    this.#groupId = init.groupId
+    this.#groupID = init.groupID
     this.#instance = init.instance
     this.#consumer = init.consumer
     this.#stream = init.stream
@@ -110,8 +110,8 @@ export class KafkaContext<Value = unknown> {
   }
 
   /** The consumer group id serving this message. */
-  get groupId(): string {
-    return this.#groupId
+  get groupID(): string {
+    return this.#groupID
   }
 
   /** The kafka instance name serving this message. */

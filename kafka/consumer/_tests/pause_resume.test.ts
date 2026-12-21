@@ -72,13 +72,13 @@ let stores: Array<string | undefined>
 @KafkaHandler()
 @Profile('pr-main')
 class MainConsumer {
-  @KafkaListener({ topic: 'pr-main', groupId: 'pr-main' })
+  @KafkaListener({ topics: 'pr-main', groupID: 'pr-main' })
   async onMain(message: KafkaMessage): Promise<void> {
     stores.push(store.getStore())
     await journal.handle(message.value)
   }
 
-  @KafkaListener({ topic: 'pr-other', groupId: 'pr-other' })
+  @KafkaListener({ topics: 'pr-other', groupID: 'pr-other' })
   async onOther(message: KafkaMessage): Promise<void> {
     await journal.handle(message.value)
   }
@@ -87,7 +87,7 @@ class MainConsumer {
 @KafkaHandler()
 @Profile('pr-default')
 class DefaultGroupConsumer {
-  @KafkaListener({ topic: 'pr-default' })
+  @KafkaListener({ topics: 'pr-default' })
   async on(message: KafkaMessage): Promise<void> {
     await journal.handle(message.value)
   }
@@ -100,7 +100,7 @@ class PausedFromConstructorConsumer {
     engine.pause('pr-constructor')
   }
 
-  @KafkaListener({ topic: 'pr-constructor', groupId: 'pr-constructor' })
+  @KafkaListener({ topics: 'pr-constructor', groupID: 'pr-constructor' })
   async on(message: KafkaMessage): Promise<void> {
     await journal.handle(message.value)
   }
@@ -109,7 +109,7 @@ class PausedFromConstructorConsumer {
 @KafkaHandler()
 @Profile('pr-batch')
 class BatchConsumer {
-  @KafkaListener({ topic: 'pr-batch', groupId: 'pr-batch', batch: 2 })
+  @KafkaListener({ topics: 'pr-batch', groupID: 'pr-batch', batch: 2 })
   async on(messages: KafkaMessage[]): Promise<void> {
     await journal.handle(messages.map(message => message.value).join('+'))
   }
@@ -127,12 +127,12 @@ class RetryConsumer {
     this.#container = container
   }
 
-  @KafkaListener({ topic: 'pr-retry', groupId: 'pr-retry' })
+  @KafkaListener({ topics: 'pr-retry', groupID: 'pr-retry' })
   @KafkaRetry(retryTopics({ attempts: 2, backoff: { type: 'fixed', delay: 1 } }))
   @KafkaParams(k => [k.context()])
   on(ctx: KafkaContext): Promise<void> {
     if (pauseWhen(ctx)) {
-      this.#container.get().pause(ctx.groupId)
+      this.#container.get().pause(ctx.groupID)
     }
     if (ctx.value === 'fails' && ctx.attempt === 1) {
       throw new ErrBoom('first attempt')
@@ -168,7 +168,7 @@ async function boot(
   const broker = new FakeBroker(options)
   const log = new RecordingLogger()
   const app = createApplication({ profiles: [profile], logger: log }).install(
-    KafkaWithClients(broker.clients(), k => configure(k.brokers('b:9092').groupId('pr-instance'))),
+    KafkaWithClients(broker.clients(), k => configure(k.brokers('b:9092').groupID('pr-instance'))),
   )
   onTestFinished(() => app.close())
   await app.bootstrap()
@@ -544,7 +544,7 @@ describe('pausing a consumer group', () => {
 
     expect(journal.values).toEqual(['a'])
     expect(broker.committed.map(m => m.value)).toEqual(['a'])
-    expect(broker.streams.filter(s => s.groupId === 'pr-main').map(s => s.isPaused)).toEqual([true])
+    expect(broker.streams.filter(s => s.groupID === 'pr-main').map(s => s.isPaused)).toEqual([true])
   })
 
   it('reads on at once when resuming makes room in a full buffer', async context => {
@@ -616,7 +616,7 @@ describe('pausing a consumer group', () => {
 
   it("refuses a retry consumer's own group id, which its events and failures carry", async context => {
     const { broker, engine } = await run(context, 'pr-retry')
-    const own = broker.consumes.map(call => call.groupId).find(id => id !== 'pr-retry')!
+    const own = broker.consumes.map(call => call.groupID).find(id => id !== 'pr-retry')!
 
     expect(own).toBe(`pr-retry.${RETRY_TOPIC}`)
     expect(() => engine.pause(own)).toThrow(ErrKafkaUnknownGroup)

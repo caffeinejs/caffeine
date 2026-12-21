@@ -15,7 +15,7 @@ import type { KafkaBuilder } from '../../kafka_builder.js'
 import { RecordingLogger } from '../../log.testkit.js'
 import { KAFKA_CHANNELS, type KafkaFailure } from '../../observability/observability.js'
 import type { RetryStrategy } from '../../retry/retry.js'
-import { kafkaListenerContainer } from '../../symbols.js'
+import { IKafkaListenerContainer } from '../../symbols.js'
 import type { KafkaListenerContainer } from '../consumer.js'
 import type { KafkaContext } from '../context.js'
 
@@ -25,28 +25,28 @@ import type { KafkaContext } from '../context.js'
 @KafkaHandler()
 @Profile('bad-concurrency-0')
 class BadConcurrencyZero {
-  @KafkaListener({ topic: 'cc-bad-0', groupId: 'cg', concurrency: 0 })
+  @KafkaListener({ topics: 'cc-bad-0', groupID: 'cg', concurrency: 0 })
   onBad(): void {}
 }
 
 @KafkaHandler()
 @Profile('bad-concurrency-fraction')
 class BadConcurrencyFraction {
-  @KafkaListener({ topic: 'cc-bad-fraction', groupId: 'cg', concurrency: 1.5 })
+  @KafkaListener({ topics: 'cc-bad-fraction', groupID: 'cg', concurrency: 1.5 })
   onBad(): void {}
 }
 
 @KafkaHandler()
 @Profile('bad-buffered-0')
 class BadBufferedZero {
-  @KafkaListener({ topic: 'cc-buffered-0', groupId: 'cg', maxBuffered: 0 })
+  @KafkaListener({ topics: 'cc-buffered-0', groupID: 'cg', maxBuffered: 0 })
   onBad(): void {}
 }
 
 @KafkaHandler()
 @Profile('bad-buffered-fraction')
 class BadBufferedFraction {
-  @KafkaListener({ topic: 'cc-buffered-fraction', groupId: 'cg', maxBuffered: 1.5 })
+  @KafkaListener({ topics: 'cc-buffered-fraction', groupID: 'cg', maxBuffered: 1.5 })
   onBad(): void {}
 }
 
@@ -198,7 +198,7 @@ function scenario(name: string, topic: string) {
   @KafkaHandler()
   @Profile(name)
   class Scenario {
-    @KafkaListener({ topic, groupId: `${name}-g` })
+    @KafkaListener({ topics: topic, groupID: `${name}-g` })
     @KafkaParams(k => [k.context()])
     onRecord(ctx: KafkaContext): Promise<void> {
       return script.handle(ctx)
@@ -248,7 +248,7 @@ scenario('ack-refused', 'pak')
 @KafkaHandler()
 @Profile('revoked-args')
 class RevokedArgs {
-  @KafkaListener({ topic: 'pag', groupId: 'revoked-args-g' })
+  @KafkaListener({ topics: 'pag', groupID: 'revoked-args-g' })
   @KafkaParams(k => [k.context(), k.pick(() => script.wait('args'), { async: true })])
   onRecord(ctx: KafkaContext): Promise<void> {
     return script.handle(ctx)
@@ -258,7 +258,7 @@ class RevokedArgs {
 @KafkaHandler()
 @Profile('revoked-retry')
 class RevokedRetry {
-  @KafkaListener({ topic: 'prr', groupId: 'revoked-retry-g' })
+  @KafkaListener({ topics: 'prr', groupID: 'revoked-retry-g' })
   @KafkaRetry({ attempts: 3, backoff: { type: 'fixed', delay: 10 * Second } })
   @KafkaParams(k => [k.context()])
   onRecord(ctx: KafkaContext): Promise<void> {
@@ -269,13 +269,13 @@ class RevokedRetry {
 @KafkaHandler()
 @Profile('two-closing')
 class TwoClosing {
-  @KafkaListener({ topic: 'ptc-a', groupId: 'two-closing-a' })
+  @KafkaListener({ topics: 'ptc-a', groupID: 'two-closing-a' })
   @KafkaParams(k => [k.context()])
   onA(ctx: KafkaContext): Promise<void> {
     return script.handle(ctx)
   }
 
-  @KafkaListener({ topic: 'ptc-b', groupId: 'two-closing-b' })
+  @KafkaListener({ topics: 'ptc-b', groupID: 'two-closing-b' })
   @KafkaParams(k => [k.context()])
   onB(ctx: KafkaContext): Promise<void> {
     return script.handle(ctx)
@@ -285,13 +285,13 @@ class TwoClosing {
 @KafkaHandler()
 @Profile('own-concurrency')
 class OwnConcurrency {
-  @KafkaListener({ topic: 'cc-own-a', groupId: 'cg', concurrency: 2 })
+  @KafkaListener({ topics: 'cc-own-a', groupID: 'cg', concurrency: 2 })
   @KafkaParams(k => [k.context()])
   onA(ctx: KafkaContext): Promise<void> {
     return script.handle(ctx)
   }
 
-  @KafkaListener({ topic: 'cc-own-b', groupId: 'cg' })
+  @KafkaListener({ topics: 'cc-own-b', groupID: 'cg' })
   @KafkaParams(k => [k.context()])
   onB(ctx: KafkaContext): Promise<void> {
     return script.handle(ctx)
@@ -301,13 +301,13 @@ class OwnConcurrency {
 @KafkaHandler()
 @Profile('own-buffered')
 class OwnBuffered {
-  @KafkaListener({ topic: 'cc-buf-a', groupId: 'cg', maxBuffered: 1 })
+  @KafkaListener({ topics: 'cc-buf-a', groupID: 'cg', maxBuffered: 1 })
   @KafkaParams(k => [k.context()])
   onA(ctx: KafkaContext): Promise<void> {
     return script.handle(ctx)
   }
 
-  @KafkaListener({ topic: 'cc-buf-b', groupId: 'cg', maxBuffered: 3 })
+  @KafkaListener({ topics: 'cc-buf-b', groupID: 'cg', maxBuffered: 3 })
   @KafkaParams(k => [k.context()])
   onB(ctx: KafkaContext): Promise<void> {
     return script.handle(ctx)
@@ -317,7 +317,7 @@ class OwnBuffered {
 @KafkaHandler()
 @Profile('fail-sleeping')
 class FailSleeping {
-  @KafkaListener({ topic: 'pfs', groupId: 'fail-sleeping-g' })
+  @KafkaListener({ topics: 'pfs', groupID: 'fail-sleeping-g' })
   @KafkaRetry({ attempts: 3, backoff: { type: 'fixed', delay: 10 * Second } })
   @KafkaParams(k => [k.context()])
   onRecord(ctx: KafkaContext): Promise<void> {
@@ -348,7 +348,7 @@ async function start(
   )
   apps.push(app)
   await app.run()
-  const engine = app.container.get<KafkaListenerContainer>(kafkaListenerContainer('default'))
+  const engine = app.container.get<KafkaListenerContainer>(IKafkaListenerContainer('default'))
   const errors: KafkaConsumerEventPayload[] = []
   const first = Promise.withResolvers<void>()
   engine.on('error', payload => {
@@ -1423,7 +1423,7 @@ describe('the pump', () => {
   it('applies a join that arrives before consume() returns', async () => {
     const gate = script.gate()
     const broker = new FakeBroker({
-      consumeGate: (groupId, attempt) => (groupId === 'early-join-g' && attempt === 1 ? gate.promise : undefined),
+      consumeGate: (groupID, attempt) => (groupID === 'early-join-g' && attempt === 1 ? gate.promise : undefined),
     })
     const app = createApplication({ profiles: ['early-join'] }).install(
       KafkaWithClients(broker.clients(), k => k.brokers('b')),

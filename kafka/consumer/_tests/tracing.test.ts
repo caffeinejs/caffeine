@@ -20,7 +20,7 @@ import {
   type KafkaSendContext,
 } from '../../observability/observability.js'
 import { retryTopics } from '../../retry/retry.js'
-import { kafkaListenerContainer } from '../../symbols.js'
+import { IKafkaListenerContainer } from '../../symbols.js'
 import type { KafkaListenerContainer } from '../consumer.js'
 import type { KafkaContext } from '../context.js'
 
@@ -46,7 +46,7 @@ let trHeld: Promise<void> = Promise.resolve()
 @KafkaHandler()
 @Profile('tr-basic')
 class BasicConsumer {
-  @KafkaListener({ topic: 'tr-basic', groupId: 'tr-g' })
+  @KafkaListener({ topics: 'tr-basic', groupID: 'tr-g' })
   @KafkaParams(k => [k.context()])
   async on(ctx: KafkaContext): Promise<void> {
     trCalls++
@@ -62,7 +62,7 @@ class BasicConsumer {
 @KafkaHandler()
 @Profile('tr-retry')
 class RetryConsumer {
-  @KafkaListener({ topic: 'tr-retry', groupId: 'tr-rg' })
+  @KafkaListener({ topics: 'tr-retry', groupID: 'tr-rg' })
   @KafkaRetry(retryTopics({ attempts: 2 }))
   @KafkaParams(k => [k.context()])
   on(ctx: KafkaContext): void {
@@ -79,7 +79,7 @@ let trThrown: unknown[] = []
 @KafkaHandler()
 @Profile('tr-batch')
 class BatchConsumer {
-  @KafkaListener({ topic: 'tr-batch', groupId: 'tr-bg', batch: 3 })
+  @KafkaListener({ topics: 'tr-batch', groupID: 'tr-bg', batch: 3 })
   on(): void {
     trSeen.push(correlation.getStore())
     trStarted.resolve()
@@ -89,7 +89,7 @@ class BatchConsumer {
 @KafkaHandler()
 @Profile('tr-throw')
 class ThrowingConsumer {
-  @KafkaListener({ topic: 'tr-throw', groupId: 'tr-tg' })
+  @KafkaListener({ topics: 'tr-throw', groupID: 'tr-tg' })
   on(): void {
     const error = new ErrListener('always fails')
     trThrown.push(error)
@@ -138,7 +138,7 @@ async function boot(
   )
   apps.push(app)
   await app.run()
-  const engine = app.container.get<KafkaListenerContainer>(kafkaListenerContainer('default'))
+  const engine = app.container.get<KafkaListenerContainer>(IKafkaListenerContainer('default'))
   // The warnings this instance wrote, not the application's own.
   const warns = () => rec.at('warn').filter(record => record.bindings.name === 'kafka')
   return { broker, engine, warns }
@@ -174,13 +174,13 @@ describe('handle channel', () => {
 
     expect(started).toHaveLength(2)
     expect(keys).toEqual([
-      ['instance', 'groupId', 'topic', 'partition', 'offset', 'wrap'],
-      ['instance', 'groupId', 'topic', 'partition', 'offset', 'wrap'],
+      ['instance', 'groupID', 'topic', 'partition', 'offset', 'wrap'],
+      ['instance', 'groupID', 'topic', 'partition', 'offset', 'wrap'],
     ])
-    const { instance, groupId, topic, partition, offset } = started[0]!
-    expect({ instance, groupId, topic, partition, offset }).toStrictEqual({
+    const { instance, groupID, topic, partition, offset } = started[0]!
+    expect({ instance, groupID, topic, partition, offset }).toStrictEqual({
       instance: 'default',
-      groupId: 'tr-g',
+      groupID: 'tr-g',
       topic: 'tr-basic',
       partition: 0,
       offset: 0n,
@@ -479,13 +479,13 @@ describe('builder wrap', () => {
     await broker.committedOn('tr-basic', 1)
 
     expect(event!.instance).toBe('default')
-    expect(event!.groupId).toBe('tr-g')
+    expect(event!.groupID).toBe('tr-g')
     expect(event!.topic).toBe('tr-basic')
     expect(event!.partition).toBe(0)
     expect(event!.offset).toBe(0n)
     expect(event!.records).toHaveLength(1)
     expect(event!.records[0]).toBe(event!.record)
-    expect(Object.keys(event!)).toEqual(['instance', 'groupId', 'topic', 'partition', 'offset'])
+    expect(Object.keys(event!)).toEqual(['instance', 'groupID', 'topic', 'partition', 'offset'])
   })
 
   it('hands the wrap the same enumerable keys when a handle subscriber is present', async () => {
@@ -500,7 +500,7 @@ describe('builder wrap', () => {
     broker.produce({ topic: 'tr-basic', value: 'r0' })
     await broker.committedOn('tr-basic', 1)
 
-    expect(Object.keys(event!)).toEqual(['instance', 'groupId', 'topic', 'partition', 'offset'])
+    expect(Object.keys(event!)).toEqual(['instance', 'groupID', 'topic', 'partition', 'offset'])
   })
 
   it('runs inside the runners of handle subscribers', async () => {

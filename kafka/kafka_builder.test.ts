@@ -26,7 +26,7 @@ import type { KafkaConfigurer } from './feature.js'
 import type { KafkaBuilder } from './kafka_builder.js'
 import { RecordingLogger } from './log.testkit.js'
 import { startRegistry } from './schema_registry.testkit.js'
-import { kafkaTemplate } from './symbols.js'
+import { IKafkaTemplate } from './symbols.js'
 
 // The application owns the schema: it declares one block per kafka instance — by importing the feature's own
 // schema rather than restating it — and each `.extend` points its instance at the matching block.
@@ -56,7 +56,7 @@ function noopClients(): KafkaClients {
 }
 
 function configOf(container: Container, instance: string): ResolvedKafkaConfig {
-  return configs.get(container.get(kafkaTemplate(instance)).producer())!
+  return configs.get(container.get(IKafkaTemplate(instance)).producer())!
 }
 
 const env = (values: Record<string, string>) => new EnvConfigSource({ env: values })
@@ -86,7 +86,7 @@ describe('kafka configuration', () => {
       .source(env({ KAFKA__DEFAULT__BROKERS: 'prod-1:9092,prod-2:9092' }))
       .build().config
     const app = createApplication({ config: conf }).install(
-      kfk((k, { config }) => k.config(config.kafka.default).brokers('localhost:9092').groupId('svc')),
+      kfk((k, { config }) => k.config(config.kafka.default).brokers('localhost:9092').groupID('svc')),
     )
 
     const built = app
@@ -107,7 +107,7 @@ describe('kafka configuration', () => {
       .source(env({ KAFKA__ORDERS__GROUP_ID: 'orders-canary' }))
       .build().config
     const app = createApplication({ config: conf })
-      .install(kfk((k, { config }) => k.config(config.kafka.default).brokers('b1:9092').groupId('svc')))
+      .install(kfk((k, { config }) => k.config(config.kafka.default).brokers('b1:9092').groupID('svc')))
       .install(kfk((k, { config }) => k.config(config.kafka.orders).brokers('b2:9092'), 'orders'))
 
     const built = app
@@ -292,7 +292,7 @@ describe('kafka configuration', () => {
     const built = app
     await built.bootstrap()
 
-    expect(built.container.getOptional(kafkaTemplate('ghost'))).toBeUndefined()
+    expect(built.container.getOptional(IKafkaTemplate('ghost'))).toBeUndefined()
 
     await built.close()
   })
@@ -415,8 +415,8 @@ describe('kafka configuration', () => {
       KafkaWithClients(noopClients(), k =>
         k
           .brokers('code:9092')
-          .clientId('code')
-          .groupId('code')
+          .clientID('code')
+          .groupID('code')
           .ackMode('manual')
           .fallbackMode('latest')
           .drainTimeout(5 * Second)
@@ -959,14 +959,14 @@ describe('connection and producer options', () => {
 @KafkaHandler()
 @Profile('kb-log')
 class LoggedConsumer {
-  @KafkaListener({ topic: 'kb-log', groupId: 'kb-log' })
+  @KafkaListener({ topics: 'kb-log', groupID: 'kb-log' })
   on(): void {}
 }
 
 @KafkaHandler({ instance: 'orders' })
 @Profile('kb-log-orders')
 class LoggedOrdersConsumer {
-  @KafkaListener({ topic: 'kb-log-orders', groupId: 'kb-log-orders' })
+  @KafkaListener({ topics: 'kb-log-orders', groupID: 'kb-log-orders' })
   on(): void {}
 }
 
@@ -981,7 +981,7 @@ class OwnContainerConsumer {
     this.#container = container
   }
 
-  @KafkaListener({ topic: 'kb-own', groupId: 'kb-own' })
+  @KafkaListener({ topics: 'kb-own', groupID: 'kb-own' })
   on(): void {
     kbOwnContainer.resolve(this.#container.get())
   }
@@ -994,7 +994,7 @@ const kbOwnContainerDirect = deferred<KafkaListenerContainer>()
 class OwnContainerDirectConsumer {
   constructor(readonly container: KafkaListenerContainer) {}
 
-  @KafkaListener({ topic: 'kb-own-direct', groupId: 'kb-own-direct' })
+  @KafkaListener({ topics: 'kb-own-direct', groupID: 'kb-own-direct' })
   on(): void {
     kbOwnContainerDirect.resolve(this.container)
   }

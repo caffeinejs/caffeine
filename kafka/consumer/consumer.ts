@@ -142,7 +142,7 @@ interface Route {
  * strategy declares.
  */
 interface ListenerPlan extends DeclaredTopics {
-  readonly groupId: string
+  readonly groupID: string
   /** The listener's own deserializers, over the instance's; unset when it has none. */
   readonly deserializers?: KafkaDeserializers
   readonly topics: readonly string[]
@@ -199,7 +199,7 @@ interface Session {
 interface Worker {
   readonly run: Run
   readonly plan: ListenerPlan
-  readonly groupId: string
+  readonly groupID: string
   /** Names this consumer in lag samples: its group id and its number among the run's consumers of that group. */
   readonly label: string
   readonly topics: string[]
@@ -243,17 +243,17 @@ function checkListenerOption(
     option,
     value,
     'is not a positive integer',
-    `Set ${option} on @KafkaListener "${handler}" to a positive integer, such as @KafkaListener({ topic: "orders", ${option}: 4 })`,
+    `Set ${option} on @KafkaListener "${handler}" to a positive integer, such as @KafkaListener({ topics: "orders", ${option}: 4 })`,
   )
 }
 
-function checkTopicName(topic: string, groupId: string): void {
+function checkTopicName(topic: string, groupID: string): void {
   if (TOPIC_NAME.test(topic) && topic !== '.' && topic !== '..') {
     return
   }
   throw new ErrKafkaInvalidTopicName(
     errMessage(
-      `Cannot use Kafka topic "${topic}" for group "${groupId}": a topic name holds 1 to 249 letters, digits, ".", "_" or "-"`,
+      `Cannot use Kafka topic "${topic}" for group "${groupID}": a topic name holds 1 to 249 letters, digits, ".", "_" or "-"`,
     )
       .solutions(
         'Use a group id of letters, digits, ".", "_" and "-"',
@@ -392,7 +392,7 @@ export class KafkaListenerContainer {
    * Subscribes to a consumer lifecycle event across every consumer this engine owns.
    *
    * `error` is the container's own event: a consume loop failed, or a consumer lost its group membership. The payload
-   * is `{ groupId, error }`, and the consumer reopens after a backoff. A listener that throws is ignored.
+   * is `{ groupID, error }`, and the consumer reopens after a backoff. A listener that throws is ignored.
    */
   on(event: ContainerEvent, listener: EventListener): this {
     let set = this.#listeners.get(event)
@@ -425,7 +425,7 @@ export class KafkaListenerContainer {
    * `ackMode: 'auto'`, a record fetched before the pause may be committed unhandled, and is then skipped. With
    * `fallbackMode: 'latest'`, a partition without a commit starts at its end, past what arrived during the pause.
    *
-   * @param groupID - The group id of the listener, such as `KafkaContext.groupId`. An `onFailure` report and an `error`
+   * @param groupID - The group id of the listener, such as `KafkaContext.groupID`. An `onFailure` report and an `error`
    * event of a retry consumer carry that consumer's own group id, which is refused, and what those callbacks throw is
    * ignored.
    * @throws ErrKafkaUnknownGroup when no listener of this instance consumes in the group.
@@ -473,7 +473,7 @@ export class KafkaListenerContainer {
   // The consumers of a listener's group in the current run, its retry consumers included; none once the run stops.
   #workersOf(groupID: string): Worker[] {
     const run = this.#run
-    return run === undefined || run.abort.signal.aborted ? [] : run.workers.filter(w => w.plan.groupId === groupID)
+    return run === undefined || run.abort.signal.aborted ? [] : run.workers.filter(w => w.plan.groupID === groupID)
   }
 
   // Read from the handlers, not from the run: a group may be paused before the container starts.
@@ -481,7 +481,7 @@ export class KafkaListenerContainer {
     const known = new Set<string>()
     for (const { listeners } of this.#handlers) {
       for (const spec of listeners) {
-        const id = spec.groupId ?? this.#runtime.config.groupId
+        const id = spec.groupID ?? this.#runtime.config.groupId
         if (id !== undefined) {
           known.add(id)
         }
@@ -493,7 +493,7 @@ export class KafkaListenerContainer {
         this.name,
         known.size > 0
           ? `Pass the group id of one of its listeners: ${[...known].map(id => `"${id}"`).join(', ')}`
-          : `Declare a listener in the group: @KafkaListener({ topic: "...", groupId: "${groupID}" })`,
+          : `Declare a listener in the group: @KafkaListener({ topics: "...", groupID: "${groupID}" })`,
       )
     }
   }
@@ -578,7 +578,7 @@ export class KafkaListenerContainer {
         this.#addWorker(
           run,
           plan,
-          plan.groupId,
+          plan.groupID,
           [...plan.topics],
           ackMode === 'auto' ? plan.autocommit : false,
           deserializers,
@@ -591,7 +591,7 @@ export class KafkaListenerContainer {
           this.#addWorker(
             run,
             plan,
-            `${plan.groupId}.${retryTopic}`,
+            `${plan.groupID}.${retryTopic}`,
             [retryTopic],
             ackMode === 'auto',
             deserializers,
@@ -632,7 +632,7 @@ export class KafkaListenerContainer {
   #addWorker(
     run: Run,
     plan: ListenerPlan,
-    groupId: string,
+    groupID: string,
     topics: string[],
     autocommit: boolean | Duration | undefined,
     deserializers: KafkaDeserializers,
@@ -641,8 +641,8 @@ export class KafkaListenerContainer {
     const worker: Worker = {
       run,
       plan,
-      groupId,
-      label: `${groupId}#${run.workers.filter(other => other.groupId === groupId).length + 1}`,
+      groupID,
+      label: `${groupID}#${run.workers.filter(other => other.groupID === groupID).length + 1}`,
       topics,
       autocommit,
       deserializers,
@@ -659,7 +659,7 @@ export class KafkaListenerContainer {
   // Opens the worker's consumer and stream. A first open (from `start()`) also starts the worker's supervisor; a
   // reopen comes from that supervisor, which then pumps the new stream itself.
   async #open(w: Worker, supervise = true): Promise<void> {
-    const consumer = this.#runtime.clients.createConsumer(this.#runtime.config, w.groupId, this.#runtime.name)
+    const consumer = this.#runtime.clients.createConsumer(this.#runtime.config, w.groupID, this.#runtime.name)
     w.consumer = consumer
     // The library joins the group before `consume()` returns, so the lanes listen for joins before it is called; and
     // before the engine's listeners, so a listener of a join already sees the partitions it revoked as revoked.
@@ -695,7 +695,7 @@ export class KafkaListenerContainer {
       return
     }
     // Before the stream's first read, so a group paused earlier fetches nothing.
-    if (this.#paused.has(w.plan.groupId)) {
+    if (this.#paused.has(w.plan.groupID)) {
       stream.pause?.()
     }
     // Started only for a run that goes on: closing a consumer is what ends the library's lag timer.
@@ -744,13 +744,13 @@ export class KafkaListenerContainer {
           await this.#closeWorker(w, true).catch(() => undefined)
           this.#runtime.log.error(
             {
-              groupId: w.groupId,
+              groupId: w.groupID,
               err: errorView(openError, this.#runtime.config.errorDetail),
               failures: w.failures,
             },
             'Kafka consumer could not reopen: it tries again after a backoff',
           )
-          this.#emit('error', { groupId: w.groupId, error: openError })
+          this.#emit('error', { groupID: w.groupID, error: openError })
         }
       }
 
@@ -759,7 +759,7 @@ export class KafkaListenerContainer {
         return
       }
       w.run.failed.delete(w)
-      this.#runtime.log.info({ groupId: w.groupId, failures: w.failures }, 'Kafka consumer reopened')
+      this.#runtime.log.info({ groupId: w.groupID, failures: w.failures }, 'Kafka consumer reopened')
     }
   }
 
@@ -803,7 +803,7 @@ export class KafkaListenerContainer {
         return
       case 'rebalance':
         w.rebalancing = true
-        this.#runtime.log.info({ groupId: w.groupId }, 'Kafka consumer group rebalancing')
+        this.#runtime.log.info({ groupId: w.groupID }, 'Kafka consumer group rebalancing')
         return
       case 'join': {
         w.rebalancing = false
@@ -813,7 +813,7 @@ export class KafkaListenerContainer {
           | undefined
         this.#runtime.log.info(
           {
-            groupId: w.groupId,
+            groupId: w.groupID,
             generationId: detail?.generationId,
             ...(Array.isArray(detail?.assignments)
               ? { partitions: detail.assignments.reduce((count, { partitions }) => count + partitions.length, 0) }
@@ -851,7 +851,7 @@ export class KafkaListenerContainer {
       }
       w.down = true
       this.#runtime.log.warn(
-        { groupId: w.groupId, disconnectGraceMs: grace },
+        { groupId: w.groupID, disconnectGraceMs: grace },
         'Kafka consumer disconnected from a broker past the grace',
       )
     }, Math.ceil(grace))
@@ -865,7 +865,7 @@ export class KafkaListenerContainer {
     w.graceTimer = undefined
     if (w.down) {
       w.down = false
-      this.#runtime.log.info({ groupId: w.groupId }, 'Kafka consumer works again')
+      this.#runtime.log.info({ groupId: w.groupID }, 'Kafka consumer works again')
     }
   }
 
@@ -965,7 +965,7 @@ export class KafkaListenerContainer {
 
   // A main consumer is the listener's own: a retry consumer has a group id of its own and reports no lag.
   #isMain(w: Worker): boolean {
-    return w.groupId === w.plan.groupId
+    return w.groupID === w.plan.groupID
   }
 
   #publishLag(w: Worker, partitions: readonly KafkaPartitionLag[]): void {
@@ -974,7 +974,7 @@ export class KafkaListenerContainer {
     }
     lagChannel.publish({
       instance: this.name,
-      groupId: w.groupId,
+      groupID: w.groupID,
       consumer: w.label,
       topics: w.topics,
       partitions,
@@ -1026,7 +1026,7 @@ export class KafkaListenerContainer {
   #plan(): ListenerPlan[] {
     const plans: ListenerPlan[] = []
     // The (source, group) pair behind each retry topic of the application: two pairs must not share one.
-    const retryTopicOwners = new Map<string, { source: string; groupId: string }>()
+    const retryTopicOwners = new Map<string, { source: string; groupID: string }>()
 
     for (const { provider, shared, listeners } of this.#handlers) {
       // A lazy handler that cannot be built fails the start, not its first record.
@@ -1038,12 +1038,12 @@ export class KafkaListenerContainer {
           throw new ErrKafkaMissingTopic(String(spec.handlerName))
         }
 
-        const groupId = spec.groupId ?? this.#runtime.config.groupId
-        if (groupId === undefined) {
+        const groupID = spec.groupID ?? this.#runtime.config.groupId
+        if (groupID === undefined) {
           throw new ErrKafkaMissingGroupID(
             String(spec.handlerName),
-            'Set groupId on the listener: @KafkaListener({ topic: "orders", groupId: "orders" })',
-            'Or set a default group id on the feature: .install(Kafka(k => k.groupId("orders")))',
+            'Set groupID on the listener: @KafkaListener({ topics: "orders", groupID: "orders" })',
+            'Or set a default group id on the feature: .install(Kafka(k => k.groupID("orders")))',
           )
         }
 
@@ -1056,7 +1056,7 @@ export class KafkaListenerContainer {
           concurrency: spec.concurrency ?? config.concurrency,
           maxBuffered: spec.maxBuffered ?? config.maxBuffered,
         }
-        const errorHandling = this.#errorHandling(spec, groupId)
+        const errorHandling = this.#errorHandling(spec, groupID)
         const batch = this.#batchOf(spec, handler, settings, errorHandling)
 
         const compiled = spec.schema === undefined ? undefined : compileValidator(spec.schema.value)['~standard']
@@ -1076,7 +1076,7 @@ export class KafkaListenerContainer {
         // A listener that names a topic twice reads it once.
         const topics = [...new Set(spec.topics)]
         const plan: ListenerPlan = {
-          groupId,
+          groupID,
           deserializers: spec.deserializers,
           topics,
           autocommit: spec.autocommit,
@@ -1089,20 +1089,20 @@ export class KafkaListenerContainer {
         for (const topic of topics) {
           // Collect the strategy's retry + dead-letter topics, remembering the source topic each derives from
           // (provisioning inherits its partition count).
-          for (const retryTopic of errorHandling.strategy.topics(topic, groupId)) {
-            checkTopicName(retryTopic.topic, groupId)
+          for (const retryTopic of errorHandling.strategy.topics(topic, groupID)) {
+            checkTopicName(retryTopic.topic, groupID)
             const owner = retryTopicOwners.get(retryTopic.topic)
-            if (owner !== undefined && (owner.source !== topic || owner.groupId !== groupId)) {
+            if (owner !== undefined && (owner.source !== topic || owner.groupID !== groupID)) {
               throw new ErrKafkaInvalidTopicName(
                 errMessage(
-                  `Cannot use Kafka topic "${retryTopic.topic}": source "${owner.source}" in group "${owner.groupId}" and source "${topic}" in group "${groupId}" both name it`,
+                  `Cannot use Kafka topic "${retryTopic.topic}": source "${owner.source}" in group "${owner.groupID}" and source "${topic}" in group "${groupID}" both name it`,
                 )
                   .solutions('Name the topics with retryTopics(policy, { topicNamer })')
                   .reference('@caffeinejs/kafka', ErrKafkaInvalidTopicName)
                   .build(),
               )
             }
-            retryTopicOwners.set(retryTopic.topic, { source: topic, groupId })
+            retryTopicOwners.set(retryTopic.topic, { source: topic, groupID })
             plan.retryTopics.set(retryTopic.topic, { spec: retryTopic, source: topic })
           }
           // The engine creates a dead-letter topic only where its own recoverer publishes to a topic the strategy
@@ -1110,7 +1110,7 @@ export class KafkaListenerContainer {
           // application, the topic is the application's to create.
           const deadLetter = errorHandling.deadLetterTopic?.(topic)
           if (deadLetter !== undefined) {
-            checkTopicName(deadLetter.topic, groupId)
+            checkTopicName(deadLetter.topic, groupID)
             if (deadLetter.declared && !plan.deadLetterTopics.has(deadLetter.topic)) {
               plan.deadLetterTopics.set(deadLetter.topic, topic)
             }
@@ -1230,7 +1230,7 @@ export class KafkaListenerContainer {
         }
         // A stream that ends once the run stopped fails nothing: `#fail` reports only while the run goes on.
         if (result.done === true) {
-          this.#fail(w, s, new ErrKafkaStreamEnded(w.groupId))
+          this.#fail(w, s, new ErrKafkaStreamEnded(w.groupID))
           break
         }
         if (signal.aborted) {
@@ -1300,7 +1300,7 @@ export class KafkaListenerContainer {
     }
     if (!logged) {
       this.#runtime.log.error(
-        { groupId: w.groupId, err: errorView(error, this.#runtime.config.errorDetail) },
+        { groupId: w.groupID, err: errorView(error, this.#runtime.config.errorDetail) },
         'Kafka consumer loop failed: the consumer reopens after a backoff',
       )
     }
@@ -1309,7 +1309,7 @@ export class KafkaListenerContainer {
       w.backoffUntil = at
     }
     w.run.failed.add(w)
-    this.#emit('error', { groupId: w.groupId, error })
+    this.#emit('error', { groupID: w.groupID, error })
   }
 
   // True once a record of `s` must not act any more: the drain gave up on the run, or the session was retired or
@@ -1329,7 +1329,7 @@ export class KafkaListenerContainer {
       !w.run.abort.signal.aborted &&
       s.failure === undefined &&
       !this.#halted(w, s) &&
-      !this.#paused.has(w.plan.groupId) &&
+      !this.#paused.has(w.plan.groupID) &&
       w.commits.size < MAX_PENDING_COMMITS
     )
   }
@@ -1556,7 +1556,7 @@ export class KafkaListenerContainer {
       misnamed: (index, rest) => {
         const [{ topic, partition, offset }] = rest
         this.#runtime.log.warn(
-          { groupId: w.groupId, topic, partition, offset: String(offset), records: rest.length, index },
+          { groupId: w.groupID, topic, partition, offset: String(offset), records: rest.length, index },
           'A Kafka batch listener named a record its batch does not hold: the whole batch failed',
         )
       },
@@ -1581,7 +1581,7 @@ export class KafkaListenerContainer {
           const ctx = {
             attempt,
             sourceTopic: message.topic,
-            groupId: w.plan.groupId,
+            groupID: w.plan.groupID,
             instance: this.#runtime.name,
           }
           await this.#runRecoverer(w, s, eh, message, pending, error, ctx, attempt)
@@ -1602,7 +1602,7 @@ export class KafkaListenerContainer {
     const { wrap } = this.#runtime.config
     let wrapped = delivery
     if (wrap !== undefined) {
-      const event = recordEvent(this.name, w.groupId, records[0], records)
+      const event = recordEvent(this.name, w.groupID, records[0], records)
       const runner: KafkaDeliveryRunner = fn => wrap(event, fn)
       wrapped = () => this.#enterRunners([runner], delivery, error => this.#warnWrap(error))
     }
@@ -1615,7 +1615,7 @@ export class KafkaListenerContainer {
   #traceDelivery(w: Worker, records: readonly KafkaMessage[], delivery: () => Promise<void>): Promise<void> {
     const runners: KafkaDeliveryRunner[] = []
     let open = true
-    const ctx = Object.assign(recordEvent(this.name, w.groupId, records[0], records), {
+    const ctx = Object.assign(recordEvent(this.name, w.groupID, records[0], records), {
       wrap: (runner: KafkaDeliveryRunner): void => {
         if (open) {
           runners.push(runner)
@@ -1801,7 +1801,7 @@ export class KafkaListenerContainer {
     }
     const context = new KafkaContext({
       message: view,
-      groupId: w.plan.groupId,
+      groupID: w.plan.groupID,
       instance: this.#runtime.name,
       consumer: s.consumer,
       stream: s.stream,
@@ -1889,7 +1889,7 @@ export class KafkaListenerContainer {
 
   // Folds the per-listener overrides over the instance-default error handling into one resolved policy. The
   // retry mechanism is a pluggable strategy; a plain `retry` policy becomes blocking retry (v3 behaviour).
-  #errorHandling(spec: ListenerSpec, groupId: string): RouteErrorHandling {
+  #errorHandling(spec: ListenerSpec, groupID: string): RouteErrorHandling {
     const config = this.#runtime.config
     const deadLetter = spec.deadLetter ?? config.deadLetter
 
@@ -1911,8 +1911,8 @@ export class KafkaListenerContainer {
         deadLetterTopic = source => {
           let entry = resolved.get(source)
           if (entry === undefined) {
-            const declared = strategy.deadLetterTopic?.(source, groupId)
-            entry = { topic: declared ?? `${source}-${groupId}.DLT`, declared: declared !== undefined }
+            const declared = strategy.deadLetterTopic?.(source, groupID)
+            entry = { topic: declared ?? `${source}-${groupID}.DLT`, declared: declared !== undefined }
             resolved.set(source, entry)
           }
           return entry
@@ -1998,7 +1998,7 @@ export class KafkaListenerContainer {
     const delivery: RetryDelivery = {
       message,
       sourceTopic,
-      groupId: w.plan.groupId,
+      groupID: w.plan.groupID,
       initialAttempt: attempt ?? 0,
       signal,
       get acked(): boolean {
@@ -2033,7 +2033,7 @@ export class KafkaListenerContainer {
         const notBefore = message.headers.get(RetryHeaders.NOT_BEFORE)?.toString()
         // The retry consumer is the one in its own group, apart from the listener's; a main consumer whose listener
         // names its own retry topic dispatches such a record at once rather than stall its other topics.
-        const onRetryConsumer = w.groupId !== w.plan.groupId
+        const onRetryConsumer = w.groupID !== w.plan.groupID
         if (notBefore === undefined || !onRetryConsumer || !w.plan.retryTopics.has(message.topic)) {
           return
         }
@@ -2089,7 +2089,7 @@ export class KafkaListenerContainer {
         const ctx = {
           attempt: context.attempt,
           sourceTopic,
-          groupId: context.groupId,
+          groupID: context.groupID,
           instance: context.instance,
         }
         await this.#runRecoverer(w, s, eh, message, pending, error, ctx, attempt)
@@ -2221,7 +2221,7 @@ export class KafkaListenerContainer {
   ): void {
     pending.reported = { error }
     const { config, log } = this.#runtime
-    const failure = Object.assign(recordEvent(this.name, w.groupId, message, records), {
+    const failure = Object.assign(recordEvent(this.name, w.groupID, message, records), {
       stage,
       attempt,
       error,
@@ -2239,7 +2239,7 @@ export class KafkaListenerContainer {
       }
     }
     const fields = {
-      groupId: w.groupId,
+      groupId: w.groupID,
       stage,
       topic: message.topic,
       partition: message.partition,

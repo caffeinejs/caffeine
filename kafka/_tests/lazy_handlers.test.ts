@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { FakeBroker, KafkaWithClients } from '../broker.testkit.js'
 import { KafkaHandler } from '../decorators/kafka_handler.js'
 import { KafkaListener } from '../decorators/kafka_listener.js'
-import { kafkaListenerContainer } from '../symbols.js'
+import { IKafkaListenerContainer } from '../symbols.js'
 
 let built = 0
 
@@ -17,7 +17,7 @@ class LazyConsumer {
     built++
   }
 
-  @KafkaListener({ topic: 'lazy-built', groupId: 'lazy-built' })
+  @KafkaListener({ topics: 'lazy-built', groupID: 'lazy-built' })
   on(): void {}
 }
 
@@ -31,7 +31,7 @@ class FailingLazyConsumer {
     throw boom
   }
 
-  @KafkaListener({ topic: 'lazy-failing', groupId: 'lazy-failing' })
+  @KafkaListener({ topics: 'lazy-failing', groupID: 'lazy-failing' })
   on(): void {}
 }
 
@@ -46,10 +46,10 @@ describe('a lazy handler', () => {
     await app.bootstrap()
     expect(built).toBe(0)
 
-    await app.container.get(kafkaListenerContainer('other')).start()
+    await app.container.get(IKafkaListenerContainer('other')).start()
     expect(built).toBe(0)
 
-    await app.container.get(kafkaListenerContainer()).start()
+    await app.container.get(IKafkaListenerContainer()).start()
     expect(built).toBe(1)
   })
 

@@ -10,6 +10,7 @@ import {
   ErrKafkaDeserialization,
   ErrKafkaSend,
   ErrKafkaTopicProvisioning,
+  IKafkaTemplate,
   Kafka,
   KAFKA_CHANNELS,
   type KafkaCompression,
@@ -25,7 +26,6 @@ import {
   KafkaParams,
   KafkaRetry,
   KafkaTemplate,
-  kafkaTemplate,
   retryTopics,
 } from '@caffeinejs/kafka'
 import { instrumentKafka } from '@caffeinejs/kafka/otel'
@@ -118,7 +118,7 @@ const CODEC_BITS: Record<KafkaCompression, number> = { none: 0, gzip: 1, snappy:
 @KafkaHandler()
 @Profile('kafka-suite')
 class SourceConsumer {
-  @KafkaListener({ topic: SOURCE })
+  @KafkaListener({ topics: SOURCE })
   @KafkaRetry(retryTopics({ attempts: 3, backoff: { type: 'fixed', delay: 200 } }))
   onEvent(): void {}
 }
@@ -243,7 +243,7 @@ class DeliveryConsumer {
 @KafkaHandler()
 @Profile('kafka-start-fail')
 class StartFailConsumer {
-  @KafkaListener({ topic: START })
+  @KafkaListener({ topics: START })
   onRecord(): void {}
 }
 
@@ -253,7 +253,7 @@ let deserListenerRuns = 0
 @KafkaHandler()
 @Profile('kafka-deser')
 class DeserConsumer {
-  @KafkaListener({ topic: DESER })
+  @KafkaListener({ topics: DESER })
   onRecord(): void {
     deserListenerRuns++
   }
@@ -262,7 +262,7 @@ class DeserConsumer {
 @KafkaHandler()
 @Profile('kafka-parts')
 class PartsConsumer {
-  @KafkaListener({ topic: PARTS })
+  @KafkaListener({ topics: PARTS })
   @KafkaParams(k => [k.context()])
   onRecord(ctx: KafkaContext): Promise<void> {
     return recorder.record(this, ctx.topic, ctx.value as string, ctx.partition)
@@ -272,7 +272,7 @@ class PartsConsumer {
 @KafkaHandler()
 @Profile('kafka-keys')
 class KeysConsumer {
-  @KafkaListener({ topic: KEYS })
+  @KafkaListener({ topics: KEYS })
   @KafkaParams(k => [k.context()])
   onRecord(ctx: KafkaContext): Promise<void> {
     return recorder.record(this, ctx.topic, ctx.value as string, ctx.partition)
@@ -282,7 +282,7 @@ class KeysConsumer {
 @KafkaHandler()
 @Profile('kafka-split')
 class SplitConsumer {
-  @KafkaListener({ topic: SPLIT })
+  @KafkaListener({ topics: SPLIT })
   @KafkaParams(k => [k.context()])
   onRecord(ctx: KafkaContext): Promise<void> {
     return recorder.record(this, ctx.topic, ctx.value as string, ctx.partition)
@@ -293,7 +293,7 @@ class SplitConsumer {
 @KafkaHandler()
 @Profile('kafka-pair-topics')
 class PairTopicA {
-  @KafkaListener({ topic: PAIR_A })
+  @KafkaListener({ topics: PAIR_A })
   @KafkaParams(k => [k.context()])
   onRecord(ctx: KafkaContext): Promise<void> {
     return recorder.record(this, ctx.topic, String(ctx.value), ctx.partition)
@@ -303,7 +303,7 @@ class PairTopicA {
 @KafkaHandler()
 @Profile('kafka-pair-topics')
 class PairTopicB {
-  @KafkaListener({ topic: PAIR_B, deserializers: { value: stringDeserializer } })
+  @KafkaListener({ topics: PAIR_B, deserializers: { value: stringDeserializer } })
   @KafkaParams(k => [k.context()])
   onRecord(ctx: KafkaContext): Promise<void> {
     return recorder.record(this, ctx.topic, String(ctx.value), ctx.partition)
@@ -314,7 +314,7 @@ class PairTopicB {
 @KafkaHandler()
 @Profile('kafka-pair-shared')
 class PairSharedA {
-  @KafkaListener({ topic: PAIR_SHARED })
+  @KafkaListener({ topics: PAIR_SHARED })
   @KafkaParams(k => [k.context()])
   onRecord(ctx: KafkaContext): Promise<void> {
     return recorder.record(this, ctx.topic, String(ctx.value), ctx.partition)
@@ -324,7 +324,7 @@ class PairSharedA {
 @KafkaHandler()
 @Profile('kafka-pair-shared')
 class PairSharedB {
-  @KafkaListener({ topic: PAIR_SHARED })
+  @KafkaListener({ topics: PAIR_SHARED })
   @KafkaParams(k => [k.context()])
   onRecord(ctx: KafkaContext): Promise<void> {
     return recorder.record(this, ctx.topic, String(ctx.value), ctx.partition)
@@ -335,7 +335,7 @@ class PairSharedB {
 @KafkaHandler()
 @Profile('kafka-inplace')
 class InPlaceConsumer {
-  @KafkaListener({ topic: INPLACE })
+  @KafkaListener({ topics: INPLACE })
   @KafkaRetry({ attempts: 3, backoff: { type: 'fixed', delay: 100 } })
   @KafkaParams(k => [k.context()])
   async onRecord(ctx: KafkaContext): Promise<void> {
@@ -350,7 +350,7 @@ class InPlaceConsumer {
 @KafkaHandler()
 @Profile('kafka-tiers')
 class TiersConsumer {
-  @KafkaListener({ topic: TIERS })
+  @KafkaListener({ topics: TIERS })
   @KafkaParams(k => [k.context()])
   async onRecord(ctx: KafkaContext): Promise<void> {
     await recorder.record(this, ctx.sourceTopic, `${ctx.value}#${ctx.attempt}`, ctx.partition)
@@ -372,7 +372,7 @@ class ErrFatal extends Error {
 @KafkaHandler()
 @Profile('kafka-bytes')
 class BytesConsumer {
-  @KafkaListener({ topic: BYTES })
+  @KafkaListener({ topics: BYTES })
   @KafkaParams(k => [k.context()])
   async onRecord(ctx: KafkaContext): Promise<void> {
     const bad = (ctx.value as { v?: string }).v === 'bad'
@@ -386,7 +386,7 @@ class BytesConsumer {
 @KafkaHandler()
 @Profile('kafka-fatal')
 class FatalConsumer {
-  @KafkaListener({ topic: FATAL })
+  @KafkaListener({ topics: FATAL })
   @KafkaParams(k => [k.context()])
   async onRecord(ctx: KafkaContext): Promise<void> {
     await recorder.record(this, ctx.sourceTopic, ctx.value as string, ctx.partition)
@@ -397,7 +397,7 @@ class FatalConsumer {
 @KafkaHandler()
 @Profile('kafka-recover')
 class RecoverConsumer {
-  @KafkaListener({ topic: RECOVER })
+  @KafkaListener({ topics: RECOVER })
   @KafkaParams(k => [k.context()])
   onRecord(ctx: KafkaContext): Promise<void> {
     return recorder.record(this, ctx.topic, ctx.value as string, ctx.partition)
@@ -410,7 +410,7 @@ class RecoverConsumer {
 @KafkaHandler({ instance: 'orders' })
 @Profile('kafka-isolation')
 class OrdersConsumer {
-  @KafkaListener({ topic: ISOLATION })
+  @KafkaListener({ topics: ISOLATION })
   @KafkaParams(k => [k.context()])
   onRecord(ctx: KafkaContext): Promise<void> {
     return recorder.record(this, ctx.topic, `${ctx.key}/${ctx.value as string}`)
@@ -420,7 +420,7 @@ class OrdersConsumer {
 @KafkaHandler({ instance: 'audit' })
 @Profile('kafka-isolation')
 class AuditConsumer {
-  @KafkaListener({ topic: ISOLATION })
+  @KafkaListener({ topics: ISOLATION })
   @KafkaParams(k => [k.context()])
   async onRecord(ctx: KafkaContext): Promise<void> {
     await recorder.record(this, ctx.topic, `${ctx.key}/${ctx.value as string}`)
@@ -434,7 +434,7 @@ class AuditConsumer {
 @KafkaHandler()
 @Profile('kafka-secure')
 class SecureConsumer {
-  @KafkaListener({ topic: SECURE })
+  @KafkaListener({ topics: SECURE })
   @KafkaParams(k => [k.value()])
   onRecord(value: unknown): Promise<void> {
     return recorder.record(this, SECURE, String(value))
@@ -445,7 +445,7 @@ class SecureConsumer {
 @KafkaHandler()
 @Profile('kafka-headers')
 class HeaderConsumer {
-  @KafkaListener({ topic: HEADERS })
+  @KafkaListener({ topics: HEADERS })
   @KafkaRetry(retryTopics({ attempts: 2, backoff: { type: 'fixed', delay: 100 * Millisecond } }))
   @KafkaParams(k => [k.headerBytes('x-bin'), k.header('x-text'), k.context()])
   async onRecord(bytes: Buffer | undefined, text: string | undefined, ctx: KafkaContext): Promise<void> {
@@ -460,7 +460,7 @@ class HeaderConsumer {
 @KafkaHandler()
 @Profile('kafka-trace')
 class TraceConsumer {
-  @KafkaListener({ topic: TRACE })
+  @KafkaListener({ topics: TRACE })
   @KafkaParams(k => [k.context()])
   onRecord(ctx: KafkaContext): Promise<void> {
     return recorder.record(this, ctx.topic, ctx.value as string)
@@ -470,7 +470,7 @@ class TraceConsumer {
 @KafkaHandler()
 @Profile('kafka-lag')
 class LagConsumer {
-  @KafkaListener({ topic: LAG })
+  @KafkaListener({ topics: LAG })
   @KafkaParams(k => [k.context()])
   onRecord(ctx: KafkaContext): Promise<void> {
     return recorder.record(this, ctx.topic, ctx.value as string)
@@ -480,7 +480,7 @@ class LagConsumer {
 @KafkaHandler()
 @Profile('kafka-ready')
 class ReadyConsumer {
-  @KafkaListener({ topic: READY })
+  @KafkaListener({ topics: READY })
   onRecord(): void {}
 }
 
@@ -490,7 +490,7 @@ class ReadyConsumer {
 class BatchSizeConsumer {
   readonly sizes: number[] = []
 
-  @KafkaListener({ topic: BATCH_SIZE, batch: 10 })
+  @KafkaListener({ topics: BATCH_SIZE, batch: 10 })
   async onBatch(messages: KafkaMessage[]): Promise<void> {
     this.sizes.push(messages.length)
     for (const message of messages) {
@@ -503,7 +503,7 @@ class BatchSizeConsumer {
 @KafkaHandler()
 @Profile('kafka-batch-failing')
 class BatchFailingConsumer {
-  @KafkaListener({ topic: BATCH_PARTIAL, batch: 10 })
+  @KafkaListener({ topics: BATCH_PARTIAL, batch: 10 })
   @KafkaRetry({ attempts: 2, backoff: { type: 'fixed', delay: 30 * Second } })
   async onBatch(messages: KafkaMessage[]): Promise<void> {
     for (const [index, message] of messages.entries()) {
@@ -519,7 +519,7 @@ class BatchFailingConsumer {
 @KafkaHandler()
 @Profile('kafka-batch-replay')
 class BatchReplayConsumer {
-  @KafkaListener({ topic: BATCH_PARTIAL, batch: 10 })
+  @KafkaListener({ topics: BATCH_PARTIAL, batch: 10 })
   async onBatch(messages: KafkaMessage[]): Promise<void> {
     for (const message of messages) {
       await recorder.record(this, BATCH_PARTIAL, message.value as string)
@@ -531,7 +531,7 @@ class BatchReplayConsumer {
 @KafkaHandler()
 @Profile('kafka-restricted')
 class RestrictedConsumer {
-  @KafkaListener({ topic: RESTRICTED })
+  @KafkaListener({ topics: RESTRICTED })
   @KafkaRetry(retryTopics({ attempts: 2, backoff: { type: 'fixed', delay: 100 * Millisecond } }))
   onRecord(): void {}
 }
@@ -540,7 +540,7 @@ const up = required('kafka', await reachable(KAFKA_BROKER))
 
 describe.skipIf(!up)('kafka', () => {
   const app = createApplication({ profiles: ['kafka-suite'] }).install(
-    Kafka(k => k.brokers(KAFKA_BROKER).clientId('caffeine-e2e').groupId(`caffeine-e2e-${RUN}`)),
+    Kafka(k => k.brokers(KAFKA_BROKER).clientID('caffeine-e2e').groupID(`caffeine-e2e-${RUN}`)),
   )
 
   beforeAll(async () => {
@@ -583,7 +583,7 @@ describe.skipIf(!up)('kafka', () => {
     profile = 'kafka-delivery',
   ) {
     const delivery = createApplication({ profiles: [profile] }).install(
-      Kafka(k => configure(k.brokers(KAFKA_BROKER).clientId('caffeine-e2e').groupId(group))),
+      Kafka(k => configure(k.brokers(KAFKA_BROKER).clientID('caffeine-e2e').groupID(group))),
     )
     onTestFinished(() => delivery.close())
     await delivery.run()
@@ -1126,13 +1126,13 @@ describe.skipIf(!up)('kafka', () => {
       // `retryTopics({ attempts: 1 })` has no retry tier and names the group's dead-letter topic, so the engine creates
       // it at start: the client never auto-creates the topic a send names.
       const isolated = createApplication({ profiles: ['kafka-isolation'] })
-        .install(Kafka('orders', k => k.brokers(KAFKA_BROKER).clientId('caffeine-e2e').groupId(a)))
+        .install(Kafka('orders', k => k.brokers(KAFKA_BROKER).clientID('caffeine-e2e').groupID(a)))
         .install(
           Kafka('audit', k =>
             k
               .brokers(KAFKA_BROKER)
-              .clientId('caffeine-e2e')
-              .groupId(b)
+              .clientID('caffeine-e2e')
+              .groupID(b)
               .serializers({ key: key => (key === undefined ? undefined : Buffer.from(`audit:${key}`)) })
               .retryTopics({ attempts: 1 })
               .deadLetter(),
@@ -1143,8 +1143,8 @@ describe.skipIf(!up)('kafka', () => {
 
       const orders = isolated.container.get(OrdersConsumer)
       const audit = isolated.container.get(AuditConsumer)
-      const ordersTemplate = isolated.container.get(kafkaTemplate('orders'))
-      const auditTemplate = isolated.container.get(kafkaTemplate('audit'))
+      const ordersTemplate = isolated.container.get(IKafkaTemplate('orders'))
+      const auditTemplate = isolated.container.get(IKafkaTemplate('audit'))
       expect(ordersTemplate).not.toBe(auditTemplate)
 
       await ordersTemplate.send(ISOLATION, 'ok', { key: 'k' })
@@ -1178,7 +1178,7 @@ describe.skipIf(!up)('kafka', () => {
     configure: (k: KafkaBuilder) => KafkaBuilder,
   ) {
     const secured = createApplication({ profiles: [profile] }).install(
-      Kafka(k => configure(k.clientId('caffeine-e2e').groupId(group))),
+      Kafka(k => configure(k.clientID('caffeine-e2e').groupID(group))),
     )
     onTestFinished(() => secured.close())
     return secured
@@ -1490,9 +1490,9 @@ describe.skipIf(!up)('kafka', () => {
       await hold.started
       const sampled = Promise.withResolvers<KafkaPartitionLag>()
       const onLag = (message: unknown): void => {
-        const { groupId, partitions } = message as KafkaLagMessage
+        const { groupID, partitions } = message as KafkaLagMessage
         const partition = partitions.find(p => p.topic === LAG && p.partition === 0)
-        if (groupId === group && partition !== undefined) {
+        if (groupID === group && partition !== undefined) {
           sampled.resolve(partition)
         }
       }

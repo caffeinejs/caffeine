@@ -16,8 +16,8 @@ export type KafkaConfigurer<C = unknown> = FeatureConfigurer<KafkaBuilder<C>, C>
  *
  * ```ts
  * const app = createApplication()
- *   .install(Kafka(k => k.brokers('localhost:9092').groupId('svc')))
- *   .install(Kafka('orders', k => k.brokers('localhost:9092').groupId('orders')))
+ *   .install(Kafka(k => k.brokers('localhost:9092').groupID('svc')))
+ *   .install(Kafka('orders', k => k.brokers('localhost:9092').groupID('orders')))
  * await app.run()
  * ```
  */

@@ -35,7 +35,7 @@ function record(by: string, message: KafkaMessage<string>): void {
 @Conditional<AppConfig>(c => c.config(config => config.payments.gateway === 'stripe'))
 @Profile('ch-config')
 class StripePaymentConsumer implements PaymentHandler {
-  @KafkaListener({ topic: 'ch-payments', groupId: 'ch-stripe' })
+  @KafkaListener({ topics: 'ch-payments', groupID: 'ch-stripe' })
   onPayment(message: KafkaMessage<string>): void {
     record('ch-stripe', message)
   }
@@ -45,7 +45,7 @@ class StripePaymentConsumer implements PaymentHandler {
 @Conditional<AppConfig>(c => c.config(config => config.payments.gateway === 'adyen'))
 @Profile('ch-config')
 class AdyenPaymentConsumer implements PaymentHandler {
-  @KafkaListener({ topic: 'ch-payments', groupId: 'ch-adyen' })
+  @KafkaListener({ topics: 'ch-payments', groupID: 'ch-adyen' })
   onPayment(message: KafkaMessage<string>): void {
     record('ch-adyen', message)
   }
@@ -54,7 +54,7 @@ class AdyenPaymentConsumer implements PaymentHandler {
 @KafkaHandler()
 @Profile('ch-custom')
 class CustomPaymentConsumer implements PaymentHandler {
-  @KafkaListener({ topic: 'ch-payments', groupId: 'ch-custom' })
+  @KafkaListener({ topics: 'ch-payments', groupID: 'ch-custom' })
   onPayment(message: KafkaMessage<string>): void {
     record('ch-custom', message)
   }
@@ -64,7 +64,7 @@ class CustomPaymentConsumer implements PaymentHandler {
 @Conditional(c => c.missing(CustomPaymentConsumer))
 @Profile('ch-fallback')
 class FallbackPaymentConsumer implements PaymentHandler {
-  @KafkaListener({ topic: 'ch-payments', groupId: 'ch-fallback' })
+  @KafkaListener({ topics: 'ch-payments', groupID: 'ch-fallback' })
   onPayment(message: KafkaMessage<string>): void {
     record('ch-fallback', message)
   }
@@ -72,9 +72,9 @@ class FallbackPaymentConsumer implements PaymentHandler {
 
 describe('two handlers of one interface, registered on a condition', () => {
   it.each([
-    { gateway: 'stripe', used: StripePaymentConsumer, unused: AdyenPaymentConsumer, groupId: 'ch-stripe' },
-    { gateway: 'adyen', used: AdyenPaymentConsumer, unused: StripePaymentConsumer, groupId: 'ch-adyen' },
-  ])('consumes only with the one the configuration selects ($gateway)', async ({ gateway, used, unused, groupId }) => {
+    { gateway: 'stripe', used: StripePaymentConsumer, unused: AdyenPaymentConsumer, groupID: 'ch-stripe' },
+    { gateway: 'adyen', used: AdyenPaymentConsumer, unused: StripePaymentConsumer, groupID: 'ch-adyen' },
+  ])('consumes only with the one the configuration selects ($gateway)', async ({ gateway, used, unused, groupID }) => {
     const broker = new FakeBroker()
     const { config } = newConfiguration(schema)
       .source(new InlineConfigSource({ payments: { gateway } }))
@@ -91,14 +91,14 @@ describe('two handlers of one interface, registered on a condition', () => {
 
     expect(app.container.has(used)).toBe(true)
     expect(app.container.has(unused)).toBe(false)
-    expect(broker.consumes.map(consume => consume.groupId)).toEqual([groupId])
-    expect(calls).toEqual([{ by: groupId, value: 'paid' }])
+    expect(broker.consumes.map(consume => consume.groupID)).toEqual([groupID])
+    expect(calls).toEqual([{ by: groupID, value: 'paid' }])
   })
 
   it.each([
-    { when: 'the other is absent', profiles: ['ch-fallback'], groupId: 'ch-fallback' },
-    { when: 'the other is present', profiles: ['ch-fallback', 'ch-custom'], groupId: 'ch-custom' },
-  ])('consumes only with $groupId when a fallback is declared and $when', async ({ profiles, groupId }) => {
+    { when: 'the other is absent', profiles: ['ch-fallback'], groupID: 'ch-fallback' },
+    { when: 'the other is present', profiles: ['ch-fallback', 'ch-custom'], groupID: 'ch-custom' },
+  ])('consumes only with $groupID when a fallback is declared and $when', async ({ profiles, groupID }) => {
     const broker = new FakeBroker()
     const app = createApplication({ profiles }).install(KafkaWithClients(broker.clients(), k => k.brokers('b')))
     await app.run()
@@ -107,9 +107,9 @@ describe('two handlers of one interface, registered on a condition', () => {
     await received.promise
     await app.close()
 
-    expect(app.container.has(FallbackPaymentConsumer)).toBe(groupId === 'ch-fallback')
-    expect(app.container.has(CustomPaymentConsumer)).toBe(groupId === 'ch-custom')
-    expect(broker.consumes.map(consume => consume.groupId)).toEqual([groupId])
-    expect(calls).toEqual([{ by: groupId, value: 'paid' }])
+    expect(app.container.has(FallbackPaymentConsumer)).toBe(groupID === 'ch-fallback')
+    expect(app.container.has(CustomPaymentConsumer)).toBe(groupID === 'ch-custom')
+    expect(broker.consumes.map(consume => consume.groupID)).toEqual([groupID])
+    expect(calls).toEqual([{ by: groupID, value: 'paid' }])
   })
 })

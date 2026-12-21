@@ -39,7 +39,7 @@ export interface RetryDelivery {
   /** The topic this record originated on: the source of its retry topic, or `message.topic`. */
   readonly sourceTopic: string
   /** The listener's consumer group, also on a retry consumer. */
-  readonly groupId: string
+  readonly groupID: string
   /** The 1-based attempt this delivery represents (from `x-retry-attempt`, or 1 on the main topic). */
   readonly initialAttempt: number
   /** Whether the handler called `ctx.ack()` during the last {@link invoke}. */
@@ -93,12 +93,12 @@ export interface RetryDelivery {
  */
 export interface RetryStrategy {
   /** Extra retry topics (delay tiers) a consumer group consumes + auto-creates for a source topic. Blocking returns `[]`. */
-  topics(source: string, groupId: string): RetryTopic[]
+  topics(source: string, groupID: string): RetryTopic[]
   /**
    * The dead-letter topic of a consumer group for a source topic, if this strategy names one: where `deadLetter` then
    * publishes, and what the engine creates for it.
    */
-  deadLetterTopic?(source: string, groupId: string): string | undefined
+  deadLetterTopic?(source: string, groupID: string): string | undefined
   /** Drives one record through the strategy. */
   dispatch(delivery: RetryDelivery): Promise<void>
 }
@@ -106,19 +106,19 @@ export interface RetryStrategy {
 /** Tuning for the topic-forwarding strategies ({@link retryTopics}). */
 export interface RetryTopicOptions {
   /**
-   * Names a retry topic for a source topic, 0-based level and consumer group. Default `${source}-${groupId}-retry-${level}`.
+   * Names a retry topic for a source topic, 0-based level and consumer group. Default `${source}-${groupID}-retry-${level}`.
    *
    * Listeners of one group on one topic share the default names: a record one of them failed may be retried by
    * another, with that listener's handler and retry policy. Give each its own names to keep their retries apart.
    */
-  topicNamer?: (source: string, level: number, groupId: string) => string
+  topicNamer?: (source: string, level: number, groupID: string) => string
   /**
-   * Names the dead-letter topic for a source topic and consumer group. Default `${source}-${groupId}.DLT`.
+   * Names the dead-letter topic for a source topic and consumer group. Default `${source}-${groupID}.DLT`.
    *
    * Listeners of one group on one topic share the default name; give each its own name to keep their dead-lettered
    * records apart. Their retry topics stay shared unless `topicNamer` names them apart too.
    */
-  deadLetterNamer?: (source: string, groupId: string) => string
+  deadLetterNamer?: (source: string, groupID: string) => string
   /** Partition count for auto-created retry topics. */
   partitions?: number
 }
@@ -188,7 +188,7 @@ export function blockingPolicy(strategy: RetryStrategy): RetryPolicy | undefined
 
 /**
  * Non-blocking per-level retry topics (the pattern Uber documented as reliable reprocessing). A failing record
- * is published to the group's next `${source}-${groupId}-retry-N` topic — each an isolated consumer with its own escalating delay
+ * is published to the group's next `${source}-${groupID}-retry-N` topic — each an isolated consumer with its own escalating delay
  * tier — and the source offset advances immediately, so live traffic never blocks. Exhausting the last tier (or
  * a non-retryable error) recovers the record, as blocking retry does.
  *
@@ -203,19 +203,19 @@ export function retryTopics(policy: RetryPolicy, options: RetryTopicOptions = {}
     'Set the retryTopics partitions to an integer such as 3',
   )
   const attempts = Math.max(1, policy.attempts)
-  const namer = options.topicNamer ?? ((source, level, groupId) => `${source}-${groupId}-retry-${level}`)
-  const dltNamer = options.deadLetterNamer ?? ((source, groupId) => `${source}-${groupId}.DLT`)
+  const namer = options.topicNamer ?? ((source, level, groupID) => `${source}-${groupID}-retry-${level}`)
+  const dltNamer = options.deadLetterNamer ?? ((source, groupID) => `${source}-${groupID}.DLT`)
 
   return {
-    topics(source: string, groupId: string): RetryTopic[] {
+    topics(source: string, groupID: string): RetryTopic[] {
       const list: RetryTopic[] = []
       for (let level = 0; level < attempts - 1; level++) {
         const delay = delayFor(policy.backoff, level + 1)
-        list.push({ topic: namer(source, level, groupId), delay, partitions: options.partitions })
+        list.push({ topic: namer(source, level, groupID), delay, partitions: options.partitions })
       }
       return list
     },
-    deadLetterTopic: (source: string, groupId: string) => dltNamer(source, groupId),
+    deadLetterTopic: (source: string, groupID: string) => dltNamer(source, groupID),
     // Honour the not-before delay, invoke once, then forward to the next retry topic (retryable and budget
     // remaining) or recover (non-retryable or exhausted).
     async dispatch(delivery: RetryDelivery): Promise<void> {
@@ -249,7 +249,7 @@ export function retryTopics(policy: RetryPolicy, options: RetryTopicOptions = {}
         }
         const delay = delivery.nackDelay ?? delayFor(policy.backoff, attempt)
         const err = failure instanceof Error ? failure : new Error(String(failure))
-        await delivery.forward(namer(delivery.sourceTopic, attempt - 1, delivery.groupId), {
+        await delivery.forward(namer(delivery.sourceTopic, attempt - 1, delivery.groupID), {
           [RetryHeaders.ATTEMPT]: String(attempt + 1),
           [RetryHeaders.NOT_BEFORE]: String(Date.now() + Math.ceil(delay)),
           'x-exception-class': err.name,

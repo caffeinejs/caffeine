@@ -147,7 +147,7 @@ export function producerOptions(
 /** The library's consumer options for one group. Durations become whole milliseconds, rounded up. */
 export function consumerOptions(
   config: ResolvedKafkaConfig,
-  groupId: string,
+  groupID: string,
 ): ConsumerOptions<string, unknown, string, Buffer> {
   const { consumer } = config
   const tuning: Record<string, number> = {}
@@ -163,7 +163,7 @@ export function consumerOptions(
   set('minBytes', consumer.fetchMinSize)
   set('maxBytes', consumer.fetchMaxSize)
   set('maxBytesPerPartition', consumer.fetchMaxPartitionSize)
-  return { ...connectionOptions(config), groupId, ...tuning }
+  return { ...connectionOptions(config), groupId: groupID, ...tuning }
 }
 
 /**
@@ -222,8 +222,8 @@ export const defaultKafkaClients: KafkaClients = {
     return new Producer(options as never) as unknown as ProducerClient
   },
 
-  createConsumer(config: ResolvedKafkaConfig, groupId: string, instance: string): ConsumerClient {
-    const options = { ...consumerOptions(config, groupId), context: new KafkaClientOwner(instance, groupId) }
+  createConsumer(config: ResolvedKafkaConfig, groupID: string, instance: string): ConsumerClient {
+    const options = { ...consumerOptions(config, groupID), context: new KafkaClientOwner(instance, groupID) }
     const consumer = new Consumer(options as never)
 
     return {
@@ -270,11 +270,11 @@ export const defaultKafkaClients: KafkaClients = {
         if (event === 'lost') {
           // The library reports a membership it gave up on as `consumer:group:lost`, and as `error` too when a
           // heartbeat started the rejoin. An `error` nobody listens for is thrown.
-          consumer.on('consumer:group:lost', ({ error }) => listener({ groupId, error }))
-          consumer.on('error', error => listener({ groupId, error }))
+          consumer.on('consumer:group:lost', ({ error }) => listener({ groupID, error }))
+          consumer.on('error', error => listener({ groupID, error }))
           return
         }
-        ;(consumer as unknown as Emitter).on(EVENT_MAP[event], payload => listener({ groupId, detail: payload }))
+        ;(consumer as unknown as Emitter).on(EVENT_MAP[event], payload => listener({ groupID, detail: payload }))
       },
       startLagMonitoring(topics: string[], interval: Duration): void {
         consumer.startLagMonitoring({ topics }, Math.ceil(interval))

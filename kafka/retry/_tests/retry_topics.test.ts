@@ -26,7 +26,7 @@ let flowState: { attempts: number; done: ReturnType<typeof deferred<number>> }
 
 @KafkaHandler()
 class FlowConsumer {
-  @KafkaListener({ topic: 'flow' })
+  @KafkaListener({ topics: 'flow' })
   @KafkaRetry(retryTopics({ attempts: 3, backoff: { type: 'fixed', delay: 10 } }))
   onEvent(): void {
     flowState.attempts++
@@ -42,7 +42,7 @@ let poisonSeen: ReturnType<typeof deferred<number>>
 
 @KafkaHandler()
 class PoisonConsumer {
-  @KafkaListener({ topic: 'poison' })
+  @KafkaListener({ topics: 'poison' })
   @KafkaRetry(retryTopics({ attempts: 2, backoff: { type: 'fixed', delay: 5 } }))
   onEvent(): void {
     poisonSeen.resolve(1)
@@ -57,7 +57,7 @@ let sharedRetried: ReturnType<typeof deferred<number>>
 @KafkaHandler()
 @Profile('two-groups')
 class SharedFirstConsumer {
-  @KafkaListener({ topic: 'shared', groupId: 'g1' })
+  @KafkaListener({ topics: 'shared', groupID: 'g1' })
   @KafkaRetry(retryTopics({ attempts: 2 }))
   onEvent(): void {
     sharedCalls.g1++
@@ -71,7 +71,7 @@ class SharedFirstConsumer {
 @KafkaHandler()
 @Profile('two-groups')
 class SharedSecondConsumer {
-  @KafkaListener({ topic: 'shared', groupId: 'g2' })
+  @KafkaListener({ topics: 'shared', groupID: 'g2' })
   @KafkaRetry(retryTopics({ attempts: 2 }))
   onEvent(): void {
     sharedCalls.g2++
@@ -84,7 +84,7 @@ const tiersHandled: Record<string, number[]> = {}
 @KafkaHandler()
 @Profile('tiers')
 class TiersConsumer {
-  @KafkaListener({ topic: 'tiers', groupId: 'tiers-g' })
+  @KafkaListener({ topics: 'tiers', groupID: 'tiers-g' })
   @KafkaRetry(retryTopics({ attempts: 3, backoff: { type: 'exponential', delay: 10, multiplier: 1000 } }))
   @KafkaParams(k => [k.value(), k.context()])
   onEvent(value: string, ctx: KafkaContext): void {
@@ -106,7 +106,7 @@ let tiersApp: { close(): Promise<void> } | undefined
 @KafkaHandler()
 @Profile('named-dlt')
 class NamedDeadLetterConsumer {
-  @KafkaListener({ topic: 'nd', groupId: 'nd-g' })
+  @KafkaListener({ topics: 'nd', groupID: 'nd-g' })
   @KafkaRetry(retryTopics({ attempts: 2 }, { deadLetterNamer: source => `${source}.failed` }))
   onEvent(): void {
     throw new ErrBoom('always')
@@ -119,7 +119,7 @@ let namings = 0
 @KafkaHandler()
 @Profile('shifting-dlt')
 class ShiftingDeadLetterConsumer {
-  @KafkaListener({ topic: 'sd', groupId: 'sd-g' })
+  @KafkaListener({ topics: 'sd', groupID: 'sd-g' })
   @KafkaRetry(retryTopics({ attempts: 2 }, { deadLetterNamer: source => `${source}.failed${namings++}` }))
   onEvent(): void {
     throw new ErrBoom('always')
@@ -129,7 +129,7 @@ class ShiftingDeadLetterConsumer {
 @KafkaHandler()
 @Profile('coords')
 class CoordinatesConsumer {
-  @KafkaListener({ topic: 'co', groupId: 'co-g' })
+  @KafkaListener({ topics: 'co', groupID: 'co-g' })
   @KafkaRetry(retryTopics({ attempts: 2 }))
   onEvent(): void {
     throw new ErrBoom('always')
@@ -139,7 +139,7 @@ class CoordinatesConsumer {
 @KafkaHandler()
 @Profile('retry-coords')
 class RetryCoordinatesConsumer {
-  @KafkaListener({ topic: 'rc', groupId: 'rc-g' })
+  @KafkaListener({ topics: 'rc', groupID: 'rc-g' })
   @KafkaRetry(retryTopics({ attempts: 3 }))
   onEvent(): void {
     throw new ErrBoom('always')
@@ -150,7 +150,7 @@ describe('non-blocking retry topics (end to end)', () => {
   it('walks a failing record through the retry topics until it succeeds', async () => {
     flowState = { attempts: 0, done: deferred() }
     const broker = new FakeBroker()
-    const app = createApplication({}).install(KafkaWithClients(broker.clients(), k => k.brokers('b').groupId(GROUP)))
+    const app = createApplication({}).install(KafkaWithClients(broker.clients(), k => k.brokers('b').groupID(GROUP)))
     const built = app
     await built.run()
 
@@ -168,7 +168,7 @@ describe('non-blocking retry topics (end to end)', () => {
     poisonSeen = deferred()
     const broker = new FakeBroker()
     const app = createApplication({}).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId(GROUP).deadLetter()),
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupID(GROUP).deadLetter()),
     )
     const built = app
     await built.run()
@@ -198,7 +198,7 @@ describe('non-blocking retry topics (end to end)', () => {
     sharedRetried = deferred()
     const broker = new FakeBroker()
     const app = createApplication({ profiles: ['two-groups'] }).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId(GROUP)),
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupID(GROUP)),
     )
     await app.run()
 
@@ -209,7 +209,7 @@ describe('non-blocking retry topics (end to end)', () => {
       expect(broker.sent.map(message => message.topic)).toEqual(['shared-g1-retry-0'])
       expect(sharedCalls).toEqual({ g1: 2, g2: 1 })
       expect(
-        broker.consumes.filter(call => call.groupId.startsWith('g2') && call.topics.includes('shared-g1-retry-0')),
+        broker.consumes.filter(call => call.groupID.startsWith('g2') && call.topics.includes('shared-g1-retry-0')),
       ).toEqual([])
     } finally {
       await app.close()
@@ -229,7 +229,7 @@ describe('non-blocking retry topics (end to end)', () => {
       tiersHandled.fast = []
       const broker = new FakeBroker()
       const app = createApplication({ profiles: ['tiers'] }).install(
-        KafkaWithClients(broker.clients(), k => k.brokers('b').groupId(GROUP)),
+        KafkaWithClients(broker.clients(), k => k.brokers('b').groupID(GROUP)),
       )
       tiersApp = app
       await app.run()
@@ -257,7 +257,7 @@ describe('non-blocking retry topics (end to end)', () => {
     const broker = new FakeBroker()
     // The file's unprofiled handlers name no group, so the app gives them one.
     const app = createApplication({ profiles: ['named-dlt'] }).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId(GROUP).deadLetter()),
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupID(GROUP).deadLetter()),
     )
     await app.run()
 
@@ -275,7 +275,7 @@ describe('non-blocking retry topics (end to end)', () => {
   it('dead-letters the coordinates the record was consumed at, not ones its producer stamped', async () => {
     const broker = new FakeBroker()
     const app = createApplication({ profiles: ['coords'] }).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId(GROUP).deadLetter()),
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupID(GROUP).deadLetter()),
     )
     await app.run()
 
@@ -301,7 +301,7 @@ describe('non-blocking retry topics (end to end)', () => {
   it('dead-letters the timestamp the record was produced with', async () => {
     const broker = new FakeBroker()
     const app = createApplication({ profiles: ['coords'] }).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId(GROUP).deadLetter()),
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupID(GROUP).deadLetter()),
     )
     await app.run()
 
@@ -321,7 +321,7 @@ describe('non-blocking retry topics (end to end)', () => {
     namings = 0
     const broker = new FakeBroker()
     const app = createApplication({ profiles: ['shifting-dlt'] }).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId(GROUP).deadLetter()),
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupID(GROUP).deadLetter()),
     )
     await app.run()
 
@@ -340,7 +340,7 @@ describe('non-blocking retry topics (end to end)', () => {
   it("stamps a retry-topic record's own coordinates when it carries none, as it forwards it", async () => {
     const broker = new FakeBroker()
     const app = createApplication({ profiles: ['retry-coords'] }).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId(GROUP)),
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupID(GROUP)),
     )
     await app.run()
 
@@ -360,7 +360,7 @@ describe('non-blocking retry topics (end to end)', () => {
   it('forwards the timestamp the record was produced with through every retry topic, over one its producer stamped', async () => {
     const broker = new FakeBroker()
     const app = createApplication({ profiles: ['retry-coords'] }).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId(GROUP)),
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupID(GROUP)),
     )
     await app.run()
 
@@ -386,7 +386,7 @@ describe('non-blocking retry topics (end to end)', () => {
   it('forwards binary, empty and null headers byte for byte', async () => {
     const broker = new FakeBroker()
     const app = createApplication({ profiles: ['retry-coords'] }).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId(GROUP)),
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupID(GROUP)),
     )
     await app.run()
 
@@ -416,7 +416,7 @@ describe('non-blocking retry topics (end to end)', () => {
   it('forwards a header named __proto__', async () => {
     const broker = new FakeBroker()
     const app = createApplication({ profiles: ['retry-coords'] }).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId(GROUP)),
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupID(GROUP)),
     )
     await app.run()
 

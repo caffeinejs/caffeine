@@ -128,7 +128,7 @@ describe('defaultKafkaClients consumer', () => {
     expect(registered).toHaveLength(1)
     const detail = { groupId: 'clients-test', memberId: 'm1', generationId: 2 }
     ;(registered[0]![1] as (payload: unknown) => void)(detail)
-    expect(seen).toStrictEqual([{ groupId: 'clients-test', detail }])
+    expect(seen).toStrictEqual([{ groupID: 'clients-test', detail }])
     return client.close(true)
   })
 
@@ -148,7 +148,7 @@ describe('defaultKafkaClients consumer', () => {
     const consumers = created.filter(event => event.type === 'consumer')
     expect(consumers).toHaveLength(1)
     const consumer = consumers[0]!.instance as EventEmitter
-    const seen: Array<{ groupId: string; error?: unknown }> = []
+    const seen: Array<{ groupID: string; error?: unknown }> = []
     client.on?.('lost', payload => seen.push(payload))
     const lost = new Error('join failed')
     const raised = new Error('heartbeat rejoin failed')
@@ -163,7 +163,7 @@ describe('defaultKafkaClients consumer', () => {
     consumer.emit('error', raised)
 
     expect(seen).toHaveLength(2)
-    expect(seen.map(payload => payload.groupId)).toEqual(['clients-test', 'clients-test'])
+    expect(seen.map(payload => payload.groupID)).toEqual(['clients-test', 'clients-test'])
     expect(seen[0]!.error).toBe(lost)
     expect(seen[1]!.error).toBe(raised)
     return client.close(true)
@@ -279,7 +279,7 @@ describe('client options', () => {
       expect(owner).toBeInstanceOf(KafkaClientOwner)
     }
     expect(owners.map(owner => (owner as KafkaClientOwner).instance)).toEqual(['orders', 'orders', 'orders'])
-    expect(owners.map(owner => (owner as KafkaClientOwner).groupId)).toEqual([undefined, 'g1', undefined])
+    expect(owners.map(owner => (owner as KafkaClientOwner).groupID)).toEqual([undefined, 'g1', undefined])
   })
 
   it('shares one connection shape across producer, consumer and admin', () => {

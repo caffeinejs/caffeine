@@ -55,8 +55,8 @@ beforeEach(() => {
 @Profile('v-typed')
 class TypedConsumer {
   @KafkaListener({
-    topic: 'v-typed',
-    groupId: 'v-typed-g',
+    topics: 'v-typed',
+    groupID: 'v-typed-g',
     schema: { value: $t.Object({ qty: $t.Integer(), note: $t.String({ default: 'none' }) }) },
   })
   @KafkaParams(k => [k.value(), k.context()])
@@ -72,8 +72,8 @@ class TypedConsumer {
 @Profile('v-picks')
 class PicksConsumer {
   @KafkaListener({
-    topic: 'v-picks',
-    groupId: 'v-picks-g',
+    topics: 'v-picks',
+    groupID: 'v-picks-g',
     schema: { value: standard(v => ({ value: { wrapped: v } })) },
     deserializers: { value: String as never },
   })
@@ -87,8 +87,8 @@ class PicksConsumer {
 @Profile('v-standard')
 class StandardConsumer {
   @KafkaListener({
-    topic: 'v-standard',
-    groupId: 'v-standard-g',
+    topics: 'v-standard',
+    groupID: 'v-standard-g',
     schema: {
       value: standard(v => {
         standardChecks++
@@ -108,8 +108,8 @@ class StandardConsumer {
 @Profile('v-counted')
 class CountedConsumer {
   @KafkaListener({
-    topic: 'v-counted',
-    groupId: 'v-counted-g',
+    topics: 'v-counted',
+    groupID: 'v-counted-g',
     schema: {
       value: standard(v => {
         countedChecks++
@@ -126,8 +126,8 @@ class CountedConsumer {
 @Profile('v-tombstones')
 class TombstonesConsumer {
   @KafkaListener({
-    topic: 'v-tombstones',
-    groupId: 'v-tombstones-g',
+    topics: 'v-tombstones',
+    groupID: 'v-tombstones-g',
     schema: {
       // Refuses every value it is handed.
       value: standard(() => {
@@ -146,8 +146,8 @@ class TombstonesConsumer {
 @Profile('v-async')
 class AsyncConsumer {
   @KafkaListener({
-    topic: 'v-async',
-    groupId: 'v-async-g',
+    topics: 'v-async',
+    groupID: 'v-async-g',
     schema: { value: standard(v => Promise.resolve({ value: Number(v) })) },
     deserializers: { value: String as never },
   })
@@ -160,8 +160,8 @@ class AsyncConsumer {
 @Profile('v-throws')
 class ThrowsConsumer {
   @KafkaListener({
-    topic: 'v-throws',
-    groupId: 'v-throws-g',
+    topics: 'v-throws',
+    groupID: 'v-throws-g',
     schema: {
       value: standard(() => {
         throw schemaDown
@@ -177,8 +177,8 @@ class ThrowsConsumer {
 @Profile('v-rejects')
 class RejectsConsumer {
   @KafkaListener({
-    topic: 'v-rejects',
-    groupId: 'v-rejects-g',
+    topics: 'v-rejects',
+    groupID: 'v-rejects-g',
     schema: { value: standard(() => Promise.reject(schemaDown)) },
   })
   onOrder(message: KafkaMessage): void {
@@ -190,8 +190,8 @@ class RejectsConsumer {
 @Profile('v-shared')
 class SharedConsumer {
   @KafkaListener({
-    topic: 'v-shared',
-    groupId: 'v-shared-g',
+    topics: 'v-shared',
+    groupID: 'v-shared-g',
     schema: {
       value: standard(v =>
         (v as { n: number }).n === 0 ? { issues: [{ message: 'zero' }] } : { value: { n: (v as { n: number }).n + 1 } },
@@ -203,7 +203,7 @@ class SharedConsumer {
     record(['a', message.value])
   }
 
-  @KafkaListener({ topic: 'v-shared', groupId: 'v-shared-b-g' })
+  @KafkaListener({ topics: 'v-shared', groupID: 'v-shared-b-g' })
   onB(message: KafkaMessage): void {
     record(['b', message.value])
   }

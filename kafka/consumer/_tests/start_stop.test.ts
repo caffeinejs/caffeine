@@ -14,7 +14,7 @@ import type { KafkaBuilder } from '../../kafka_builder.js'
 import { RecordingLogger } from '../../log.testkit.js'
 import type { KafkaFailure } from '../../observability/observability.js'
 import { retryTopics } from '../../retry/retry.js'
-import { kafkaListenerContainer } from '../../symbols.js'
+import { IKafkaListenerContainer } from '../../symbols.js'
 import { KafkaTemplate } from '../../template.js'
 import type { KafkaListenerContainer } from '../consumer.js'
 import type { KafkaContext } from '../context.js'
@@ -36,7 +36,7 @@ let ssFinished = deferred<void>()
 
 @KafkaHandler()
 class SsA {
-  @KafkaListener({ topic: 'ss-a', groupId: 'ss-a' })
+  @KafkaListener({ topics: 'ss-a', groupID: 'ss-a' })
   @KafkaParams(k => [k.context()])
   async onA(ctx: KafkaContext): Promise<void> {
     try {
@@ -64,7 +64,7 @@ let ssbFailed = deferred<void>()
 
 @KafkaHandler()
 class SsB {
-  @KafkaListener({ topic: 'ss-b', groupId: 'ss-b' })
+  @KafkaListener({ topics: 'ss-b', groupID: 'ss-b' })
   @KafkaRetry({ attempts: 3, backoff: { type: 'fixed', delay: 1 * Minute } })
   onB(): void {
     ssbAttempts++
@@ -77,7 +77,7 @@ let ssRtCalls = 0
 
 @KafkaHandler()
 class SsRt {
-  @KafkaListener({ topic: 'ss-rt', groupId: 'ss-b' })
+  @KafkaListener({ topics: 'ss-rt', groupID: 'ss-b' })
   @KafkaRetry(retryTopics({ attempts: 2 }))
   onRt(): void {
     ssRtCalls++
@@ -90,7 +90,7 @@ let ssPickHeld: Promise<void> = Promise.resolve()
 
 @KafkaHandler()
 class SsPick {
-  @KafkaListener({ topic: 'ss-pick', groupId: 'ss-pick' })
+  @KafkaListener({ topics: 'ss-pick', groupID: 'ss-pick' })
   @KafkaParams(k => [
     k.pick(
       async message => {
@@ -128,13 +128,13 @@ function clientsWithCloseError(broker: FakeBroker, closeError: () => Error | und
   const clients = broker.clients()
   return {
     ...clients,
-    createConsumer: (config, groupId, instance) => {
-      const consumer = clients.createConsumer(config, groupId, instance)
+    createConsumer: (config, groupID, instance) => {
+      const consumer = clients.createConsumer(config, groupID, instance)
       return {
         ...consumer,
         close: async force => {
           await consumer.close(force)
-          const error = groupId === 'ss-a' ? closeError() : undefined
+          const error = groupID === 'ss-a' ? closeError() : undefined
           if (error !== undefined) {
             throw error
           }
@@ -158,7 +158,7 @@ function committedOffsets(broker: FakeBroker, topic: string): bigint[] {
 const countOf = (values: readonly string[], value: string) => values.filter(v => v === value).length
 
 function engineOf(application: ReturnType<typeof createApplication>): KafkaListenerContainer {
-  return application.container.get<KafkaListenerContainer>(kafkaListenerContainer('default'))
+  return application.container.get<KafkaListenerContainer>(IKafkaListenerContainer('default'))
 }
 
 describe('start and stop', () => {
@@ -170,11 +170,11 @@ describe('start and stop', () => {
 
   it('closes every consumer when one fails to open', async () => {
     const boom = new ErrBoom('cannot open ss-b')
-    const { broker, app } = await boot({ consumeError: groupId => (groupId === 'ss-b' ? boom : undefined) })
+    const { broker, app } = await boot({ consumeError: groupID => (groupID === 'ss-b' ? boom : undefined) })
 
     await expect(app.run()).rejects.toBe(boom)
 
-    expect([...broker.closed].sort()).toEqual(broker.consumes.map(c => c.groupId).sort())
+    expect([...broker.closed].sort()).toEqual(broker.consumes.map(c => c.groupID).sort())
     expect(engineOf(app).status()).toBe('stopped')
   })
 
@@ -183,14 +183,14 @@ describe('start and stop', () => {
     const reached = deferred<void>()
     const gate = deferred<void>()
     const { broker, app } = await boot({
-      consumeGate: groupId => {
-        if (groupId !== 'ss-a') {
+      consumeGate: groupID => {
+        if (groupID !== 'ss-a') {
           return undefined
         }
         reached.resolve()
         return gate.promise
       },
-      consumeError: groupId => (groupId === 'ss-b' ? boom : undefined),
+      consumeError: groupID => (groupID === 'ss-b' ? boom : undefined),
     })
 
     let settled = false
@@ -218,14 +218,14 @@ describe('start and stop', () => {
     const reached = deferred<void>()
     const gate = deferred<void>()
     const { broker, app } = await boot({
-      consumeGate: groupId => {
-        if (groupId !== 'ss-a') {
+      consumeGate: groupID => {
+        if (groupID !== 'ss-a') {
           return undefined
         }
         reached.resolve()
         return gate.promise
       },
-      consumeError: groupId => (groupId === 'ss-b' ? first : groupId === 'ss-a' ? later : undefined),
+      consumeError: groupID => (groupID === 'ss-b' ? first : groupID === 'ss-a' ? later : undefined),
     })
 
     const failed = app.run().then(
@@ -237,13 +237,13 @@ describe('start and stop', () => {
     gate.resolve()
 
     expect(await failed).toBe(first)
-    expect([...broker.closed].sort()).toEqual(broker.consumes.map(c => c.groupId).sort())
+    expect([...broker.closed].sort()).toEqual(broker.consumes.map(c => c.groupID).sort())
     expect(engineOf(app).status()).toBe('stopped')
   })
 
   it('reports why the start failed, not that a consumer it had opened could not be closed', async () => {
     const boom = new ErrBoom('cannot open ss-b')
-    const broker = new FakeBroker({ consumeError: groupId => (groupId === 'ss-b' ? boom : undefined) })
+    const broker = new FakeBroker({ consumeError: groupID => (groupID === 'ss-b' ? boom : undefined) })
     const clients = clientsWithCloseError(broker, () => new ErrBoom('cannot close ss-a'))
     app = createApplication({}).install(KafkaWithClients(clients, k => k.brokers('b')))
 
@@ -309,8 +309,8 @@ describe('start and stop', () => {
     const reached = deferred<void>()
     const gate = deferred<void>()
     const broker = new FakeBroker({
-      consumeGate: (groupId, attempt) => {
-        if (groupId !== 'ss-a' || attempt !== 2) {
+      consumeGate: (groupID, attempt) => {
+        if (groupID !== 'ss-a' || attempt !== 2) {
           return undefined
         }
         reached.resolve()
@@ -324,13 +324,13 @@ describe('start and stop', () => {
       KafkaWithClients(
         {
           ...clients,
-          createConsumer: (config, groupId, instance) => {
-            const consumer = clients.createConsumer(config, groupId, instance)
+          createConsumer: (config, groupID, instance) => {
+            const consumer = clients.createConsumer(config, groupID, instance)
             return {
               ...consumer,
               consume: async options => {
                 const stream = await consumer.consume(options)
-                if (stopped && groupId === 'ss-a') {
+                if (stopped && groupID === 'ss-a') {
                   stream.close = () => {
                     closes++
                     return Promise.reject(new ErrBoom('cannot close the late stream'))
@@ -394,7 +394,7 @@ describe('start and stop', () => {
 
     const stopping = engine.stop()
     // Stopping stops fetching at once, before the drain.
-    expect(broker.streams.filter(s => s.groupId === 'ss-a').map(s => s.isPaused)).toEqual([true])
+    expect(broker.streams.filter(s => s.groupID === 'ss-a').map(s => s.isPaused)).toEqual([true])
     held.resolve()
     await stopping
 
@@ -461,8 +461,8 @@ describe('start and stop', () => {
     const log = new RecordingLogger()
     const { broker, app } = await boot(
       {
-        consumeGate: groupId => (groupId === 'ss-b' ? opening.promise : undefined),
-        consumeError: groupId => (groupId === 'ss-b' ? boom : undefined),
+        consumeGate: groupID => (groupID === 'ss-b' ? opening.promise : undefined),
+        consumeError: groupID => (groupID === 'ss-b' ? boom : undefined),
       },
       k => k.drainTimeout(1 * Second),
       log,
@@ -573,7 +573,7 @@ describe('start and stop', () => {
     await Promise.all([engine.start(), engine.start()])
     await engine.stop()
 
-    const groups = broker.consumes.map(c => c.groupId)
+    const groups = broker.consumes.map(c => c.groupID)
     expect(countOf(groups, 'ss-a')).toBe(2)
     expect(countOf(broker.closed, 'ss-a')).toBe(2)
     expect(engine.status()).toBe('stopped')
@@ -598,7 +598,7 @@ describe('start and stop', () => {
 
     await Promise.allSettled([engine.start(), engine.stop()])
 
-    const groups = broker.consumes.map(c => c.groupId)
+    const groups = broker.consumes.map(c => c.groupID)
     expect(countOf(broker.closed, 'ss-a')).toBe(countOf(groups, 'ss-a'))
     expect(engine.status()).toBe('stopped')
   })
@@ -608,8 +608,8 @@ describe('start and stop', () => {
     const reached = deferred<void>()
     const gate = deferred<void>()
     const { broker, app } = await boot({
-      consumeGate: groupId => {
-        if (!restarting || groupId !== 'ss-a') {
+      consumeGate: groupID => {
+        if (!restarting || groupID !== 'ss-a') {
           return undefined
         }
         reached.resolve()
@@ -628,7 +628,7 @@ describe('start and stop', () => {
     expect(
       broker.consumes
         .slice(opened)
-        .map(c => c.groupId)
+        .map(c => c.groupID)
         .sort(),
     ).toEqual(['ss-a', 'ss-b', 'ss-b', 'ss-b.ss-rt-ss-b-retry-0', 'ss-pick'])
 
@@ -637,7 +637,7 @@ describe('start and stop', () => {
     await Promise.all([starting, stopping])
 
     expect(broker.streams.every(stream => stream.isClosed)).toBe(true)
-    expect([...broker.closed].sort()).toEqual(broker.consumes.map(c => c.groupId).sort())
+    expect([...broker.closed].sort()).toEqual(broker.consumes.map(c => c.groupID).sort())
     expect(engine.status()).toBe('stopped')
   })
 
@@ -665,7 +665,7 @@ describe('start and stop', () => {
     await Promise.all([first, second])
 
     expect(broker.committed.filter(m => m.topic === 'ss-a').map(m => m.offset)).toEqual([0n])
-    expect([...broker.closed].sort()).toEqual(broker.consumes.map(call => call.groupId).sort())
+    expect([...broker.closed].sort()).toEqual(broker.consumes.map(call => call.groupID).sort())
   })
 
   it('closes every consumer and rejects with the error when a stream fails to close', async () => {
@@ -676,13 +676,13 @@ describe('start and stop', () => {
       KafkaWithClients(
         {
           ...clients,
-          createConsumer: (config, groupId, instance) => {
-            const consumer = clients.createConsumer(config, groupId, instance)
+          createConsumer: (config, groupID, instance) => {
+            const consumer = clients.createConsumer(config, groupID, instance)
             return {
               ...consumer,
               consume: async options => {
                 const stream = await consumer.consume(options)
-                if (groupId === 'ss-a') {
+                if (groupID === 'ss-a') {
                   const close = stream.close.bind(stream)
                   stream.close = async () => {
                     await close()
@@ -701,7 +701,7 @@ describe('start and stop', () => {
 
     await expect(engineOf(app).stop()).rejects.toBe(boom)
 
-    expect([...broker.closed].sort()).toEqual(broker.consumes.map(call => call.groupId).sort())
+    expect([...broker.closed].sort()).toEqual(broker.consumes.map(call => call.groupID).sort())
   })
 
   it('makes no commit for ctx.ack() under ackMode auto once the drain gave up', async () => {
@@ -765,8 +765,8 @@ describe('start and stop', () => {
     const boom = new ErrBoom('the first open fails late')
     const gate = deferred<void>()
     const { broker, app } = await boot({
-      consumeGate: (groupId, attempt) => (groupId === 'ss-a' && attempt === 2 ? gate.promise : undefined),
-      consumeError: (groupId, attempt) => (groupId === 'ss-a' && attempt === 2 ? boom : undefined),
+      consumeGate: (groupID, attempt) => (groupID === 'ss-a' && attempt === 2 ? gate.promise : undefined),
+      consumeError: (groupID, attempt) => (groupID === 'ss-a' && attempt === 2 ? boom : undefined),
     })
     await app.run()
     const engine = engineOf(app)
@@ -784,7 +784,7 @@ describe('start and stop', () => {
     expect(engine.status()).toBe('running')
     expect(
       countOf(
-        broker.consumes.map(c => c.groupId),
+        broker.consumes.map(c => c.groupID),
         'ss-a',
       ) - countOf(broker.closed, 'ss-a'),
     ).toBe(1)
@@ -804,7 +804,7 @@ describe('start and stop', () => {
 
     expect(
       countOf(
-        broker.consumes.map(c => c.groupId),
+        broker.consumes.map(c => c.groupID),
         'ss-a',
       ),
     ).toBe(1)
@@ -813,7 +813,7 @@ describe('start and stop', () => {
     await Promise.all([first, queued, second, restarted])
     expect(
       countOf(
-        broker.consumes.map(c => c.groupId),
+        broker.consumes.map(c => c.groupID),
         'ss-a',
       ),
     ).toBe(2)

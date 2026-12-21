@@ -14,7 +14,7 @@ import type { KafkaConfigurer } from '../../feature.js'
 import type { KafkaFailure } from '../../observability/observability.js'
 import type { RecoverContext } from '../../retry/error_handling.js'
 import { retryTopics } from '../../retry/retry.js'
-import { kafkaListenerContainer } from '../../symbols.js'
+import { IKafkaListenerContainer } from '../../symbols.js'
 import { KafkaTemplate } from '../../template.js'
 import type { KafkaListenerContainer } from '../consumer.js'
 import { KafkaContext } from '../context.js'
@@ -40,7 +40,7 @@ let retryState: {
 
 @KafkaHandler()
 class RetryConsumer {
-  @KafkaListener({ topic: 'ep-retry' })
+  @KafkaListener({ topics: 'ep-retry' })
   onEvent(): void {
     retryState.committed.push(retryState.commits())
     retryState.attempts++
@@ -55,7 +55,7 @@ let poisonState: { attempts: number; error: unknown }
 
 @KafkaHandler()
 class PoisonConsumer {
-  @KafkaListener({ topic: 'ep-poison' })
+  @KafkaListener({ topics: 'ep-poison' })
   onEvent(): void {
     poisonState.attempts++
     throw new ErrTransient('always')
@@ -66,7 +66,7 @@ let dltReceived: ReturnType<typeof deferred<KafkaMessage>>
 
 @KafkaHandler()
 class DltSink {
-  @KafkaListener({ topic: 'ep-poison-ep-group.DLT' })
+  @KafkaListener({ topics: 'ep-poison-ep-group.DLT' })
   onEvent(message: KafkaMessage): void {
     dltReceived.resolve(message)
   }
@@ -76,7 +76,7 @@ let notRetryState: { attempts: number; onFailure: ReturnType<typeof deferred<Kaf
 
 @KafkaHandler()
 class NotRetryableConsumer {
-  @KafkaListener({ topic: 'ep-notretry' })
+  @KafkaListener({ topics: 'ep-notretry' })
   onEvent(): void {
     notRetryState.attempts++
     throw new ErrPoison('bad data')
@@ -87,7 +87,7 @@ let manualDone: ReturnType<typeof deferred<void>>
 
 @KafkaHandler()
 class ManualAckConsumer {
-  @KafkaListener({ topic: 'ep-manual' })
+  @KafkaListener({ topics: 'ep-manual' })
   @KafkaParams(k => [k.context()])
   async onEvent(ctx: KafkaContext): Promise<void> {
     await ctx.ack()
@@ -99,7 +99,7 @@ let nackState: { attempts: number; done: ReturnType<typeof deferred<number>> }
 
 @KafkaHandler()
 class NackConsumer {
-  @KafkaListener({ topic: 'ep-nack' })
+  @KafkaListener({ topics: 'ep-nack' })
   @KafkaParams(k => [k.context()])
   onEvent(ctx: KafkaContext): void {
     nackState.attempts++
@@ -119,7 +119,7 @@ let nackDelayState: {
 
 @KafkaHandler()
 class NackDelayConsumer {
-  @KafkaListener({ topic: 'ep-nack-delay' })
+  @KafkaListener({ topics: 'ep-nack-delay' })
   @KafkaParams(k => [k.context()])
   onEvent(ctx: KafkaContext): void {
     nackDelayState.attempts++
@@ -137,7 +137,7 @@ let outcomeState: { attempts: number; error: Error | undefined }
 
 @KafkaHandler()
 class OutcomeConsumer {
-  @KafkaListener({ topic: 'ep-outcome' })
+  @KafkaListener({ topics: 'ep-outcome' })
   onEvent(): void {
     outcomeState.attempts++
     if (outcomeState.error !== undefined) {
@@ -148,7 +148,7 @@ class OutcomeConsumer {
 
 @KafkaHandler()
 class CommitConsumer {
-  @KafkaListener({ topic: 'ep-commit' })
+  @KafkaListener({ topics: 'ep-commit' })
   @KafkaParams(k => [k.context()])
   async onEvent(ctx: KafkaContext): Promise<void> {
     await ctx.commit()
@@ -159,7 +159,7 @@ let alwaysNackAttempts = 0
 
 @KafkaHandler()
 class AlwaysNackConsumer {
-  @KafkaListener({ topic: 'ep-nack-always' })
+  @KafkaListener({ topics: 'ep-nack-always' })
   @KafkaParams(k => [k.context()])
   onEvent(ctx: KafkaContext): void {
     alwaysNackAttempts++
@@ -183,7 +183,7 @@ const handledOn: Record<string, number> = {}
 @KafkaHandler()
 @Profile('recover-rejects')
 class RecoverRejectsConsumer {
-  @KafkaListener({ topic: 'recover-orders', groupId: 'recover-g' })
+  @KafkaListener({ topics: 'recover-orders', groupID: 'recover-g' })
   onEvent(): void {
     handledOn['recover-orders']++
     throw new ErrHandler('always')
@@ -193,7 +193,7 @@ class RecoverRejectsConsumer {
 @KafkaHandler()
 @Profile('dlt-rejects')
 class DltRejectsConsumer {
-  @KafkaListener({ topic: 'dlt-orders', groupId: 'dlt-g' })
+  @KafkaListener({ topics: 'dlt-orders', groupID: 'dlt-g' })
   onEvent(): void {
     handledOn['dlt-orders']++
     throw new ErrHandler('always')
@@ -203,7 +203,7 @@ class DltRejectsConsumer {
 @KafkaHandler()
 @Profile('recover-capped')
 class RecoverCappedConsumer {
-  @KafkaListener({ topic: 'capped-orders', groupId: 'capped-g' })
+  @KafkaListener({ topics: 'capped-orders', groupID: 'capped-g' })
   onEvent(): void {
     handledOn['capped-orders']++
     throw new ErrHandler('always')
@@ -239,7 +239,7 @@ describe('failed recovery', () => {
     running = app
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 
-    const engine = app.container.get<KafkaListenerContainer>(kafkaListenerContainer('default'))
+    const engine = app.container.get<KafkaListenerContainer>(IKafkaListenerContainer('default'))
     const errors: KafkaConsumerEventPayload[] = []
     const errored = deferred<void>()
     engine.on('error', payload => {
@@ -256,7 +256,7 @@ describe('failed recovery', () => {
     const { engine, errors, errored } = await boot(broker, 'recover-rejects', k =>
       k
         .brokers('b')
-        .groupId(GROUP)
+        .groupID(GROUP)
         .retry({ attempts: 1 })
         .recoverer(() => {
           recoveries++
@@ -270,7 +270,7 @@ describe('failed recovery', () => {
     await errored
 
     expect(errors).toHaveLength(1)
-    expect(errors[0].groupId).toBe('recover-g')
+    expect(errors[0].groupID).toBe('recover-g')
     expect(errors[0].error).toBe(boom)
     expect(engine.status()).toBe('failed')
     expect(broker.committed.filter(m => m.topic === 'recover-orders')).toEqual([])
@@ -291,14 +291,14 @@ describe('failed recovery', () => {
       sendError: (message, attempt) => (message.topic === 'dlt-orders-dlt-g.DLT' && attempt === 1 ? boom : undefined),
     })
     const { engine, errors, errored } = await boot(broker, 'dlt-rejects', k =>
-      k.brokers('b').groupId(GROUP).retry({ attempts: 1 }).deadLetter(),
+      k.brokers('b').groupID(GROUP).retry({ attempts: 1 }).deadLetter(),
     )
 
     broker.produce({ topic: 'dlt-orders', value: 1 })
     await errored
 
     expect(errors).toHaveLength(1)
-    expect(errors[0].groupId).toBe('dlt-g')
+    expect(errors[0].groupID).toBe('dlt-g')
     expect(errors[0].error).toBe(boom)
     expect(engine.status()).toBe('failed')
     expect(broker.committed.filter(m => m.topic === 'dlt-orders')).toEqual([])
@@ -319,7 +319,7 @@ describe('failed recovery', () => {
     const { errors, errored } = await boot(broker, 'recover-capped', k =>
       k
         .brokers('b')
-        .groupId(GROUP)
+        .groupID(GROUP)
         .retry({ attempts: 1 })
         .maxRecoveryFailures(2)
         .onFailure(failure => seen.push(failure))
@@ -349,7 +349,7 @@ describe('failed recovery', () => {
 @KafkaHandler()
 @Profile('attempt')
 class AttemptConsumer {
-  @KafkaListener({ topic: 'attempt-orders', groupId: 'attempt-g' })
+  @KafkaListener({ topics: 'attempt-orders', groupID: 'attempt-g' })
   @KafkaRetry(retryTopics({ attempts: 3 }))
   onEvent(): void {
     handledOn['attempt-orders']++
@@ -359,7 +359,7 @@ class AttemptConsumer {
 @KafkaHandler()
 @Profile('attempt-custom')
 class AttemptCustomConsumer {
-  @KafkaListener({ topic: 'attempt-custom-orders', groupId: 'attempt-custom-g' })
+  @KafkaListener({ topics: 'attempt-custom-orders', groupID: 'attempt-custom-g' })
   @KafkaRetry(retryTopics({ attempts: 3 }))
   onEvent(): void {
     handledOn['attempt-custom-orders']++
@@ -386,7 +386,7 @@ describe('a retry-topic record with an invalid attempt header', () => {
       KafkaWithClients(broker.clients(), k =>
         k
           .brokers('b')
-          .groupId(GROUP)
+          .groupID(GROUP)
           .recoverer((_record, error, ctx) => recovered.resolve({ error, ctx })),
       ),
     )
@@ -410,7 +410,7 @@ describe('a retry-topic record with an invalid attempt header', () => {
     handledOn['attempt-orders'] = 0
     const broker = new FakeBroker()
     const app = createApplication({ profiles: ['attempt'] }).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId(GROUP).deadLetter()),
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupID(GROUP).deadLetter()),
     )
     await app.run()
 
@@ -435,7 +435,7 @@ describe('error pipeline', () => {
       KafkaWithClients(broker.clients(), k =>
         k
           .brokers('b')
-          .groupId(GROUP)
+          .groupID(GROUP)
           .retry({ attempts: 3, backoff: { type: 'fixed', delay: 1 } }),
       ),
     )
@@ -457,7 +457,7 @@ describe('error pipeline', () => {
       KafkaWithClients(broker.clients(), k =>
         k
           .brokers('b')
-          .groupId(GROUP)
+          .groupID(GROUP)
           .retry({ attempts: 2, backoff: { type: 'fixed', delay: 1 } })
           .deadLetter()
           .onFailure(failure => observed.push(failure)),
@@ -489,7 +489,7 @@ describe('error pipeline', () => {
       KafkaWithClients(broker.clients(), k =>
         k
           .brokers('b')
-          .groupId(GROUP)
+          .groupID(GROUP)
           .retry({ attempts: 5, backoff: { type: 'fixed', delay: 1 } })
           .notRetryable(ErrPoison)
           .onFailure(failure => notRetryState.onFailure.resolve(failure)),
@@ -520,7 +520,7 @@ describe('error pipeline', () => {
       KafkaWithClients(broker.clients(), k =>
         k
           .brokers('b')
-          .groupId(GROUP)
+          .groupID(GROUP)
           .ackMode('record')
           .retry({ attempts: 3, backoff: { type: 'fixed', delay: 1 } }),
       ),
@@ -542,7 +542,7 @@ describe('error pipeline', () => {
     manualDone = deferred()
     const broker = new FakeBroker()
     const app = createApplication({}).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId(GROUP).ackMode('manual')),
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupID(GROUP).ackMode('manual')),
     )
     const built = app
     await built.run()
@@ -563,7 +563,7 @@ describe('error pipeline', () => {
       KafkaWithClients(broker.clients(), k =>
         k
           .brokers('b')
-          .groupId(GROUP)
+          .groupID(GROUP)
           .ackMode('manual')
           .retry({ attempts: 3, backoff: { type: 'fixed', delay: 1 } }),
       ),
@@ -581,7 +581,7 @@ describe('error pipeline', () => {
     nackDelayState = { attempts: 0, first: deferred(), second: deferred() }
     const broker = new FakeBroker()
     const built = createApplication({}).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId(GROUP).ackMode('manual').retry({ attempts: 3 })),
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupID(GROUP).ackMode('manual').retry({ attempts: 3 })),
     )
     await built.run()
     // Faked before the send: the engine arms its wait the moment the handler returns.
@@ -614,7 +614,7 @@ describe('error pipeline', () => {
       KafkaWithClients(broker.clients(), k =>
         k
           .brokers('b')
-          .groupId(GROUP)
+          .groupID(GROUP)
           .retry({ attempts: 3, backoff: { type: 'fixed', delay: 0 } })
           .retryable(ErrTransient)
           .retryable(ErrPoison),
@@ -638,7 +638,7 @@ describe('error pipeline', () => {
       KafkaWithClients(broker.clients(), k =>
         k
           .brokers('b')
-          .groupId(GROUP)
+          .groupID(GROUP)
           .retry({ attempts: 5, backoff: { type: 'fixed', delay: 0 } })
           .retryable(ErrTransient)
           .notRetryable(ErrPoison)
@@ -667,7 +667,7 @@ describe('error pipeline', () => {
       KafkaWithClients(broker.clients(), k =>
         k
           .brokers('b')
-          .groupId(GROUP)
+          .groupID(GROUP)
           .retry({ attempts: 3, backoff: { type: 'fixed', delay: 0 } })
           .deadLetter()
           .onFailure(failure => observed.push(failure)),
@@ -694,7 +694,7 @@ describe('error pipeline', () => {
       KafkaWithClients(broker.clients(), k =>
         k
           .brokers('b')
-          .groupId(GROUP)
+          .groupID(GROUP)
           .ackMode('manual')
           .retryStrategy({
             topics: () => [],

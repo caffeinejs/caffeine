@@ -5,7 +5,7 @@ import { describe, it, expect } from 'vitest'
 import { ErrKafkaMissingBrokers } from './errors.js'
 import { Kafka, type KafkaConfigurer } from './feature.js'
 import { KafkaListenerContainer } from './index.js'
-import { kafkaTemplate, kListenerContainer } from './symbols.js'
+import { IKafkaTemplate, kListenerContainer } from './symbols.js'
 import { KafkaTemplate } from './template.js'
 
 describe('kafka feature', () => {
@@ -20,14 +20,14 @@ describe('kafka feature', () => {
     const container = new CaffeineIoC()
     const kfk = <C>(configure?: KafkaConfigurer<C>, i?: string) =>
       i === undefined ? Kafka(configure) : Kafka(i, configure)
-    const app = createApplication({ container }).install(kfk(k => k.brokers('localhost:9092').groupId('g')))
+    const app = createApplication({ container }).install(kfk(k => k.brokers('localhost:9092').groupID('g')))
 
     const built = app
     await built.bootstrap()
 
     expect(built.container.getOptional(KafkaTemplate)).toBeInstanceOf(KafkaTemplate)
     // default template is also reachable by its instance key (name alias)
-    expect(built.container.getOptional(kafkaTemplate('default'))).toBe(built.container.getOptional(KafkaTemplate))
+    expect(built.container.getOptional(IKafkaTemplate('default'))).toBe(built.container.getOptional(KafkaTemplate))
     expect(built.container.getMany(kListenerContainer)).toHaveLength(1)
 
     await built.close()
@@ -35,8 +35,8 @@ describe('kafka feature', () => {
 
   it('binds the default instance engine under the KafkaListenerContainer class', async () => {
     const built = createApplication({})
-      .install(Kafka(k => k.brokers('b1').groupId('g')))
-      .install(Kafka('orders', k => k.brokers('b2').groupId('g')))
+      .install(Kafka(k => k.brokers('b1').groupID('g')))
+      .install(Kafka('orders', k => k.brokers('b2').groupID('g')))
     await built.bootstrap()
 
     expect(built.container.get(KafkaListenerContainer).name).toBe('default')
@@ -48,14 +48,14 @@ describe('kafka feature', () => {
     const kfk = <C>(configure?: KafkaConfigurer<C>, i?: string) =>
       i === undefined ? Kafka(configure) : Kafka(i, configure)
     const app = createApplication({})
-      .install(kfk(k => k.brokers('b1').groupId('g')))
-      .install(kfk(k => k.brokers('b2').groupId('g'), 'orders'))
+      .install(kfk(k => k.brokers('b1').groupID('g')))
+      .install(kfk(k => k.brokers('b2').groupID('g'), 'orders'))
 
     const built = app
     await built.bootstrap()
 
     const def = built.container.getOptional(KafkaTemplate)
-    const orders = built.container.getOptional(kafkaTemplate('orders'))
+    const orders = built.container.getOptional(IKafkaTemplate('orders'))
     expect(def).toBeInstanceOf(KafkaTemplate)
     expect(orders).toBeInstanceOf(KafkaTemplate)
     expect(def).not.toBe(orders)
@@ -70,13 +70,13 @@ describe('kafka feature', () => {
   it('rejects at bootstrap() when an instance has no brokers', async () => {
     const kfk = <C>(configure?: KafkaConfigurer<C>, i?: string) =>
       i === undefined ? Kafka(configure) : Kafka(i, configure)
-    const app = createApplication({}).install(kfk(k => k.groupId('g'))) // no brokers
+    const app = createApplication({}).install(kfk(k => k.groupID('g'))) // no brokers
 
     await expect(app.bootstrap()).rejects.toBeInstanceOf(ErrKafkaMissingBrokers)
   })
 
   it('names the feature calls that set the brokers when an instance has none', async () => {
-    const app = createApplication({}).install(Kafka(k => k.groupId('g')))
+    const app = createApplication({}).install(Kafka(k => k.groupID('g')))
 
     const err: unknown = await app.bootstrap().catch((e: unknown) => e)
 

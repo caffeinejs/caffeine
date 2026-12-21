@@ -1,4 +1,4 @@
-import { token } from '@caffeinejs/di'
+import { type NamedToken, token } from '@caffeinejs/di'
 
 import type { KafkaListenerContainer } from './consumer/consumer.js'
 import type { KafkaTemplate } from './template.js'
@@ -21,12 +21,14 @@ export const RetryHeaders = {
   NOT_BEFORE: 'x-retry-not-before',
 } as const
 
+export type IKafkaTemplate = KafkaTemplate
+
 /**
- * The DI key of the `KafkaTemplate` for a named instance. The default instance's template is also bound under
- * the `KafkaTemplate` class itself (this symbol is a name alias on it), so default users may inject either.
- * Named-instance users inject via this key: `@Inject(kafkaTemplate('orders'))`.
+ * The key of an instance's `KafkaTemplate`, the default instance's when left out:
+ * `@KafkaHandler([IKafkaTemplate('orders')])`, for an `IKafkaTemplate` parameter. The default instance's template is
+ * also bound under the `KafkaTemplate` class.
  */
-export function kafkaTemplate(name: string = DEFAULT_INSTANCE) {
+export function IKafkaTemplate(name: string = DEFAULT_INSTANCE): NamedToken<KafkaTemplate> {
   return token<KafkaTemplate>(Symbol.for(`@caffeinejs/kafka:template:${name}`))
 }
 
@@ -36,11 +38,13 @@ export const kHandler = Symbol.for('@caffeinejs/kafka:handlers')
 /** Internal: the name every instance's `KafkaListenerContainer` answers to. */
 export const kListenerContainer = token<KafkaListenerContainer>(Symbol.for('@caffeinejs/kafka:containers'))
 
+export type IKafkaListenerContainer = KafkaListenerContainer
+
 /**
- * The DI key of the `KafkaListenerContainer` for a named instance. The default instance's container is also bound
- * under the `KafkaListenerContainer` class itself, so default users may inject either.
+ * The key of an instance's `KafkaListenerContainer`, the default instance's when left out. The default instance's
+ * container is also bound under the `KafkaListenerContainer` class.
  */
-export function kafkaListenerContainer(name: string = DEFAULT_INSTANCE) {
+export function IKafkaListenerContainer(name: string = DEFAULT_INSTANCE): NamedToken<KafkaListenerContainer> {
   return token<KafkaListenerContainer>(Symbol.for(`@caffeinejs/kafka:engine:${name}`))
 }
 

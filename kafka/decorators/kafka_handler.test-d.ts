@@ -1,6 +1,6 @@
 import { $i, type Provider } from '@caffeinejs/di'
 
-import { KafkaHandler, KafkaListenerContainer, KafkaTemplate, kafkaTemplate } from '../index.js'
+import { IKafkaTemplate, KafkaHandler, KafkaListenerContainer, KafkaTemplate } from '../index.js'
 
 class Repository {
   readonly rows: string[] = []
@@ -17,7 +17,7 @@ class ByClass {
   constructor(readonly repository: Repository) {}
 }
 
-@KafkaHandler([kafkaTemplate('orders')])
+@KafkaHandler([IKafkaTemplate('orders')])
 class ByToken {
   constructor(readonly template: KafkaTemplate) {}
 }

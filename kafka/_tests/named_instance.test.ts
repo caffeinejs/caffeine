@@ -8,8 +8,8 @@ import { KafkaListenerContainer } from '../consumer/consumer.js'
 import { KafkaHandler } from '../decorators/kafka_handler.js'
 import { KafkaListener } from '../decorators/kafka_listener.js'
 import type { KafkaConfigurer } from '../feature.js'
-import { kafkaListenerContainer } from '../index.js'
-import { kafkaTemplate } from '../symbols.js'
+import { IKafkaListenerContainer } from '../index.js'
+import { IKafkaTemplate } from '../symbols.js'
 import { KafkaTemplate } from '../template.js'
 
 // A minimal in-memory broker delivering producer sends to consumer streams by topic (isolated per file).
@@ -114,7 +114,7 @@ const namedReceived = new Promise<KafkaMessage>(res => {
 
 @KafkaHandler({ instance: 'orders' })
 class NamedConsumer {
-  @KafkaListener({ topic: 'kt-named' })
+  @KafkaListener({ topics: 'kt-named' })
   onEvent(message: KafkaMessage): void {
     resolveNamed(message)
   }
@@ -127,7 +127,7 @@ let defaultSeen: ReturnType<typeof deferred<unknown>>
 @KafkaHandler({ instance: 'orders' })
 @Profile('ni-pause')
 class PausedConsumer {
-  @KafkaListener({ topic: 'ni-orders', groupId: 'ni-group' })
+  @KafkaListener({ topics: 'ni-orders', groupID: 'ni-group' })
   on(message: KafkaMessage): void {
     pausedSeen.resolve(message.value)
   }
@@ -136,7 +136,7 @@ class PausedConsumer {
 @KafkaHandler()
 @Profile('ni-pause')
 class ConsumingConsumer {
-  @KafkaListener({ topic: 'ni-default', groupId: 'ni-group' })
+  @KafkaListener({ topics: 'ni-default', groupID: 'ni-group' })
   on(message: KafkaMessage): void {
     defaultSeen.resolve(message.value)
   }
@@ -150,11 +150,11 @@ describe('named kafka instances', () => {
     const byOrders = new KitBroker()
     const app = createApplication({ profiles: ['ni-pause'] })
       .install(KafkaWithClients(byDefault.clients(), k => k.brokers('localhost:9092')))
-      .install(KafkaWithClients(byOrders.clients(), 'orders', k => k.brokers('localhost:9092').groupId('ni-group')))
+      .install(KafkaWithClients(byOrders.clients(), 'orders', k => k.brokers('localhost:9092').groupID('ni-group')))
     onTestFinished(() => app.close())
     await app.run()
-    const orders = app.container.get(kafkaListenerContainer('orders'))
-    expect(app.container.get(kafkaListenerContainer())).toBe(app.container.get(KafkaListenerContainer))
+    const orders = app.container.get(IKafkaListenerContainer('orders'))
+    expect(app.container.get(IKafkaListenerContainer())).toBe(app.container.get(KafkaListenerContainer))
 
     orders.pause('ni-group')
     byOrders.produce({ topic: 'ni-orders', value: 'o' })
@@ -173,15 +173,15 @@ describe('named kafka instances', () => {
     const kfk = <C>(configure?: KafkaConfigurer<C>, i?: string) =>
       i === undefined ? KafkaWithClients(broker.clients(), configure) : KafkaWithClients(broker.clients(), i, configure)
     const app = createApplication({})
-      .install(kfk(k => k.brokers('localhost:9092').groupId('default-group')))
-      .install(kfk(k => k.brokers('localhost:9092').groupId('orders-group'), 'orders'))
+      .install(kfk(k => k.brokers('localhost:9092').groupID('default-group')))
+      .install(kfk(k => k.brokers('localhost:9092').groupID('orders-group'), 'orders'))
 
     const built = app
     await built.run()
-    expect(built.container.get(kafkaListenerContainer('orders'))).not.toBe(built.container.get(KafkaListenerContainer))
+    expect(built.container.get(IKafkaListenerContainer('orders'))).not.toBe(built.container.get(KafkaListenerContainer))
 
     const def = built.container.get<KafkaTemplate>(KafkaTemplate)
-    const orders = built.container.get<KafkaTemplate>(kafkaTemplate('orders'))
+    const orders = built.container.get<KafkaTemplate>(IKafkaTemplate('orders'))
     expect(def).not.toBe(orders)
 
     await orders.send('kt-named', { from: 'orders' })
@@ -201,18 +201,18 @@ describe('named kafka instances', () => {
         seen.push(`producer:${instance}`)
         return base.createProducer(config, instance)
       },
-      createConsumer: (config, groupId, instance) => {
+      createConsumer: (config, groupID, instance) => {
         seen.push(`consumer:${instance}`)
-        return base.createConsumer(config, groupId, instance)
+        return base.createConsumer(config, groupID, instance)
       },
     }
     const app = createApplication({}).install(
-      KafkaWithClients(wrapped, 'orders', k => k.brokers('b').groupId('ni-factory')),
+      KafkaWithClients(wrapped, 'orders', k => k.brokers('b').groupID('ni-factory')),
     )
     onTestFinished(() => app.close())
     await app.run()
 
-    await app.container.get<KafkaTemplate>(kafkaTemplate('orders')).send('ni-factory', 'x')
+    await app.container.get<KafkaTemplate>(IKafkaTemplate('orders')).send('ni-factory', 'x')
 
     expect(new Set(seen)).toEqual(new Set(['consumer:orders', 'producer:orders']))
   })

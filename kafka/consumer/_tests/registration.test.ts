@@ -12,20 +12,22 @@ import { ErrKafkaMissingGroupID, ErrKafkaMissingTopic } from '../../errors.js'
 @KafkaHandler()
 @Profile('reg-no-topic')
 class NoTopicConsumer {
-  @KafkaListener({ topic: 'reg-valid', groupId: 'reg-valid' })
+  @KafkaListener({ topics: 'reg-valid', groupID: 'reg-valid' })
   onValid(): void {}
 
-  @KafkaListener({ groupId: 'reg' })
+  @KafkaListener(o => {
+    o.groupID = 'reg'
+  })
   on(): void {}
 }
 
 @KafkaHandler()
 @Profile('reg-empty-topics')
 class EmptyTopicsConsumer {
-  @KafkaListener({ topic: 'reg-valid', groupId: 'reg-valid' })
+  @KafkaListener({ topics: 'reg-valid', groupID: 'reg-valid' })
   onValid(): void {}
 
-  @KafkaListener({ topics: [], groupId: 'reg' })
+  @KafkaListener({ topics: [], groupID: 'reg' })
   on(): void {}
 }
 
@@ -33,7 +35,7 @@ class EmptyTopicsConsumer {
 @KafkaHandler()
 @Profile('reg-no-listener')
 class NoListenerConsumer {
-  @KafkaListener({ topic: 'reg-valid', groupId: 'reg-valid' })
+  @KafkaListener({ topics: 'reg-valid', groupID: 'reg-valid' })
   onValid(): void {}
 
   @KafkaRetry({ attempts: 2 })
@@ -43,10 +45,10 @@ class NoListenerConsumer {
 @KafkaHandler()
 @Profile('reg-no-group')
 class NoGroupConsumer {
-  @KafkaListener({ topic: 'reg-valid', groupId: 'reg-valid' })
+  @KafkaListener({ topics: 'reg-valid', groupID: 'reg-valid' })
   onValid(): void {}
 
-  @KafkaListener({ topic: 'reg-orders' })
+  @KafkaListener({ topics: 'reg-orders' })
   on(): void {}
 }
 
@@ -59,9 +61,9 @@ async function refusalOf(profile: string) {
     KafkaWithClients(
       {
         ...clients,
-        createConsumer: (config, groupId, instance) => {
-          created.push(groupId)
-          return clients.createConsumer(config, groupId, instance)
+        createConsumer: (config, groupID, instance) => {
+          created.push(groupID)
+          return clients.createConsumer(config, groupID, instance)
         },
       },
       k => k.brokers('b'),

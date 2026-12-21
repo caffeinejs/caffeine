@@ -28,18 +28,18 @@ export const KAFKA_CHANNELS = {
 export class KafkaClientOwner {
   readonly instance: string
   /** The Kafka consumer group of a consumer. A producer and an admin client have none. */
-  readonly groupId: string | undefined
+  readonly groupID: string | undefined
 
-  constructor(instance: string, groupId?: string) {
+  constructor(instance: string, groupID?: string) {
     this.instance = instance
-    this.groupId = groupId
+    this.groupID = groupID
   }
 }
 
 export interface KafkaRecordEvent {
   readonly instance: string
   /** The Kafka consumer group that read the record: the listener's, or its retry consumer's. */
-  readonly groupId: string
+  readonly groupID: string
   readonly topic: string
   readonly partition: number
   readonly offset: bigint
@@ -140,7 +140,7 @@ export type KafkaErrorDetail = 'minimal' | 'message' | 'debug'
 
 export interface KafkaLagMessage {
   readonly instance: string
-  readonly groupId: string
+  readonly groupID: string
   /**
    * The consumer that sampled: its group id and its number in the group, such as `orders#1`, the same for as long as
    * the instance runs. A group has one consumer per listener; each reports the partitions it owns.
@@ -177,11 +177,11 @@ export function traced<C extends object, R>(
 
 export function recordEvent(
   instance: string,
-  groupId: string,
+  groupID: string,
   record: KafkaMessage,
   records: readonly KafkaMessage[] = [record],
 ): KafkaRecordEvent {
-  const event = { instance, groupId, topic: record.topic, partition: record.partition, offset: record.offset }
+  const event = { instance, groupID, topic: record.topic, partition: record.partition, offset: record.offset }
 
   Object.defineProperty(event, 'record', { value: record, enumerable: false })
   return Object.defineProperty(event, 'records', {

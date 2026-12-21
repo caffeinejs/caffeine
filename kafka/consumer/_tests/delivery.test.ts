@@ -20,7 +20,7 @@ let plainHeld: Promise<void> = Promise.resolve()
 
 @KafkaHandler()
 class Plain {
-  @KafkaListener({ topic: 'dl-plain' })
+  @KafkaListener({ topics: 'dl-plain' })
   @KafkaParams(k => [k.context()])
   async onPlain(ctx: KafkaContext): Promise<void> {
     plainHandled.push(ctx.value)
@@ -31,13 +31,13 @@ class Plain {
 
 @KafkaHandler()
 class FanA {
-  @KafkaListener({ topic: 'dl-fan' })
+  @KafkaListener({ topics: 'dl-fan' })
   onFan(): void {}
 }
 
 @KafkaHandler()
 class FanB {
-  @KafkaListener({ topic: 'dl-fan' })
+  @KafkaListener({ topics: 'dl-fan' })
   onFan(): void {}
 }
 
@@ -45,7 +45,7 @@ let rtHandled: unknown[] = []
 
 @KafkaHandler()
 class RetryTier {
-  @KafkaListener({ topic: 'dl-rt' })
+  @KafkaListener({ topics: 'dl-rt' })
   @KafkaRetry(retryTopics({ attempts: 3 }))
   @KafkaParams(k => [k.value()])
   onRecord(value: unknown): void {
@@ -59,7 +59,7 @@ let watchedFirst = deferred<void>()
 // Another listener of the group, reading a retry topic of `RetryTier`.
 @KafkaHandler()
 class RetryWatcher {
-  @KafkaListener({ topic: 'dl-rt-dl-retry-0' })
+  @KafkaListener({ topics: 'dl-rt-dl-retry-0' })
   @KafkaParams(k => [k.context()])
   onRetry(ctx: KafkaContext): void {
     watched.push([ctx.topic, ctx.attempt])
@@ -72,7 +72,7 @@ let ownAttempts: number[] = []
 // Reads its own retry topic on its main consumer too.
 @KafkaHandler()
 class RetryOwn {
-  @KafkaListener({ topics: ['dl-own', 'dl-own-dl-own-retry-0'], groupId: 'dl-own' })
+  @KafkaListener({ topics: ['dl-own', 'dl-own-dl-own-retry-0'], groupID: 'dl-own' })
   @KafkaRetry(retryTopics({ attempts: 2 }))
   @KafkaParams(k => [k.context()])
   onOwn(ctx: KafkaContext): void {
@@ -98,7 +98,7 @@ function flush(): Promise<void> {
 
 async function boot(broker: FakeBroker, configure: (k: KafkaBuilder) => KafkaBuilder = k => k) {
   const app = createApplication({}).install(
-    KafkaWithClients(broker.clients(), k => configure(k.brokers('b').groupId('dl'))),
+    KafkaWithClients(broker.clients(), k => configure(k.brokers('b').groupID('dl'))),
   )
   await app.run()
   return app
@@ -109,7 +109,7 @@ function committedOffsets(broker: FakeBroker, topic: string): bigint[] {
   return [...broker.committed, ...broker.lateCommits].filter(m => m.topic === topic).map(m => m.offset)
 }
 
-const consumesOf = (broker: FakeBroker, groupId: string) => broker.consumes.filter(c => c.groupId === groupId)
+const consumesOf = (broker: FakeBroker, groupID: string) => broker.consumes.filter(c => c.groupID === groupID)
 
 function resetPlain(): () => void {
   plainHandled = []
@@ -145,29 +145,29 @@ describe('delivery', () => {
     const app = await boot(broker, k => k.fallbackMode('latest'))
 
     // Sorted by group and topics: the consumers open together, in no promised order.
-    const key = (c: { groupId: string; topics: readonly string[] }): string => `${c.groupId} ${c.topics.join()}`
+    const key = (c: { groupID: string; topics: readonly string[] }): string => `${c.groupID} ${c.topics.join()}`
     expect([...broker.consumes].sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0))).toEqual([
-      { groupId: 'dl', topics: ['dl-fan'], fallbackMode: 'latest', autocommit: false },
-      { groupId: 'dl', topics: ['dl-fan'], fallbackMode: 'latest', autocommit: false },
-      { groupId: 'dl', topics: ['dl-plain'], fallbackMode: 'latest', autocommit: false },
-      { groupId: 'dl', topics: ['dl-rt'], fallbackMode: 'latest', autocommit: false },
-      { groupId: 'dl', topics: ['dl-rt-dl-retry-0'], fallbackMode: 'latest', autocommit: false },
-      { groupId: 'dl', topics: ['dl-twice'], fallbackMode: 'latest', autocommit: false },
-      { groupId: 'dl-own', topics: ['dl-own', 'dl-own-dl-own-retry-0'], fallbackMode: 'latest', autocommit: false },
+      { groupID: 'dl', topics: ['dl-fan'], fallbackMode: 'latest', autocommit: false },
+      { groupID: 'dl', topics: ['dl-fan'], fallbackMode: 'latest', autocommit: false },
+      { groupID: 'dl', topics: ['dl-plain'], fallbackMode: 'latest', autocommit: false },
+      { groupID: 'dl', topics: ['dl-rt'], fallbackMode: 'latest', autocommit: false },
+      { groupID: 'dl', topics: ['dl-rt-dl-retry-0'], fallbackMode: 'latest', autocommit: false },
+      { groupID: 'dl', topics: ['dl-twice'], fallbackMode: 'latest', autocommit: false },
+      { groupID: 'dl-own', topics: ['dl-own', 'dl-own-dl-own-retry-0'], fallbackMode: 'latest', autocommit: false },
       {
-        groupId: 'dl-own.dl-own-dl-own-retry-0',
+        groupID: 'dl-own.dl-own-dl-own-retry-0',
         topics: ['dl-own-dl-own-retry-0'],
         fallbackMode: 'earliest',
         autocommit: false,
       },
       {
-        groupId: 'dl-own.dl-own-dl-own-retry-0-dl-own-retry-0',
+        groupID: 'dl-own.dl-own-dl-own-retry-0-dl-own-retry-0',
         topics: ['dl-own-dl-own-retry-0-dl-own-retry-0'],
         fallbackMode: 'earliest',
         autocommit: false,
       },
-      { groupId: 'dl.dl-rt-dl-retry-0', topics: ['dl-rt-dl-retry-0'], fallbackMode: 'earliest', autocommit: false },
-      { groupId: 'dl.dl-rt-dl-retry-1', topics: ['dl-rt-dl-retry-1'], fallbackMode: 'earliest', autocommit: false },
+      { groupID: 'dl.dl-rt-dl-retry-0', topics: ['dl-rt-dl-retry-0'], fallbackMode: 'earliest', autocommit: false },
+      { groupID: 'dl.dl-rt-dl-retry-1', topics: ['dl-rt-dl-retry-1'], fallbackMode: 'earliest', autocommit: false },
     ])
 
     await app.close()

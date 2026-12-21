@@ -1,4 +1,4 @@
-import type { Ctor } from '@caffeinejs/di'
+import type { AbstractCtor } from '@caffeinejs/di'
 import { type Duration, MAX_TIMER_DELAY } from '@caffeinejs/std/duration'
 
 import type { KafkaHeaderValue, KafkaMessage } from '../config.js'
@@ -97,8 +97,8 @@ export type ErrorClassifier = (error: unknown, attempt: number) => boolean
 
 /** Declarative classification config; `classifier` (if given) wins over the allow/deny lists. */
 export interface ClassifierConfig {
-  notRetryable?: Ctor<Error>[]
-  retryable?: Ctor<Error>[]
+  notRetryable?: AbstractCtor<Error>[]
+  retryable?: AbstractCtor<Error>[]
   classifier?: ErrorClassifier
 }
 
@@ -130,7 +130,7 @@ export interface RecoverContext {
   attempt: number
   /** The topic the record was first consumed from: the source on a retry topic. */
   sourceTopic: string
-  groupId: string
+  groupID: string
   instance: string
 }
 
@@ -144,7 +144,7 @@ export type KafkaRecoverer = (record: KafkaMessage, error: unknown, ctx: Recover
 
 /** Options for the built-in dead-letter recoverer. */
 export interface DeadLetterOptions {
-  /** Target topic; defaults to `${sourceTopic}-${groupId}.DLT`. Naming a topic here does not have it created. */
+  /** Target topic; defaults to `${sourceTopic}-${groupID}.DLT`. Naming a topic here does not have it created. */
   topic?: (record: KafkaMessage) => string
   /** Extra headers to add, merged over the default exception headers. */
   headers?: (record: KafkaMessage, error: unknown) => Record<string, KafkaHeaderValue>
@@ -156,7 +156,7 @@ export interface DeadLetterOptions {
 }
 
 /**
- * A recoverer that republishes the failed record to a dead-letter topic (default `${sourceTopic}-${groupId}.DLT`) via the
+ * A recoverer that republishes the failed record to a dead-letter topic (default `${sourceTopic}-${groupID}.DLT`) via the
  * instance's {@link KafkaTemplate}, stamping exception + provenance headers.
  */
 export function deadLetterRecoverer(template: KafkaTemplate, options: DeadLetterOptions = {}): KafkaRecoverer {
@@ -164,7 +164,7 @@ export function deadLetterRecoverer(template: KafkaTemplate, options: DeadLetter
     // On a retry topic the record's own topic is the group's retry topic; the dead-letter topic and provenance track
     // the source topic, not the last retry tier, and the coordinates and the timestamp are those the first forward
     // stamped.
-    const topic = options.topic?.(record) ?? `${ctx.sourceTopic}-${ctx.groupId}.DLT`
+    const topic = options.topic?.(record) ?? `${ctx.sourceTopic}-${ctx.groupID}.DLT`
     const original = (name: string, own: string): string =>
       (record.topic !== ctx.sourceTopic ? record.headers.get(name)?.toString() : undefined) ?? own
     const err = error instanceof Error ? error : new Error(String(error))

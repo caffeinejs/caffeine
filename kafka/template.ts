@@ -13,15 +13,8 @@ import { type KafkaSendContext, type KafkaSendRecord, sendChannel, traced } from
 import type { KafkaRuntime } from './runtime.js'
 import { kSend, kSendBytes } from './symbols.js'
 
-/** Options accepted by {@link KafkaTemplate.send}. */
-export interface SendOptions {
-  /** Message key (used for partitioning). */
-  key?: string
-  /** Message headers. */
-  headers?: Record<string, KafkaHeaderValue>
-  /** Explicit partition; omit to let the broker/partitioner decide. */
-  partition?: number
-}
+/** What {@link KafkaTemplate.send} takes besides the topic and the value: the rest of the record. */
+export type SendOptions = Omit<KafkaOutboundMessage, 'topic' | 'value'>
 
 /**
  * A thin producer wrapper. The underlying platformatic `Producer` is created lazily on first send, so
@@ -59,7 +52,15 @@ export class KafkaTemplate {
     options: SendOptions = {},
   ): Promise<KafkaSendResult | undefined> {
     const [result] = await this.#send([
-      { topic, value, key: options.key, headers: options.headers, partition: options.partition },
+      {
+        topic,
+        value,
+        key: options.key,
+        headers: options.headers,
+        partition: options.partition,
+        timestamp: options.timestamp,
+        metadata: options.metadata,
+      },
     ])
     return result
   }
@@ -82,7 +83,7 @@ export class KafkaTemplate {
    *
    * @throws ErrKafkaSend when the send fails, with every message given, in order: some may have been written.
    */
-  async sendBatch(messages: KafkaOutboundMessage[]): Promise<KafkaSendResult[]> {
+  async sendBatch(messages: readonly KafkaOutboundMessage[]): Promise<KafkaSendResult[]> {
     if (messages.length === 0) {
       return []
     }

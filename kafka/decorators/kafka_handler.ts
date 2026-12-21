@@ -24,7 +24,7 @@ export interface KafkaHandlerOptions {
  * ```ts
  * @KafkaHandler({ instance: 'orders' })
  * class OrdersConsumer {
- *   @KafkaListener({ topic: 'orders', groupId: 'orders-service' })
+ *   @KafkaListener({ topics: 'orders', groupID: 'orders-service' })
  *   onOrder(message: KafkaMessage) { ... }
  * }
  * ```
@@ -49,7 +49,7 @@ export function KafkaHandler(
  * class OrdersConsumer {
  *   constructor(readonly repository: OrderRepository) {}
  *
- *   @KafkaListener({ topic: 'orders', groupId: 'orders-service' })
+ *   @KafkaListener({ topics: 'orders', groupID: 'orders-service' })
  *   onOrder(message: KafkaMessage) { ... }
  * }
  * ```

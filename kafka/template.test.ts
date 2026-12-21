@@ -131,6 +131,24 @@ describe('KafkaTemplate', () => {
     ])
   })
 
+  it('send() hands the producer the timestamp, the metadata and Map headers it was given', async () => {
+    const { runtime, sent } = fakeRuntime()
+    const template = new KafkaTemplate(runtime)
+    const headers = new Map([['source', Buffer.from('test')]])
+
+    await template.send('orders', { id: 1 }, { timestamp: 5n, metadata: { schemas: { value: 42 } }, headers })
+
+    expect(sent[0].messages).toEqual([
+      {
+        topic: 'orders',
+        value: { id: 1 },
+        timestamp: 5n,
+        metadata: { schemas: { value: 42 } },
+        headers: new Map([['source', Buffer.from('test')]]),
+      },
+    ])
+  })
+
   it('creates the producer lazily and reuses it across sends', async () => {
     const { runtime, created } = fakeRuntime()
     const template = new KafkaTemplate(runtime)

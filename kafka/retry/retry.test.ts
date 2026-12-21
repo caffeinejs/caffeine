@@ -28,7 +28,7 @@ interface Script {
 class FakeDelivery implements RetryDelivery {
   readonly message = {} as KafkaMessage
   readonly sourceTopic = 'orders'
-  readonly groupId = 'g'
+  readonly groupID = 'g'
   readonly initialAttempt: number
   acked = false
   nacked = false
@@ -233,8 +233,8 @@ describe('retryTopics', () => {
   })
 
   it('hands a custom namer the group id', () => {
-    const topicNamer = vi.fn((source: string, level: number, groupId: string) => `${groupId}.${source}.${level}`)
-    const deadLetterNamer = vi.fn((source: string, groupId: string) => `${groupId}.${source}.dead`)
+    const topicNamer = vi.fn((source: string, level: number, groupID: string) => `${groupID}.${source}.${level}`)
+    const deadLetterNamer = vi.fn((source: string, groupID: string) => `${groupID}.${source}.dead`)
     const strategy = retryTopics({ attempts: 3 }, { topicNamer, deadLetterNamer })
 
     expect(strategy.topics('orders', 'g').map(tier => tier.topic)).toEqual(['g.orders.0', 'g.orders.1'])
@@ -247,7 +247,7 @@ describe('retryTopics', () => {
   })
 
   it('forwards to the topic the namer gives for the delivery group id', async () => {
-    const topicNamer = vi.fn((source: string, level: number, groupId: string) => `${groupId}.${source}.${level}`)
+    const topicNamer = vi.fn((source: string, level: number, groupID: string) => `${groupID}.${source}.${level}`)
     const delivery = new FakeDelivery({ initialAttempt: 2, behavior: throwing('boom') })
 
     await retryTopics({ attempts: 3 }, { topicNamer }).dispatch(delivery)
