@@ -25,7 +25,7 @@ import {
   type CacheTags,
   type HTTPCacheStore,
 } from '../index.js'
-import { WatchedStore, gate, turn } from './_latch.js'
+import { WatchedStore, gate, turn } from '../latch.testkit.js'
 
 let close: (() => Promise<unknown>) | undefined
 

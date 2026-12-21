@@ -3,6 +3,7 @@ import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { Duration } from '@caffeinejs/std/duration'
 
 import type { ETagGenerator } from './cache_control.js'
+import type { HTTPCacheLock } from './lock.js'
 import type { CacheObserver } from './observer.js'
 import type { HTTPCachingOptions } from './options.js'
 import type { HTTPCacheStore } from './store.js'
@@ -28,6 +29,7 @@ export class HTTPCachingOptionsBuilder {
   #observer: CacheObserver | InjectionToken<CacheObserver> | undefined
   #storeTimeout: Duration | undefined
   #lockTimeout: Duration | undefined
+  #lock: HTTPCacheLock | InjectionToken<HTTPCacheLock> | undefined
   #varyByQuery: readonly string[] | undefined
   #maxEntrySize: ByteSize | undefined
 
@@ -74,9 +76,18 @@ export class HTTPCachingOptionsBuilder {
     return this
   }
 
-  /** How long a request waits for another's handler run on the same key before running the handler itself. Default ten seconds. */
+  /**
+   * How long a request waits for another's handler run on the same key before running the handler itself. Default ten
+   * seconds. With `lock`, also the longest the cache waits for it.
+   */
   lockTimeout(timeout: Duration): this {
     this.#lockTimeout = timeout
+    return this
+  }
+
+  /** Mutual exclusion across the replicas sharing the store, or a token to resolve one, such as `DistLock`. */
+  lock(lock: HTTPCacheLock | InjectionToken<HTTPCacheLock>): this {
+    this.#lock = lock
     return this
   }
 
@@ -101,6 +112,7 @@ export class HTTPCachingOptionsBuilder {
       observer: this.#observer ?? this.#config?.observer,
       storeTimeout: this.#storeTimeout ?? this.#config?.storeTimeout,
       lockTimeout: this.#lockTimeout ?? this.#config?.lockTimeout,
+      lock: this.#lock ?? this.#config?.lock,
       varyByQuery: this.#varyByQuery ?? this.#config?.varyByQuery,
       maxEntrySize: this.#maxEntrySize ?? this.#config?.maxEntrySize,
     }

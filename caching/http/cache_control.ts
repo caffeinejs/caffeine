@@ -26,8 +26,9 @@ import {
   tagsResolver,
   type RequestCacheControl,
 } from './_util.js'
-import { Flight, type FlightTable } from './flight.js'
-import type { CacheBypassReason, CacheMissReason, CacheObserver } from './observer.js'
+import { Flight, type FlightOutcome, type FlightTable } from './flight.js'
+import { acquireLock, lockKey, releaseLock, type HTTPCacheLease, type HTTPCacheLock } from './lock.js'
+import type { CacheBypassReason, CacheMissReason, CacheObserver, CacheRoute } from './observer.js'
 import type { HTTPCacheEntry, HTTPCacheRead, HTTPCacheStore, HTTPCacheTagVersions } from './store.js'
 import { withStoreSignal } from './store_signal.js'
 
@@ -228,8 +229,13 @@ export interface CacheDeps {
   maxEntrySize?: ByteSize
   /** The install's flights, one table per install. Absent, with `lockTimeout`, concurrent misses each run the handler. */
   flights?: FlightTable
-  /** How long a follower waits on a flight. */
+  /** How long a follower waits on a run, and, with `lock`, the longest a leader waits for it. */
   lockTimeout?: Duration
+  /**
+   * Mutual exclusion across the replicas sharing `store`, taken by the first miss on each. Used only with `flights`
+   * and `lockTimeout`.
+   */
+  lock?: HTTPCacheLock
 }
 
 /** What the read hook leaves for the store hook of the same request. */
@@ -254,6 +260,10 @@ interface CacheRequestState {
   stale: HTTPCacheEntry | null
   /** Puts back the validators a miss withheld from the handler, so the store hook answers them. */
   restore: (() => void) | null
+  /** The lease this request holds while it runs the handler. */
+  lease?: HTTPCacheLease
+  /** The miss a leader owes while it waits for the lock: told once, by whichever comes first. */
+  pendingMiss?: CacheMissReason
 }
 
 /**
@@ -279,6 +289,15 @@ interface CacheRequestState {
  * flight from its store hook, and a flight settles itself at `lockTimeout` for a leader whose store hook never
  * runs. A follower whose own request ends first stops waiting.
  *
+ * With `lock`, the first miss on each replica also takes the lock, under `http-cache:` and a hash of the store key,
+ * then reads the store once more: it is served an entry another replica stored meanwhile, or runs the handler and
+ * releases the lock once its write settled. The lock decides how long it waits; the cache stops waiting at
+ * `lockTimeout`, and gives back a lease that comes later. A lock that rejects or does not answer by then is reported to
+ * `observer.onError` as `lock`, and the request runs the handler without it. A request `staleWhileRevalidate` lets be
+ * answered stale never takes the lock. A leader whose client leaves while it waits stops waiting, and the handler the
+ * server still runs for it answers its followers; one whose handler timeout answers it runs no handler. This relies on
+ * a store that returns the latest write it acknowledged.
+ *
  * A conditional request is answered `304` in two shapes. From the store, the `304` carries only what guides a
  * cache update: `Cache-Control`, `Content-Location`, `ETag`, `Expires`, `Last-Modified` and `Vary`. When the
  * handler ran and its response matches, that response goes out as the `304`, with its own headers and without
@@ -293,7 +312,7 @@ interface CacheRequestState {
  *   its URL.
  */
 export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptions | false, deps: CacheDeps): void {
-  const { store, etagGenerator, statusHeader, observer, storeTimeout, maxEntrySize, flights, lockTimeout } = deps
+  const { store, etagGenerator, statusHeader, observer, storeTimeout, maxEntrySize, flights, lockTimeout, lock } = deps
 
   // Resolved here, once per route. Every call site below is `observer?.onX?.({...})`: the optional call
   // short-circuits before its argument is built, so an unobserved route allocates no event.
@@ -528,7 +547,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
     const { entry: cached, failed: readFailed } = found
     if (cached !== undefined) {
       if (!codingAccepted(ctx, cached)) {
-        return miss(ctx, key, directives, 'unacceptable-coding', !readFailed)
+        return miss(ctx, key, directives, 'unacceptable-coding', !readFailed, true)
       }
 
       const age = ageOf(cached)
@@ -537,10 +556,11 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
       }
 
       if (!expired(age)) {
-        return miss(ctx, key, directives, 'stale-for-request', !readFailed)
+        return miss(ctx, key, directives, 'stale-for-request', !readFailed, true)
       }
 
-      // Past its ttl, yet not past what the route allows.
+      // Past its ttl, yet not past what the route allows. A request that may be answered stale never takes the lock.
+      let contend = true
       if (requestAccepts(age, directives)) {
         // RFC 9111 §5.2.1.2 — a client that accepts a stale entry takes the one the route keeps, at once, and
         // waits on nobody; an `only-if-cached` request too. Never where the route requires revalidation.
@@ -560,6 +580,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
             stateOf(ctx).stale = cached
           }
           if (swrSeconds !== undefined && age < ttlSeconds! + swrSeconds && lockable && !readFailed) {
+            contend = false
             const flight = flights!.get(key)
             if (flight !== undefined) {
               return serve(ctx, cached, age, false, true)
@@ -568,10 +589,10 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
         }
       }
 
-      return miss(ctx, key, directives, 'expired', !readFailed)
+      return miss(ctx, key, directives, 'expired', !readFailed, contend)
     }
 
-    return miss(ctx, key, directives, 'absent', !readFailed)
+    return miss(ctx, key, directives, 'absent', !readFailed, true)
   }
 
   // RFC 9111 §4.2.3 — apparent age of the stored response, in whole seconds.
@@ -607,6 +628,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
     directives: RequestCacheControl,
     reason: CacheMissReason,
     canJoin: boolean,
+    contend: boolean,
   ): Promise<void> {
     if (directives.onlyIfCached) {
       observer?.onMiss?.({ route: routeOf(ctx), key, reason: 'only-if-cached' })
@@ -622,7 +644,17 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
 
       // A HEAD never leads: its response is never stored, so it would release its followers to nothing.
       if (ctx.req.method !== 'HEAD') {
-        stateOf(ctx).flight = new Flight(flights!, key, lockTimeout!)
+        const state = stateOf(ctx)
+        state.flight = new Flight(flights!, key, lockTimeout!)
+        if (lock !== undefined && contend) {
+          // Owed until the wait ends: a stale entry that replaces a handler timeout's answer may come first.
+          state.pendingMiss = reason
+          if (await takeLock(ctx, key, directives)) {
+            reportMiss(ctx, state)
+            return
+          }
+          state.pendingMiss = undefined
+        }
       }
     }
 
@@ -639,6 +671,77 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
 
     ctx.header(statusHeader, CACHE_MISS)
     observer?.onMiss?.({ route: routeOf(ctx), key, reason })
+  }
+
+  // Across replicas: waits for the lock, then reads the store once, for the entry the replica before stored. `true`
+  // once this request is served or over; `false` when it runs the handler, holding the lock when it got it.
+  async function takeLock(ctx: IContext, key: string, directives: RequestCacheControl): Promise<boolean> {
+    const state = stateOf(ctx)
+    let lease: HTTPCacheLease
+    try {
+      lease = await acquireLock(lock!, lockKey(key), ctx.signal, lockTimeout!, releaseFailed(routeOf(ctx)))
+    } catch (error) {
+      // Over: its client left, and the server still runs its handler; or its handler timeout answered, and the handler
+      // does not run. Either way the flight settles from the store hook or its own timer. Nothing to report.
+      if (ctx.signal.aborted) {
+        return true
+      }
+      observer?.onError?.({ route: routeOf(ctx), operation: 'lock', error })
+      return false
+    }
+
+    state.lease = lease
+    // Over, now or during the read: a handler timeout's answer may have given the lease back already.
+    if (ctx.signal.aborted) {
+      giveBack(ctx, state)
+      return true
+    }
+
+    const found = await readStore(ctx, key)
+    if (found === undefined) {
+      giveBack(ctx, state)
+      return true
+    }
+
+    const entry = found.entry
+    if (entry !== undefined && codingAccepted(ctx, entry) && accepts(ageOf(entry), directives)) {
+      state.pendingMiss = undefined
+      serve(ctx, entry, ageOf(entry), true, false)
+      finish(ctx, state, 'stored')
+      return true
+    }
+
+    return false
+  }
+
+  // Tells the miss a leader that waited for the lock still owes, once.
+  function reportMiss(ctx: IContext, state: CacheRequestState): void {
+    const reason = state.pendingMiss
+    if (reason !== undefined) {
+      state.pendingMiss = undefined
+      observer?.onMiss?.({ route: routeOf(ctx), key: state.key!, reason })
+    }
+  }
+
+  // How a leader's run ended: settles its flight and gives its lease back, each once. The release is not awaited.
+  function finish(ctx: IContext, state: CacheRequestState | undefined, outcome: FlightOutcome): void {
+    state?.flight?.settle(outcome)
+    giveBack(ctx, state)
+  }
+
+  // Releases the lease the request holds, once, whoever comes first. Not awaited.
+  function giveBack(ctx: IContext, state: CacheRequestState | undefined): void {
+    const lease = state?.lease
+    if (lease !== undefined) {
+      state!.lease = undefined
+      releaseLock(lease).catch(releaseFailed(routeOf(ctx)))
+    }
+  }
+
+  // A release that failed: told when it settles, which may be after the response. It is given the route, never the
+  // request: a lock call that stays pending would keep the request alive with it.
+  function releaseFailed(route: CacheRoute): (error: unknown) => void {
+    return error => observer?.onError?.({ route, operation: 'lock', error })
   }
 
   async function follow(ctx: IContext, key: string, directives: RequestCacheControl, flight: Flight): Promise<void> {
@@ -765,11 +868,11 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
         ctx.header('Cache-Control', 'no-store')
       }
 
-      state?.flight?.settle('not-stored')
+      finish(ctx, state, 'not-stored')
       return
     }
 
-    return send(ctx, state, payload, handlerDecides).finally(() => state?.flight?.settle('not-stored'))
+    return send(ctx, state, payload, handlerDecides).finally(() => finish(ctx, state, 'not-stored'))
   }
 
   // The entry goes out as it was stored: its status, its headers over the error's, its payload. `Retry-After`
@@ -786,7 +889,8 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
     }
     applyStoredHeaders(ctx, stale.headers, 'replacement')
     ctx.header(statusHeader, CACHE_STALE).header('Age', String(age))
-    state.flight?.settle('rescued')
+    finish(ctx, state, 'rescued')
+    reportMiss(ctx, state)
     observer?.onStaleIfError?.({ route: routeOf(ctx), key: state.key!, age: age * Second, replaced })
 
     if (
@@ -895,7 +999,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
             ),
           )
 
-          state?.flight?.settle('stored')
+          finish(ctx, state, 'stored')
           observer?.onStore?.({ route: routeOf(ctx), key, size, ttl: read.ttl!, tags: state?.tags })
         } catch (error) {
           // Nothing was stored; the response the handler produced still goes out.
@@ -924,6 +1028,14 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
 
   route.onRequest(onRequest)
   route.onSend(onSend)
+
+  // A lease the store hook did not give back: a send hook before it failed twice, or a forced close cut the request.
+  // The request ends once its answer went through the store hook, so this never comes ahead of it.
+  if (lock !== undefined && lockable) {
+    route.onRequestEnd(ctx => {
+      giveBack(ctx, states.get(ctx))
+    })
+  }
 }
 
 // Whether the request asks for a part, or carries a precondition only the handler evaluates.

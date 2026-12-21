@@ -28,14 +28,18 @@ export async function markersHold(
   return Object.keys(recorded).every(tag => recorded[tag] === current.get(tag))
 }
 
+// What starts a marker a `put` created. One an eviction wrote is a UUID, which never starts with it.
+const PUT_MARKER = 'p:'
+
 /**
- * The markers a write records: each tag's version, and for a tag that had none a new marker, which `create` writes.
- * `create` answers `false` when the tag has a marker already, written since its version was read, maybe by an
- * eviction: the write is then left out, and this answers `undefined`.
+ * The markers a write records: each tag's version, and for a tag that had none a new marker, which `create` writes
+ * only while the tag still has none. `create` answers the marker the tag has then, or `undefined` to leave the write
+ * out. One a `put` created, this one or another, is recorded. Any other was written since the version was read, maybe
+ * by an eviction: the write is then left out, and this answers `undefined`.
  */
 export async function markersFor(
   versions: HTTPCacheTagVersions,
-  create: (tag: string, marker: string) => Promise<boolean>,
+  create: (tag: string, marker: string) => Promise<string | undefined>,
 ): Promise<Record<string, string> | undefined> {
   const markers = await Promise.all(
     Array.from(versions, async ([tag, version]): Promise<[string, string] | undefined> => {
@@ -43,9 +47,9 @@ export async function markersFor(
         return [tag, version]
       }
 
-      const created = randomUUID()
+      const current = await create(tag, PUT_MARKER + randomUUID())
 
-      return (await create(tag, created)) ? [tag, created] : undefined
+      return current?.startsWith(PUT_MARKER) ? [tag, current] : undefined
     }),
   )
 

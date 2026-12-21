@@ -169,10 +169,10 @@ describe('BunRedisHTTPCacheStore and the commands it sends', () => {
     expect((await unbounded.get('k')).entry?.payload).toBe('v')
   })
 
-  // Two responses that read a tag before it had a marker compete to create it: one stores, the other leaves its entry out.
-  it('stores one of two entries put under the versions of a tag that had no marker', async () => {
-    const server = fakeServer()
-    const store = new BunRedisHTTPCacheStore(server.client)
+  // Two responses that read a tag before it had a marker compete to create it: the one that loses records the
+  // winner's, so neither entry is left out, and one eviction reaches both.
+  it('stores both entries put at once under the versions of a tag that had no marker, and evicts both', async () => {
+    const store = new BunRedisHTTPCacheStore(fakeServer().client)
     const versions = await versionsOf(store, 'pets')
 
     await Promise.all([
@@ -180,11 +180,27 @@ describe('BunRedisHTTPCacheStore and the commands it sends', () => {
       store.put('b', httpEntry, { ttl: 60 * Second, tags: versions }),
     ])
 
-    expect(
-      server.sent.filter(item => item.command === 'set' && item.key.startsWith('caffeinejs:cache:e:')),
-    ).toHaveLength(1)
-    const stored = [(await store.get('a')).entry, (await store.get('b')).entry].filter(entry => entry !== undefined)
-    expect(stored).toHaveLength(1)
+    expect((await store.get('a')).entry?.payload).toBe('v')
+    expect((await store.get('b')).entry?.payload).toBe('v')
+
+    await store.evictByTag('pets')
+    expect((await store.get('a')).entry).toBeUndefined()
+    expect((await store.get('b')).entry).toBeUndefined()
+  })
+
+  it('reads the marker once when another put created it first', async () => {
+    const server = fakeServer()
+    const store = new BunRedisHTTPCacheStore(server.client)
+    const versions = await versionsOf(store, 'pets')
+    server.reset()
+
+    await Promise.all([
+      store.put('a', httpEntry, { ttl: 60 * Second, tags: versions }),
+      store.put('b', httpEntry, { ttl: 60 * Second, tags: versions }),
+    ])
+
+    const onMarker = server.sent.filter(item => item.key === 'caffeinejs:cache:t:pets').map(item => item.command)
+    expect(onMarker.sort()).toEqual(['get', 'set', 'set'])
   })
 
   // A server under an `allkeys-*` policy may drop a marker at any time. What an eviction hid must stay hidden.
@@ -198,6 +214,31 @@ describe('BunRedisHTTPCacheStore and the commands it sends', () => {
 
     expect((await store.get('k')).entry).toBeUndefined()
     expect((await store.get('k', { tags: ['pets'] })).entry).toBeUndefined()
+  })
+
+  // The marker that beat this put's own may have been an eviction's, and nothing is left to tell.
+  it('stores nothing when the marker another call wrote first is gone before it is read', async () => {
+    const server = fakeServer()
+    const store = new BunRedisHTTPCacheStore(server.client)
+    const versions = await versionsOf(store, 'pets')
+    await store.evictByTag('pets')
+    server.reset()
+
+    const { client } = server
+    const read = client.get.bind(client)
+    const dropped: boolean[] = []
+    client.get = key => {
+      dropped.push(server.drop(String(key)))
+      return read(key)
+    }
+    await store.put('k', httpEntry, { ttl: 60 * Second, tags: versions })
+
+    expect(dropped).toEqual([true])
+    expect(server.sent.map(item => `${item.command} ${item.key}`)).toEqual([
+      'set caffeinejs:cache:t:pets',
+      'get caffeinejs:cache:t:pets',
+    ])
+    expect((await store.get('k')).entry).toBeUndefined()
   })
 
   it('refuses a brace in the prefix, and a tagTtl that is not a duration', () => {
@@ -224,6 +265,21 @@ describe('BunRedisHTTPCacheStore and a signal', () => {
 
     await expect(putting).rejects.toBe(controller.signal.reason)
     expect(sent.map(item => item.key)).toEqual(['caffeinejs:cache:t:pets'])
+  })
+
+  it('reads no marker for a put aborted while the one it tried to create is on the way', async () => {
+    const server = fakeServer()
+    const store = new BunRedisHTTPCacheStore(server.client)
+    const versions = await versionsOf(store, 'pets')
+    await store.put('first', httpEntry, { ttl: 60 * Second, tags: versions })
+    server.reset()
+    const controller = new AbortController()
+
+    const putting = store.put('k', httpEntry, { ttl: 60 * Second, tags: versions, signal: controller.signal })
+    controller.abort()
+
+    await expect(putting).rejects.toBe(controller.signal.reason)
+    expect(server.sent.map(item => `${item.command} ${item.key}`)).toEqual(['set caffeinejs:cache:t:pets'])
   })
 
   it('reads no marker for a get aborted while its entry is on the way', async () => {

@@ -21,9 +21,9 @@ export type HTTPCachingConfigurer<C = unknown> = HTTPPluginConfigurer<HTTPCachin
  * HTTP response caching, as a plugin: `.use(HTTPCaching())`.
  *
  * Takes an options object or a builder callback. Neither binds anything into the container — `store`,
- * `etagGenerator` and `observer` are resolved once as the plugin registers, from the option given. An omitted
+ * `etagGenerator`, `observer` and `lock` are resolved once as the plugin registers, from the option given. An omitted
  * `etagGenerator` is an internal SHA-1 hash. `store` has no default: installing without one throws
- * {@link ErrConfiguration}, and so does any of the three given as a token that resolves to nothing.
+ * {@link ErrConfiguration}, and so does any of the four given as a token that resolves to nothing.
  *
  * An `observer` that throws is caught; its first throw from each method is logged on the application logger. A
  * store that rejects never fails a request: the cache goes on without it, tells `observer.onError`, and logs the
@@ -31,7 +31,8 @@ export type HTTPCachingConfigurer<C = unknown> = HTTPPluginConfigurer<HTTPCachin
  * `storeTimeout`, two seconds unless set.
  *
  * Concurrent misses for one key run the handler once: the first request leads, the others wait, up to
- * `lockTimeout`, for what it stores. The wait is in this process alone.
+ * `lockTimeout`, for what it stores. The wait is in this process alone, unless `lock` is given: then the misses that
+ * overlap one run on any replica sharing the store are answered by it.
  *
  * Being a plain plugin rather than a feature, it installs per scope — a server, or one route group with
  * `router.use(...)` / `@Use(...)` — each with its own settings. Register it once where it covers the routes that
@@ -48,7 +49,7 @@ export function HTTPCaching<C = unknown>(options?: HTTPCachingOptions | HTTPCach
     const resolved = typeof options === 'function' ? build(options, context) : (options ?? {})
 
     const store = resolveCache(resolved.store, container)
-    const observer = resolveObserver(resolved.observer, container)
+    const observer = resolveOptional(resolved.observer, container, 'observer')
 
     return cachePlugin({
       store,
@@ -59,6 +60,7 @@ export function HTTPCaching<C = unknown>(options?: HTTPCachingOptions | HTTPCach
       // One table per install: a root install and a group install have stores of their own, and flights too.
       flights: new Map() as FlightTable,
       lockTimeout: resolveTimeout('lockTimeout', resolved.lockTimeout, DEFAULT_LOCK_TIMEOUT),
+      lock: resolveOptional(resolved.lock, container, 'lock'),
       varyByQuery: resolved.varyByQuery === undefined ? undefined : Object.freeze([...resolved.varyByQuery]),
       maxEntrySize: resolveMaxEntrySize(resolved.maxEntrySize),
     })(context)
@@ -155,22 +157,23 @@ function resolveCache(
   return value
 }
 
-// Told apart from a token by shape, like `store`: an observer is a plain object or a class instance. A token
+// Told apart from a token by shape, like `store`: an observer or a lock is a plain object or a class instance. A token
 // that resolves to nothing throws: silently running without the observer someone asked for would only show up as
-// an empty dashboard.
-function resolveObserver(
-  value: CacheObserver | InjectionToken<CacheObserver> | undefined,
+// an empty dashboard, and without the lock, as a herd on every replica.
+function resolveOptional<T extends object>(
+  value: T | InjectionToken<T> | undefined,
   container: Container,
-): CacheObserver | undefined {
+  option: 'observer' | 'lock',
+): T | undefined {
   if (value === undefined) {
     return undefined
   }
 
   if (isValidKey(value)) {
-    const resolved = container.getOptional(value)
+    const resolved = container.getOptional<T>(value)
     if (resolved === undefined) {
       throw new ErrConfiguration(
-        errMessage('Cannot install HTTP caching: no binding registered for the given observer token')
+        errMessage(`Cannot install HTTP caching: no binding registered for the given ${option} token`)
           .reference('@caffeinejs/http', ErrConfiguration)
           .build(),
       )
@@ -178,7 +181,7 @@ function resolveObserver(
     return resolved
   }
 
-  return value
+  return value as T
 }
 
 // `ETagGenerator` is a function type, so a token is told apart by shape instead: a `string`/`symbol` names a

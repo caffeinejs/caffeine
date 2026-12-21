@@ -15,6 +15,7 @@ export {
   type HTTPCacheRead,
   type HTTPCacheTagVersions,
 } from './store.js'
+export type { HTTPCacheLease, HTTPCacheLock } from './lock.js'
 export type { HTTPCachingOptions } from './options.js'
 export { HTTPCachingOptionsBuilder } from './options_builder.js'
 export { CacheControl, CacheInvalidate } from './decorators/index.js'

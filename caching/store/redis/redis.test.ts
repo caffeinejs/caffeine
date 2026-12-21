@@ -352,10 +352,10 @@ describe('RedisHTTPCacheStore and the commands it sends', () => {
     expect(new Set(sent.map(item => item.command))).toEqual(new Set(['get']))
   })
 
-  // Two responses that read a tag before it had a marker compete to create it: one stores, the other leaves its entry out.
-  it('stores one of two entries put under the versions of a tag that had no marker', async () => {
-    const server = fakeHTTPServer()
-    const store = new RedisHTTPCacheStore(server.client)
+  // Two responses that read a tag before it had a marker compete to create it: the one that loses records the
+  // winner's, so neither entry is left out, and one eviction reaches both.
+  it('stores both entries put at once under the versions of a tag that had no marker, and evicts both', async () => {
+    const store = new RedisHTTPCacheStore(fakeHTTPServer().client)
     const versions = await versionsOf(store, 'pets')
 
     await Promise.all([
@@ -363,11 +363,27 @@ describe('RedisHTTPCacheStore and the commands it sends', () => {
       store.put('b', httpEntry, { ttl: 60 * Second, tags: versions }),
     ])
 
-    expect(
-      server.sent.filter(item => item.command === 'set' && item.key.startsWith('caffeinejs:cache:e:')),
-    ).toHaveLength(1)
-    const stored = [(await store.get('a')).entry, (await store.get('b')).entry].filter(entry => entry !== undefined)
-    expect(stored).toHaveLength(1)
+    expect((await store.get('a')).entry?.payload).toBe('v')
+    expect((await store.get('b')).entry?.payload).toBe('v')
+
+    await store.evictByTag('pets')
+    expect((await store.get('a')).entry).toBeUndefined()
+    expect((await store.get('b')).entry).toBeUndefined()
+  })
+
+  it('reads the marker once when another put created it first', async () => {
+    const server = fakeHTTPServer()
+    const store = new RedisHTTPCacheStore(server.client)
+    const versions = await versionsOf(store, 'pets')
+    server.reset()
+
+    await Promise.all([
+      store.put('a', httpEntry, { ttl: 60 * Second, tags: versions }),
+      store.put('b', httpEntry, { ttl: 60 * Second, tags: versions }),
+    ])
+
+    const onMarker = server.sent.filter(item => item.key === 'caffeinejs:cache:t:pets').map(item => item.command)
+    expect(onMarker.sort()).toEqual(['get', 'set', 'set'])
   })
 
   // The marker an eviction writes and the one a put creates for a tag with none both lapse after the tagTtl, and

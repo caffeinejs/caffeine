@@ -184,6 +184,19 @@ describe('storeErrorLogger', () => {
     expect((errors[0][0] as { err: Error }).err.message).toBe('store down')
   })
 
+  it('throttles lock failures apart from store failures', () => {
+    vi.useFakeTimers()
+    const { log, errors } = recordingLog()
+    const observer = storeErrorLogger(log)
+
+    observer.onError!(failed('get'))
+    observer.onError!(failed('lock'))
+    expect(errors).toHaveLength(2)
+
+    observer.onError!(failed('lock'))
+    expect(errors).toHaveLength(2)
+  })
+
   // Zero cost when unobserved: a method that exists makes the hooks build an event for it on every request.
   it('listens for failures and nothing else', () => {
     expect(Object.keys(storeErrorLogger(recordingLog().log))).toEqual(['onError'])

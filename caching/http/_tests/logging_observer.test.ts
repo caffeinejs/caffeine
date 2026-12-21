@@ -134,6 +134,25 @@ describe('loggingCacheObserver', () => {
     ])
   })
 
+  // Whoever reads the log must not go looking at the store when it is the lock that is down.
+  it('records a lock failure at error, told apart from a store failure', () => {
+    const log = new Recorder()
+    const error = new Error('lock down')
+    const observer = loggingCacheObserver(log, { level: 'trace' })
+
+    observer.onError!({ route, operation: 'lock', error })
+    observer.onError!({ route, operation: 'get', error })
+
+    const [lock, store] = log.written
+    const fields = lock.args[0] as { operation: unknown; err: unknown }
+    expect(lock.severity).toBe('error')
+    expect(fields.operation).toBe('lock')
+    expect(fields.err).toBe(error)
+    expect(lock.args[1]).toEqual(expect.any(String))
+    expect(store.args[1]).toEqual(expect.any(String))
+    expect(lock.args[1]).not.toBe(store.args[1])
+  })
+
   it('records the tags of an eviction that failed', () => {
     const log = new Recorder()
     const error = new Error('store down')

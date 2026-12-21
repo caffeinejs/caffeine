@@ -55,8 +55,9 @@ export interface RedisHTTPCacheClient {
  *
  * One marker stays on the server for each tag, for good unless `tagTtl` is set. A marker that is gone — lapsed past
  * `tagTtl`, or dropped under an `allkeys-*` eviction policy — counts as changed, and hides every entry under its tag.
- * A `put` writes one for a tag that had none when its version was read, and stores nothing when another call wrote one
- * first. An eviction in between is missed only when its marker is gone again by then.
+ * A `put` writes one for a tag that had none when its version was read. When another `put` wrote one first it records
+ * that one; when an eviction did, it stores nothing. An eviction in between is missed only when its marker is gone again
+ * by then.
  *
  * Give it a `prefix` that no earlier version of this store used: it cannot read the hashes they kept entries in, and those
  * that kept a counter under each tag cannot evict under its markers.
@@ -115,11 +116,14 @@ export class RedisHTTPCacheStore implements HTTPCacheStore {
 
     let markers: Record<string, string> | undefined
     if (options.tags !== undefined && options.tags.size > 0) {
-      markers = await markersFor(
-        options.tags,
-        async (tag, marker) =>
-          (await commands.set(this.#tagKey(tag), marker, { ...this.#markerExpiry, condition: 'NX' })) !== null,
-      )
+      markers = await markersFor(options.tags, async (tag, marker) => {
+        const tagKey = this.#tagKey(tag)
+        if ((await commands.set(tagKey, marker, { ...this.#markerExpiry, condition: 'NX' })) !== null) {
+          return marker
+        }
+
+        return text(await commands.get(tagKey))
+      })
       if (markers === undefined) {
         return
       }

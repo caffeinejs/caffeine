@@ -235,6 +235,23 @@ describe.each(targets)('HTTP cache store over $name', ({ name, url, up, connect 
       expect((await stranger.get('k', { tags: ['pets'] })).entry?.payload).toBe('theirs')
     })
 
+    // Responses that read a tag before it had a marker compete to create it: the ones that lose record the winner's.
+    it('stores every entry put at once under a tag that had no marker, and evicts them all', async () => {
+      const { store } = newStore()
+      const keys = Array.from({ length: 20 }, (_, i) => `/crowd/${i}`)
+      const versions = await versionsOf(store, 'crowd')
+      expect(versions.get('crowd')).toBeUndefined()
+
+      await Promise.all(keys.map(key => store.put(key, httpEntry(key), { ttl: 60 * Second, tags: versions })))
+
+      expect((await Promise.all(keys.map(key => store.get(key)))).map(read => read.entry?.payload)).toEqual(keys)
+
+      await store.evictByTag('crowd')
+      expect((await Promise.all(keys.map(key => store.get(key)))).map(read => read.entry)).toEqual(
+        Array(20).fill(undefined),
+      )
+    })
+
     // An application may run on Node.js and on Bun at once, over one server and one prefix. Both clients run under Bun.
     it.runIf(onBun)('shares entries and evictions between the store on node-redis and the one on Bun', async () => {
       const nodeClient = createClient({ url })

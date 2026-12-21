@@ -149,11 +149,11 @@ export class KeyvHTTPCacheStore implements HTTPCacheStore {
       markers = await markersFor(options.tags, async (tag, created) => {
         const tagKey = this.#tagKey(tag)
         if (marker(await this.#client.get(tagKey)) !== undefined) {
-          return false
+          return undefined
         }
 
         await this.#client.set(tagKey, created, this.#tagTtlMs)
-        return true
+        return created
       })
       if (markers === undefined) {
         return
