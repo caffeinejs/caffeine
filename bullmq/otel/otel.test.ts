@@ -101,6 +101,21 @@ describe('the instrumentation it reports', () => {
     expect(descriptors.find(d => d.name === 'g')).toMatchObject({ description: 'Jobs in queue', unit: '1' })
   })
 
+  it('writes the attributes BullMQ sets on a span, alone or together', async () => {
+    await traceBullMQ(telemetry, SpanKind.CONSUMER, 'emails', 'process', 'emails', async span => {
+      span!.setAttribute('bullmq.job.id', '7')
+      span!.setAttributes({ 'bullmq.job.name': 'welcome', 'bullmq.job.attempts': 2 })
+    })
+
+    const [span] = await endedSpans()
+
+    expect(span!.attributes).toMatchObject({
+      'bullmq.job.id': '7',
+      'bullmq.job.name': 'welcome',
+      'bullmq.job.attempts': 2,
+    })
+  })
+
   it('records the exception and the events BullMQ writes on a span, and lets the error through', async () => {
     const failure = new TypeError('bounced')
 

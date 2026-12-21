@@ -765,6 +765,44 @@ describe('what each BullMQ object is constructed with', () => {
       expect(plan.flowProducerOptions()).toMatchObject(flags)
     })
 
+    it("keeps the instance's flags on every object that has a connection of its own", () => {
+      const own = { connection: servers.own }
+      const plan = planOf({
+        flags: { skipVersionCheck: true },
+        flowProducer: own,
+        queues: new Map<QueueRef, QueueSettings>([[Emails, own]]),
+        registrations: [declared(Emails)],
+      })
+
+      for (const opts of [
+        plan.queueOptions(Emails),
+        plan.workerOptions(Emails),
+        plan.eventsOptions(Emails),
+        plan.producerOptions(Emails),
+        plan.flowProducerOptions(),
+      ]) {
+        expect(opts).toMatchObject({ ...own, skipVersionCheck: true })
+      }
+    })
+
+    it("stays out of the queue's options when it belongs to the worker, the events or the events producer", () => {
+      const plan = planOf({
+        queues: new Map<QueueRef, QueueSettings>([
+          [
+            Emails,
+            {
+              connection: servers.queue,
+              worker: { connection: servers.worker },
+              queueEvents: { connection: servers.events },
+              queueEventsProducer: { connection: servers.producer },
+            },
+          ],
+        ]),
+      })
+
+      expect(plan.queueOptions(Emails)).toEqual({ connection: servers.queue, defaultJobOptions: {} })
+    })
+
     it('is all that is read, with its flags, from an object that holds more, so no object leaves the prefix of its queue', () => {
       const shared = { connection: servers.own, skipVersionCheck: true, prefix: 'other', concurrency: 8 }
       const plan = planOf({

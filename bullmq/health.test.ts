@@ -219,6 +219,17 @@ describe('BullMQHealthIndicator', () => {
     },
   )
 
+  it('stays out of the application when turned off, as a flag from the configuration may do', async () => {
+    const { classes } = fakeBullMQ()
+    const app = createApplication()
+      .install(BullMQ(b => b.backend(classes).connection({ host: 'a' }).health(false)))
+      .install(BullMQ('reports', b => b.backend(classes).connection({ host: 'b' }).health(true)))
+    await app.bootstrap()
+
+    expect(app.container.getMany(HealthIndicator).map(({ name }) => name)).toEqual(['bullmq:reports'])
+    await app.close()
+  })
+
   it('joins the application only when asked, under the name of its instance', async () => {
     const { classes } = fakeBullMQ()
     const app = createApplication()
