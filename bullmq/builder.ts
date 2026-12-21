@@ -27,6 +27,7 @@ import {
   type BullMQConnection,
   type ConnectionFlags,
   connectionFromConfig,
+  type ConnectionSettings,
   type JobWrapper,
   type QueueSettings,
   type WorkerSettings,
@@ -69,6 +70,7 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
   #classes: BullMQClasses = { Queue, Worker, QueueEvents, QueueEventsProducer, FlowProducer }
   #defaultJobOptions: DefaultJobOptions = {}
   #defaultWorkerOptions: WorkerSettings = {}
+  #flowProducer: ConnectionSettings = {}
   #workers?: boolean
   #drainTimeout?: Duration
   #health: false | { flowProducer: boolean } = false
@@ -94,8 +96,8 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * What every object of this instance connects with. Required, from here or from {@link config}: BullMQ would
-   * otherwise connect to `127.0.0.1`.
+   * What every object of this instance without a connection of its own connects with. Required, from here or from
+   * {@link config}, also when every object has its own: BullMQ would otherwise connect to `127.0.0.1`.
    *
    * Pass BullMQ's connection options, a client, or the container key of one. A client stays yours to close, and BullMQ
    * takes an ioredis one for a worker only with `maxRetriesPerRequest: null`. Write a connection string as `{ url }`,
@@ -145,9 +147,21 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
-  /** Worker options of every worker of this instance. A worker's own options win key by key. */
+  /**
+   * Worker options of every worker of this instance. A worker's own options win key by key. A queue's own connection
+   * wins over the `connection` given here, so a worker stays on the server of its queue.
+   */
   defaultWorkerOptions(options: WorkerSettings): this {
     this.#defaultWorkerOptions = options
+    return this
+  }
+
+  /**
+   * The connection of this instance's `FlowProducer`, the instance's own when left out. It never uses a queue's: when a
+   * queue has a connection to another server, give the producer that one too, or its flows never reach the queue's worker.
+   */
+  flowProducer(options: ConnectionSettings): this {
+    this.#flowProducer = options
     return this
   }
 
@@ -155,6 +169,9 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
    * Serves a contract's queue on this instance: `IQueue(...)`, `IQueueEvents(...)` and `IQueueEventsProducer(...)`
    * become injectable, and the queue's processor and event classes run here. `settings.settings` reaches the queue's
    * worker too, which schedules every run of a job scheduler but the first.
+   *
+   * The queue's `connection` is also that of its worker, its events and its events producer unless they name one, and
+   * never that of a flow producer.
    */
   queue(queue: QueueRef, settings: QueueSettings = {}): this {
     const same = [...this.#queues.keys()].some(({ name }) => name === queue.name)
@@ -283,6 +300,7 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
       classes: this.#classes,
       defaultJobOptions: this.#defaultJobOptions,
       defaultWorkerOptions: this.#defaultWorkerOptions,
+      flowProducer: this.#flowProducer,
       queues: this.#queues,
       registrations: this.#registrations,
       around: this.#around,
@@ -321,14 +339,34 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
         resolved,
         classSources(container, kProcessor),
         classSources(container, kQueueEvents),
+        key => container.wrap(key).get(),
       )
+    // Listed after the dependencies `plan` reads, so that the container checks each key and builds an async client
+    // before what needs it. `plan` ignores them: the plan looks a key up when it needs it.
+    const queues = [...this.#queues.values()]
+    const keys = [
+      this.#defaultWorkerOptions.connection,
+      this.#flowProducer.connection,
+      ...queues.flatMap(q => [
+        q.connection,
+        q.worker?.connection,
+        q.queueEvents?.connection,
+        q.queueEventsProducer?.connection,
+      ]),
+      ...this.#registrations.map(({ settings }) => settings.connection),
+    ].filter((given): given is InjectionToken<BullMQConnection> => isValidKey<BullMQConnection>(given))
     // A given key is an ordinary required dependency: nothing bound to it fails start-up. A value is passed as it is.
     if (isValidKey<Telemetry>(telemetry)) {
-      container.bind(kPlan, t => t.toFunction(plan, [kSettings, connectionKey, telemetry]).lifetime(Scopes.SINGLETON))
+      container.bind(kPlan, t =>
+        t.toFunction(plan, [kSettings, connectionKey, telemetry, ...keys]).lifetime(Scopes.SINGLETON),
+      )
     } else {
       container.bind(kPlan, t =>
         t
-          .toFunction((settings, connection) => plan(settings, connection, telemetry), [kSettings, connectionKey])
+          .toFunction(
+            (settings, connection) => plan(settings, connection, telemetry),
+            [kSettings, connectionKey, ...keys],
+          )
           .lifetime(Scopes.SINGLETON),
       )
     }

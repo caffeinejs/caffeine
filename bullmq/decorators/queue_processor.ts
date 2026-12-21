@@ -7,7 +7,10 @@ import { kProcessor } from '../symbols.js'
 
 /** Options for {@link QueueProcessor}. */
 export interface QueueProcessorOptions {
-  /** The worker's options, BullMQ's own, over the instance's `defaultWorkerOptions`. */
+  /**
+   * The worker's options, BullMQ's own, over the instance's `defaultWorkerOptions`. Its `connection`, which may be a
+   * container key, wins over the queue's and the instance's.
+   */
   worker?: WorkerSettings
   /** Errors that fail a job for good, whatever attempts it has left. Added to the instance's `notRetryable`. */
   notRetryable?: Ctor<Error>[]

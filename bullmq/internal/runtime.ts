@@ -13,7 +13,7 @@ import type {
   Worker,
 } from 'bullmq'
 
-import type { BullMQClasses, JobWrapper } from '../config.js'
+import { type BullMQClasses, disablesOfflineQueue, type JobWrapper } from '../config.js'
 import type { QueueRef } from '../contract.js'
 import { ErrBullMQConfiguration } from '../errors.js'
 import type { BullMQJobScope } from '../job_scope.js'
@@ -92,7 +92,7 @@ export class BullMQRuntime {
   createQueueEventsProducer(ref: QueueRef): QueueEventsProducer {
     const producer = new this.#settings.classes.QueueEventsProducer(
       ref.name,
-      this.#plan.producerOptions(),
+      this.#plan.producerOptions(ref),
     ) as QueueEventsProducer
     producer.on('error', err =>
       this.#log.error({ err, queue: ref.name }, 'A BullMQ queue events producer reported an error'),
@@ -184,9 +184,18 @@ export class BullMQRuntime {
         )
       }
 
+      // Before the host exists, so a key nothing is bound to fails here and leaves no half-built worker behind.
+      const options = this.#plan.workerOptions(queue)
+      if (disablesOfflineQueue(options.connection)) {
+        this.#log.warn(
+          { queue: queue.name, processor: plan.owner },
+          'A BullMQ worker connects with "enableOfflineQueue: false", which can freeze the process when the connection drops: give it another connection with b.queue(..., { worker: { connection } }) or in its own options',
+        )
+      }
+
       host = new WorkerHost({
         plan,
-        create: processor => new classes.Worker(queue.name, processor, this.#plan.workerOptions(queue)) as Worker,
+        create: processor => new classes.Worker(queue.name, processor, options) as Worker,
         // Outermost, so the wrappers the builder was given run inside the job's scope.
         around: [this.#scoped, ...around],
         notRetryable,

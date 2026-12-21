@@ -1,7 +1,9 @@
+import { token } from '@caffeinejs/di'
 import type { Telemetry } from 'bullmq'
+import type { Redis } from 'ioredis'
 import { describe, expect, it } from 'vitest'
 
-import { instanceSettings } from '../bullmq.testkit.js'
+import { instanceSettings, noLookup } from '../bullmq.testkit.js'
 import type { JobProcessor, QueueSettings } from '../config.js'
 import { event, job, queue, type JobOf, type QueueRef } from '../contract.js'
 import {
@@ -13,7 +15,7 @@ import {
   QueueProcessor,
 } from '../decorators/index.js'
 import { ErrBullMQConfiguration } from '../errors.js'
-import { InstancePlan, type InstanceSettings, type WorkerRegistration } from './plan.js'
+import { type ConnectionLookup, InstancePlan, type InstanceSettings, type WorkerRegistration } from './plan.js'
 
 const connection = { host: 'redis.example.com' }
 
@@ -21,13 +23,27 @@ interface Given extends Partial<InstanceSettings> {
   processors?: Function[]
   listeners?: Function[]
   telemetry?: Telemetry
+  lookup?: ConnectionLookup
 }
 
 // The classes stand for what the container would hand over: the plan reads their decorators, never builds them.
-function planOf({ processors = [], listeners = [], telemetry, ...settings }: Given = {}): InstancePlan {
+function planOf({
+  processors = [],
+  listeners = [],
+  telemetry,
+  lookup = noLookup,
+  ...settings
+}: Given = {}): InstancePlan {
   const sources = (types: Function[]) => types.map(type => ({ type, provider: { get: () => ({}) } }))
 
-  return new InstancePlan(instanceSettings(settings), connection, telemetry, sources(processors), sources(listeners))
+  return new InstancePlan(
+    instanceSettings(settings),
+    connection,
+    telemetry,
+    sources(processors),
+    sources(listeners),
+    lookup,
+  )
 }
 
 function queuesOf(...refs: QueueRef[]): Map<QueueRef, QueueSettings> {
@@ -456,7 +472,7 @@ describe('what each BullMQ object is constructed with', () => {
       worker: plan.workerOptions(Emails),
       events: plan.eventsOptions(Emails),
       flow: plan.flowProducerOptions(),
-      producer: plan.producerOptions(),
+      producer: plan.producerOptions(Emails),
     }
 
     expect(options.queue).toEqual({ connection, defaultJobOptions: {} })
@@ -488,7 +504,7 @@ describe('what each BullMQ object is constructed with', () => {
       skipVersionCheck: true,
       autorun: false,
     })
-    expect(plan.producerOptions()).toEqual({ connection, prefix: 'staging', skipVersionCheck: true })
+    expect(plan.producerOptions(Emails)).toEqual({ connection, prefix: 'staging', skipVersionCheck: true })
   })
 
   it('lets a queue, its events and its worker set their own connection flags', () => {
@@ -554,5 +570,281 @@ describe('what each BullMQ object is constructed with', () => {
 
     expect(plan.workerOptions(Emails).settings).toEqual({ repeatStrategy, backoffStrategy })
     expect(plan.workerOptions(Media).settings).toEqual({ repeatStrategy: instance, backoffStrategy })
+  })
+
+  describe('connection', () => {
+    const servers = {
+      own: { host: 'own' },
+      worker: { host: 'worker' },
+      events: { host: 'events' },
+      producer: { host: 'producer' },
+      flow: { host: 'flow' },
+      queue: { host: 'queue' },
+      default: { host: 'default' },
+    }
+
+    it.each([
+      ["the worker's own options", ['own', 'worker', 'queue', 'default'], servers.own],
+      ["the queue's worker settings", ['worker', 'queue', 'default'], servers.worker],
+      ["the queue's connection", ['queue', 'default'], servers.queue],
+      ['the default worker options', ['default'], servers.default],
+      ["the instance's connection", [], connection],
+    ] as const)('of a worker is %s when no place before it names one', (_place, given, expected) => {
+      const has = (place: string) => (given as readonly string[]).includes(place)
+      const plan = planOf({
+        defaultWorkerOptions: has('default') ? { connection: servers.default } : {},
+        queues: new Map<QueueRef, QueueSettings>([
+          [
+            Emails,
+            {
+              ...(has('queue') && { connection: servers.queue }),
+              ...(has('worker') && { worker: { connection: servers.worker } }),
+            },
+          ],
+        ]),
+        registrations: [declared(Emails, has('own') ? { connection: servers.own } : {})],
+      })
+
+      expect(plan.workerOptions(Emails).connection).toBe(expected)
+    })
+
+    it.each([
+      ["the handler class's own options", ['own', 'events', 'queue'], servers.own],
+      ["the queue's events settings", ['events', 'queue'], servers.events],
+      ["the queue's connection", ['queue'], servers.queue],
+      ["the instance's connection", [], connection],
+    ] as const)('of queue events is %s when no place before it names one', (_place, given, expected) => {
+      const has = (place: string) => (given as readonly string[]).includes(place)
+      const plan = planOf({
+        queues: new Map<QueueRef, QueueSettings>([
+          [
+            Emails,
+            {
+              ...(has('queue') && { connection: servers.queue }),
+              ...(has('events') && { queueEvents: { connection: servers.events } }),
+            },
+          ],
+        ]),
+      })
+
+      expect(plan.eventsOptions(Emails, has('own') ? { connection: servers.own } : {}).connection).toBe(expected)
+    })
+
+    it.each([
+      ["the queue's events producer settings", ['producer', 'queue'], servers.producer],
+      ["the queue's connection", ['queue'], servers.queue],
+      ["the instance's connection", [], connection],
+    ] as const)('of a queue events producer is %s when no place before it names one', (_place, given, expected) => {
+      const has = (place: string) => (given as readonly string[]).includes(place)
+      const plan = planOf({
+        queues: new Map<QueueRef, QueueSettings>([
+          [
+            Emails,
+            {
+              ...(has('queue') && { connection: servers.queue }),
+              ...(has('producer') && { queueEventsProducer: { connection: servers.producer } }),
+            },
+          ],
+        ]),
+      })
+
+      expect(plan.producerOptions(Emails).connection).toBe(expected)
+    })
+
+    it('of a queue is its own, over the instance', () => {
+      const plan = planOf({ queues: new Map<QueueRef, QueueSettings>([[Emails, { connection: servers.queue }]]) })
+
+      expect(plan.queueOptions(Emails).connection).toBe(servers.queue)
+    })
+
+    it("of the flow producer is its own, and never a queue's", () => {
+      const queues = new Map<QueueRef, QueueSettings>([[Emails, { connection: servers.queue }]])
+
+      expect(planOf({ queues, flowProducer: { connection: servers.flow } }).flowProducerOptions().connection).toBe(
+        servers.flow,
+      )
+      expect(planOf({ queues }).flowProducerOptions().connection).toBe(connection)
+    })
+
+    it("of a worker class is the one its decorator names, over the queue's", () => {
+      const Mail = queue('mail', { welcome: job() })
+
+      @QueueProcessor(Mail, { worker: { connection: servers.own } })
+      class MailProcessor {
+        @JobHandler(Mail.jobs.welcome)
+        welcome(): void {}
+      }
+
+      const plan = planOf({
+        queues: new Map<QueueRef, QueueSettings>([[Mail, { connection: servers.queue }]]),
+        processors: [MailProcessor],
+      })
+
+      expect(plan.workerOptions(Mail).connection).toBe(servers.own)
+    })
+
+    it("of a handler class's queue events is the one its decorator names, over the queue's", () => {
+      const Mail = queue('mail', { welcome: job() })
+
+      @QueueEventsHandler(Mail, { queueEvents: { connection: servers.own } })
+      class MailEvents {}
+
+      const plan = planOf({
+        queues: new Map<QueueRef, QueueSettings>([[Mail, { connection: servers.queue }]]),
+        listeners: [MailEvents],
+      })
+
+      expect(plan.eventsOptions(Mail, plan.queues.get(Mail)!.listeners[0]!.settings).connection).toBe(servers.own)
+    })
+
+    it('given as a key is what the lookup returns for that key, in every object that takes one', () => {
+      const keys = {
+        queue: token<Redis>(Symbol('queue')),
+        worker: token<Redis>(Symbol('worker')),
+        events: token<Redis>(Symbol('events')),
+        producer: token<Redis>(Symbol('producer')),
+        flow: token<Redis>(Symbol('flow')),
+      }
+      const clients = new Map<unknown, Redis>(Object.values(keys).map(key => [key, {} as Redis]))
+      const plan = planOf({
+        lookup: key => clients.get(key)!,
+        flowProducer: { connection: keys.flow },
+        queues: new Map<QueueRef, QueueSettings>([
+          [
+            Emails,
+            {
+              connection: keys.queue,
+              worker: { connection: keys.worker },
+              queueEvents: { connection: keys.events },
+              queueEventsProducer: { connection: keys.producer },
+            },
+          ],
+        ]),
+        registrations: [declared(Emails)],
+      })
+
+      expect(plan.queueOptions(Emails).connection).toBe(clients.get(keys.queue))
+      expect(plan.workerOptions(Emails).connection).toBe(clients.get(keys.worker))
+      expect(plan.eventsOptions(Emails).connection).toBe(clients.get(keys.events))
+      expect(plan.producerOptions(Emails).connection).toBe(clients.get(keys.producer))
+      expect(plan.flowProducerOptions().connection).toBe(clients.get(keys.flow))
+    })
+
+    it('left undefined, as a decorator function may leave it, keeps the one of the next place', () => {
+      const unset = { connection: undefined }
+      const plan = planOf({
+        flowProducer: unset,
+        queues: new Map<QueueRef, QueueSettings>([
+          [Emails, { connection: servers.queue, worker: unset, queueEvents: unset, queueEventsProducer: unset }],
+          [Media, unset],
+        ]),
+        registrations: [declared(Emails, unset), declared(Media, unset)],
+      })
+
+      for (const opts of [
+        plan.workerOptions(Emails),
+        plan.eventsOptions(Emails, unset),
+        plan.producerOptions(Emails),
+      ]) {
+        expect(opts.connection).toBe(servers.queue)
+      }
+      for (const opts of [plan.queueOptions(Media), plan.workerOptions(Media), plan.flowProducerOptions()]) {
+        expect(opts.connection).toBe(connection)
+      }
+    })
+
+    it('comes with flags of its own for the events producer and the flow producer', () => {
+      const flags = { skipVersionCheck: false, skipWaitingForReady: false }
+      const plan = planOf({
+        flags: { skipVersionCheck: true, skipWaitingForReady: true },
+        flowProducer: flags,
+        queues: new Map<QueueRef, QueueSettings>([[Emails, { queueEventsProducer: flags }]]),
+      })
+
+      expect(plan.producerOptions(Emails)).toMatchObject(flags)
+      expect(plan.flowProducerOptions()).toMatchObject(flags)
+    })
+
+    it("keeps the instance's flags on every object that has a connection of its own", () => {
+      const own = { connection: servers.own }
+      const plan = planOf({
+        flags: { skipVersionCheck: true },
+        flowProducer: own,
+        queues: new Map<QueueRef, QueueSettings>([[Emails, own]]),
+        registrations: [declared(Emails)],
+      })
+
+      for (const opts of [
+        plan.queueOptions(Emails),
+        plan.workerOptions(Emails),
+        plan.eventsOptions(Emails),
+        plan.producerOptions(Emails),
+        plan.flowProducerOptions(),
+      ]) {
+        expect(opts).toMatchObject({ ...own, skipVersionCheck: true })
+      }
+    })
+
+    it("stays out of the queue's options when it belongs to the worker, the events or the events producer", () => {
+      const plan = planOf({
+        queues: new Map<QueueRef, QueueSettings>([
+          [
+            Emails,
+            {
+              connection: servers.queue,
+              worker: { connection: servers.worker },
+              queueEvents: { connection: servers.events },
+              queueEventsProducer: { connection: servers.producer },
+            },
+          ],
+        ]),
+      })
+
+      expect(plan.queueOptions(Emails)).toEqual({ connection: servers.queue, defaultJobOptions: {} })
+    })
+
+    it('is all that is read, with its flags, from an object that holds more, so no object leaves the prefix of its queue', () => {
+      const shared = { connection: servers.own, skipVersionCheck: true, prefix: 'other', concurrency: 8 }
+      const plan = planOf({
+        defaultWorkerOptions: { concurrency: 2 },
+        flowProducer: shared,
+        queues: new Map<QueueRef, QueueSettings>([[Emails, { worker: shared, queueEventsProducer: shared }]]),
+        registrations: [declared(Emails)],
+      })
+      const own = { connection: servers.own, skipVersionCheck: true }
+
+      expect(plan.workerOptions(Emails)).toEqual({ ...own, concurrency: 2, settings: {}, autorun: false })
+      expect(plan.producerOptions(Emails)).toEqual(own)
+      expect(plan.flowProducerOptions()).toEqual(own)
+    })
+
+    it("keeps a queue's connection flags off its worker, its events and its events producer", () => {
+      const plan = planOf({
+        queues: new Map<QueueRef, QueueSettings>([[Emails, { skipWaitingForReady: true }]]),
+        registrations: [declared(Emails)],
+      })
+
+      expect(plan.queueOptions(Emails)).toMatchObject({ skipWaitingForReady: true })
+      for (const opts of [plan.workerOptions(Emails), plan.eventsOptions(Emails), plan.producerOptions(Emails)]) {
+        expect(opts).not.toHaveProperty('skipWaitingForReady')
+      }
+    })
+
+    it('hands the flags the queue sets for its worker to the worker only', () => {
+      const plan = planOf({
+        queues: new Map<QueueRef, QueueSettings>([[Emails, { worker: { skipVersionCheck: true } }]]),
+        registrations: [declared(Emails)],
+      })
+
+      expect(plan.workerOptions(Emails)).toMatchObject({ skipVersionCheck: true })
+      for (const opts of [
+        plan.queueOptions(Emails),
+        plan.eventsOptions(Emails),
+        plan.producerOptions(Emails),
+        plan.flowProducerOptions(),
+      ]) {
+        expect(opts).not.toHaveProperty('skipVersionCheck')
+      }
+    })
   })
 })

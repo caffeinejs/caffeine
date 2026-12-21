@@ -441,6 +441,8 @@ options, as `queue.add` does. A node's `opts` win key by key, and the `queuesOpt
 queue's. A producer uses the options of the queues its own instance registers, matched by name, so use the producer of
 the instance that serves the queues.
 
+The producer uses the instance's connection, or [its own](#give-a-component-its-own-connection), and never a queue's.
+
 ## Configure from the environment
 
 ```ts
@@ -460,12 +462,59 @@ A builder method wins over the block. There is no default server: without a `url
   `maxRetriesPerRequest: null` on it.
 - **Separate environments** on one Redis server with `prefix`. PostgreSQL ignores it: use one `schema` per environment.
 - **Start no worker** in a process that only adds jobs with `b.workers(false)`.
-- **Use a second server** with a named instance, `BullMQ('reports', b => …)`. Each contract belongs to one instance.
+- **Use a second server** for one queue with [a connection of its own](#give-a-component-its-own-connection), or for a
+  separate set of queues and settings with a named instance, `BullMQ('reports', b => …)`. Each contract belongs to one
+  instance.
 - **Report to readiness** with `b.health()`. It checks that each worker runs or is paused, and that the workers, and
   the queues, flow producer and queue events producers the instance has opened, reach their store. One nobody has
   injected yet is not checked, nor are queue events: a blocking read holds their connection. The flow producer's check
   reads `<prefix>::meta`, a key outside every queue: when the store's access rules deny it, use
   `b.health({ flowProducer: false })`.
+
+### Give a component its own connection
+
+Everything an instance creates shares its connection. Any of its BullMQ objects can have another one. It takes what
+`b.connection(...)` takes: options, a client, or the container key of one.
+
+| Object                | Where to set `connection`                                                                                                             | Without it                       |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
+| Queue                 | `b.queue(Q, { connection })`                                                                                                          | the instance's                   |
+| Worker                | `@QueueProcessor(Q, { worker: { connection } })`, `b.worker(Q, handlers, { connection })` or `b.queue(Q, { worker: { connection } })` | its queue's, then the instance's |
+| Queue events          | `@QueueEventsHandler(Q, { queueEvents: { connection } })` or `b.queue(Q, { queueEvents: { connection } })`                            | its queue's, then the instance's |
+| Queue events producer | `b.queue(Q, { queueEventsProducer: { connection } })`                                                                                 | its queue's, then the instance's |
+| Flow producer         | `b.flowProducer({ connection })`                                                                                                      | the instance's                   |
+
+- What a decorator or `b.worker(...)` sets wins over `b.queue(...)`.
+- `b.defaultWorkerOptions({ connection })` is for the workers of the queues that have no connection of their own.
+- The instance still needs its connection when every object has another one.
+- For a queue on another server, give `b.flowProducer(...)` that connection too. Otherwise its flows go to the instance's
+  server, where no worker takes them.
+- A client that a worker or queue events use, also through their queue, needs `maxRetriesPerRequest: null`.
+
+#### Fail fast while Redis is down
+
+By default `add()` waits until Redis is back, and so does a request that awaits it. To make it fail at once, turn off the
+queue's offline queue and leave the worker's on:
+
+```ts
+const redis = { host: 'localhost' }
+
+BullMQ(b =>
+  b.connection(redis).queue(Emails, {
+    connection: { ...redis, enableOfflineQueue: false },
+    worker: { connection: redis },
+  }),
+)
+```
+
+- **Never set `enableOfflineQueue: false` on a worker**: it can freeze the process when the connection drops. A worker takes
+  its queue's connection, so name the worker's too, as above. Caffeine logs a warning when a worker has the option.
+- A job that a processor adds through this queue fails fast too, and can cost the running job an attempt.
+- Until Redis has answered once, `add()` still waits. To fail then too, set `skipWaitingForReady: true` and
+  `skipVersionCheck: true` on the queue, next to `connection`:
+  - Set both. With the first alone, a queue created while Redis is down keeps failing after Redis is back.
+  - An `add()` made before the first connection is up fails, also when Redis is healthy.
+  - BullMQ may not store the queue's own settings, such as `streams.events.maxLen`.
 
 ### PostgreSQL
 

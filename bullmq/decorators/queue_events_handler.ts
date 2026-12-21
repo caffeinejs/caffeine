@@ -7,7 +7,10 @@ import { kQueueEvents } from '../symbols.js'
 
 /** Options for {@link QueueEventsHandler}. */
 export interface QueueEventsHandlerOptions {
-  /** The options of the class's own `QueueEvents`, BullMQ's own, over the queue's `queueEvents`. */
+  /**
+   * The options of the class's own `QueueEvents`, BullMQ's own, over the queue's `queueEvents`. Its `connection`, which
+   * may be a container key, wins over the queue's and the instance's.
+   */
   queueEvents?: QueueEventsSettings
 }
 

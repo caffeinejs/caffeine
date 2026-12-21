@@ -5,6 +5,7 @@ import type { FlowJob, FlowOpts, Job } from 'bullmq'
 
 import type { BullMQClasses, JobProcessor } from './config.js'
 import type { InstanceSettings } from './internal/index.js'
+import type { ConnectionLookup } from './internal/plan.js'
 
 /** A promise a test settles itself, for holding a handler or a close until it says so. */
 export function deferred<T = void>() {
@@ -194,6 +195,7 @@ export function instanceSettings(given: Partial<InstanceSettings> = {}): Instanc
     classes: fakeBullMQ().classes,
     defaultJobOptions: {},
     defaultWorkerOptions: {},
+    flowProducer: {},
     queues: new Map(),
     registrations: [],
     around: [],
@@ -202,4 +204,9 @@ export function instanceSettings(given: Partial<InstanceSettings> = {}): Instanc
     drainTimeout: 20 * Second,
     ...given,
   }
+}
+
+/** The connection lookup of a plan whose settings name no container key. */
+export const noLookup: ConnectionLookup = () => {
+  throw new Error('No key was expected')
 }

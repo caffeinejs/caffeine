@@ -5,6 +5,7 @@ export type {
   BullMQConnection,
   BullMQConnectionConfig,
   ConnectionFlags,
+  ConnectionSettings,
   JobProcessor,
   JobWrapper,
   QueueEventsSettings,

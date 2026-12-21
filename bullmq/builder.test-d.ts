@@ -56,6 +56,40 @@ BullMQ<AppConfig>((b, { config }) => {
   // @ts-expect-error — it would be read as a container key.
   b.connection('redis://localhost')
 
+  // A queue's own connection
+
+  b.queue(Emails, { connection: { host: 'localhost' } })
+  b.queue(Emails, { connection: new Redis({ lazyConnect: true }) })
+  b.queue(Emails, { connection: token<Redis>(Symbol('redis')) })
+  b.queue(Emails, { connection: Redis })
+
+  // @ts-expect-error — it would be read as a container key.
+  b.queue(Emails, { connection: 'redis://localhost' })
+
+  b.queue(Emails, {
+    worker: { connection: token<Redis>(Symbol('redis')) },
+    queueEvents: { connection: new Redis({ lazyConnect: true }) },
+    queueEventsProducer: { connection: { host: 'localhost' } },
+  })
+
+  // @ts-expect-error — a queue's worker takes a connection and its flags only.
+  b.queue(Emails, { worker: { concurrency: 5 } })
+
+  // @ts-expect-error — it would be read as a container key.
+  b.queue(Emails, { queueEventsProducer: { connection: 'redis://localhost' } })
+
+  b.worker(Emails, { welcome: () => undefined, digest: () => 1 }, { connection: { host: 'localhost' } })
+  b.defaultWorkerOptions({ connection: token<Redis>(Symbol('redis')) })
+
+  b.flowProducer({ connection: { host: 'localhost' } })
+  b.flowProducer({ connection: token<Redis>(Symbol('redis')), skipVersionCheck: true })
+
+  // @ts-expect-error — it would be read as a container key.
+  b.flowProducer({ connection: 'redis://localhost' })
+
+  // @ts-expect-error — the instance decides the prefix.
+  b.flowProducer({ prefix: 'other' })
+
   // Telemetry
 
   b.telemetry(otel())
