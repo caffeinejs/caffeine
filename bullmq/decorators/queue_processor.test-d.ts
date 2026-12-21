@@ -1,5 +1,6 @@
 import type { FeatureConfigureKit } from '@caffeinejs/application'
-import type { Ctor } from '@caffeinejs/di'
+import { type Ctor, token } from '@caffeinejs/di'
+import { Redis } from 'ioredis'
 
 import { job, queue } from '../contract.js'
 import { QueueProcessor } from './index.js'
@@ -96,11 +97,23 @@ const decorators: ((target: Ctor<unknown, []>, context: ClassDecoratorContext) =
     }
   }),
 
-  // @ts-expect-error — the instance decides the connection.
   QueueProcessor(Emails, { worker: { connection: { host: 'localhost' } } }),
 
-  // @ts-expect-error — nor does it after the dependencies.
   QueueProcessor(Emails, [], { worker: { connection: { host: 'localhost' } } }),
+
+  QueueProcessor(Emails, { worker: { connection: token<Redis>(Symbol('redis')) } }),
+
+  QueueProcessor(Emails, { worker: { connection: new Redis({ lazyConnect: true }) } }),
+
+  QueueProcessor(Emails, options => {
+    options.worker = { connection: token<Redis>(Symbol('redis')) }
+  }),
+
+  // @ts-expect-error — it would be read as a container key.
+  QueueProcessor(Emails, { worker: { connection: 'redis://localhost' } }),
+
+  // @ts-expect-error — the instance decides the prefix.
+  QueueProcessor(Emails, { worker: { prefix: 'other' } }),
 
   // @ts-expect-error — dependencies are an argument of their own, not an option.
   QueueProcessor(Emails, { dependencies: [Mailer] }),

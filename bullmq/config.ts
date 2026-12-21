@@ -1,3 +1,4 @@
+import type { InjectionToken } from '@caffeinejs/di'
 import type { Duration } from '@caffeinejs/std/duration'
 import type {
   BackendClasses,
@@ -44,20 +45,37 @@ export type BullMQConnection = ConnectionOptions | Exclude<PostgresConnectionOpt
 /** The connection flags BullMQ reads next to a connection rather than inside it. */
 export type ConnectionFlags = Pick<QueueBaseOptions, 'skipVersionCheck' | 'skipWaitingForReady'>
 
-/** A queue's own options: BullMQ's `QueueOptions` without what the instance decides. */
-export type QueueSettings = Omit<QueueOptions, 'connection' | 'prefix' | 'telemetry'> & {
+/** The connection of one BullMQ object, in place of the one it would share, and its flags. */
+export interface ConnectionSettings extends ConnectionFlags {
   /**
-   * Options of every `QueueEvents` of the queue: the one each `@QueueEventsHandler` class listens on, whose own options win
-   * key by key, and `IQueueEvents(...)`'s.
+   * What `b.connection(...)` takes: BullMQ's connection options, a client, or the container key of one. BullMQ takes an
+   * ioredis client for a worker or a `QueueEvents`, which may inherit a queue's, only with `maxRetriesPerRequest: null`.
    */
-  queueEvents?: QueueEventsSettings
+  connection?: BullMQConnection | InjectionToken<BullMQConnection>
 }
 
-/** A `QueueEvents`'s own options: BullMQ's `QueueEventsOptions` without what the instance decides. */
-export type QueueEventsSettings = Omit<QueueEventsOptions, 'connection' | 'prefix' | 'autorun'>
+/**
+ * A queue's own options: BullMQ's `QueueOptions` without what the instance decides, and a connection of its own. The
+ * queue's connection is also that of its worker, its `QueueEvents` and its `QueueEventsProducer` unless they name one.
+ */
+export type QueueSettings = Omit<QueueOptions, 'connection' | 'prefix' | 'telemetry'> &
+  ConnectionSettings & {
+    /**
+     * Options of every `QueueEvents` of the queue: the one each `@QueueEventsHandler` class listens on, whose own options win
+     * key by key, and `IQueueEvents(...)`'s.
+     */
+    queueEvents?: QueueEventsSettings
+    /** The connection of the queue's worker. What the worker names itself wins. */
+    worker?: ConnectionSettings
+    /** The connection of the `QueueEventsProducer` that `IQueueEventsProducer(...)` gives. */
+    queueEventsProducer?: ConnectionSettings
+  }
 
-/** A worker's own options: BullMQ's `WorkerOptions` without what the instance decides. */
-export type WorkerSettings = Omit<WorkerOptions, 'connection' | 'prefix' | 'telemetry'>
+/** A `QueueEvents`'s own options: BullMQ's `QueueEventsOptions` without what the instance decides, and a connection. */
+export type QueueEventsSettings = Omit<QueueEventsOptions, 'connection' | 'prefix' | 'autorun'> & ConnectionSettings
+
+/** A worker's own options: BullMQ's `WorkerOptions` without what the instance decides, and a connection. */
+export type WorkerSettings = Omit<WorkerOptions, 'connection' | 'prefix' | 'telemetry'> & ConnectionSettings
 
 /** A BullMQ processor: what runs one job, whatever its name. */
 export type JobProcessor = (job: Job, token?: string, signal?: AbortSignal) => Promise<unknown>
@@ -74,6 +92,23 @@ export type BullMQClasses = Pick<
 // BullMQ spreads options over its defaults, so a key left `undefined` would erase one.
 export function definedOnly<T extends object>(value: T | undefined): Partial<T> {
   return Object.fromEntries(Object.entries(value ?? {}).filter(([, entry]) => entry !== undefined)) as Partial<T>
+}
+
+// The connection and its flags alone. An object shared between settings may hold more, such as a `prefix`, which would
+// take a worker out of the namespace of its queue.
+export function connectionOnly(settings: ConnectionSettings | undefined): Partial<ConnectionSettings> {
+  const { connection, skipVersionCheck, skipWaitingForReady } = settings ?? {}
+
+  return definedOnly({ connection, skipVersionCheck, skipWaitingForReady })
+}
+
+// A client carries its options under `options`.
+export function disablesOfflineQueue(connection: unknown): boolean {
+  const { enableOfflineQueue, options } = connection as {
+    enableOfflineQueue?: boolean
+    options?: { enableOfflineQueue?: boolean }
+  }
+  return enableOfflineQueue === false || options?.enableOfflineQueue === false
 }
 
 // A block with neither a `url` nor a `host` names no server: a lone `password` must not reach BullMQ's `127.0.0.1`.

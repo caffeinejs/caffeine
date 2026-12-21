@@ -1,6 +1,6 @@
 import type { FeatureConfigureKit } from '@caffeinejs/application'
 import type { ConfigSnapshot } from '@caffeinejs/application/config'
-import { type Ctor, reflect } from '@caffeinejs/di'
+import { type Ctor, type InjectionToken, isValidKey, reflect } from '@caffeinejs/di'
 import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 import type {
@@ -18,6 +18,8 @@ import {
   type BullMQClasses,
   type BullMQConnection,
   type ConnectionFlags,
+  connectionOnly,
+  type ConnectionSettings,
   definedOnly,
   type JobProcessor,
   type JobWrapper,
@@ -92,6 +94,7 @@ export interface InstanceSettings {
   readonly classes: BullMQClasses
   readonly defaultJobOptions: DefaultJobOptions
   readonly defaultWorkerOptions: WorkerSettings
+  readonly flowProducer: ConnectionSettings
   readonly queues: ReadonlyMap<QueueRef, QueueSettings>
   readonly registrations: readonly WorkerRegistration[]
   readonly around: readonly JobWrapper[]
@@ -106,11 +109,15 @@ export interface QueuePlan {
   readonly listeners: readonly QueueEventsPlan[]
 }
 
+/** Gives the client a container key stands for. */
+export type ConnectionLookup = (key: InjectionToken<BullMQConnection>) => BullMQConnection
+
 export class InstancePlan {
   readonly queues: ReadonlyMap<QueueRef, QueuePlan>
   readonly #settings: InstanceSettings
   readonly #connection: BullMQConnection
   readonly #telemetry: Telemetry | undefined
+  readonly #lookup: ConnectionLookup
 
   constructor(
     settings: InstanceSettings,
@@ -118,10 +125,12 @@ export class InstancePlan {
     telemetry: Telemetry | undefined,
     processors: readonly ClassSource[],
     listeners: readonly ClassSource[],
+    lookup: ConnectionLookup,
   ) {
     this.#settings = settings
     this.#connection = connection
     this.#telemetry = telemetry
+    this.#lookup = lookup
 
     const workers = planWorkers(settings, processors)
     const events = planListeners(settings, listeners)
@@ -134,7 +143,13 @@ export class InstancePlan {
   }
 
   queueOptions(ref: QueueRef): QueueOptions {
-    const { queueEvents: _, defaultJobOptions, ...own } = this.#settings.queues.get(ref)!
+    const {
+      queueEvents: _events,
+      worker: _worker,
+      queueEventsProducer: _producer,
+      defaultJobOptions,
+      ...own
+    } = this.#settings.queues.get(ref)!
 
     return {
       ...this.#baseOptions(own),
@@ -148,32 +163,49 @@ export class InstancePlan {
 
   /** The options of a `QueueEvents` of the queue: `own` over the queue's `queueEvents`. */
   eventsOptions(ref: QueueRef, own: QueueEventsSettings = {}): QueueEventsOptions {
-    const queue = this.#settings.queues.get(ref)!.queueEvents
-    const { telemetry: _, ...base } = this.#baseOptions({ ...queue, ...definedOnly(own) })
+    const queue = this.#settings.queues.get(ref)!
+    const { telemetry: _, ...base } = this.#baseOptions({
+      ...definedOnly({ connection: queue.connection }),
+      ...definedOnly(queue.queueEvents),
+      ...definedOnly(own),
+    })
 
     return { ...base, autorun: false }
   }
 
   /** The options of a queue's `QueueEventsProducer`, which takes no telemetry. */
-  producerOptions(): QueueEventsProducerOptions {
-    const { telemetry: _, ...base } = this.#baseOptions({})
+  producerOptions(ref: QueueRef): QueueEventsProducerOptions {
+    const queue = this.#settings.queues.get(ref)!
+    const { telemetry: _, ...base } = this.#baseOptions({
+      ...definedOnly({ connection: queue.connection }),
+      ...connectionOnly(queue.queueEventsProducer),
+    })
     return base
   }
 
   flowProducerOptions(): FlowProducerOptions {
-    return this.#baseOptions({})
+    return this.#baseOptions(connectionOnly(this.#settings.flowProducer))
   }
 
   // The connection's flags come first, so a queue or a worker may set its own. What the instance decides comes last.
-  #baseOptions<T extends object>(own: T | undefined) {
+  #baseOptions<T extends ConnectionSettings>(own: T) {
     const { flags, prefix } = this.#settings
+    const { connection, ...rest } = definedOnly(own)
 
     return {
       ...definedOnly(flags),
-      ...definedOnly(own),
-      connection: this.#connection as QueueOptions['connection'],
+      ...rest,
+      connection: this.#connectionOf(connection) as QueueOptions['connection'],
       ...definedOnly({ prefix, telemetry: this.#telemetry }),
     }
+  }
+
+  #connectionOf(given: ConnectionSettings['connection']): BullMQConnection {
+    if (given === undefined) {
+      return this.#connection
+    }
+
+    return isValidKey<BullMQConnection>(given) ? this.#lookup(given) : given
   }
 }
 
@@ -275,15 +307,19 @@ function planClass(
 
 function mergeWorkerSettings(settings: InstanceSettings, queue: QueueRef, own: WorkerSettings): WorkerSettings {
   const { defaultWorkerOptions, queues } = settings
+  const shared = queues.get(queue)
 
   return {
     ...definedOnly(defaultWorkerOptions),
+    // The queue's jobs are on its server, so its connection comes before the one every worker of the instance shares.
+    ...definedOnly({ connection: shared?.connection }),
+    ...connectionOnly(shared?.worker),
     ...definedOnly(own),
     // A worker schedules the next run of a job scheduler itself, with its own `repeatStrategy`: the queue's must
     // reach it, or the first run follows one schedule and the rest another.
     settings: {
       ...definedOnly(defaultWorkerOptions.settings),
-      ...definedOnly(queues.get(queue)?.settings),
+      ...definedOnly(shared?.settings),
       ...definedOnly(own.settings),
     },
   }

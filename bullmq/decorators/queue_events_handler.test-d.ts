@@ -1,4 +1,6 @@
 import type { FeatureConfigureKit } from '@caffeinejs/application'
+import { token } from '@caffeinejs/di'
+import { Redis } from 'ioredis'
 
 import { job, queue } from '../contract.js'
 import { QueueEventsHandler } from './index.js'
@@ -75,10 +77,22 @@ void Nested
 class NotRunning {}
 void NotRunning
 
-// @ts-expect-error — the instance decides the connection.
-@QueueEventsHandler(Emails, { queueEvents: { connection: {} } })
+@QueueEventsHandler(Emails, { queueEvents: { connection: { host: 'localhost' } } })
 class OwnConnection {}
 void OwnConnection
+
+@QueueEventsHandler(Emails, { queueEvents: { connection: token<Redis>(Symbol('redis')) } })
+class OwnConnectionKey {}
+void OwnConnectionKey
+
+@QueueEventsHandler(Emails, { queueEvents: { connection: new Redis({ lazyConnect: true }) } })
+class OwnConnectionClient {}
+void OwnConnectionClient
+
+// @ts-expect-error — it would be read as a container key.
+@QueueEventsHandler(Emails, { queueEvents: { connection: 'redis://localhost' } })
+class OwnConnectionString {}
+void OwnConnectionString
 
 // @ts-expect-error — the instance decides the prefix.
 @QueueEventsHandler(Emails, { queueEvents: { prefix: 'other' } })

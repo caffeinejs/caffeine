@@ -7,7 +7,16 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { fakeBullMQ } from './bullmq.testkit.js'
 import { job, queue } from './contract.js'
-import { OnQueueEvent, QueueEventsHandler } from './decorators/index.js'
+import {
+  JobHandler,
+  OnQueueEvent,
+  QueueEventsHandler,
+  type QueueEventsHandlerConfigurer,
+  type QueueEventsHandlerOptions,
+  QueueProcessor,
+  type QueueProcessorConfigurer,
+  type QueueProcessorOptions,
+} from './decorators/index.js'
 import { ErrBullMQConfiguration, ErrBullMQUnknownJob } from './errors.js'
 import { BullMQ, type BullMQConfigurer } from './feature.js'
 import { RecordingLogger } from './log.testkit.js'
@@ -140,6 +149,222 @@ describe('connection', () => {
       container.bind(kWarmed, t => t.toAsyncFactory(async emails => ({ queue: emails }), [IQueue(Emails)]))
       container.bind(kRedis, t => t.toAsyncFactory(async () => client))
       b.connection(kRedis).queue(Emails)
+    })
+
+    expect(app.container.get(kWarmed).queue).toBe(queues[0])
+    expect(queues[0]!.opts.connection).toBe(client)
+    await app.close()
+  })
+})
+
+describe('a connection of its own', () => {
+  const welcome = { welcome: () => {} }
+  const kMissing = token<Redis>(Symbol('missing'))
+
+  function processor(profile: string, options: QueueProcessorOptions | QueueProcessorConfigurer) {
+    @QueueProcessor(Emails, options)
+    @Profile(profile)
+    class EmailProcessor {
+      @JobHandler(Emails.jobs.welcome)
+      welcome(): void {}
+    }
+
+    return EmailProcessor
+  }
+
+  function listener(profile: string, options: QueueEventsHandlerOptions | QueueEventsHandlerConfigurer) {
+    @QueueEventsHandler(Emails, options)
+    @Profile(profile)
+    class EmailEvents {
+      @OnQueueEvent('completed')
+      onCompleted(): void {}
+    }
+
+    return EmailEvents
+  }
+
+  it('reaches the queue, its worker, its events, its events producer and the flow producer, each from its own place', async () => {
+    const [forQueue, forWorker, forEvents, forProducer, forFlow] = [
+      'queue',
+      'worker',
+      'events',
+      'producer',
+      'flow',
+    ].map(host => ({ host }))
+    const { app, queues, workers, queueEvents, queueEventsProducers, flowProducers } = await boot(b =>
+      b
+        .connection(connection)
+        .queue(Emails, {
+          connection: forQueue,
+          worker: { connection: forWorker },
+          queueEvents: { connection: forEvents },
+          queueEventsProducer: { connection: forProducer },
+        })
+        .worker(Emails, welcome)
+        .flowProducer({ connection: forFlow }),
+    )
+    const { container } = app
+    container.get(IQueue(Emails))
+    container.get(IWorker(Emails))
+    container.get(IQueueEvents(Emails))
+    container.get(IQueueEventsProducer(Emails))
+    container.get(IFlowProducer())
+
+    expect(queues[0]!.opts.connection).toBe(forQueue)
+    expect(workers[0]!.opts.connection).toBe(forWorker)
+    expect(queueEvents[0]!.opts.connection).toBe(forEvents)
+    expect(queueEventsProducers[0]!.opts.connection).toBe(forProducer)
+    expect(flowProducers[0]!.opts.connection).toBe(forFlow)
+    await app.close()
+  })
+
+  it("gives the worker, the events and the events producer their queue's connection, and the flow producer the instance's", async () => {
+    const own = { host: 'queue' }
+    const { app, queues, workers, queueEvents, queueEventsProducers, flowProducers } = await boot(b =>
+      b.connection(connection).queue(Emails, { connection: own }).worker(Emails, welcome),
+    )
+    const { container } = app
+    container.get(IQueue(Emails))
+    container.get(IWorker(Emails))
+    container.get(IQueueEvents(Emails))
+    container.get(IQueueEventsProducer(Emails))
+    container.get(IFlowProducer())
+
+    expect(queues[0]!.opts.connection).toBe(own)
+    expect(workers[0]!.opts.connection).toBe(own)
+    expect(queueEvents[0]!.opts.connection).toBe(own)
+    expect(queueEventsProducers[0]!.opts.connection).toBe(own)
+    expect(flowProducers[0]!.opts.connection).toBe(connection)
+    await app.close()
+  })
+
+  it('takes a client bound to a key given to the builder, for each of the five objects', async () => {
+    const client = {} as Redis
+    const kRedis = token<Redis>(Symbol('redis'))
+    const { app, queues, workers, queueEvents, queueEventsProducers, flowProducers } = await boot(
+      (b, { container }) => {
+        container.bind(kRedis, t => t.toValue(client))
+        b.connection(connection)
+          .queue(Emails, {
+            connection: kRedis,
+            worker: { connection: kRedis },
+            queueEvents: { connection: kRedis },
+            queueEventsProducer: { connection: kRedis },
+          })
+          .worker(Emails, welcome)
+          .flowProducer({ connection: kRedis })
+      },
+    )
+    const { container } = app
+    container.get(IQueue(Emails))
+    container.get(IWorker(Emails))
+    container.get(IQueueEvents(Emails))
+    container.get(IQueueEventsProducer(Emails))
+    container.get(IFlowProducer())
+
+    expect(queues[0]!.opts.connection).toBe(client)
+    expect(workers[0]!.opts.connection).toBe(client)
+    expect(queueEvents[0]!.opts.connection).toBe(client)
+    expect(queueEventsProducers[0]!.opts.connection).toBe(client)
+    expect(flowProducers[0]!.opts.connection).toBe(client)
+    await app.close()
+  })
+
+  it('takes a client bound to a key a decorator names, in the object form and in the function form', async () => {
+    const client = {} as Redis
+    const kRedis = token<Redis>(Symbol('redis'))
+    processor('connection-processor-object', { worker: { connection: kRedis } })
+    listener('connection-listener-object', { queueEvents: { connection: kRedis } })
+    processor('connection-processor-function', options => {
+      options.worker = { connection: kRedis }
+    })
+    listener('connection-listener-function', options => {
+      options.queueEvents = { connection: kRedis }
+    })
+
+    for (const form of ['object', 'function']) {
+      const { app, workers, queueEvents } = await boot(
+        (b, { container }) => {
+          container.bind(kRedis, t => t.toValue(client))
+          b.connection(connection).queue(Emails)
+        },
+        { profiles: [`connection-processor-${form}`, `connection-listener-${form}`] },
+      )
+      await app.run()
+
+      expect(workers[0]!.opts.connection).toBe(client)
+      expect(queueEvents[0]!.opts.connection).toBe(client)
+      await app.close()
+    }
+  })
+
+  it.each<[string, BullMQConfigurer]>([
+    ['a queue', b => b.queue(Emails, { connection: kMissing })],
+    ['its worker', b => b.queue(Emails, { worker: { connection: kMissing } })],
+    ['its events', b => b.queue(Emails, { queueEvents: { connection: kMissing } })],
+    ['its events producer', b => b.queue(Emails, { queueEventsProducer: { connection: kMissing } })],
+    ['the flow producer', b => b.flowProducer({ connection: kMissing })],
+    ['the default worker options', b => b.defaultWorkerOptions({ connection: kMissing })],
+    ['a worker declared with the builder', b => b.queue(Emails).worker(Emails, welcome, { connection: kMissing })],
+  ])(
+    "fails start-up with the container's own error when nothing is bound to the key of %s",
+    async (_case, configure) => {
+      const error = await refusal((b, kit) => {
+        b.connection(connection)
+        configure(b, kit)
+      })
+
+      expect(error).toMatchObject({
+        code: 'ERR_UNRESOLVABLE_DEPENDENCIES',
+        errors: [expect.any(ErrNoResolutionForKey)],
+      })
+    },
+  )
+
+  it('is checked at start-up beside a telemetry given as a key', async () => {
+    const kTelemetry = token<Telemetry>(Symbol('telemetry'))
+    const error = await refusal((b, { container }) => {
+      container.bind(kTelemetry, t => t.toValue({} as Telemetry))
+      b.connection(connection).telemetry(kTelemetry).queue(Emails, { connection: kMissing })
+    })
+
+    expect(error).toMatchObject({
+      code: 'ERR_UNRESOLVABLE_DEPENDENCIES',
+      errors: [expect.any(ErrNoResolutionForKey)],
+    })
+  })
+
+  it('refuses a transient client given to the builder, which the instance would keep for good', async () => {
+    const kRedis = token<Redis>(Symbol('redis'))
+    const error = await refusal((b, { container }) => {
+      container.bind(kRedis, t => t.toFunction(() => ({}) as Redis).lifetime(Scopes.TRANSIENT))
+      b.connection(connection).queue(Emails, { worker: { connection: kRedis } })
+    })
+
+    expect(error).toBeInstanceOf(ErrScopeMismatch)
+    expect((error as ErrScopeMismatch).code).toBe('ERR_SCOPE_MISMATCH')
+  })
+
+  it("fails run() with the container's own error when nothing is bound to a key a decorator names, and starts no worker", async () => {
+    processor('connection-processor-missing', { worker: { connection: kMissing } })
+    const { app, workers } = await boot(b => b.connection(connection).queue(Emails), {
+      profiles: ['connection-processor-missing'],
+    })
+
+    await expect(app.run()).rejects.toBeInstanceOf(ErrNoResolutionForKey)
+
+    expect(workers).toEqual([])
+    await app.close()
+  })
+
+  it('may be an async client that an earlier async component needs through the queue', async () => {
+    const client = {} as Redis
+    const kRedis = token<Redis>(Symbol('redis'))
+    const kWarmed = token<{ queue: unknown }>(Symbol('warmed'))
+    const { app, queues } = await boot((b, { container }) => {
+      container.bind(kWarmed, t => t.toAsyncFactory(async emails => ({ queue: emails }), [IQueue(Emails)]))
+      container.bind(kRedis, t => t.toAsyncFactory(async () => client))
+      b.connection(connection).queue(Emails, { connection: kRedis })
     })
 
     expect(app.container.get(kWarmed).queue).toBe(queues[0])

@@ -443,7 +443,20 @@ class TransferProcessor {
   }
 }
 
+const Urgent = queue('urgent', { run: job<{ n: number }, number>() })
+const kUrgentWorkerClient = token<Redis>(Symbol('urgent-worker-client'))
+
+@QueueProcessor(Urgent, { worker: { connection: kUrgentWorkerClient } })
+@Profile('bullmq-own-connections')
+class UrgentProcessor {
+  @JobHandler(Urgent.jobs.run)
+  run(): number {
+    return 1
+  }
+}
+
 void [
+  UrgentProcessor,
   ThrottledProcessor,
   HeardEvents,
   ReplayedEvents,
@@ -778,6 +791,31 @@ describe.skipIf(!redisUp)('BullMQ over Redis', () => {
     await app.close()
 
     await expect(client.ping()).resolves.toBe('PONG')
+  })
+
+  it('lets a queue and the flow producer fail fast while their worker keeps its own client', async () => {
+    const client = new Redis(REDIS_URL, { maxRetriesPerRequest: null })
+    onTestFinished(() => void client.disconnect())
+    const failFast = { url: REDIS_URL, enableOfflineQueue: false }
+    const app = await start(
+      (b, { container }) => {
+        container.bind(kUrgentWorkerClient, t => t.toValue(client))
+        b.queue(Urgent, { connection: failFast }).flowProducer({ connection: failFast })
+      },
+      ['bullmq-own-connections'],
+    )
+    const urgent = app.container.get(IQueue(Urgent))
+    const producer = app.container.get(IFlowProducer())
+    await Promise.all([urgent.waitUntilReady(), producer.waitUntilReady()])
+
+    const direct = await urgent.add('run', { n: 1 })
+    const node = await producer.add(flow(Urgent.jobs.run, { n: 2 }, { children: [flow(Urgent.jobs.run, { n: 3 })] }))
+    await finished(direct)
+    await finished(node.job)
+
+    expect(urgent.opts.connection).toMatchObject({ enableOfflineQueue: false })
+    expect(producer.opts.connection).toMatchObject({ enableOfflineQueue: false })
+    expect(app.container.get(IWorker(Urgent)).opts.connection).toBe(client)
   })
 
   it('carries the trace from the code that adds a job to the worker that runs it', async () => {

@@ -1,8 +1,16 @@
 import { Second } from '@caffeinejs/std/duration'
 import type { Telemetry } from 'bullmq'
+import type { Redis } from 'ioredis'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
-import { deferred, type FakeBullMQ, fakeBullMQ, FakeQueueEvents, instanceSettings } from '../bullmq.testkit.js'
+import {
+  deferred,
+  type FakeBullMQ,
+  fakeBullMQ,
+  FakeQueueEvents,
+  instanceSettings,
+  noLookup,
+} from '../bullmq.testkit.js'
 import type { BullMQClasses, QueueSettings, WorkerSettings } from '../config.js'
 import { job, queue, type QueueRef } from '../contract.js'
 import { OnQueueEvent, QueueEventsHandler, type QueueEventsHandlerOptions } from '../decorators/index.js'
@@ -34,7 +42,7 @@ function setup({
 }: Given = {}) {
   const log = new RecordingLogger()
   const settings = instanceSettings({ classes: bull.classes, queues: new Map([[Emails, {}]]), ...given })
-  const plan = new InstancePlan(settings, connection, telemetry, [], listeners)
+  const plan = new InstancePlan(settings, connection, telemetry, [], listeners, noLookup)
   const runtime = new BullMQRuntime(settings, plan, log, scope)
 
   return { runtime, plan, log, ...bull }
@@ -77,7 +85,9 @@ describe('objects', () => {
     expect(queueEvents.map(({ name, opts }) => [name, opts])).toEqual([['emails', plan.eventsOptions(Emails)]])
     expect(queueEvents[0]!.opts.lastEventId).toBe('0')
     expect(flowProducers.map(({ opts }) => opts)).toEqual([plan.flowProducerOptions()])
-    expect(queueEventsProducers.map(({ name, opts }) => [name, opts])).toEqual([['emails', plan.producerOptions()]])
+    expect(queueEventsProducers.map(({ name, opts }) => [name, opts])).toEqual([
+      ['emails', plan.producerOptions(Emails)],
+    ])
   })
 
   it('include one worker per queue, created on first use and kept, so a queue is never processed twice', () => {
@@ -575,6 +585,59 @@ describe('job scope', () => {
     await workers[0]!.deliver({ name: 'welcome' })
 
     expect(order).toEqual(['open', 'around', 'handler', 'close'])
+  })
+})
+
+describe('a worker connection that disables the offline queue', () => {
+  const offline = { host: 'worker.example.com', enableOfflineQueue: false }
+  const client = { options: { enableOfflineQueue: false } } as unknown as Redis
+
+  it.each([
+    ['options', offline],
+    ['a client', client],
+  ])('is reported once for a worker given %s, naming its queue and owner', async (_case, given) => {
+    const { runtime, log } = setup({ registrations: [worker(Emails, { connection: given })] })
+
+    await runtime.start()
+
+    const warnings = log.at('warn')
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]!.fields).toMatchObject({ queue: 'emails', processor: 'b.worker(...)' })
+  })
+
+  it('is not reported when only the queue has it and the worker names another connection', async () => {
+    const { runtime, log } = setup({
+      queues: new Map<QueueRef, QueueSettings>([
+        [Emails, { connection: offline, worker: { connection: { host: 'worker.example.com' } } }],
+      ]),
+      registrations: [worker(Emails)],
+    })
+
+    await runtime.start()
+
+    expect(log.at('warn')).toEqual([])
+  })
+
+  it('is reported for a worker that inherits it from its queue', async () => {
+    const { runtime, log } = setup({
+      queues: new Map<QueueRef, QueueSettings>([[Emails, { connection: offline }]]),
+      registrations: [worker(Emails)],
+    })
+
+    await runtime.start()
+
+    expect(log.at('warn')).toHaveLength(1)
+  })
+
+  it('is not reported when workers are off and nothing injects the worker', async () => {
+    const { runtime, log } = setup({
+      startWorkers: false,
+      registrations: [worker(Emails, { connection: offline })],
+    })
+
+    await runtime.start()
+
+    expect(log.at('warn')).toEqual([])
   })
 })
 

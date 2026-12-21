@@ -16,3 +16,7 @@ expectTypeOf<keyof InferConfig<typeof BullMQConfigSchema>>().toEqualTypeOf<keyof
 // The configurers are published beside their decorators.
 expectTypeOf<bullmq.QueueProcessorConfigurer>().toBeFunction()
 expectTypeOf<bullmq.QueueEventsHandlerConfigurer>().toBeFunction()
+
+// A component's own connection is a type users write.
+expectTypeOf<bullmq.ConnectionSettings>().toHaveProperty('connection')
+expectTypeOf<bullmq.ConnectionSettings>().toExtend<bullmq.ConnectionFlags>()
