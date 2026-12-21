@@ -547,6 +547,7 @@ describe('devtools UI over devtools that require credentials', () => {
           .get('/', () => [])
           .post('/', () => ({})),
         new Router('/bearer').authorize({ schemes: ['Bearer'] }).delete('/', () => ({})),
+        new Router('/signup').authorize({ allowAnonymous: true }).post('/', () => ({})),
         new Router('/hooks').config({ csrf: { exempt: true } }).post('/', () => ({})),
       ) as WebApplication<never, never, unknown, NodeAdapter>
     await target.run()
@@ -593,7 +594,7 @@ describe('devtools UI over devtools that require credentials', () => {
     expect(page).toContain('Schemes: Bearer')
   })
 
-  it("shows a route's declared schemes and each exemption in its own column, and a dash for what it declares none of", async () => {
+  it("shows a route's declared schemes, that it allows anonymous callers and each exemption in its own column, and a dash for what it declares none of", async () => {
     await using client = ui('Bearer ann:ops')
 
     const page = await (await client.routes.get({ query: { server: '' } })).text()
@@ -607,6 +608,7 @@ describe('devtools UI over devtools that require credentials', () => {
 
     expect(row('POST', '/pets')).toEqual(['POST', '/pets', 'Pets.post_index', '—', 'role keeper', '—', '—', ''])
     expect(row('DELETE', '/bearer').slice(3, 7)).toEqual(['Bearer', 'default policy', '—', '—'])
+    expect(row('POST', '/signup').slice(3, 7)).toEqual(['— (anonymous allowed)', 'open', '—', '—'])
     expect(row('POST', '/hooks').slice(3, 7)).toEqual(['—', 'open', '—', 'exempt'])
     // Outside access control, which is not an exemption from the cross-origin check.
     expect(row('GET HEAD', '/livez').slice(3, 7)).toEqual(['exempt', 'open', '—', 'safe'])
