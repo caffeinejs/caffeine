@@ -55,18 +55,21 @@ Register each contract with `queue(...)`. A processor whose queue is not registe
 ## Add a job
 
 ```ts
-import { $queue, type TypedQueue } from '@caffeinejs/bullmq'
+import { IQueue } from '@caffeinejs/bullmq'
 import { Injectable } from '@caffeinejs/di'
 
-@Injectable([$queue(Emails)])
+@Injectable([IQueue(Emails)])
 export class Signup {
-  constructor(private readonly emails: TypedQueue<typeof Emails>) {}
+  constructor(private readonly emails: IQueue<typeof Emails>) {}
 
   async complete(userID: string) {
     await this.emails.add('welcome', { userID }, { delay: 1000 })
   }
 }
 ```
+
+Each key and the type of its parameter share one name: `IQueue(Emails)` in the list, `IQueue<typeof Emails>` in the
+constructor.
 
 A wrong job name, or the data of another job, does not compile. The same holds for `addBulk` and `upsertJobScheduler`.
 
@@ -131,6 +134,30 @@ b.queue(Media).worker(Media, new URL('./media.js', import.meta.url), { useWorker
 
 A file gets no schema check, no `around`, no `@OnJobError`, no `notRetryable` and no abort when the application stops.
 
+### Limit a queue across processes
+
+A worker's `concurrency` limits that worker only. To limit how many jobs of a queue run at once across every worker of
+every process, set BullMQ's [global concurrency](https://docs.bullmq.io/guide/queues/global-concurrency) at start-up:
+
+```ts
+import { IQueue } from '@caffeinejs/bullmq'
+import { Injectable, type OnBootstrap } from '@caffeinejs/di'
+
+@Injectable([IQueue(Emails)])
+export class EmailLimits implements OnBootstrap {
+  constructor(private readonly emails: IQueue<typeof Emails>) {}
+
+  async onBootstrap() {
+    await this.emails.setGlobalConcurrency(5)
+  }
+}
+```
+
+- `onBootstrap` finishes before the application's workers start. Start-up waits while the store does not answer.
+- The store keeps the limit, and every process shares it: the last value set wins. Deleting the class does not remove the
+  limit, `removeGlobalConcurrency()` does.
+- To limit the rate too, call `setGlobalRateLimit(max, duration)` in the same method, with the duration in milliseconds.
+
 ### One instance per job
 
 A processor is a singleton by default. Make it transient for something that must open and close with each job:
@@ -167,15 +194,14 @@ A transient dependency gets a new instance at each injection point. For somethin
 must share within one job, such as a transaction or the job's tenant, mark it `@JobScoped()`:
 
 ```ts
-import { $job, JobHandler, type JobOf, JobScoped, QueueProcessor } from '@caffeinejs/bullmq'
+import { IJob, JobHandler, type JobOf, JobScoped, QueueProcessor } from '@caffeinejs/bullmq'
 import { Injectable } from '@caffeinejs/di'
-import type { Job } from 'bullmq'
 
-@Injectable([$job(), Connection])
+@Injectable([IJob(), Connection])
 @JobScoped()
 export class UnitOfWork {
   constructor(
-    private readonly job: Job,
+    private readonly job: IJob,
     readonly connection: Connection,
   ) {}
 
@@ -217,7 +243,7 @@ export class InvoiceProcessor {
 The processor and the repository get the same `UnitOfWork`. `@JobScoped()` is the short form of `@Lifetime(JobScope)`, and a
 binding made by hand takes `.lifetime(JobScope)`.
 
-`$job()` injects the job being run. Resolving it outside a job throws `ErrOutOfScope`.
+`IJob()` injects the job being run. Resolving it outside a job throws `ErrOutOfScope`.
 
 - Read `job.data` in a method the handler calls, not in a constructor. The processor and what it injects are built before
   the job's data is [checked](#check-a-jobs-data), so a constructor sees the data as it was stored, and runs for a job the
@@ -317,7 +343,7 @@ export class EmailEvents {
 - Each class listens on a BullMQ `QueueEvents` of its own, one connection each.
 - Queue events start when the listener has connected, shortly after the application runs. To read from an earlier point,
   set `lastEventId` in the class's `queueEvents`, as above.
-- `queueEvents` on `b.queue(...)` sets the options of every `QueueEvents` of the queue, the one `$queueEvents(...)` gives
+- `queueEvents` on `b.queue(...)` sets the options of every `QueueEvents` of the queue, the one `IQueueEvents(...)` gives
   included. A class's own options win.
 - To read a class's options from the configuration, pass a function instead of the object, as for `@QueueProcessor`.
 - An error in an event method is logged.
@@ -327,15 +353,7 @@ export class EmailEvents {
 Declare an event on the contract, publish it with the queue's events producer, and listen to it like BullMQ's own:
 
 ```ts
-import {
-  $queueEventsProducer,
-  event,
-  job,
-  OnQueueEvent,
-  queue,
-  QueueEventsHandler,
-  type TypedQueueEventsProducer,
-} from '@caffeinejs/bullmq'
+import { event, IQueueEventsProducer, job, OnQueueEvent, queue, QueueEventsHandler } from '@caffeinejs/bullmq'
 import { Injectable } from '@caffeinejs/di'
 
 export const Emails = queue(
@@ -344,9 +362,9 @@ export const Emails = queue(
   { events: { sent: event<{ to: string }>() } },
 )
 
-@Injectable([$queueEventsProducer(Emails)])
+@Injectable([IQueueEventsProducer(Emails)])
 export class Mailer {
-  constructor(private readonly events: TypedQueueEventsProducer<typeof Emails>) {}
+  constructor(private readonly events: IQueueEventsProducer<typeof Emails>) {}
 
   async sent(to: string) {
     await this.events.publishEvent({ eventName: 'sent', to })
@@ -374,16 +392,15 @@ export class SentEvents {
 ## Wait for a job
 
 ```ts
-import { $queue, $queueEvents, type TypedQueue } from '@caffeinejs/bullmq'
+import { IQueue, IQueueEvents } from '@caffeinejs/bullmq'
 import { Injectable } from '@caffeinejs/di'
 import { Second } from '@caffeinejs/std/duration'
-import type { QueueEvents } from 'bullmq'
 
-@Injectable([$queue(Reports), $queueEvents(Reports)])
+@Injectable([IQueue(Reports), IQueueEvents(Reports)])
 export class ReportBuilder {
   constructor(
-    private readonly reports: TypedQueue<typeof Reports>,
-    private readonly events: QueueEvents,
+    private readonly reports: IQueue<typeof Reports>,
+    private readonly events: IQueueEvents,
   ) {}
 
   async build(id: number) {
@@ -404,13 +421,12 @@ export class ReportBuilder {
 ## Add a flow
 
 ```ts
-import { $flowProducer, flow } from '@caffeinejs/bullmq'
+import { flow, IFlowProducer } from '@caffeinejs/bullmq'
 import { Injectable } from '@caffeinejs/di'
-import type { FlowProducer } from 'bullmq'
 
-@Injectable([$flowProducer()])
+@Injectable([IFlowProducer()])
 export class AlbumPublisher {
-  constructor(private readonly flows: FlowProducer) {}
+  constructor(private readonly flows: IFlowProducer) {}
 
   async publish(albumID: string, url: string) {
     await this.flows.add(

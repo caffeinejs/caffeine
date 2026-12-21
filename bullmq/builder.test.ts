@@ -6,12 +6,12 @@ import type { Redis } from 'ioredis'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { fakeBullMQ } from './bullmq.testkit.js'
-import { job, queue, type TypedQueue } from './contract.js'
+import { job, queue } from './contract.js'
 import { OnQueueEvent, QueueEventsHandler } from './decorators/index.js'
 import { ErrBullMQConfiguration, ErrBullMQUnknownJob } from './errors.js'
 import { BullMQ, type BullMQConfigurer } from './feature.js'
 import { RecordingLogger } from './log.testkit.js'
-import { $flowProducer, $queue, $queueEvents, $queueEventsProducer, $worker } from './tokens.js'
+import { IFlowProducer, IQueue, IQueueEvents, IQueueEventsProducer, IWorker } from './tokens.js'
 
 const Emails = queue('emails', { welcome: job<{ userID: string }>() })
 const connection = { host: 'redis.example.com' }
@@ -72,7 +72,7 @@ describe('connection', () => {
         .queue(Emails),
     )
 
-    app.container.get($queue(Emails))
+    app.container.get(IQueue(Emails))
 
     expect(queues[0]!.opts).toStrictEqual({
       connection: { host: 'redis', password: 'secret', tls: {} },
@@ -87,7 +87,7 @@ describe('connection', () => {
       b.config({ connection: { url: 'redis://redis', tls: false } }).queue(Emails),
     )
 
-    app.container.get($queue(Emails))
+    app.container.get(IQueue(Emails))
 
     expect(queues[0]!.opts.connection).toStrictEqual({ url: 'redis://redis' })
     await app.close()
@@ -101,7 +101,7 @@ describe('connection', () => {
       b.connection(kRedis, { skipVersionCheck: true }).queue(Emails)
     })
 
-    app.container.get($queue(Emails))
+    app.container.get(IQueue(Emails))
 
     expect(queues[0]!.opts.connection).toBe(client)
     expect(queues[0]!.opts.skipVersionCheck).toBe(true)
@@ -137,7 +137,7 @@ describe('connection', () => {
     const kWarmed = token<{ queue: unknown }>(Symbol('warmed'))
     const { app, queues } = await boot((b, { container }) => {
       // The component that needs the queue while the container starts comes before the client the queue needs.
-      container.bind(kWarmed, t => t.toAsyncFactory(async emails => ({ queue: emails }), [$queue(Emails)]))
+      container.bind(kWarmed, t => t.toAsyncFactory(async emails => ({ queue: emails }), [IQueue(Emails)]))
       container.bind(kRedis, t => t.toAsyncFactory(async () => client))
       b.connection(kRedis).queue(Emails)
     })
@@ -159,7 +159,7 @@ describe('settings', () => {
         .queue(Emails)
         .worker(Emails, { welcome: () => {} }),
     )
-    app.container.get($queue(Emails))
+    app.container.get(IQueue(Emails))
     await app.run()
 
     expect(queues[0]!.opts).toMatchObject({ connection, prefix: 'from-code' })
@@ -281,9 +281,9 @@ describe('settings', () => {
         .worker(Emails, { welcome: () => {} }),
     )
     const { container } = app
-    container.get($queue(Emails))
-    container.get($worker(Emails))
-    container.get($flowProducer())
+    container.get(IQueue(Emails))
+    container.get(IWorker(Emails))
+    container.get(IFlowProducer())
 
     expect(queues[0]!.opts.defaultJobOptions).toEqual({ attempts: 5, removeOnComplete: true })
     expect(queues[0]!.opts.telemetry).toBe(telemetry)
@@ -303,9 +303,9 @@ describe('settings', () => {
         .worker(Emails, { welcome: () => {} })
     })
     const { container } = app
-    container.get($queue(Emails))
-    container.get($worker(Emails))
-    container.get($flowProducer())
+    container.get(IQueue(Emails))
+    container.get(IWorker(Emails))
+    container.get(IFlowProducer())
 
     expect(queues[0]!.opts.telemetry).toBe(telemetry)
     expect(workers[0]!.opts.telemetry).toBe(telemetry)
@@ -323,7 +323,7 @@ describe('settings', () => {
       b.connection(connection).telemetry(AppTelemetry).queue(Emails)
     })
     const bound = app.container.get(AppTelemetry)
-    app.container.get($queue(Emails))
+    app.container.get(IQueue(Emails))
 
     expect(queues[0]!.opts.telemetry).toBe(bound)
     await app.close()
@@ -370,10 +370,10 @@ describe('settings', () => {
     await app.bootstrap()
     const { container } = app
 
-    expect(container.get($queue(Emails))).toBeInstanceOf(Queue)
-    expect(container.get($worker(Emails))).toBeInstanceOf(Worker)
-    expect(container.get($flowProducer())).toBeInstanceOf(FlowProducer)
-    expect(container.get($queueEventsProducer(Emails))).toBeInstanceOf(QueueEventsProducer)
+    expect(container.get(IQueue(Emails))).toBeInstanceOf(Queue)
+    expect(container.get(IWorker(Emails))).toBeInstanceOf(Worker)
+    expect(container.get(IFlowProducer())).toBeInstanceOf(FlowProducer)
+    expect(container.get(IQueueEventsProducer(Emails))).toBeInstanceOf(QueueEventsProducer)
     await app.close()
   })
 
@@ -401,13 +401,13 @@ describe('bindings', () => {
     expect([queues, workers, queueEvents, flowProducers]).toEqual([[], [], [], []])
 
     const { container } = app
-    expect(container.get($queue(Emails))).toBe(queues[0])
-    expect(container.get($queue(Emails))).toBe(queues[0])
-    expect(container.get($worker(Emails))).toBe(workers[0])
-    expect(container.get($queueEvents(Emails))).toBe(queueEvents[0])
-    expect(container.get($queueEvents(Emails))).toBe(queueEvents[0])
-    expect(container.get($flowProducer())).toBe(flowProducers[0])
-    expect(container.get($flowProducer())).toBe(flowProducers[0])
+    expect(container.get(IQueue(Emails))).toBe(queues[0])
+    expect(container.get(IQueue(Emails))).toBe(queues[0])
+    expect(container.get(IWorker(Emails))).toBe(workers[0])
+    expect(container.get(IQueueEvents(Emails))).toBe(queueEvents[0])
+    expect(container.get(IQueueEvents(Emails))).toBe(queueEvents[0])
+    expect(container.get(IFlowProducer())).toBe(flowProducers[0])
+    expect(container.get(IFlowProducer())).toBe(flowProducers[0])
     expect([queues.length, workers.length, queueEvents.length, flowProducers.length]).toEqual([1, 1, 1, 1])
 
     await app.close()
@@ -424,9 +424,9 @@ describe('bindings', () => {
     await app.run()
     expect(queueEventsProducers).toEqual([])
 
-    const producer = app.container.get($queueEventsProducer(Emails))
+    const producer = app.container.get(IQueueEventsProducer(Emails))
 
-    expect(app.container.get($queueEventsProducer(Emails))).toBe(producer)
+    expect(app.container.get(IQueueEventsProducer(Emails))).toBe(producer)
     expect(queueEventsProducers).toHaveLength(1)
     await app.close()
     expect(queueEventsProducers[0]!.closes).toBe(1)
@@ -440,7 +440,7 @@ describe('bindings', () => {
         .queue(Emails, { queueEvents: { lastEventId: '0' } }),
     )
 
-    expect(app.container.get($queueEvents(Emails))).toBe(queueEvents[0])
+    expect(app.container.get(IQueueEvents(Emails))).toBe(queueEvents[0])
     expect(queueEvents[0]!.isRunning()).toBe(true)
     expect(queueEvents[0]!.opts.lastEventId).toBe('0')
 
@@ -461,7 +461,7 @@ describe('bindings', () => {
     })
     await app.run()
 
-    const injected: unknown = app.container.get($queueEvents(Emails))
+    const injected: unknown = app.container.get(IQueueEvents(Emails))
 
     expect(queueEvents).toHaveLength(2)
     expect(queueEvents.filter(events => events !== injected).map(({ opts }) => opts.lastEventId)).toEqual(['7'])
@@ -471,11 +471,11 @@ describe('bindings', () => {
   })
 
   it('inject into a component, its worker lazily', async () => {
-    @Injectable([$queue(Emails), $i.provide($worker(Emails))])
+    @Injectable([IQueue(Emails), $i.provide(IWorker(Emails))])
     @Profile('builder-inject')
     class Signup {
       constructor(
-        readonly emails: TypedQueue<typeof Emails>,
+        readonly emails: IQueue<typeof Emails>,
         readonly worker: { get(): unknown },
       ) {}
     }
@@ -499,7 +499,7 @@ describe('bindings', () => {
   it('refuse the worker of a queue nothing processes', async () => {
     const { app } = await boot(b => b.connection(connection).queue(Emails))
 
-    expect(() => app.container.get($worker(Emails))).toThrow()
+    expect(() => app.container.get(IWorker(Emails))).toThrow(ErrBullMQConfiguration)
     await app.close()
   })
 })
@@ -520,7 +520,7 @@ describe('logger', () => {
         },
         { logger: application },
       )
-      app.container.get($queue(Emails))
+      app.container.get(IQueue(Emails))
       queues[0]!.emit('error', failure)
       await app.close()
     }

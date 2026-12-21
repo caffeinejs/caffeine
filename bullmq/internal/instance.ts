@@ -72,7 +72,7 @@ function sourceOf(container: ClassLookup, binding: Binding<Instance>, processor:
         )
           .solutions(
             'Keep the processor a singleton and inject what is one per job with $i.provide(...)',
-            'Or listen from a singleton that injects $worker(queue)',
+            'Or listen from a singleton that injects IWorker(queue)',
           )
           .reference('@caffeinejs/bullmq', ErrBullMQConfiguration)
           .build(),

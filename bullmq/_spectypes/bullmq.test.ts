@@ -8,7 +8,7 @@ import { describe, expect, it, onTestFinished } from 'vitest'
 import { fakeBullMQ } from '../bullmq.testkit.js'
 import { job, queue } from '../contract.js'
 import { BullMQ } from '../feature.js'
-import { $queue } from '../tokens.js'
+import { IQueue } from '../tokens.js'
 import { BullMQConfigSchema } from './index.js'
 
 const Emails = queue('emails', { welcome: job() })
@@ -47,7 +47,7 @@ describe('BullMQ configuration', () => {
       workers: false,
       drainTimeout: '5s',
     })
-    app.container.get($queue(Emails))
+    app.container.get(IQueue(Emails))
 
     expect(block.drainTimeout).toBe(5 * Second)
     expect(queues[0]!.opts).toMatchObject({

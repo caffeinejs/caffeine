@@ -36,10 +36,10 @@ import type { Job } from 'bullmq'
  *
  * @example
  * ```ts
- * @Injectable([$job()])
+ * @Injectable([IJob()])
  * @Lifetime(JobScope)
  * class Tenant {
- *   constructor(private readonly job: Job) {}
+ *   constructor(private readonly job: IJob) {}
  * }
  *
  * @QueueProcessor(Emails, [Tenant])
@@ -56,6 +56,8 @@ const kJob = token<Job>(Symbol('@caffeinejs/bullmq:job'))
 /** The key of a container's job scope object. Not part of the package entry. */
 export const kJobScope = token<BullMQJobScope>(Symbol('@caffeinejs/bullmq:job-scope'))
 
+export type IJob = Job
+
 /**
  * The key of the job being run.
  *
@@ -65,7 +67,7 @@ export const kJobScope = token<BullMQJobScope>(Symbol('@caffeinejs/bullmq:job-sc
  *
  * @throws {@link ErrOutOfScope} outside a job.
  */
-export function $job(): NamedToken<Job> {
+export function IJob(): NamedToken<Job> {
   return kJob
 }
 
@@ -170,7 +172,7 @@ export class BullMQJobScope implements Scope {
     })
   }
 
-  // Only the `$job()` binding calls it, from inside `provide`, which has already thrown when no job is open.
+  // Only the `IJob()` binding calls it, from inside `provide`, which has already thrown when no job is open.
   job(): Job {
     return this.#block()!.job!
   }

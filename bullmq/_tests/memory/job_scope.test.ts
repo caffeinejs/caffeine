@@ -8,7 +8,7 @@ import { type FakeWorker, fakeBullMQ } from '../../bullmq.testkit.js'
 import { job, queue, type QueueRef } from '../../contract.js'
 import { JobHandler, QueueProcessor } from '../../decorators/index.js'
 import { BullMQ } from '../../feature.js'
-import { $job, JobScope } from '../../job_scope.js'
+import { IJob, JobScope } from '../../job_scope.js'
 
 const refs: WeakRef<object>[] = []
 const timers: NodeJS.Timeout[] = []
@@ -53,7 +53,7 @@ describe('the job scope memory', { timeout: 60_000 }, () => {
     @Profile('memory-held')
     class HeldUnit {}
 
-    @QueueProcessor(Held, [HeldUnit, $job()])
+    @QueueProcessor(Held, [HeldUnit, IJob()])
     @Lifetime(JobScope)
     @Profile('memory-held')
     class HeldProcessor {
@@ -175,7 +175,7 @@ describe('the job scope memory', { timeout: 60_000 }, () => {
 
     let frames!: ContextStorage
 
-    @QueueProcessor(Many, [ManyUnit, $job()])
+    @QueueProcessor(Many, [ManyUnit, IJob()])
     @Lifetime(JobScope)
     @Profile('memory-many')
     class ManyProcessor {

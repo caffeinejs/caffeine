@@ -12,9 +12,8 @@ import {
   type JobOf,
   type JobRef,
   type JobRefs,
-  type TypedQueue,
-  type TypedQueueEventsProducer,
 } from './contract.js'
+import type { IQueue, IQueueEventsProducer } from './tokens.js'
 
 /**
  * A wrong job name, another job's data and a type JSON does not carry are refused where they are written. Nothing at
@@ -26,7 +25,7 @@ const Emails = queue('emails', {
   digest: job<{ day: string }, number>(),
 })
 
-declare const emails: TypedQueue<typeof Emails>
+declare const emails: IQueue<typeof Emails>
 
 // Adding a job
 
@@ -190,7 +189,7 @@ const Mail = queue(
   { events: { sent: event<{ to: string }>(), bounced: event<{ reason: string }>() } },
 )
 
-declare const producer: TypedQueueEventsProducer<typeof Mail>
+declare const producer: IQueueEventsProducer<typeof Mail>
 
 event<{ to: string }>()
 event()
@@ -245,6 +244,6 @@ declare const stray: { eventName: 'sent'; to: string; event: string }
 void producer.publishEvent(stray)
 
 const Notes = queue('notes', {}, { events: { note: event<Record<string, string>>() } })
-declare const loose: TypedQueueEventsProducer<typeof Notes>
+declare const loose: IQueueEventsProducer<typeof Notes>
 // @ts-expect-error — the same, for an event whose fields have any name.
 void loose.publishEvent({ eventName: 'note', event: 'other' })

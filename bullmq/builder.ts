@@ -43,7 +43,7 @@ import {
 } from './internal/index.js'
 import { kJobScope } from './job_scope.js'
 import { DEFAULT_INSTANCE, kProcessor, kQueueEvents, kRuntime } from './symbols.js'
-import { $flowProducer, $queue, $queueEvents, $queueEventsProducer, $worker } from './tokens.js'
+import { IFlowProducer, IQueue, IQueueEvents, IQueueEventsProducer, IWorker } from './tokens.js'
 
 const DEFAULT_DRAIN_TIMEOUT: Duration = 20 * Second
 
@@ -152,7 +152,7 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Serves a contract's queue on this instance: `$queue(...)`, `$queueEvents(...)` and `$queueEventsProducer(...)`
+   * Serves a contract's queue on this instance: `IQueue(...)`, `IQueueEvents(...)` and `IQueueEventsProducer(...)`
    * become injectable, and the queue's processor and event classes run here. `settings.settings` reaches the queue's
    * worker too, which schedules every run of a job scheduler but the first.
    */
@@ -342,27 +342,27 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
 
     // Lazy, so an object nobody injects never opens a connection.
     for (const queue of this.#queues.keys()) {
-      container.bind($queue(queue), t =>
+      container.bind(IQueue(queue), t =>
         t
           .toFunction(runtime => runtime.createQueue(queue), [this.#runtime])
           .lifetime(Scopes.SINGLETON)
           .lazy()
           .preDestroy(bound => bound.close()),
       )
-      container.bind($worker(queue), t =>
+      container.bind(IWorker(queue), t =>
         t
           .toFunction(runtime => runtime.worker(queue), [this.#runtime])
           .lifetime(Scopes.SINGLETON)
           .lazy(),
       )
-      container.bind($queueEvents(queue), t =>
+      container.bind(IQueueEvents(queue), t =>
         t
           .toFunction(runtime => runtime.createQueueEvents(queue), [this.#runtime])
           .lifetime(Scopes.SINGLETON)
           .lazy()
           .preDestroy(events => events.close()),
       )
-      container.bind($queueEventsProducer(queue), t =>
+      container.bind(IQueueEventsProducer(queue), t =>
         t
           .toFunction(runtime => runtime.createQueueEventsProducer(queue), [this.#runtime])
           .lifetime(Scopes.SINGLETON)
@@ -370,7 +370,7 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
           .preDestroy(producer => producer.close()),
       )
     }
-    container.bind($flowProducer(this.#name), t =>
+    container.bind(IFlowProducer(this.#name), t =>
       t
         .toFunction(runtime => runtime.createFlowProducer(), [this.#runtime])
         .lifetime(Scopes.SINGLETON)

@@ -7,7 +7,7 @@ import { job, queue } from './contract.js'
 import { JobHandler, QueueEventsHandler, QueueProcessor } from './decorators/index.js'
 import { ErrBullMQConfiguration } from './errors.js'
 import { BullMQ } from './feature.js'
-import { $flowProducer, $queue } from './tokens.js'
+import { IFlowProducer, IQueue } from './tokens.js'
 
 const Emails = queue('emails', { welcome: job<{ userID: string }>() })
 const Reports = queue('reports', { weekly: job() })
@@ -42,10 +42,10 @@ describe('BullMQ()', () => {
     await app.bootstrap()
 
     const { container } = app
-    expect(container.get($queue(Emails))).toBe(main.queues[0])
-    expect(container.get($queue(Reports))).toBe(reports.queues[0])
-    expect(container.get($flowProducer())).toBe(main.flowProducers[0])
-    expect(container.get($flowProducer('reports'))).toBe(reports.flowProducers[0])
+    expect(container.get(IQueue(Emails))).toBe(main.queues[0])
+    expect(container.get(IQueue(Reports))).toBe(reports.queues[0])
+    expect(container.get(IFlowProducer())).toBe(main.flowProducers[0])
+    expect(container.get(IFlowProducer('reports'))).toBe(reports.flowProducers[0])
     expect(main.queues[0]!.opts).toMatchObject({ connection: { host: 'main' }, prefix: 'a' })
     expect(reports.queues[0]!.opts).toMatchObject({ connection: { host: 'reports' } })
     expect(reports.queues[0]!.opts).not.toHaveProperty('prefix')

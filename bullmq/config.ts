@@ -48,7 +48,7 @@ export type ConnectionFlags = Pick<QueueBaseOptions, 'skipVersionCheck' | 'skipW
 export type QueueSettings = Omit<QueueOptions, 'connection' | 'prefix' | 'telemetry'> & {
   /**
    * Options of every `QueueEvents` of the queue: the one each `@QueueEventsHandler` class listens on, whose own options win
-   * key by key, and `$queueEvents(...)`'s.
+   * key by key, and `IQueueEvents(...)`'s.
    */
   queueEvents?: QueueEventsSettings
 }

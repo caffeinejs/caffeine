@@ -18,7 +18,7 @@ import type { Job } from 'bullmq'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { deferred } from './bullmq.testkit.js'
-import { $job, JobScope, kJobScope } from './job_scope.js'
+import { IJob, JobScope, kJobScope } from './job_scope.js'
 import { RecordingLogger } from './log.testkit.js'
 
 const stub = (id = '1') => ({ id, name: 'work', data: {} }) as Job
@@ -61,7 +61,7 @@ describe('JobScope', () => {
     const { container, run } = await setup()
     const job = stub()
 
-    const seen = await run(job, async () => container.get($job()))
+    const seen = await run(job, async () => container.get(IJob()))
 
     expect(seen).toBe(job)
   })
@@ -70,7 +70,7 @@ describe('JobScope', () => {
     const { container } = await setup(c => c.bind(Unit, t => t.toSelf().lifetime(JobScope)))
 
     expect(() => container.get(Unit)).toThrow(ErrOutOfScope)
-    expect(() => container.get($job())).toThrow(ErrOutOfScope)
+    expect(() => container.get(IJob())).toThrow(ErrOutOfScope)
   })
 
   it('refuses a job-scoped key to work its job left running', async () => {
@@ -242,8 +242,8 @@ describe('JobScope', () => {
     const job = stub()
 
     await first.run(job, async () => {
-      expect(first.container.get($job())).toBe(job)
-      expect(() => second.container.get($job())).toThrow(ErrOutOfScope)
+      expect(first.container.get(IJob())).toBe(job)
+      expect(() => second.container.get(IJob())).toThrow(ErrOutOfScope)
     })
   })
 
@@ -270,18 +270,18 @@ describe('JobScope', () => {
 
     it('fails start-up the same way for a job-scoped class that injects the job', async () => {
       class Audit {
-        constructor(readonly job: Job) {}
+        constructor(readonly job: IJob) {}
       }
 
       await expect(
-        setup(c => c.bind(Audit, t => t.toClass(Audit, [$job()]).lifetime(JobScope))),
+        setup(c => c.bind(Audit, t => t.toClass(Audit, [IJob()]).lifetime(JobScope))),
       ).rejects.toBeInstanceOf(ErrNoContextStorage)
     })
 
     it('refuses the job outside a job when the container has no context storage', async () => {
       const { container } = await setup()
 
-      expect(() => container.get($job())).toThrow(ErrOutOfScope)
+      expect(() => container.get(IJob())).toThrow(ErrOutOfScope)
     })
   })
 
@@ -307,7 +307,7 @@ describe('JobScope', () => {
       gate.entered.resolve()
       await gate.held.promise
 
-      return { job: container.get($job()), first, again: container.get(Unit) }
+      return { job: container.get(IJob()), first, again: container.get(Unit) }
     }
 
     const ra = run(a, work(ga))
@@ -346,12 +346,12 @@ describe('JobScope', () => {
     const innerJob = stub('inner')
 
     const seen = await run(outer, async () => {
-      const before = container.get($job())
+      const before = container.get(IJob())
       const unit = container.get(Unit)
-      const inner = await run(innerJob, async () => ({ job: container.get($job()), unit: container.get(Unit) }))
+      const inner = await run(innerJob, async () => ({ job: container.get(IJob()), unit: container.get(Unit) }))
       const afterInner = [...destroyed]
 
-      return { before, unit, inner, afterInner, job: container.get($job()), again: container.get(Unit) }
+      return { before, unit, inner, afterInner, job: container.get(IJob()), again: container.get(Unit) }
     })
 
     expect(seen.before).toBe(outer)

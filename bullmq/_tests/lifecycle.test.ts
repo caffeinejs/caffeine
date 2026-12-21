@@ -15,7 +15,7 @@ import type { Job } from 'bullmq'
 import { describe, expect, it, vi } from 'vitest'
 
 import { deferred, fakeBullMQ } from '../bullmq.testkit.js'
-import { event, job, queue, type TypedQueue } from '../contract.js'
+import { event, job, queue } from '../contract.js'
 import {
   JobHandler,
   OnJobError,
@@ -26,8 +26,8 @@ import {
 } from '../decorators/index.js'
 import { ErrBullMQConfiguration } from '../errors.js'
 import { BullMQ, type BullMQConfigurer } from '../feature.js'
-import { $job, JobScope } from '../job_scope.js'
-import { $queue, $worker } from '../tokens.js'
+import { IJob, JobScope } from '../job_scope.js'
+import { IQueue, IWorker } from '../tokens.js'
 
 // An application holds every class the file decorates: each test names its own by profile.
 
@@ -202,7 +202,7 @@ class LateClient implements OnDestroy {
   }
 }
 
-@QueueProcessor(Late, [LateClient, $queue(Late)])
+@QueueProcessor(Late, [LateClient, IQueue(Late)])
 @Profile('late')
 class LateProcessor {
   static readonly started = deferred()
@@ -211,7 +211,7 @@ class LateProcessor {
 
   constructor(
     private readonly client: LateClient,
-    private readonly late: TypedQueue<typeof Late>,
+    private readonly late: IQueue<typeof Late>,
   ) {}
 
   @JobHandler(Late.jobs.work)
@@ -242,7 +242,7 @@ class ScopedUnit implements OnDestroy {
   }
 }
 
-@Injectable([ScopedUnit, $job()])
+@Injectable([ScopedUnit, IJob()])
 @Lifetime(JobScope)
 @Profile('scoped')
 class ScopedAudit {
@@ -271,7 +271,7 @@ const First = queue('first', { work: job() })
 const Second = queue('second', { work: job() })
 const seen: string[] = []
 
-@QueueProcessor(First, [$job()])
+@QueueProcessor(First, [IJob()])
 @Lifetime(JobScope)
 @Profile('two')
 class FirstProcessor {
@@ -283,7 +283,7 @@ class FirstProcessor {
   }
 }
 
-@QueueProcessor(Second, [$job()])
+@QueueProcessor(Second, [IJob()])
 @Lifetime(JobScope)
 @Profile('two')
 class SecondProcessor {
@@ -333,7 +333,7 @@ class ApartUnit implements OnDestroy {
   }
 }
 
-@Injectable([$i.provide(ApartUnit), $i.provide($job())])
+@Injectable([$i.provide(ApartUnit), $i.provide(IJob())])
 @Profile('apart')
 class ApartLedger {
   constructor(
@@ -562,7 +562,7 @@ describe('start', () => {
     expect(workers).toEqual([])
     expect(queueEvents.map(events => events.isRunning())).toEqual([true])
 
-    void app.container.get($worker(Plain)).run()
+    void app.container.get(IWorker(Plain)).run()
     expect(workers.map(worker => worker.isRunning())).toEqual([true])
 
     await app.close()
