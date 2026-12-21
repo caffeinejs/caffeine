@@ -33,14 +33,17 @@ export class HeldLock implements Lock {
   within: WithLockContext | undefined
 
   readonly #host: LockHost
-  // The locks the service waits on at disposal: this one is in it while it renews or has an extension on the wire.
-  readonly #renewing: Set<HeldLock> | undefined
+  // The service's locks to settle at disposal, or none. This one leaves it once released, left or lost, after the
+  // extension on the wire.
+  readonly #live: Set<HeldLock> | undefined
   readonly #controller = new AbortController()
 
   #ttl: Duration
   #lease: LockLease
   // The hold is over by this side's choice: released, or left standing by `once`.
   #ended = false
+  // Whether the lease had already run out when the hold ended.
+  #ranOut = false
   // Set once, when the loss is announced.
   #lost = false
   #renews: boolean
@@ -51,19 +54,19 @@ export class HeldLock implements Lock {
   // never has two of this lock's at once.
   #extension: Promise<boolean> | undefined
 
-  constructor(host: LockHost, lease: LockLease, ttl: Duration, renewing: Set<HeldLock> | undefined) {
+  constructor(host: LockHost, lease: LockLease, ttl: Duration, renew: boolean, live: Set<HeldLock> | undefined) {
     this.key = lease.key
     this.leaseID = ++nextLeaseID
     this.fencingToken = lease.fencingToken
     this.acquiredAt = Date.now()
     this.signal = this.#controller.signal
     this.#host = host
-    this.#renewing = renewing
+    this.#live = live
     this.#lease = lease
     this.#ttl = ttl
-    this.#renews = renewing !== undefined
+    this.#renews = renew
 
-    renewing?.add(this)
+    live?.add(this)
     this.#arm()
   }
 
@@ -79,10 +82,16 @@ export class HeldLock implements Lock {
     return this.#ended || this.#lost || Date.now() >= this.#lease.expiresAt
   }
 
+  // Whether the lease was gone before the hold ended: it ran out, or the backend refused to extend it. Unlike `lost`, a
+  // release in time does not count.
+  get lapsed(): boolean {
+    return this.#lost || (this.#ended ? this.#ranOut : Date.now() >= this.#lease.expiresAt)
+  }
+
   // Whether the lease is gone for a reason nobody has reported yet: it lapsed by the clock and the timer has not
   // run, which takes an event loop blocked past the deadline.
   get lapsedUnreported(): boolean {
-    return !this.#lost && Date.now() >= this.#lease.expiresAt
+    return !this.#lost && this.lapsed
   }
 
   async extend(ttl?: Duration): Promise<boolean> {
@@ -131,8 +140,8 @@ export class HeldLock implements Lock {
     this.#end()
   }
 
-  // Stops renewing without touching the key: what shutdown calls. The timer stays on the deadline, so a holder still
-  // at work is told when the lease runs out.
+  // Stops renewing without touching the key: what disposal does with a `once` window. The timer stays on the deadline,
+  // so a holder still at work is told when the lease runs out.
   stopRenewal(): void {
     this.#renews = false
     this.#detach()
@@ -155,6 +164,10 @@ export class HeldLock implements Lock {
   }
 
   #end(): void {
+    if (!this.#ended) {
+      this.#ranOut = Date.now() >= this.#lease.expiresAt
+    }
+
     this.#ended = true
     this.#stop()
     this.#controller.abort()
@@ -174,10 +187,10 @@ export class HeldLock implements Lock {
   // Out of the set the service waits on at disposal, once the extension on the wire is waited for: it answered, or
   // `backendTimeout` passed. One that never answers does not keep the lock in there.
   #detach(): void {
-    const renewing = this.#renewing
+    const live = this.#live
 
-    if (renewing !== undefined) {
-      void this.settled().then(() => renewing.delete(this))
+    if (live !== undefined) {
+      void this.settled().then(() => live.delete(this))
     }
   }
 
@@ -410,7 +423,7 @@ export class HeldLock implements Lock {
   async #releaseLease(ctx: Writable<ReleaseContext> | undefined): Promise<void> {
     const held = Date.now() - this.acquiredAt
     const lapsed = this.#lost || Date.now() >= this.#lease.expiresAt
-    const unreported = this.lapsedUnreported
+    const unreported = lapsed && !this.#lost
 
     if (ctx !== undefined) {
       ctx.held = held

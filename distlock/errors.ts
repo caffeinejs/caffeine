@@ -22,20 +22,31 @@ export class ErrDistLockConfiguration extends ErrDistLock {
   }
 }
 
-/** Thrown when `acquire` spent its whole `wait` budget without taking the key. */
+/**
+ * Thrown when a lock is not granted. `reason` is `taken` when `acquire` or `withLock` spent its whole `wait` budget
+ * without taking the key, and `shutdown` when the lock service is disposed and grants no more locks.
+ */
 export class ErrLockNotAcquired extends ErrDistLock {
-  constructor(key: string, wait: Duration) {
+  readonly reason: 'taken' | 'shutdown'
+
+  constructor(key: string, wait: Duration, reason: 'taken' | 'shutdown' = 'taken') {
     super(
-      errMessage(`Cannot acquire lock "${key}": still held after ${wait}ms`)
-        .solutions(
-          'Raise the wait budget with { wait: 30 * Second }',
-          'Or use tryAcquire and handle the undefined it returns',
-        )
+      (reason === 'shutdown'
+        ? errMessage(`Cannot acquire lock "${key}": the lock service is shutting down`).solutions(
+            'Stop the timers and consumers that take locks before the application closes',
+            'Or retry on another instance when error.reason is "shutdown", for example by answering 503',
+          )
+        : errMessage(`Cannot acquire lock "${key}": still held after ${wait}ms`).solutions(
+            'Raise the wait budget with { wait: 30 * Second }',
+            'Or use tryAcquire and handle the undefined it returns',
+          )
+      )
         .reference('@caffeinejs/distlock', ErrLockNotAcquired)
         .build(),
       'ERR_LOCK_NOT_ACQUIRED',
     )
     this.name = 'ErrLockNotAcquired'
+    this.reason = reason
   }
 }
 

@@ -1,4 +1,5 @@
 import { subscribe, unsubscribe } from 'node:diagnostics_channel'
+import { once } from 'node:events'
 
 import { createApplication } from '@caffeinejs/application'
 import { CaffeineIoC } from '@caffeinejs/di'
@@ -9,7 +10,7 @@ import type { DistLockBackend } from './backend.js'
 import { FaultyBackend, StalledBackend, track } from './backend.testkit.js'
 import { MemoryLockBackend } from './backend/memory/index.js'
 import type { DistLockBuilder } from './builder.js'
-import { DistLock } from './distlock.js'
+import { DistLock, type Lock } from './distlock.js'
 import { ErrDistLockConfiguration, ErrLockBackendTimeout, ErrLockNotAcquired } from './errors.js'
 import { RecordingLogger } from './log.testkit.js'
 import {
@@ -48,7 +49,7 @@ afterEach(async () => {
 async function newApp(
   backend: DistLockBackend = new MemoryLockBackend(),
   configure?: (d: DistLockBuilder) => void,
-): Promise<{ lock: DistLock; log: RecordingLogger }> {
+): Promise<{ lock: DistLock; log: RecordingLogger; close: () => Promise<void> }> {
   const log = new RecordingLogger()
   const app = createApplication({ container: new CaffeineIoC({ decorators: false }), logger: log }).install(
     DistributedLock(d => {
@@ -60,7 +61,7 @@ async function newApp(
   await app.bootstrap()
   opened.push(() => app.close())
 
-  return { lock: app.container.get(DistLock), log }
+  return { lock: app.container.get(DistLock), log, close: () => app.close() }
 }
 
 /** Everything published on every channel, in order, kept to one lock service. */
@@ -204,6 +205,157 @@ describe('distlock diagnostics channels', () => {
     const lost = messages<LostMessage>(published, 'lost')
     expect(lost).toHaveLength(1)
     expect(lost[0]).toMatchObject({ reason: 'lapsed', renewal: false })
+  })
+
+  // Released in time, the work was protected for as long as it asked to be: an alert on lapsed leases must not fire.
+  it.each(['withLock', 'once'] as const)(
+    'does not call a lock its %s action released in time lapsed (ISS-95)',
+    async method => {
+      const { lock, log } = await newApp()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      const published = record(lock)
+      const action = async (held: Lock): Promise<void> => {
+        await held.release()
+        await vi.advanceTimersByTimeAsync(40)
+      }
+
+      await (method === 'withLock'
+        ? lock.withLock('a', action, { ttl: 20 * Millisecond })
+        : lock.once('a', action, { ttl: 20 * Millisecond }))
+
+      expect(ended<WithLockContext | OnceContext>(published, method)[0]!.lapsed).toBe(false)
+      expect(log.at('warn')).toEqual([])
+    },
+  )
+
+  it('does not call a lock lapsed when its once action released it in time and then threw (ISS-95)', async () => {
+    const { lock, log } = await newApp()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const published = record(lock)
+
+    await lock
+      .once(
+        'a',
+        async held => {
+          await held.release()
+          await vi.advanceTimersByTimeAsync(40)
+          throw new Error('boom')
+        },
+        { ttl: 20 * Millisecond },
+      )
+      .catch(() => undefined)
+
+    expect(ended<OnceContext>(published, 'once')[0]).toMatchObject({ outcome: 'failed', lapsed: false })
+    expect(log.at('warn')).toEqual([])
+  })
+
+  it('does not call a withLock action lapsed because shutdown released its lock', async () => {
+    const { lock, close } = await newApp()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const published = record(lock)
+
+    await lock.withLock(
+      'a',
+      async held => {
+        await close()
+        // Released well before its deadline, so nothing below can come from a lease that ran out.
+        expect((held.signal.reason as DOMException).name).toBe('AbortError')
+        await vi.advanceTimersByTimeAsync(40)
+      },
+      { ttl: 20 * Millisecond },
+    )
+
+    expect(ended<WithLockContext>(published, 'withLock')[0]!.lapsed).toBe(false)
+  })
+
+  it('reports an acquisition refused at shutdown as aborted, and warns about nothing', async () => {
+    const backend = new MemoryLockBackend()
+    await backend.tryAcquire('a', 1 * Minute)
+    const { lock, log, close } = await newApp(backend)
+    const published = record(lock)
+
+    const contended = once(lock.events, 'contended')
+    const waiting = lock.acquire('a', { wait: 10 * Second, retryDelay: 5 * Second }).catch(() => undefined)
+    await contended
+    await close()
+    await waiting
+    await lock.acquire('a').catch(() => undefined)
+
+    expect(ended<AcquireContext>(published, 'acquire').map(ctx => [ctx.outcome, ctx.attempts])).toEqual([
+      ['aborted', 1],
+      ['aborted', 0],
+    ])
+    expect(log.at('warn')).toEqual([])
+  })
+
+  it.each(['withLock', 'once'] as const)(
+    'calls a lock lapsed when its %s action released it only after the lease ran out',
+    async method => {
+      const { lock } = await newApp()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      const published = record(lock)
+      const action = async (held: Lock): Promise<void> => {
+        // The event loop was blocked past the deadline: no timer announced the loss.
+        vi.setSystemTime(Date.now() + 40)
+        await held.release()
+      }
+
+      await (method === 'withLock'
+        ? lock.withLock('a', action, { ttl: 20 * Millisecond })
+        : lock.once('a', action, { ttl: 20 * Millisecond }))
+
+      expect(messages(published, 'lost')).toEqual([])
+      expect(ended<WithLockContext | OnceContext>(published, method)[0]!.lapsed).toBe(true)
+    },
+  )
+
+  it.each(['withLock', 'once'] as const)(
+    'calls a lock lapsed when the backend refused to extend it, though its %s action then released it',
+    async method => {
+      const backend = new FaultyBackend()
+      const { lock } = await newApp(backend)
+      const published = record(lock)
+      const action = async (held: Lock): Promise<void> => {
+        backend.stolen = true
+        await held.extend()
+        await held.release()
+      }
+
+      await (method === 'withLock' ? lock.withLock('a', action) : lock.once('a', action))
+
+      expect(ended<WithLockContext | OnceContext>(published, method)[0]!.lapsed).toBe(true)
+    },
+  )
+
+  it('reports a once refused at shutdown as failed, not as skipped', async () => {
+    const { lock, close } = await newApp()
+    const published = record(lock)
+    await close()
+
+    const error = await lock.once('job', () => 'ran').catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(ErrLockNotAcquired)
+    const [ctx] = ended<OnceContext>(published, 'once')
+    expect([ctx!.outcome, ctx!.lapsed, ctx!.leaseID]).toEqual(['failed', false, undefined])
+    expect(ctx!.error).toBe(error)
+    expect(ended<AcquireContext>(published, 'acquire').map(c => [c.mode, c.outcome])).toEqual([['once', 'aborted']])
+  })
+
+  it('reports a grant refused during shutdown as aborted, with no lease', async () => {
+    const backend = new StalledBackend()
+    backend.stalled.add('acquire')
+    const { lock, log, close } = await newApp(backend)
+    const published = record(lock)
+    const sent = backend.nextCall('acquire')
+    const call = lock.tryAcquire('a')
+    await sent
+    await close()
+    backend.answer('acquire')
+
+    expect(await call).toBeUndefined()
+    const [ctx] = ended<AcquireContext>(published, 'acquire')
+    expect([ctx!.outcome, ctx!.attempts, ctx!.leaseID]).toEqual(['aborted', 1, undefined])
+    expect(log.at('warn')).toEqual([])
   })
 
   it('announces a lease that ran out by the clock as lost', async () => {
