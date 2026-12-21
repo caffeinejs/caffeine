@@ -223,6 +223,39 @@
         },
         "checkCrcs": {
           "type": "boolean"
+        },
+        "autocreateTopics": {
+          "type": "boolean"
+        },
+        "fetchErrorBackoff": {
+          "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+          "type": "string"
+        },
+        "recoverFetchErrors": {
+          "type": "boolean"
+        },
+        "isolationLevel": {
+          "anyOf": [
+            {
+              "const": "read_committed",
+              "type": "string"
+            },
+            {
+              "const": "read_uncommitted",
+              "type": "string"
+            }
+          ]
+        },
+        "highWaterMark": {
+          "type": "number"
+        },
+        "heartbeatStallTimeout": {
+          "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+          "type": "string"
+        },
+        "leaveGroupTimeout": {
+          "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+          "type": "string"
         }
       }
     },
@@ -284,6 +317,20 @@
         },
         "maxRetryErrors": {
           "type": "number"
+        },
+        "retries": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "retryDelay": {
+          "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+          "type": "string"
         },
         "strict": {
           "type": "boolean"

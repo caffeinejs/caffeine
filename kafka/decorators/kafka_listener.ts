@@ -3,7 +3,7 @@ import type { ConfigSnapshot } from '@caffeinejs/application/config'
 import type { AnySchema } from '@caffeinejs/application/schema'
 import type { Duration } from '@caffeinejs/std/duration'
 
-import type { KafkaDeserializers } from '../config.js'
+import type { KafkaConsumerConfig, KafkaDeserializers } from '../config.js'
 import { configureListener } from './registrar.js'
 
 /** Options for a `@KafkaListener` method. */
@@ -76,6 +76,17 @@ export interface KafkaListenerOptions {
    * skips the schema and reaches the listener with `value` `undefined`.
    */
   schema?: { value: AnySchema; tombstones?: boolean }
+  /**
+   * This listener's consumer settings, over the instance's `consumer`, key by key: a key left out, or `undefined`,
+   * keeps the instance's. The consumers of its retry topics take them too. The instance's `client` settings are not a
+   * listener's.
+   *
+   * Listeners of one group may differ in them: each consumer applies its own to the partitions it reads.
+   *
+   * Start fails with `ErrKafkaInvalidDuration`, `ErrKafkaInvalidSize` or `ErrKafkaInvalidOption`, naming the listener,
+   * when a setting is out of its range once merged.
+   */
+  consumer?: KafkaConsumerConfig
 }
 
 /**
@@ -94,6 +105,7 @@ export type KafkaListenerConfigurer<C = unknown> = (
 function read(options: Partial<KafkaListenerOptions>) {
   const topics = options.topics
   const schema = options.schema
+  const consumer = options.consumer
   return {
     topics: typeof topics === 'string' ? [topics] : [...(topics ?? [])],
     groupID: options.groupID,
@@ -103,6 +115,7 @@ function read(options: Partial<KafkaListenerOptions>) {
     maxBuffered: options.maxBuffered,
     batch: options.batch,
     schema: schema === undefined ? undefined : { value: schema.value, tombstones: schema.tombstones },
+    consumer: consumer === undefined ? undefined : { ...consumer },
   }
 }
 
@@ -153,6 +166,9 @@ export function KafkaListener<C = unknown>(options: KafkaListenerOptions | Kafka
       }
       if (own.maxBuffered !== undefined) {
         builder.maxBuffered(own.maxBuffered)
+      }
+      if (own.consumer !== undefined) {
+        builder.consumer(own.consumer)
       }
       if (own.batch !== undefined) {
         builder.batch(own.batch)

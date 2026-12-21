@@ -189,7 +189,11 @@ export interface KafkaProducerConfig {
   orderedSends?: boolean
 }
 
-/** Consumer settings, for every consumer of the instance. Each one left unset keeps `@platformatic/kafka`'s default. */
+/**
+ * Consumer settings: of every consumer of the instance, or, on a `@KafkaListener`, of that listener's own, over the
+ * instance's. One left unset on a listener keeps the instance's; one left unset on the instance keeps
+ * `@platformatic/kafka`'s default.
+ */
 export interface KafkaConsumerConfig {
   /** How long the group waits for a heartbeat before it drops the consumer. Default 60 seconds. */
   sessionTimeout?: Duration
@@ -209,6 +213,37 @@ export interface KafkaConsumerConfig {
   clientRack?: string
   /** Checks the checksum of every batch read. A batch that fails it fails the consumer. Default `false`. */
   checkCrcs?: boolean
+  /**
+   * Lets the broker create a topic a listener reads and that does not exist, when the broker allows it
+   * (`auto.create.topics.enable`). Default `false`.
+   */
+  autocreateTopics?: boolean
+  /** How long a consumer waits before it fetches again from a partition whose fetch failed. Default 500 milliseconds. */
+  fetchErrorBackoff?: Duration
+  /**
+   * Keeps a consumer reading when a fetch ran out of retries on an error that can be retried: it fetches again after
+   * `fetchErrorBackoff`, where it would fail and reopen. An error that cannot be retried still fails it. The
+   * container's status does not change while it recovers: `fetchError` reports each such failure. Default `false`.
+   */
+  recoverFetchErrors?: boolean
+  /**
+   * `read_committed` (default) hands a listener the records of committed transactions and those written outside one.
+   * `read_uncommitted` also hands it those of open and aborted transactions.
+   */
+  isolationLevel?: 'read_committed' | 'read_uncommitted'
+  /** Records the library's stream holds read and not yet taken, ahead of `maxBuffered`. Default 1024. */
+  highWaterMark?: number
+  /**
+   * How long a consumer's heartbeats may go unanswered before it reports `consumer:heartbeat:stalled`. Default: the
+   * rebalance timeout. At 0 a heartbeat that is not answered at once counts as a stall. One stall is reported once,
+   * until a heartbeat is answered.
+   */
+  heartbeatStallTimeout?: Duration
+  /**
+   * How long closing a consumer waits for its request to leave the group. Unset: as long as the request takes. At 0 it
+   * sends none, and the group keeps the member until its session expires.
+   */
+  leaveGroupTimeout?: Duration
 }
 
 /** TCP keep-alive of a broker connection. The system counts in whole seconds: less than one keeps its own default. */
@@ -259,6 +294,16 @@ export interface KafkaClientConfig {
   maxAbsentKnownBrokers?: number
   /** How many errors of a retried operation its final error keeps. Default 10. */
   maxRetryErrors?: number
+  /**
+   * How many times a consumer or the admin client sends a failed request again. Default 3. `false` gives none.
+   * `true` retries without end, so start-up can wait without end for brokers that cannot be reached. A group join
+   * whose coordinator is still loading is tried again until the rebalance timeout, whatever this says. The producer
+   * has its own, `producer.retries`. From the environment write a number: there the text `true` reads as 1 and
+   * `false` as 0.
+   */
+  retries?: number | boolean
+  /** How long a client waits before each retry. Default 1 second. `producer.retryDelay` wins for the producer. */
+  retryDelay?: Duration
   /**
    * Has `@platformatic/kafka` check the options of every call. It then refuses a send whose value is `undefined`; and
    * start-up refuses a client or group id that is empty or holds whitespace, and a `keepAlive` span above 0 that is less
@@ -477,18 +522,46 @@ export interface ConsumerClient {
   }): Promise<ConsumerStream>
   close(force?: boolean): Promise<void>
   /**
-   * Subscribes to a normalized lifecycle event, to `heartbeat`, a heartbeat the group accepted, or to `lost`, a group
-   * membership the client gave up on, whose payload is `{ groupID, error }`. Optional — fakes may omit it.
+   * Subscribes to a library event of the consumer or of the streams it opens, to `consumer:heartbeat:end`, a heartbeat
+   * the group accepted, or to `lost`, a group membership the client gave up on, whose payload is `{ groupID, error }`. A
+   * stream event reaches only a listener subscribed before `consume()`. Optional — fakes may omit it.
    */
-  on?(event: KafkaConsumerEvent | 'heartbeat' | 'lost', listener: (payload: KafkaConsumerEventPayload) => void): void
-  /** Reports the lag of the given topics every `interval`, as `lag` events, until the consumer closes. Optional — fakes may omit it. */
+  on?(
+    event: KafkaConsumerEvent | 'consumer:heartbeat:end' | 'lost',
+    listener: (payload: KafkaConsumerEventPayload) => void,
+  ): void
+  /** Reports the lag of the given topics every `interval`, as `consumer:lag` events, until the consumer closes. Optional — fakes may omit it. */
   startLagMonitoring?(topics: string[], interval: Duration): void
 }
 
-/** Normalized consumer lifecycle events surfaced by {@link KafkaListenerContainer}. */
-export type KafkaConsumerEvent = 'join' | 'leave' | 'rebalance' | 'connect' | 'disconnect' | 'lag'
+/** Internal: the `@platformatic/kafka` consumer events {@link KafkaListenerContainer} forwards. */
+export const CONSUMER_EVENTS = [
+  'consumer:group:join',
+  'consumer:group:leave',
+  'consumer:group:rebalance',
+  'client:broker:connect',
+  'client:broker:disconnect',
+  'consumer:lag',
+  'consumer:heartbeat:stalled',
+  'consumer:rejoin',
+  'consumer:group:commit:skipped',
+  'consumer:group:autocommit:error',
+  'consumer:lag:error',
+] as const
 
-/** Payload carried by a normalized consumer lifecycle event. */
+/** Internal: the events of the streams a consumer opens that {@link KafkaListenerContainer} forwards. */
+export const STREAM_EVENTS = ['offsetRecovered', 'partitionError', 'fetchError', 'topicDeleted'] as const
+
+/**
+ * The `@platformatic/kafka` events {@link KafkaListenerContainer} forwards, under the library's own names: those of a
+ * consumer, and those of the stream it reads (`offsetRecovered`, `partitionError`, `fetchError`, `topicDeleted`).
+ */
+export type KafkaConsumerEvent = (typeof CONSUMER_EVENTS)[number] | (typeof STREAM_EVENTS)[number]
+
+/**
+ * Payload of a forwarded event: the consumer's group, and under `detail` the library's own payload, `undefined` for an
+ * event that has none.
+ */
 export interface KafkaConsumerEventPayload {
   groupID: string
   [key: string]: unknown
@@ -520,12 +593,18 @@ export interface AdminClient {
 export interface KafkaClients {
   /** `instance` is the name of the Kafka instance the client belongs to. */
   createProducer(config: ResolvedKafkaConfig, instance: string): ProducerClient
+  /** `config.consumer` holds the settings of the consumer to create: its listener's, over the instance's. */
   createConsumer(config: ResolvedKafkaConfig, groupID: string, instance: string): ConsumerClient
   /** Creates an admin client for topic provisioning. Optional — fakes/minimal setups may omit it. */
   createAdmin?(config: ResolvedKafkaConfig, instance: string): AdminClient
 }
 
 export const isPositiveInteger = (value: number): boolean => Number.isSafeInteger(value) && value > 0
+
+/** Internal: the options that are set. One left `undefined` is left out, so what lies under it applies. */
+export function withoutUnset<T extends object>(options: T): T {
+  return Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined)) as T
+}
 
 const MAX_BUFFERED = 1024
 const INT16 = 32_767
@@ -626,25 +705,25 @@ export function checkPartitions(option: string, value: number | undefined, solut
 
 // The library checks the group timeouts against each other in the consumer constructor, on whole milliseconds, with
 // its own defaults for what is unset: the same check here fails start-up with an Err class instead.
-function checkGroupTimeouts(consumer: KafkaConsumerConfig): void {
+function checkGroupTimeouts(consumer: KafkaConsumerConfig, at: string): void {
   const session = Math.ceil(consumer.sessionTimeout ?? defaultConsumerOptions.sessionTimeout)
   const rebalance = Math.ceil(consumer.rebalanceTimeout ?? defaultConsumerOptions.rebalanceTimeout)
   const heartbeat = Math.ceil(consumer.heartbeatInterval ?? defaultConsumerOptions.heartbeatInterval)
   if (rebalance < session) {
     throw new ErrKafkaInvalidDuration(
-      'consumer.rebalanceTimeout',
+      `${at}.rebalanceTimeout`,
       rebalance,
-      `is shorter than consumer.sessionTimeout (${session}ms)`,
-      'Set consumer.rebalanceTimeout to at least consumer.sessionTimeout',
+      `is shorter than ${at}.sessionTimeout (${session}ms)`,
+      `Set ${at}.rebalanceTimeout to at least ${at}.sessionTimeout`,
     )
   }
   // Below the session timeout is below the rebalance timeout too, which is at least the session timeout.
   if (heartbeat >= session) {
     throw new ErrKafkaInvalidDuration(
-      'consumer.heartbeatInterval',
+      `${at}.heartbeatInterval`,
       heartbeat,
-      `is not shorter than consumer.sessionTimeout (${session}ms)`,
-      'Set consumer.heartbeatInterval below consumer.sessionTimeout, such as a third of it',
+      `is not shorter than ${at}.sessionTimeout (${session}ms)`,
+      `Set ${at}.heartbeatInterval below ${at}.sessionTimeout, such as a third of it`,
     )
   }
 }
@@ -723,11 +802,11 @@ function resolveProducer(producer: KafkaProducerConfig = {}): ResolvedKafkaConfi
   }
 }
 
-function resolveConsumer(consumer: KafkaConsumerConfig = {}): KafkaConsumerConfig {
+function resolveConsumer(consumer: KafkaConsumerConfig = {}, at = 'consumer'): KafkaConsumerConfig {
   const timeouts = [
-    ['consumer.sessionTimeout', consumer.sessionTimeout, 'such as 45 * Second'],
-    ['consumer.rebalanceTimeout', consumer.rebalanceTimeout, 'such as 60 * Second'],
-    ['consumer.heartbeatInterval', consumer.heartbeatInterval, 'such as 3 * Second'],
+    [`${at}.sessionTimeout`, consumer.sessionTimeout, 'such as 45 * Second'],
+    [`${at}.rebalanceTimeout`, consumer.rebalanceTimeout, 'such as 60 * Second'],
+    [`${at}.heartbeatInterval`, consumer.heartbeatInterval, 'such as 3 * Second'],
   ] as const
   for (const [option, value, example] of timeouts) {
     checkDuration(option, value, 'positive', `Set ${option} to a positive duration, ${example}`)
@@ -735,23 +814,59 @@ function resolveConsumer(consumer: KafkaConsumerConfig = {}): KafkaConsumerConfi
 
   // 0 asks for an immediate answer.
   checkDuration(
-    'consumer.fetchMaxWait',
+    `${at}.fetchMaxWait`,
     consumer.fetchMaxWait,
     0,
-    'Set consumer.fetchMaxWait to a duration such as 500 * Millisecond',
+    `Set ${at}.fetchMaxWait to a duration such as 500 * Millisecond`,
   )
-  checkGroupTimeouts(consumer)
+  checkDuration(
+    `${at}.fetchErrorBackoff`,
+    consumer.fetchErrorBackoff,
+    0,
+    `Set ${at}.fetchErrorBackoff to a duration such as 500 * Millisecond`,
+  )
+  checkDuration(
+    `${at}.heartbeatStallTimeout`,
+    consumer.heartbeatStallTimeout,
+    0,
+    `Set ${at}.heartbeatStallTimeout to a duration such as 30 * Second`,
+  )
+  checkDuration(
+    `${at}.leaveGroupTimeout`,
+    consumer.leaveGroupTimeout,
+    0,
+    `Set ${at}.leaveGroupTimeout to a duration such as 5 * Second`,
+  )
+  checkGroupTimeouts(consumer, at)
 
-  checkSize('consumer.fetchMinSize', consumer.fetchMinSize, 0, 'Set consumer.fetchMinSize to a size such as 1 * KiB')
-  checkSize('consumer.fetchMaxSize', consumer.fetchMaxSize, 1, 'Set consumer.fetchMaxSize to a size such as 50 * MiB')
+  checkSize(`${at}.fetchMinSize`, consumer.fetchMinSize, 0, `Set ${at}.fetchMinSize to a size such as 1 * KiB`)
+  checkSize(`${at}.fetchMaxSize`, consumer.fetchMaxSize, 1, `Set ${at}.fetchMaxSize to a size such as 50 * MiB`)
   checkSize(
-    'consumer.fetchMaxPartitionSize',
+    `${at}.fetchMaxPartitionSize`,
     consumer.fetchMaxPartitionSize,
     1,
-    'Set consumer.fetchMaxPartitionSize to a size such as 1 * MiB',
+    `Set ${at}.fetchMaxPartitionSize to a size such as 1 * MiB`,
   )
+  checkCount(`${at}.highWaterMark`, consumer.highWaterMark, 1, `Set ${at}.highWaterMark to an integer such as 1024`)
 
   return { ...consumer }
+}
+
+/**
+ * A listener's consumer settings: the instance's, with the listener's own over them key by key, checked together. A
+ * key the listener leaves `undefined` keeps the instance's.
+ *
+ * @param listener - The listener's method name, which an error names.
+ * @throws ErrKafkaInvalidDuration when a duration is out of its range, or the timeouts are out of order.
+ * @throws ErrKafkaInvalidSize when a size is out of its range.
+ * @throws ErrKafkaInvalidOption when a count is out of its range.
+ */
+export function resolveListenerConsumer(
+  instance: KafkaConsumerConfig,
+  own: KafkaConsumerConfig,
+  listener: string,
+): KafkaConsumerConfig {
+  return resolveConsumer({ ...instance, ...withoutUnset(own) }, `@KafkaListener "${listener}" consumer`)
 }
 
 function resolveClient(client: KafkaClientOptions = {}): KafkaClientOptions {
@@ -792,6 +907,10 @@ function resolveClient(client: KafkaClientOptions = {}): KafkaClientOptions {
   ] as const
   for (const [option, value] of counts) {
     checkCount(option, value, 1, `Set ${option} to an integer such as 5`)
+  }
+  checkDuration('client.retryDelay', client.retryDelay, 0, 'Set client.retryDelay to a duration such as 1 * Second')
+  if (typeof client.retries !== 'boolean') {
+    checkCount('client.retries', client.retries, 0, 'Set client.retries to an integer such as 3')
   }
   checkCount(
     'client.maxAbsentKnownBrokers',

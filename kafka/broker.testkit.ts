@@ -7,6 +7,7 @@ import type {
   ConsumerClient,
   ConsumerStream,
   KafkaClients,
+  KafkaConsumerConfig,
   KafkaConsumerEvent,
   KafkaDeserializers,
   KafkaFallbackMode,
@@ -19,6 +20,12 @@ import { kRaw } from './consumer/deser.js'
 import type { KafkaConfigurer } from './feature.js'
 import { KafkaBuilder } from './kafka_builder.js'
 import { DEFAULT_INSTANCE } from './symbols.js'
+
+/** One consumer the engine created, with the consumer settings it was created with. */
+export interface CreatedConsumer {
+  groupID: string
+  settings: KafkaConsumerConfig
+}
 
 /** One call to a fake consumer's `consume`, as the engine made it. */
 export interface ConsumeCall {
@@ -89,7 +96,9 @@ interface StreamHooks {
 
 interface LiveConsumer {
   readonly groupID: string
-  readonly listeners: Array<[KafkaConsumerEvent | 'heartbeat' | 'lost', (payload: { groupID: string }) => void]>
+  readonly listeners: Array<
+    [KafkaConsumerEvent | 'consumer:heartbeat:end' | 'lost', (payload: { groupID: string }) => void]
+  >
 }
 
 class FakeStream implements ConsumerStream {
@@ -323,6 +332,7 @@ export class FakeBroker {
   readonly sendAcks: Array<number | undefined> = []
   readonly createdTopics: TopicSpec[] = []
   readonly consumes: ConsumeCall[] = []
+  readonly created: CreatedConsumer[] = []
   readonly closed: string[] = []
   /** The records streams handed to their readers, in order. */
   readonly delivered: KafkaMessage[] = []
@@ -368,8 +378,8 @@ export class FakeBroker {
     this.#adminCloseError = options.adminCloseError
   }
 
-  /** Fires a lifecycle event, or `heartbeat`, with `{ groupID, detail }` to the listeners of `groupID`'s live consumers. */
-  fireEvent(event: KafkaConsumerEvent | 'heartbeat', groupID = 'g', detail?: unknown): void {
+  /** Fires a lifecycle event, or `consumer:heartbeat:end`, with `{ groupID, detail }` to the listeners of `groupID`'s live consumers. */
+  fireEvent(event: KafkaConsumerEvent | 'consumer:heartbeat:end', groupID = 'g', detail?: unknown): void {
     for (const consumer of this.#liveConsumers) {
       if (consumer.groupID !== groupID) {
         continue
@@ -382,14 +392,14 @@ export class FakeBroker {
     }
   }
 
-  /** Fires `lag` with `{ groupID, detail: lag }` to the live consumers of `groupID` only. */
+  /** Fires `consumer:lag` with `{ groupID, detail: lag }` to the live consumers of `groupID` only. */
   fireLag(groupID: string, lag: Map<string, bigint[]>): void {
     for (const consumer of this.#liveConsumers) {
       if (consumer.groupID !== groupID) {
         continue
       }
       for (const [registered, listener] of consumer.listeners) {
-        if (registered === 'lag') {
+        if (registered === 'consumer:lag') {
           listener({ groupID, detail: lag } as { groupID: string })
         }
       }
@@ -412,7 +422,7 @@ export class FakeBroker {
 
   /**
    * Starts a new group generation: stamps `detail.generationId`, when given, on the records `groupID`'s open streams
-   * deliver from now on, and fires `join` with `{ groupID, detail }` to that group's live consumers only.
+   * deliver from now on, and fires `consumer:group:join` with `{ groupID, detail }` to that group's live consumers only.
    */
   rejoin(
     groupID: string,
@@ -428,7 +438,7 @@ export class FakeBroker {
         continue
       }
       for (const [registered, listener] of consumer.listeners) {
-        if (registered === 'join') {
+        if (registered === 'consumer:group:join') {
           listener({ groupID, detail } as { groupID: string })
         }
       }
@@ -553,7 +563,8 @@ export class FakeBroker {
           },
         }
       },
-      createConsumer: (_config, groupID): ConsumerClient => {
+      createConsumer: (config, groupID): ConsumerClient => {
+        this.created.push({ groupID, settings: config.consumer })
         const live: LiveConsumer = { groupID, listeners: [] }
         this.#liveConsumers.add(live)
         return {

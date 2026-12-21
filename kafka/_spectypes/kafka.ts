@@ -80,6 +80,13 @@ export const KafkaConfigSchema = $t.Object({
       fetchMaxWait: $t.Optional($t.Duration()),
       clientRack: $t.Optional($t.String()),
       checkCrcs: $t.Optional($t.Boolean()),
+      autocreateTopics: $t.Optional($t.Boolean()),
+      fetchErrorBackoff: $t.Optional($t.Duration()),
+      recoverFetchErrors: $t.Optional($t.Boolean()),
+      isolationLevel: $t.Optional($t.UnionEnum(['read_committed', 'read_uncommitted'])),
+      highWaterMark: $t.Optional($t.Number()),
+      heartbeatStallTimeout: $t.Optional($t.Duration()),
+      leaveGroupTimeout: $t.Optional($t.Duration()),
     }),
   ),
   client: $t.Optional(
@@ -102,6 +109,9 @@ export const KafkaConfigSchema = $t.Object({
       knownBrokersMaxAge: $t.Optional($t.Duration()),
       maxAbsentKnownBrokers: $t.Optional($t.Number()),
       maxRetryErrors: $t.Optional($t.Number()),
+      // The number first: text from the environment converts through the first member that takes it, so `1` stays 1.
+      retries: $t.Optional($t.Union([$t.Number(), $t.Boolean()])),
+      retryDelay: $t.Optional($t.Duration()),
       strict: $t.Optional($t.Boolean()),
     }),
   ),
