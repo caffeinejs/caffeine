@@ -95,7 +95,7 @@ export class RequestScope implements Scope {
     context.set(ctx.binding.id, resolved)
 
     if (ctx.binding.preDestroy !== undefined) {
-      context.registerDestroy(resolved, ctx.binding.preDestroy)
+      context.registerDestroy(ctx.binding.id, resolved, ctx.binding.preDestroy)
     }
 
     return resolved
@@ -105,8 +105,8 @@ export class RequestScope implements Scope {
     return this.#storage.getStore()?.get(this.#key)?.get(binding.id) as T | undefined
   }
 
-  reset(_binding: Binding): void {
-    // noop
+  reset(binding: Binding): void {
+    this.#storage.getStore()?.get(this.#key)?.remove(binding.id)
   }
 
   // Request instances belong to the context the scope block installed, which destroys them when the block

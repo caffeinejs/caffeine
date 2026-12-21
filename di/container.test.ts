@@ -1116,6 +1116,92 @@ describe('resetting async bindings', function () {
   })
 })
 
+describe('a reset that overlaps other work on its key', function () {
+  class Conn {}
+
+  // `hook` runs for the first instance destroyed; every later one is only recorded.
+  async function containerWith(hook: () => void | Promise<void> = () => undefined) {
+    const kConns = token<Record<string, unknown>>(Symbol('conns'))
+    const destroyed: Conn[] = []
+    class Remote {}
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Conn, t =>
+      t
+        .toSelf()
+        .lazy()
+        .names(kConns)
+        .preDestroy(async conn => {
+          destroyed.push(conn)
+          if (destroyed.length === 1) {
+            await hook()
+          }
+        }),
+    )
+    di.bind(Remote, t => t.toAsyncFactory(async () => new Remote()).names(kConns))
+    await di.init()
+    return { di, destroyed, kConns }
+  }
+
+  type Reset = (di: CaffeineIoC, kConns: InjectionToken) => void | Promise<void>
+  const resets: Array<[string, Reset]> = [
+    ['resetInstance()', di => di.resetInstance(Conn)],
+    ['resetInstance() of a key that also has an async binding', (di, kConns) => di.resetInstance(kConns)],
+    ['resetBinding()', di => di.resetBinding(di.getBinding(Conn)!)],
+    ['resetInstances()', di => di.resetInstances()],
+  ]
+
+  it.each(resets)('builds a new instance while the hook of the old one runs, with %s', async function (_name, reset) {
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const { di, destroyed, kConns } = await containerWith(() => {
+      entered.resolve()
+      return release.promise
+    })
+    const old = di.get(Conn)
+
+    const resetting = reset(di, kConns)
+    await entered.promise
+    const built = di.get(Conn)
+    release.resolve()
+    await resetting
+
+    expect(built).not.toBe(old)
+    expect(di.get(Conn)).toBe(built)
+
+    await di.dispose()
+
+    expect(destroyed).toHaveLength(2)
+    expect(destroyed[0]).toBe(old)
+    expect(destroyed[1]).toBe(built)
+  })
+
+  it('runs the hook of an instance once when two resets of its key overlap', async function () {
+    const { di, destroyed } = await containerWith(() => Promise.resolve())
+    const old = di.get(Conn)
+
+    await Promise.all([di.resetInstance(Conn), di.resetInstance(Conn)])
+
+    expect(destroyed).toHaveLength(1)
+    expect(destroyed[0]).toBe(old)
+  })
+
+  it('keeps an instance first built while the reset settles, and destroys it at disposal', async function () {
+    const { di, destroyed } = await containerWith()
+
+    const resetting = di.resetInstance(Conn)
+    const built = di.get(Conn)
+    await resetting
+
+    expect(di.get(Conn)).toBe(built)
+    expect(destroyed).toHaveLength(0)
+
+    await di.dispose()
+
+    expect(destroyed).toHaveLength(1)
+    expect(destroyed[0]).toBe(built)
+  })
+})
+
 describe('the container refresher', function () {
   it('is bound under the Refresher token', async function () {
     const di = new CaffeineIoC({ decorators: false })

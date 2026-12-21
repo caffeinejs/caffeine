@@ -9,7 +9,7 @@ describe('RequestScopeContext', function () {
     const instance = {}
 
     context.set(1, instance)
-    context.registerDestroy(instance, cb)
+    context.registerDestroy(1, instance, cb)
 
     expect(context.destroyed).toBe(false)
 
@@ -36,12 +36,12 @@ describe('RequestScopeContext', function () {
     const order: string[] = []
     const context = new RequestScopeContext()
 
-    context.registerDestroy({ name: 'repo' }, async () => {
+    context.registerDestroy(1, { name: 'repo' }, async () => {
       order.push('repo:start')
       await Promise.resolve()
       order.push('repo:end')
     })
-    context.registerDestroy({ name: 'service' }, async () => {
+    context.registerDestroy(2, { name: 'service' }, async () => {
       order.push('service:start')
       await Promise.resolve()
       order.push('service:end')
@@ -58,10 +58,10 @@ describe('RequestScopeContext', function () {
     const shared = { closed: 0 }
     const context = new RequestScopeContext()
 
-    context.registerDestroy(shared, s => {
+    context.registerDestroy(1, shared, s => {
       s.closed++
     })
-    context.registerDestroy(shared, s => {
+    context.registerDestroy(2, shared, s => {
       s.closed++
     })
 
@@ -74,8 +74,8 @@ describe('RequestScopeContext', function () {
     const seen: number[] = []
     const context = new RequestScopeContext()
 
-    context.registerDestroy(8080, v => void seen.push(v))
-    context.registerDestroy(8080, v => void seen.push(v))
+    context.registerDestroy(1, 8080, v => void seen.push(v))
+    context.registerDestroy(2, 8080, v => void seen.push(v))
 
     await context.destroy()
 
@@ -86,8 +86,8 @@ describe('RequestScopeContext', function () {
     const after = vi.fn()
     const context = new RequestScopeContext()
 
-    context.registerDestroy({ name: 'first-created' }, after)
-    context.registerDestroy({ name: 'last-created' }, () => {
+    context.registerDestroy(1, { name: 'first-created' }, after)
+    context.registerDestroy(2, { name: 'last-created' }, () => {
       throw new Error('boom')
     })
 
@@ -110,7 +110,7 @@ describe('RequestScopeContext', function () {
     const order: string[] = []
     const context = new RequestScopeContext()
     const instance = {}
-    context.registerDestroy(instance, () => {
+    context.registerDestroy(1, instance, () => {
       order.push('hook')
     })
 
@@ -124,7 +124,7 @@ describe('RequestScopeContext', function () {
 
   it('returns nothing from a second destroy', async function () {
     const context = new RequestScopeContext()
-    context.registerDestroy({}, () => undefined)
+    context.registerDestroy(1, {}, () => undefined)
 
     await context.destroy()
 
