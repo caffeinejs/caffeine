@@ -15,7 +15,7 @@ import type { Job } from 'bullmq'
 import { describe, expect, it, vi } from 'vitest'
 
 import { deferred, fakeBullMQ } from '../bullmq.testkit.js'
-import { job, queue, type TypedQueue } from '../contract.js'
+import { event, job, queue, type TypedQueue } from '../contract.js'
 import {
   JobHandler,
   OnJobError,
@@ -43,7 +43,7 @@ function application(profile: string, configure: BullMQConfigurer) {
   return { app, ...bull }
 }
 
-const Plain = queue('plain', { work: job() })
+const Plain = queue('plain', { work: job() }, { events: { noted: event<{ note: string }>() } })
 
 @QueueProcessor(Plain)
 @Profile('plain')
@@ -67,6 +67,17 @@ class PlainEvents {
 @Profile('audit')
 class AuditLog {
   readonly completed: string[] = []
+}
+
+@QueueEventsHandler(Plain)
+@Profile('noted')
+class NotedEvents {
+  static readonly heard: unknown[][] = []
+
+  @OnQueueEvent(Plain.events.noted)
+  noted(fields: { note: string }, id: string): void {
+    NotedEvents.heard.push([fields, id])
+  }
 }
 
 @QueueEventsHandler(Plain, [AuditLog])
@@ -606,6 +617,16 @@ describe('jobs', () => {
     await app.close()
 
     expect(PlainEvents.completed).toEqual(['7'])
+  })
+
+  it('reach a queue event handler with a custom event', async () => {
+    const { app, queueEvents } = application('noted', b => b.queue(Plain))
+    await app.run()
+
+    queueEvents[0]!.emit('noted', { note: 'a' }, 'event-id')
+    await app.close()
+
+    expect(NotedEvents.heard).toEqual([[{ note: 'a' }, 'event-id']])
   })
 
   it('reach a queue event handler with what the container injects into it', async () => {

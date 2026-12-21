@@ -71,20 +71,23 @@ BullMQ<AppConfig>((b, { config }) => {
   b.backend(withBackend(createPostgresBackend))
 
   // Classes of two stores must not mix, so a backend names every one.
-  const { Queue, Worker, QueueEvents, FlowProducer } = withBackend(createPostgresBackend)
-  b.backend({ Queue, Worker, QueueEvents, FlowProducer })
+  const { Queue, Worker, QueueEvents, QueueEventsProducer, FlowProducer } = withBackend(createPostgresBackend)
+  b.backend({ Queue, Worker, QueueEvents, QueueEventsProducer, FlowProducer })
 
   // @ts-expect-error — no `Queue`.
-  b.backend({ Worker, QueueEvents, FlowProducer })
+  b.backend({ Worker, QueueEvents, QueueEventsProducer, FlowProducer })
 
   // @ts-expect-error — no `Worker`.
-  b.backend({ Queue, QueueEvents, FlowProducer })
+  b.backend({ Queue, QueueEvents, QueueEventsProducer, FlowProducer })
 
   // @ts-expect-error — no `QueueEvents`.
-  b.backend({ Queue, Worker, FlowProducer })
+  b.backend({ Queue, Worker, QueueEventsProducer, FlowProducer })
+
+  // @ts-expect-error — no `QueueEventsProducer`.
+  b.backend({ Queue, Worker, QueueEvents, FlowProducer })
 
   // @ts-expect-error — no `FlowProducer`.
-  b.backend({ Queue, Worker, QueueEvents })
+  b.backend({ Queue, Worker, QueueEvents, QueueEventsProducer })
 
   b.connection({ connectionString: 'postgres://localhost/app', schema: 'bullmq', migrate: true })
 })

@@ -1,8 +1,8 @@
 import { $t } from '@caffeinejs/application/schema'
 import { describe, expect, it } from 'vitest'
 
-import { job, queue } from './contract.js'
-import { $queue, $queueEvents, $worker } from './tokens.js'
+import { event, job, queue } from './contract.js'
+import { $queue, $queueEvents, $queueEventsProducer, $worker } from './tokens.js'
 
 describe('queue contract', () => {
   it('gives each job its name, its queue and its schema', () => {
@@ -16,12 +16,22 @@ describe('queue contract', () => {
     expect(Object.keys(Media.jobs)).toEqual(['resize', 'publish'])
   })
 
+  it('gives each event its name and its queue', () => {
+    const Emails = queue('emails', { welcome: job() }, { events: { sent: event<{ to: string }>() } })
+
+    expect(Emails.events.sent).toEqual({ name: 'sent', queue: 'emails' })
+    expect(Object.keys(Emails.events)).toEqual(['sent'])
+    expect(queue('media', { resize: job() }).events).toEqual({})
+  })
+
   it('cannot be changed once declared', () => {
-    const Media = queue('media', { resize: job() })
+    const Media = queue('media', { resize: job() }, { events: { published: event<{ url: string }>() } })
 
     expect(Object.isFrozen(Media)).toBe(true)
     expect(Object.isFrozen(Media.jobs)).toBe(true)
     expect(Object.isFrozen(Media.jobs.resize)).toBe(true)
+    expect(Object.isFrozen(Media.events)).toBe(true)
+    expect(Object.isFrozen(Media.events.published)).toBe(true)
   })
 
   it('has keys of its own, so two contracts of one name never share a binding', () => {
@@ -34,10 +44,12 @@ describe('queue contract', () => {
         $queue(first),
         $worker(first),
         $queueEvents(first),
+        $queueEventsProducer(first),
         $queue(second),
         $worker(second),
         $queueEvents(second),
+        $queueEventsProducer(second),
       ]).size,
-    ).toBe(6)
+    ).toBe(8)
   })
 })

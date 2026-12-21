@@ -36,6 +36,8 @@ export const Emails = queue('emails', {
 The first type is the job's data and the second is its result. BullMQ stores both as JSON, so a type that JSON does not
 carry back, such as a `Date`, does not compile.
 
+A contract can also declare the queue's custom events, as a third argument: see [Custom events](#custom-events).
+
 ## Install the feature
 
 ```ts
@@ -320,6 +322,55 @@ export class EmailEvents {
 - To read a class's options from the configuration, pass a function instead of the object, as for `@QueueProcessor`.
 - An error in an event method is logged.
 
+### Custom events
+
+Declare an event on the contract, publish it with the queue's events producer, and listen to it like BullMQ's own:
+
+```ts
+import {
+  $queueEventsProducer,
+  event,
+  job,
+  OnQueueEvent,
+  queue,
+  QueueEventsHandler,
+  type TypedQueueEventsProducer,
+} from '@caffeinejs/bullmq'
+import { Injectable } from '@caffeinejs/di'
+
+export const Emails = queue(
+  'emails',
+  { welcome: job<{ userID: string }>() },
+  { events: { sent: event<{ to: string }>() } },
+)
+
+@Injectable([$queueEventsProducer(Emails)])
+export class Mailer {
+  constructor(private readonly events: TypedQueueEventsProducer<typeof Emails>) {}
+
+  async sent(to: string) {
+    await this.events.publishEvent({ eventName: 'sent', to })
+  }
+}
+
+@QueueEventsHandler(Emails)
+export class SentEvents {
+  @OnQueueEvent(Emails.events.sent)
+  sent({ to }: { to: string }, id: string) {
+    // ...
+  }
+}
+```
+
+- Every field is a required string: the store keeps each one as text. A field named `event` or `eventName` does not
+  compile, nor does an event named like one of BullMQ's, such as `completed`.
+- Every listener of the queue that is already reading its events hears it, in every running instance of the
+  application, while the event is still in the stream. A listener that connects later misses it, unless its
+  `lastEventId` replays the stream; one that falls behind misses what the stream has trimmed meanwhile.
+- On Redis, each publish trims the queue's events stream, which job events share, to about `maxEvents` entries: 1000
+  unless `publishEvent`'s second argument says otherwise. PostgreSQL ignores it.
+- The producer opens its connection when first injected. The container closes it.
+
 ## Wait for a job
 
 ```ts
@@ -395,9 +446,10 @@ A builder method wins over the block. There is no default server: without a `url
 - **Start no worker** in a process that only adds jobs with `b.workers(false)`.
 - **Use a second server** with a named instance, `BullMQ('reports', b => …)`. Each contract belongs to one instance.
 - **Report to readiness** with `b.health()`. It checks that each worker runs or is paused, and that the workers, and
-  the queues and flow producer the instance has opened, reach their store. One nobody has injected yet is not checked,
-  nor are queue events: a blocking read holds their connection. The flow producer's check reads `<prefix>::meta`, a
-  key outside every queue: when the store's access rules deny it, use `b.health({ flowProducer: false })`.
+  the queues, flow producer and queue events producers the instance has opened, reach their store. One nobody has
+  injected yet is not checked, nor are queue events: a blocking read holds their connection. The flow producer's check
+  reads `<prefix>::meta`, a key outside every queue: when the store's access rules deny it, use
+  `b.health({ flowProducer: false })`.
 
 ### PostgreSQL
 

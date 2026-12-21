@@ -11,7 +11,15 @@ import { Logger, newNoopLogger } from '@caffeinejs/application/logger'
 import { type Ctor, type InjectionToken, isValidKey, type NamedToken, reflect, Scopes, token } from '@caffeinejs/di'
 import { type Duration, formatDuration, MAX_TIMER_DELAY, Second } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
-import { type DefaultJobOptions, FlowProducer, Queue, QueueEvents, type Telemetry, Worker } from 'bullmq'
+import {
+  type DefaultJobOptions,
+  FlowProducer,
+  Queue,
+  QueueEvents,
+  QueueEventsProducer,
+  type Telemetry,
+  Worker,
+} from 'bullmq'
 
 import {
   type BullMQClasses,
@@ -35,7 +43,7 @@ import {
 } from './internal/index.js'
 import { kJobScope } from './job_scope.js'
 import { DEFAULT_INSTANCE, kProcessor, kQueueEvents, kRuntime } from './symbols.js'
-import { $flowProducer, $queue, $queueEvents, $worker } from './tokens.js'
+import { $flowProducer, $queue, $queueEvents, $queueEventsProducer, $worker } from './tokens.js'
 
 const DEFAULT_DRAIN_TIMEOUT: Duration = 20 * Second
 
@@ -58,7 +66,7 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
   #flags: ConnectionFlags = {}
   #prefix?: string
   #telemetry?: Telemetry | InjectionToken<Telemetry>
-  #classes: BullMQClasses = { Queue, Worker, QueueEvents, FlowProducer }
+  #classes: BullMQClasses = { Queue, Worker, QueueEvents, QueueEventsProducer, FlowProducer }
   #defaultJobOptions: DefaultJobOptions = {}
   #defaultWorkerOptions: WorkerSettings = {}
   #workers?: boolean
@@ -144,9 +152,9 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Serves a contract's queue on this instance: `$queue(...)` and `$queueEvents(...)` become injectable, and the
-   * queue's processor and event classes run here. `settings.settings` reaches the queue's worker too, which schedules
-   * every run of a job scheduler but the first.
+   * Serves a contract's queue on this instance: `$queue(...)`, `$queueEvents(...)` and `$queueEventsProducer(...)`
+   * become injectable, and the queue's processor and event classes run here. `settings.settings` reaches the queue's
+   * worker too, which schedules every run of a job scheduler but the first.
    */
   queue(queue: QueueRef, settings: QueueSettings = {}): this {
     const same = [...this.#queues.keys()].some(({ name }) => name === queue.name)
@@ -222,8 +230,8 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Adds this instance to the application's readiness check: its workers, and the queues and flow producer it has
-   * opened. Off by default. Queue events are not checked: a blocking read holds their connection.
+   * Adds this instance to the application's readiness check: its workers, and the queues, flow producer and queue events
+   * producers it has opened. Off by default. Queue events are not checked: a blocking read holds their connection.
    *
    * Readiness only, never liveness: restarting the process does not bring the store back.
    *
@@ -353,6 +361,13 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
           .lifetime(Scopes.SINGLETON)
           .lazy()
           .preDestroy(events => events.close()),
+      )
+      container.bind($queueEventsProducer(queue), t =>
+        t
+          .toFunction(runtime => runtime.createQueueEventsProducer(queue), [this.#runtime])
+          .lifetime(Scopes.SINGLETON)
+          .lazy()
+          .preDestroy(producer => producer.close()),
       )
     }
     container.bind($flowProducer(this.#name), t =>

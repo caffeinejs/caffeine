@@ -66,7 +66,10 @@ export type JobProcessor = (job: Job, token?: string, signal?: AbortSignal) => P
 export type JobWrapper = (next: JobProcessor) => JobProcessor
 
 /** The BullMQ classes an instance constructs: BullMQ's own, or what `withBackend(...)` returns. */
-export type BullMQClasses = Pick<BackendClasses<any, any>, 'Queue' | 'Worker' | 'QueueEvents' | 'FlowProducer'>
+export type BullMQClasses = Pick<
+  BackendClasses<any, any>,
+  'Queue' | 'Worker' | 'QueueEvents' | 'QueueEventsProducer' | 'FlowProducer'
+>
 
 // BullMQ spreads options over its defaults, so a key left `undefined` would erase one.
 export function definedOnly<T extends object>(value: T | undefined): Partial<T> {

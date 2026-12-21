@@ -9,6 +9,7 @@ import type {
   FlowProducer,
   Queue,
   QueueEvents,
+  QueueEventsProducer,
   Worker,
 } from 'bullmq'
 
@@ -37,6 +38,7 @@ export class BullMQRuntime {
   readonly #listeners: Listener[] = []
   readonly #queues: Queue[] = []
   readonly #flowProducers: FlowProducer[] = []
+  readonly #producers: QueueEventsProducer[] = []
 
   constructor(settings: InstanceSettings, plan: InstancePlan, log: Logger, scope: Pick<BullMQJobScope, 'run'>) {
     this.#settings = settings
@@ -63,6 +65,11 @@ export class BullMQRuntime {
     return [...this.#flowProducers]
   }
 
+  /** Every queue events producer this instance created, so far. */
+  queueEventsProducers(): readonly QueueEventsProducer[] {
+    return [...this.#producers]
+  }
+
   /** A new queue each time. The container keeps it, and closes it. */
   createQueue(ref: QueueRef): Queue {
     const queue = new this.#settings.classes.Queue(ref.name, this.#plan.queueOptions(ref)) as Queue
@@ -79,6 +86,20 @@ export class BullMQRuntime {
     this.#run(ref, events)
 
     return events
+  }
+
+  /** A new queue events producer each time. The container keeps it, and closes it. */
+  createQueueEventsProducer(ref: QueueRef): QueueEventsProducer {
+    const producer = new this.#settings.classes.QueueEventsProducer(
+      ref.name,
+      this.#plan.producerOptions(),
+    ) as QueueEventsProducer
+    producer.on('error', err =>
+      this.#log.error({ err, queue: ref.name }, 'A BullMQ queue events producer reported an error'),
+    )
+    this.#producers.push(producer)
+
+    return producer
   }
 
   /**

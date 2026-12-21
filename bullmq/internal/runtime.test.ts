@@ -1,4 +1,5 @@
 import { Second } from '@caffeinejs/std/duration'
+import type { Telemetry } from 'bullmq'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { deferred, type FakeBullMQ, fakeBullMQ, FakeQueueEvents, instanceSettings } from '../bullmq.testkit.js'
@@ -21,17 +22,19 @@ interface Given extends Partial<InstanceSettings> {
   bull?: FakeBullMQ
   listeners?: ClassSource[]
   scope?: Pick<BullMQJobScope, 'run'>
+  telemetry?: Telemetry
 }
 
 function setup({
   bull = fakeBullMQ(),
   listeners = [],
   scope = { run: (_job, _log, work) => work() },
+  telemetry,
   ...given
 }: Given = {}) {
   const log = new RecordingLogger()
   const settings = instanceSettings({ classes: bull.classes, queues: new Map([[Emails, {}]]), ...given })
-  const plan = new InstancePlan(settings, connection, undefined, [], listeners)
+  const plan = new InstancePlan(settings, connection, telemetry, [], listeners)
   const runtime = new BullMQRuntime(settings, plan, log, scope)
 
   return { runtime, plan, log, ...bull }
@@ -58,7 +61,7 @@ function listener(
 
 describe('objects', () => {
   it('constructs each object with the options of its plan', async () => {
-    const { runtime, plan, queues, workers, queueEvents, flowProducers } = setup({
+    const { runtime, plan, queues, workers, queueEvents, flowProducers, queueEventsProducers } = setup({
       queues: new Map([[Emails, { queueEvents: { lastEventId: '0' } }]]),
       registrations: [worker(Emails)],
       listeners: [listener(Emails)],
@@ -66,6 +69,7 @@ describe('objects', () => {
 
     runtime.createQueue(Emails)
     runtime.createFlowProducer()
+    runtime.createQueueEventsProducer(Emails)
     await runtime.start()
 
     expect(queues.map(({ name, opts }) => [name, opts])).toEqual([['emails', plan.queueOptions(Emails)]])
@@ -73,6 +77,7 @@ describe('objects', () => {
     expect(queueEvents.map(({ name, opts }) => [name, opts])).toEqual([['emails', plan.eventsOptions(Emails)]])
     expect(queueEvents[0]!.opts.lastEventId).toBe('0')
     expect(flowProducers.map(({ opts }) => opts)).toEqual([plan.flowProducerOptions()])
+    expect(queueEventsProducers.map(({ name, opts }) => [name, opts])).toEqual([['emails', plan.producerOptions()]])
   })
 
   it('include one worker per queue, created on first use and kept, so a queue is never processed twice', () => {
@@ -83,11 +88,12 @@ describe('objects', () => {
     expect(workers).toHaveLength(1)
   })
 
-  it('are a new queue, queue events object and flow producer on every call: the container is what keeps them', () => {
+  it('are a new queue, queue events object, queue events producer and flow producer on every call: the container is what keeps them', () => {
     const { runtime } = setup()
 
     expect(runtime.createQueue(Emails)).not.toBe(runtime.createQueue(Emails))
     expect(runtime.createQueueEvents(Emails)).not.toBe(runtime.createQueueEvents(Emails))
+    expect(runtime.createQueueEventsProducer(Emails)).not.toBe(runtime.createQueueEventsProducer(Emails))
     expect(runtime.createFlowProducer()).not.toBe(runtime.createFlowProducer())
   })
 
@@ -104,6 +110,27 @@ describe('objects', () => {
     expect(queues.every(queue => runtime.queues().includes(queue as never))).toBe(true)
     expect(runtime.flowProducers()).toHaveLength(1)
     expect(runtime.flowProducers()[0]).toBe(flowProducers[0])
+  })
+
+  it("builds a queue events producer without the instance's telemetry, which BullMQ's producer does not take", () => {
+    const { runtime, queueEventsProducers } = setup({ telemetry: {} as Telemetry })
+
+    runtime.createQueueEventsProducer(Emails)
+
+    expect(queueEventsProducers[0]!.opts).toEqual({ connection })
+  })
+
+  it('records every queue events producer it creates, for the readiness check', () => {
+    const { runtime, queueEventsProducers } = setup()
+    expect(runtime.queueEventsProducers()).toEqual([])
+
+    runtime.createQueueEventsProducer(Emails)
+    runtime.createQueueEventsProducer(Emails)
+
+    const recorded = runtime.queueEventsProducers()
+    expect(recorded).toHaveLength(2)
+    expect(recorded[0]).toBe(queueEventsProducers[0])
+    expect(recorded[1]).toBe(queueEventsProducers[1])
   })
 
   it("build queue events for user code with the queue's options, running at once", () => {
@@ -133,6 +160,18 @@ describe('objects', () => {
     expect(errors[0]!.fields.err).toBe(failure)
     expect(errors[1]!.fields.err).toBe(failure)
     expect(errors[2]!.fields.err).toBe(failure)
+  })
+
+  it('logs the errors a queue events producer reports', () => {
+    const { runtime, queueEventsProducers, log } = setup()
+    const failure = new Error('connection lost')
+    runtime.createQueueEventsProducer(Emails)
+
+    queueEventsProducers[0]!.emit('error', failure)
+
+    const errors = log.at('error')
+    expect(errors).toHaveLength(1)
+    expect(errors[0]!.fields.err).toBe(failure)
   })
 
   it('log queue events for user code that stop by themselves', async () => {

@@ -1,7 +1,7 @@
 import { type NamedToken, token } from '@caffeinejs/di'
 import type { FlowProducer, QueueEvents, Worker } from 'bullmq'
 
-import type { JobDefinitions, QueueRef, QueueView } from './contract.js'
+import type { EventDefinitions, JobDefinitions, QueueEventsProducerView, QueueRef, QueueView } from './contract.js'
 import { DEFAULT_INSTANCE, kKeys } from './symbols.js'
 
 /** The key of a contract's queue: `@Injectable([$queue(Emails)])`, for a `TypedQueue<typeof Emails>` parameter. */
@@ -28,6 +28,18 @@ export function $worker(queue: QueueRef): NamedToken<Worker> {
  */
 export function $queueEvents(queue: QueueRef): NamedToken<QueueEvents> {
   return token<QueueEvents>(queue[kKeys].events)
+}
+
+/**
+ * The key of a queue's `QueueEventsProducer`, which publishes the contract's custom events to the queue's listeners:
+ * those already reading its events, or replaying them from a `lastEventId`. First injection creates it; the container
+ * closes it. On Redis each publish trims the queue's events stream,
+ * which job events share, to about `maxEvents` entries, 1000 unless given.
+ */
+export function $queueEventsProducer<E extends EventDefinitions>(
+  queue: QueueRef<any, E>,
+): NamedToken<QueueEventsProducerView<E>> {
+  return token<QueueEventsProducerView<E>>(queue[kKeys].producer)
 }
 
 /** The key of an instance's `FlowProducer`, the default instance's when left out. */

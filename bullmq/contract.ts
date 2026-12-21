@@ -6,6 +6,8 @@ import type {
   JobSchedulerTemplateOptions,
   JobsOptions,
   Queue,
+  QueueEventsListener,
+  QueueEventsProducer,
   RepeatOptions,
 } from 'bullmq'
 
@@ -53,7 +55,7 @@ export interface JobRef<N extends string, D, R> {
   readonly name: N
   readonly queue: string
   readonly data?: AnySchema
-  readonly [kTypes]?: [D, R]
+  readonly [kTypes]: [D, R]
 }
 
 export type JobDefinitions = Record<string, JobDefinition<any, any>>
@@ -62,11 +64,53 @@ export type JobRefs<S extends JobDefinitions> = {
   readonly [N in keyof S & string]: S[N] extends JobDefinition<infer D, infer R> ? JobRef<N, D, R> : never
 }
 
+declare const kEvent: unique symbol
+
+/** What {@link event} returns: the fields of one custom event, before it has a name. */
+export interface EventDefinition<F> {
+  readonly [kEvent]: F
+}
+
+/** One custom event of a contract: its name and its queue. `@OnQueueEvent` takes one. */
+export interface EventRef<N extends string, F> {
+  readonly name: N
+  readonly queue: string
+  readonly [kEvent]: F
+}
+
+export type EventDefinitions = Record<string, EventDefinition<any>>
+
+export type EventRefs<E extends EventDefinitions> = {
+  readonly [N in keyof E & string]: E[N] extends EventDefinition<infer F> ? EventRef<N, F> : never
+}
+
+type FieldsCheck<F> = [F] extends [{ [K in keyof F]-?: string }]
+  ? [Extract<keyof F, 'event' | 'eventName'>] extends [never]
+    ? []
+    : [error: { 'BullMQ uses this field name': Extract<keyof F, 'event' | 'eventName'> }]
+  : [error: { 'an event field is a required string: the store keeps each one as text': F }]
+
+/**
+ * Declares one custom event and its fields. Every field is a required string: the store keeps each one as text.
+ */
+export function event<F extends object = {}>(..._check: FieldsCheck<F>): EventDefinition<NoInfer<F>> {
+  return {} as EventDefinition<F>
+}
+
+// Names BullMQ or Node already give a meaning to on a `QueueEvents`.
+type TakenName = keyof QueueEventsListener | 'newListener' | 'removeListener'
+
 /** A queue's contract: its name, and every job it carries under `jobs`. */
-export interface QueueRef<S extends JobDefinitions = any> {
+export interface QueueRef<S extends JobDefinitions = any, E extends EventDefinitions = any> {
   readonly name: string
   readonly jobs: JobRefs<S>
-  readonly [kKeys]: { readonly queue: symbol; readonly worker: symbol; readonly events: symbol }
+  readonly events: EventRefs<E>
+  readonly [kKeys]: {
+    readonly queue: symbol
+    readonly worker: symbol
+    readonly events: symbol
+    readonly producer: symbol
+  }
 }
 
 /** The BullMQ `Job` a handler of `J` receives: `JobOf<typeof Emails.jobs.welcome>`. */
@@ -118,6 +162,23 @@ export interface QueueView<S extends JobDefinitions> extends Queue<
 /** The type to inject a contract's queue as: `TypedQueue<typeof Emails>`. */
 export type TypedQueue<Q> = Q extends QueueRef<infer S> ? QueueView<S> : never
 
+type FieldsOf<D> = D extends EventDefinition<infer F> ? F : never
+
+// One member per event, so a name chosen at run time stays tied to its own fields. No `event`: BullMQ would publish
+// under the name it holds.
+type PublishedEvent<E extends EventDefinitions> = {
+  [K in keyof E & string]: { eventName: K; event?: never } & FieldsOf<E[K]>
+}[keyof E & string]
+
+/** BullMQ's own `QueueEventsProducer`, with each event name tied to its fields. */
+export interface QueueEventsProducerView<E extends EventDefinitions> extends QueueEventsProducer<IQueueBackend> {
+  // A property, not a method: its parameter is then checked one way, so two contracts' producers do not mix.
+  readonly publishEvent: (event: PublishedEvent<E>, maxEvents?: number) => Promise<void>
+}
+
+/** The type to inject a contract's events producer as: `TypedQueueEventsProducer<typeof Emails>`. */
+export type TypedQueueEventsProducer<Q> = Q extends QueueRef<any, infer E> ? QueueEventsProducerView<E> : never
+
 /** One function per job of a contract, as `b.worker(queue, handlers)` takes them. */
 export type JobHandlers<S extends JobDefinitions> = {
   [N in keyof S & string]: S[N] extends JobDefinition<infer D, infer R>
@@ -154,15 +215,26 @@ export function job(options?: { data: AnySchema }): JobDefinition<unknown, unkno
  * rather than its own contract. Share the object: the container tells two contracts apart even under one name, and the
  * store does not.
  *
+ * `events` declares the custom events the queue publishes. An event named like one of BullMQ's, such as `completed`,
+ * does not compile.
+ *
  * @example
  * ```ts
- * export const Emails = queue('emails', {
- *   welcome: job<{ userID: string }>(),
- *   digest: job<{ day: string }, number>(),
- * })
+ * export const Emails = queue(
+ *   'emails',
+ *   {
+ *     welcome: job<{ userID: string }>(),
+ *     digest: job<{ day: string }, number>(),
+ *   },
+ *   { events: { sent: event<{ to: string }>() } },
+ * )
  * ```
  */
-export function queue<const S extends JobDefinitions>(name: string, jobs: S): QueueRef<S> {
+export function queue<const S extends JobDefinitions, const E extends EventDefinitions = {}>(
+  name: string,
+  jobs: S,
+  options?: { events?: E & { [K in keyof E & TakenName]: never } },
+): QueueRef<S, E> {
   const refs = Object.fromEntries(
     Object.entries(jobs).map(([job, { data }]) => [
       job,
@@ -170,13 +242,19 @@ export function queue<const S extends JobDefinitions>(name: string, jobs: S): Qu
     ]),
   )
 
+  const eventRefs = Object.fromEntries(
+    Object.keys(options?.events ?? {}).map(key => [key, Object.freeze({ name: key, queue: name })]),
+  )
+
   return Object.freeze({
     name,
     jobs: Object.freeze(refs) as JobRefs<S>,
+    events: Object.freeze(eventRefs) as EventRefs<E>,
     [kKeys]: Object.freeze({
       queue: Symbol(`@caffeinejs/bullmq:queue:${name}`),
       worker: Symbol(`@caffeinejs/bullmq:worker:${name}`),
       events: Symbol(`@caffeinejs/bullmq:queue-events:${name}`),
+      producer: Symbol(`@caffeinejs/bullmq:queue-events-producer:${name}`),
     }),
   })
 }

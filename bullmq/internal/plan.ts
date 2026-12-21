@@ -6,8 +6,8 @@ import { errMessage } from '@caffeinejs/std/err'
 import type {
   DefaultJobOptions,
   FlowProducerOptions,
-  QueueEventsListener,
   QueueEventsOptions,
+  QueueEventsProducerOptions,
   QueueOptions,
   Telemetry,
   WorkerListener,
@@ -73,7 +73,7 @@ export interface QueueEventsPlan {
   readonly queue: QueueRef
   readonly target: ClassSource
   readonly settings: QueueEventsSettings
-  readonly events: ReadonlyMap<Method, keyof QueueEventsListener>
+  readonly events: ReadonlyMap<Method, string>
 }
 
 /** A worker declared with `b.worker(...)`. */
@@ -152,6 +152,12 @@ export class InstancePlan {
     const { telemetry: _, ...base } = this.#baseOptions({ ...queue, ...definedOnly(own) })
 
     return { ...base, autorun: false }
+  }
+
+  /** The options of a queue's `QueueEventsProducer`, which takes no telemetry. */
+  producerOptions(): QueueEventsProducerOptions {
+    const { telemetry: _, ...base } = this.#baseOptions({})
+    return base
   }
 
   flowProducerOptions(): FlowProducerOptions {
@@ -233,7 +239,7 @@ function planListeners(
         queue,
         target,
         settings: optionsOf(target.type, options, settings.config, '@QueueEventsHandler').queueEvents ?? {},
-        events: reflect.members(target.type, OnQueueEvent),
+        events: eventsOf(target.type, queue),
       }
       plans.set(queue, [...(plans.get(queue) ?? []), plan])
     }
@@ -310,6 +316,26 @@ function handlersOf(type: Function, queue: QueueRef): ReadonlyMap<string, Method
   }
 
   return handlers
+}
+
+function eventsOf(type: Function, queue: QueueRef): ReadonlyMap<Method, string> {
+  const events = new Map<Method, string>()
+
+  for (const [method, event] of reflect.members(type, OnQueueEvent)) {
+    if (typeof event === 'string') {
+      events.set(method, event)
+      continue
+    }
+    if (queue.events[event.name] !== event) {
+      throw refused(
+        `Cannot listen to queue "${queue.name}" with "${type.name}": "${String(method)}" listens to event "${event.name}" of another contract, queue "${event.queue}"`,
+        'Give @OnQueueEvent an event of the contract @QueueEventsHandler names',
+      )
+    }
+    events.set(method, event.name)
+  }
+
+  return events
 }
 
 function errorsOf(type: Function): ReadonlyMap<Function, Method> {
