@@ -3,14 +3,14 @@ import type { InferConfig } from '@caffeinejs/application/config'
 import { EnvConfigSource } from '@caffeinejs/application/config/env'
 import { $t } from '@caffeinejs/application/schema'
 import { CaffeineIoC, type OnDestroy } from '@caffeinejs/di'
-import { DataSource, type DataSourceOptions, type Repository } from 'typeorm'
+import { DataSource, type DataSourceOptions } from 'typeorm'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { TypeORMConfigSchema } from './_spectypes/index.js'
 import { type Order, OrderEntity, type User, UserEntity } from './_testdata/entities.testkit.js'
 import { ErrMissingDataSourceOptions } from './errors.js'
-import { $repository } from './injection.js'
-import { dataSourceKey } from './keys.js'
+import { IRepository } from './injection.js'
+import { IDataSource } from './keys.js'
 import { TypeORM } from './plugin.js'
 
 /** What the sql.js driver adds to the entity manager. Not on TypeORM's barrel, so it is named structurally. */
@@ -43,7 +43,7 @@ function memory(overrides: Partial<DataSourceOptions> = {}): DataSourceOptions {
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 class Users {
-  constructor(readonly users: Repository<User>) {}
+  constructor(readonly users: IRepository<User>) {}
 }
 
 describe('TypeORM() feature', function () {
@@ -119,7 +119,7 @@ describe('TypeORM() over a real database', function () {
   it('should hand a working repository, connected before bootstrap() returns', async function () {
     const app = newApplication().install(TypeORM(t => t.dataSource(memory())))
 
-    app.container.bind(Users, t => t.toClass(Users, [$repository(UserEntity)]))
+    app.container.bind(Users, t => t.toClass(Users, [IRepository(UserEntity)]))
 
     await app.bootstrap()
     opened.push(() => app.close())
@@ -135,14 +135,14 @@ describe('TypeORM() over a real database', function () {
   it('should load a relation declared by the entity schema', async function () {
     class Shop {
       constructor(
-        readonly users: Repository<User>,
-        readonly orders: Repository<Order>,
+        readonly users: IRepository<User>,
+        readonly orders: IRepository<Order>,
       ) {}
     }
 
     const app = newApplication().install(TypeORM(t => t.dataSource(memory())))
 
-    app.container.bind(Shop, t => t.toClass(Shop, [$repository(UserEntity), $repository(OrderEntity)]))
+    app.container.bind(Shop, t => t.toClass(Shop, [IRepository(UserEntity), IRepository(OrderEntity)]))
 
     await app.bootstrap()
     opened.push(() => app.close())
@@ -163,7 +163,7 @@ describe('TypeORM() over a real database', function () {
   it('should roll back a transaction started from the injected repository', async function () {
     const app = newApplication().install(TypeORM(t => t.dataSource(memory())))
 
-    app.container.bind(Users, t => t.toClass(Users, [$repository(UserEntity)]))
+    app.container.bind(Users, t => t.toClass(Users, [IRepository(UserEntity)]))
 
     await app.bootstrap()
     opened.push(() => app.close())
@@ -187,13 +187,13 @@ describe('TypeORM() over a real database', function () {
 
   it('should hand the same repository instance to every consumer of the entity', async function () {
     class Readers {
-      constructor(readonly users: Repository<User>) {}
+      constructor(readonly users: IRepository<User>) {}
     }
 
     const app = newApplication().install(TypeORM(t => t.dataSource(memory())))
 
-    app.container.bind(Users, t => t.toClass(Users, [$repository(UserEntity)]))
-    app.container.bind(Readers, t => t.toClass(Readers, [$repository(UserEntity)]))
+    app.container.bind(Users, t => t.toClass(Users, [IRepository(UserEntity)]))
+    app.container.bind(Readers, t => t.toClass(Readers, [IRepository(UserEntity)]))
 
     await app.bootstrap()
     opened.push(() => app.close())
@@ -206,15 +206,15 @@ describe('TypeORM() over a real database', function () {
   it('should resolve an instance name and its key to the same connection', async function () {
     class Pair {
       constructor(
-        readonly byName: Repository<User>,
-        readonly byKey: Repository<User>,
+        readonly byName: IRepository<User>,
+        readonly byKey: IRepository<User>,
       ) {}
     }
 
     const app = newApplication().install(TypeORM('reports', t => t.dataSource(memory())))
 
     app.container.bind(Pair, t =>
-      t.toClass(Pair, [$repository(UserEntity, 'reports'), $repository(UserEntity, dataSourceKey('reports'))]),
+      t.toClass(Pair, [IRepository(UserEntity, 'reports'), IRepository(UserEntity, IDataSource('reports'))]),
     )
 
     await app.bootstrap()
@@ -230,8 +230,8 @@ describe('TypeORM() over a real database', function () {
   it('should keep each named instance on its own connection', async function () {
     class Service {
       constructor(
-        readonly main: Repository<User>,
-        readonly reports: Repository<User>,
+        readonly main: IRepository<User>,
+        readonly reports: IRepository<User>,
       ) {}
     }
 
@@ -239,7 +239,7 @@ describe('TypeORM() over a real database', function () {
       .install(TypeORM(t => t.dataSource(memory())))
       .install(TypeORM('reports', t => t.dataSource(memory())))
 
-    app.container.bind(Service, t => t.toClass(Service, [$repository(UserEntity), $repository(UserEntity, 'reports')]))
+    app.container.bind(Service, t => t.toClass(Service, [IRepository(UserEntity), IRepository(UserEntity, 'reports')]))
 
     await app.bootstrap()
     opened.push(() => app.close())
@@ -254,13 +254,13 @@ describe('TypeORM() over a real database', function () {
     // behind two keys would not satisfy.
     expect(await service.main.count()).toEqual(1)
     expect(await service.reports.count()).toEqual(2)
-    expect(app.container.get(DataSource)).not.toBe(app.container.get(dataSourceKey('reports')))
+    expect(app.container.get(DataSource)).not.toBe(app.container.get(IDataSource('reports')))
   })
 
   it('should reopen a database exported before the application closed', async function () {
     const first = newApplication().install(TypeORM(t => t.dataSource(memory())))
 
-    first.container.bind(Users, t => t.toClass(Users, [$repository(UserEntity)]))
+    first.container.bind(Users, t => t.toClass(Users, [IRepository(UserEntity)]))
 
     await first.bootstrap()
     await first.container.get(Users).users.save({ email: 'ada@example.com' } as User)
@@ -273,7 +273,7 @@ describe('TypeORM() over a real database', function () {
       TypeORM(t => t.dataSource(memory({ synchronize: false, database: snapshot }))),
     )
 
-    second.container.bind(Users, t => t.toClass(Users, [$repository(UserEntity)]))
+    second.container.bind(Users, t => t.toClass(Users, [IRepository(UserEntity)]))
 
     await second.bootstrap()
     opened.push(() => second.close())
@@ -289,7 +289,7 @@ describe('TypeORM() lifecycle', function () {
     class AuditLog implements OnDestroy {
       rowsAtShutdown = -1
 
-      constructor(readonly users: Repository<User>) {}
+      constructor(readonly users: IRepository<User>) {}
 
       async onDestroy(): Promise<void> {
         await this.users.save({ email: 'flushed@example.com' } as User)
@@ -299,7 +299,7 @@ describe('TypeORM() lifecycle', function () {
 
     const app = newApplication().install(TypeORM(t => t.dataSource(memory())))
 
-    app.container.bind(AuditLog, t => t.toClass(AuditLog, [$repository(UserEntity)]))
+    app.container.bind(AuditLog, t => t.toClass(AuditLog, [IRepository(UserEntity)]))
 
     await app.bootstrap()
     opened.push(() => app.close())
@@ -371,7 +371,7 @@ describe('TypeORM() lifecycle', function () {
       TypeORM(t => t.dataSource(memory({ database: new Uint8Array([1, 2, 3, 4, 5]) }))),
     )
 
-    app.container.bind(Users, t => t.toClass(Users, [$repository(UserEntity)]))
+    app.container.bind(Users, t => t.toClass(Users, [IRepository(UserEntity)]))
 
     // The failure belongs to start-up: a driver that cannot open its database must stop the application
     // rather than hand out repositories that throw on first use.
@@ -390,7 +390,7 @@ describe('TypeORM() lifecycle', function () {
     await app.bootstrap()
 
     const main = app.container.get(DataSource)
-    const reports = app.container.get(dataSourceKey('reports'))
+    const reports = app.container.get(IDataSource('reports'))
 
     expect(main.isInitialized && reports.isInitialized).toBe(true)
 

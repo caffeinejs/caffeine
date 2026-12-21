@@ -1,3 +1,4 @@
+import { DeferredCtor } from '@caffeinejs/di'
 import { DataSource, type EntityTarget, type ObjectLiteral } from 'typeorm'
 import { describe, expect, it } from 'vitest'
 
@@ -23,5 +24,11 @@ describe('ErrNoDataSource', function () {
 
   it('should not mistake a missing key for one named "undefined"', function () {
     expect(new ErrNoDataSource(undefined, UserEntity).message).toContain('bound to the key "(undefined)"')
+  })
+
+  it('should name the key a deferred one stands for', function () {
+    const key = new DeferredCtor(() => DataSource)
+
+    expect(new ErrNoDataSource(key, UserEntity).message).toContain('bound to the key "DataSource"')
   })
 })

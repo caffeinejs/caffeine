@@ -5,8 +5,8 @@ import { describe, expect, it } from 'vitest'
 import { type FakeRepository, FakeDataSource } from './_testdata/datasource.testkit.js'
 import { type Order, OrderEntity, type User, UserEntity } from './_testdata/entities.testkit.js'
 import { ErrNoDataSource, ErrNoUniqueDataSource } from './errors.js'
-import { $repository } from './injection.js'
-import { dataSourceKey } from './keys.js'
+import { IRepository } from './injection.js'
+import { IDataSource } from './keys.js'
 
 /** The fake behind an injected repository, so a test can say which DataSource produced it. */
 function fake(repository: Repository<unknown & object>): FakeRepository {
@@ -14,16 +14,16 @@ function fake(repository: Repository<unknown & object>): FakeRepository {
 }
 
 class Users {
-  constructor(readonly users: Repository<User>) {}
+  constructor(readonly users: IRepository<User>) {}
 }
 
-describe('$repository()', function () {
+describe('IRepository()', function () {
   it('should resolve the entity repository from the DataSource bound under TypeORM class', async function () {
     const source = new FakeDataSource('main')
     const di = new CaffeineIoC({ decorators: false })
 
     di.bind(DataSource, t => t.toValue(source.asDataSource()))
-    di.bind(Users, t => t.toClass(Users, [$repository(UserEntity)]))
+    di.bind(Users, t => t.toClass(Users, [IRepository(UserEntity)]))
 
     await di.init()
 
@@ -36,12 +36,12 @@ describe('$repository()', function () {
   it('should take each repository from the DataSource its token names', async function () {
     const main = new FakeDataSource('main')
     const orders = new FakeDataSource('orders')
-    const kOrders = dataSourceKey('orders')
+    const kOrders = IDataSource('orders')
 
     class Service {
       constructor(
-        readonly users: Repository<User>,
-        readonly orders: Repository<Order>,
+        readonly users: IRepository<User>,
+        readonly orders: IRepository<Order>,
       ) {}
     }
 
@@ -49,7 +49,7 @@ describe('$repository()', function () {
 
     di.bind(DataSource, t => t.toValue(main.asDataSource()))
     di.bind(kOrders, t => t.toValue(orders.asDataSource()))
-    di.bind(Service, t => t.toClass(Service, [$repository(UserEntity), $repository(OrderEntity, kOrders)]))
+    di.bind(Service, t => t.toClass(Service, [IRepository(UserEntity), IRepository(OrderEntity, kOrders)]))
 
     await di.init()
 
@@ -63,10 +63,21 @@ describe('$repository()', function () {
     expect(orders.handed).toHaveLength(1)
   })
 
+  it('should resolve the name "default" to the unnamed instance', async function () {
+    const di = new CaffeineIoC({ decorators: false })
+
+    di.bind(DataSource, t => t.toValue(new FakeDataSource('main').asDataSource()))
+    di.bind(Users, t => t.toClass(Users, [IRepository(UserEntity, 'default')]))
+
+    await di.init()
+
+    expect(fake(di.get(Users).users).source).toEqual('main')
+  })
+
   it('should fail at init() rather than at first use when no DataSource is bound', async function () {
     const di = new CaffeineIoC({ decorators: false })
 
-    di.bind(Users, t => t.toClass(Users, [$repository(UserEntity)]))
+    di.bind(Users, t => t.toClass(Users, [IRepository(UserEntity)]))
 
     // The whole point of deciding this while the container compiles: a misconfigured application never
     // reaches a request handler that would fail one caller at a time.
@@ -79,7 +90,7 @@ describe('$repository()', function () {
   it('should name the entity and the key it could not resolve', async function () {
     const di = new CaffeineIoC({ decorators: false })
 
-    di.bind(Users, t => t.toClass(Users, [$repository(UserEntity, dataSourceKey('reports'))]))
+    di.bind(Users, t => t.toClass(Users, [IRepository(UserEntity, IDataSource('reports'))]))
 
     // Without both, the message leaves the reader to guess which of several repositories is unwired.
     await expect(di.init()).rejects.toThrow(/"User"/)
@@ -87,12 +98,12 @@ describe('$repository()', function () {
   })
 
   it('should fail when several DataSources answer to the key and none is primary', async function () {
-    const kShared = dataSourceKey('shared')
+    const kShared = token<DataSource>(Symbol('shared'))
     const di = new CaffeineIoC({ decorators: false })
 
     di.bind(token<DataSource>(Symbol('a')), t => t.toValue(new FakeDataSource('a').asDataSource()).names(kShared))
     di.bind(token<DataSource>(Symbol('b')), t => t.toValue(new FakeDataSource('b').asDataSource()).names(kShared))
-    di.bind(Users, t => t.toClass(Users, [$repository(UserEntity, kShared)]))
+    di.bind(Users, t => t.toClass(Users, [IRepository(UserEntity, kShared)]))
 
     // Picking one silently would make which database a write lands in depend on registration order.
     await expect(di.init()).rejects.toMatchObject({
@@ -102,14 +113,14 @@ describe('$repository()', function () {
   })
 
   it('should take the primary DataSource when several answer to the key', async function () {
-    const kShared = dataSourceKey('shared')
+    const kShared = token<DataSource>(Symbol('shared'))
     const di = new CaffeineIoC({ decorators: false })
 
     di.bind(token<DataSource>(Symbol('a')), t => t.toValue(new FakeDataSource('a').asDataSource()).names(kShared))
     di.bind(token<DataSource>(Symbol('b')), t =>
       t.toValue(new FakeDataSource('b').asDataSource()).names(kShared).primary(),
     )
-    di.bind(Users, t => t.toClass(Users, [$repository(UserEntity, kShared)]))
+    di.bind(Users, t => t.toClass(Users, [IRepository(UserEntity, kShared)]))
 
     await di.init()
 
@@ -119,12 +130,12 @@ describe('$repository()', function () {
 
   it('should yield undefined for an optional repository when no DataSource is bound', async function () {
     class MaybeUsers {
-      constructor(readonly users: Repository<User> | undefined) {}
+      constructor(readonly users: IRepository<User> | undefined) {}
     }
 
     const di = new CaffeineIoC({ decorators: false })
 
-    di.bind(MaybeUsers, t => t.toClass(MaybeUsers, [$i.optional($repository(UserEntity))]))
+    di.bind(MaybeUsers, t => t.toClass(MaybeUsers, [$i.optional(IRepository(UserEntity))]))
 
     await di.init()
 
@@ -134,17 +145,17 @@ describe('$repository()', function () {
 
   it('should inject a repository into a property', async function () {
     class PropertyUsers {
-      users!: Repository<User>
+      users!: IRepository<User>
     }
 
     const di = new CaffeineIoC({ decorators: false })
 
     di.bind(DataSource, t => t.toValue(new FakeDataSource('main').asDataSource()))
-    di.bind(PropertyUsers, t => t.toSelf().injectProperty('users', $repository(UserEntity)))
+    di.bind(PropertyUsers, t => t.toSelf().injectProperty('users', IRepository(UserEntity)))
 
     await di.init()
 
-    // The resolver runs for a member injection too, which is the path `@Inject($repository(...))` takes.
+    // The resolver runs for a member injection too, which is the path `@Inject(IRepository(...))` takes.
     expect(fake(di.get(PropertyUsers).users).source).toEqual('main')
   })
 })

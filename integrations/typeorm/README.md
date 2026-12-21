@@ -13,21 +13,25 @@ Entities are [`EntitySchema`](https://typeorm.io/docs/entity/separating-entity-d
 classes — see [Entities](#entities).
 
 ```ts
-import { $repository, TypeORM } from '@caffeinejs/typeorm'
+import { IRepository, TypeORM } from '@caffeinejs/typeorm'
 
 const app = createApplication().install(
   TypeORM(t => t.dataSource({ type: 'postgres', url: process.env.DATABASE_URL, entities: [UserEntity] })),
 )
 
-@Injectable([$repository(UserEntity)])
+@Injectable([IRepository(UserEntity)])
 class Users {
-  constructor(private readonly users: Repository<User>) {}
+  constructor(private readonly users: IRepository<User>) {}
 
   byEmail(email: string) {
     return this.users.findOneBy({ email })
   }
 }
 ```
+
+Each key and the type of its parameter share one name: `IRepository(UserEntity)` in the list, `IRepository<User>` in
+the constructor. `IRepository<typeof UserEntity>` is the same type. A class generic over its entity uses TypeORM's
+`Repository<E>` instead.
 
 The connection is open before `bootstrap()` returns and closed during `close()`, after everything that used it.
 
@@ -52,31 +56,40 @@ app.install(
 ## Several databases
 
 An unnamed feature binds its DataSource under TypeORM's `DataSource`. A named one binds under
-`dataSourceKey(name)` and nothing else, so the two never contend:
+`IDataSource(name)` and nothing else, so the two never contend:
 
 ```ts
 const app = createApplication()
   .install(TypeORM(t => t.dataSource(mainOptions)))
   .install(TypeORM('reports', t => t.dataSource(reportsOptions)))
 
-@Injectable([$repository(UserEntity), $repository(EventEntity, 'reports')])
+@Injectable([IRepository(UserEntity), IRepository(EventEntity, 'reports')])
 class Dashboard {
   constructor(
-    private readonly users: Repository<User>,
-    private readonly events: Repository<Event>,
+    private readonly users: IRepository<User>,
+    private readonly events: IRepository<Event>,
   ) {}
 }
 ```
 
-The second argument is the instance name, written exactly as it was installed. `dataSourceKey('reports')`
-produces the same key and is what you pass when you hold a token rather than a name.
+The second argument is the instance name, written exactly as it was installed. `IDataSource('reports')` is the key
+the name stands for, and works there too.
+
+To inject the DataSource itself, use that key. `IDataSource()` is the unnamed one, the same key as `DataSource`:
+
+```ts
+@Injectable([IDataSource('reports')])
+class ReportExport {
+  constructor(private readonly reports: IDataSource) {}
+}
+```
 
 The name is folded into the feature's identity (`typeorm` vs `typeorm:reports`), so installing the same
 instance twice throws `ErrFeatureAlreadyInstalled`.
 
 ## Providing the DataSource yourself
 
-The feature is optional. A `@Configuration` class works just as well, and `$repository` finds it the
+The feature is optional. A `@Configuration` class works just as well, and `IRepository` finds it the
 same way:
 
 ```ts
@@ -92,16 +105,16 @@ class Datasources {
 
 A second DataSource is `@ProvidesAsync(DataSource, kReports)`, which binds it under `kReports` alone — the
 name on `@Provides` replaces the key rather than qualifying it. Pass that same token as the second argument
-to `$repository`. Make it a **symbol** token: a string there is read as an instance name, not as a
+to `IRepository`. Make it a **symbol** token: a string there is read as an instance name, not as a
 key.
 
 ## Composing with `$i`
 
-`$repository(...)` produces the same kind of value the `$i` helpers do, so it composes with them:
+`IRepository(...)` produces the same kind of value the `$i` helpers do, so it composes with them:
 
 ```ts
-$i.optional($repository(UserEntity)) // Repository<User> | undefined
-$i.provide($repository(UserEntity)) // Provider<Repository<User>>
+$i.optional(IRepository(UserEntity)) // Repository<User> | undefined
+$i.provide(IRepository(UserEntity)) // Provider<Repository<User>>
 ```
 
 `$i.allOf` and `$i.mapped` do not: each decides what an injection resolves to, and so does this one, so the
