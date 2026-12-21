@@ -201,6 +201,41 @@ describe.skipIf(!up)('PostgresIdempotencyStore on PostgreSQL', { timeout: 60_000
     })
   }
 
+  // A library may wrap the driver's error, as Drizzle and Prisma do: a locked record must not be told by an error code.
+  it('answers a claim in flight while a transaction holds the record, through a client that wraps every error', async () => {
+    const t = await table()
+    const store = new PostgresIdempotencyStore(
+      {
+        async query(text, values) {
+          try {
+            return await pool.query(text, values)
+          } catch (error) {
+            throw new Error('Failed query', { cause: error })
+          }
+        },
+      },
+      { table: t.name },
+    )
+    try {
+      const lease = { key: newKey(), owner: randomUUID() }
+      await store.acquire({ ...lease, fingerprint: 'f', lockTTL: 30 * Second })
+      await inTransaction(pool, async client => {
+        expect(await store.complete(lease, new Uint8Array([7]), 60 * Second, { transaction: client })).toBe(true)
+
+        const found = await store.acquire({
+          key: lease.key,
+          owner: randomUUID(),
+          fingerprint: 'f',
+          lockTTL: 30 * Second,
+        })
+
+        expect(found).toEqual({ state: 'in-flight', fingerprint: 'f' })
+      })
+    } finally {
+      await t.drop()
+    }
+  })
+
   // A completion cut at storeTimeout keeps running in the server, and the next heartbeat repeats it: the repeat waits on
   // the first write's row lock, then must find what that write committed.
   it('answers true to the owner repeating a complete that waited on its first write, and keeps that outcome', async () => {

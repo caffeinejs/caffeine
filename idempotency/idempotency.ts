@@ -81,7 +81,7 @@ export interface IdempotentRunOptions<T = unknown> extends IdempotentCallOptions
 
 export interface IdempotentCompleteOptions {
   /**
-   * A transaction of the store's technology, such as a `pg` client inside `BEGIN`. The record then commits or
+   * The transaction the record joins, in the form the store accepts, handed to it unchanged. The record then commits or
    * rolls back with it. A store that cannot join it rejects. Roll back when the call rejects, whatever the error.
    *
    * Once a write inside it succeeds, the transaction decides: a later `complete`, `completeWithoutOutcome` or

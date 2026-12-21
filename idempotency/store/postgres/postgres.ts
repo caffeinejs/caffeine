@@ -13,7 +13,13 @@ import type {
   IdempotencyStoreCallOptions,
 } from '../../store.js'
 
-/** The part of a `pg` `Pool`, `Client` or `PoolClient` this store calls. A PGlite instance fits too. */
+/**
+ * What this store calls. A `pg` `Pool`, `Client` or `PoolClient` and a PGlite instance fit as they are.
+ *
+ * For any other library, wrap its client or its transaction: `query` runs `text`, whose placeholders are `$1`, `$2`
+ * and so on, with `values` (strings, numbers and a `Uint8Array`), and resolves the rows, a `bytea` column as a
+ * `Uint8Array`.
+ */
 export interface PostgresClient {
   query(text: string, values?: unknown[]): Promise<{ rows: unknown[] }>
 }
@@ -30,7 +36,7 @@ const ACQUIRE_ROUNDS = 3
 const MAX_IDENTIFIER = 63
 
 /**
- * An {@link IdempotencyStore} on a PostgreSQL table, for every instance of an application to share.
+ * The reference {@link IdempotencyStore}, on a PostgreSQL table, for every instance of an application to share.
  *
  * The client is the caller's: the store never connects it, closes it or imports a driver. Give it a pool, since
  * heartbeats run beside the request. Time is always the database's `clock_timestamp()`, so the clocks of the instances
@@ -40,8 +46,10 @@ const MAX_IDENTIFIER = 63
  * `connectionTimeoutMillis` and a `statement_timeout` that together stay below `storeTimeout`, so a blocked statement is
  * canceled and answered first, each statement on its own when a claim or a repeated completion runs several, and a `query_timeout` above it, so the pool drops a connection whose server never answers.
  *
- * `complete` given a `transaction` (the `pg` client that ran `BEGIN`, never the pool) writes on it, so the record
- * commits or rolls back with the effects written in it, and a holder whose lease was taken over cannot commit.
+ * `complete` given a `transaction`, a {@link PostgresClient} that runs in the caller's transaction (the `pg` client
+ * that ran `BEGIN`, never the pool), writes on it, so the record commits or rolls back with the effects written in it,
+ * and a holder whose lease was taken over cannot commit. One that runs outside it, such as a wrapped pool, cannot be
+ * told apart: the record would then outlive a rollback.
  *
  * A completed record is kept for `ttl` from its commit, however long the transaction stayed open: a deferred trigger
  * dates it as the transaction commits. That costs each completion a second update of the row, and a transaction that
@@ -105,14 +113,17 @@ END $$`,
     // between the two statements, and the next round then takes it.
     for (let round = 0; round < ACQUIRE_ROUNDS; round++) {
       throwIfAborted(options)
-      let taken
-      try {
-        taken = await this.#client.query(this.#sql.acquire, [claim.key, claim.fingerprint, claim.owner, claim.lockTTL])
-      } catch (error) {
-        if (!isLocked(error)) {
-          throw error
-        }
+      const [claimed] = (await rowsOf(this.#client, this.#sql.acquire, [
+        claim.key,
+        claim.fingerprint,
+        claim.owner,
+        claim.lockTTL,
+      ])) as [{ claim: 'taken' | 'locked' | 'missed' }]
+      if (claimed.claim === 'taken') {
+        return { state: 'acquired' }
+      }
 
+      if (claimed.claim === 'locked') {
         const held = await this.#peek(claim, options)
         if (held === undefined) {
           continue
@@ -121,13 +132,9 @@ END $$`,
         return held
       }
 
-      if (taken.rows.length > 0) {
-        return { state: 'acquired' }
-      }
-
       throwIfAborted(options)
-      const found = await this.#client.query(this.#sql.find, [claim.key])
-      const row = found.rows[0] as { fingerprint: string; outcome: Uint8Array | null } | undefined
+      const found = await rowsOf(this.#client, this.#sql.find, [claim.key])
+      const row = found[0] as { fingerprint: string; outcome: Uint8Array | null } | undefined
       if (row !== undefined) {
         return foundResult(row)
       }
@@ -143,15 +150,15 @@ END $$`,
     options: IdempotencyStoreCallOptions | undefined,
   ): Promise<IdempotencyAcquireResult | undefined> {
     throwIfAborted(options)
-    const peeked = await this.#client.query(this.#sql.peek, [claim.key])
-    const row = peeked.rows[0] as { fingerprint: string; outcome: Uint8Array | null; live: boolean } | undefined
+    const peeked = await rowsOf(this.#client, this.#sql.peek, [claim.key])
+    const row = peeked[0] as { fingerprint: string; outcome: Uint8Array | null; state: 'live' | 'expired' } | undefined
     if (row === undefined) {
       return undefined
     }
 
     // A lease, lapsed or not, that a transaction holds: its completion may yet commit. An expired record a takeover or
     // a prune holds is dead: it decides nothing about this call.
-    if (row.outcome === null || row.live) {
+    if (row.outcome === null || row.state === 'live') {
       return foundResult(row)
     }
 
@@ -160,8 +167,8 @@ END $$`,
 
   async extend(lease: IdempotencyLease, lockTTL: Duration, options?: IdempotencyStoreCallOptions): Promise<boolean> {
     throwIfAborted(options)
-    const result = await this.#client.query(this.#sql.extend, [lease.key, lease.owner, lockTTL])
-    return result.rows.length > 0
+    const extended = await rowsOf(this.#client, this.#sql.extend, [lease.key, lease.owner, lockTTL])
+    return extended.length > 0
   }
 
   async complete(
@@ -173,8 +180,8 @@ END $$`,
     throwIfAborted(options)
     const client =
       options?.transaction === undefined ? this.#client : transactionClient(options.transaction, this.#client)
-    const result = await client.query(this.#sql.complete, [lease.key, lease.owner, outcome, ttl])
-    if (result.rows.length > 0) {
+    const completed = await rowsOf(client, this.#sql.complete, [lease.key, lease.owner, outcome, ttl])
+    if (completed.length > 0) {
       return true
     }
 
@@ -185,14 +192,14 @@ END $$`,
 
     // A statement of its own: its snapshot sees what a first write, still running as the update started, committed.
     throwIfAborted(options)
-    const landed = await this.#client.query(this.#sql.landed, [lease.key, lease.owner])
-    return landed.rows.length > 0
+    const landed = await rowsOf(this.#client, this.#sql.landed, [lease.key, lease.owner])
+    return landed.length > 0
   }
 
   async release(lease: IdempotencyLease, options?: IdempotencyStoreCallOptions): Promise<boolean> {
     throwIfAborted(options)
-    const result = await this.#client.query(this.#sql.release, [lease.key, lease.owner])
-    return result.rows.length > 0
+    const released = await rowsOf(this.#client, this.#sql.release, [lease.key, lease.owner])
+    return released.length > 0
   }
 
   /**
@@ -200,27 +207,32 @@ END $$`,
    * whose lapsed lease was pruned finds it gone, as if it had been taken over.
    */
   async prune(limit = 1000): Promise<number> {
-    const result = await this.#client.query(this.#sql.prune, [limit])
-    return result.rows.length
+    const pruned = await rowsOf(this.#client, this.#sql.prune, [limit])
+    return pruned.length
   }
 }
 
 function statements(t: string) {
   const later = (param: string) => `clock_timestamp() + ${param}::double precision * interval '1 millisecond'`
   return {
-    // `busy` takes the row lock first, and fails at once with 55P03 when another transaction holds it: reading it in
-    // the FROM is what makes PostgreSQL evaluate it before the insert.
-    acquire: `WITH busy AS (SELECT 1 FROM ${t} WHERE key = $1 FOR UPDATE NOWAIT)
-INSERT INTO ${t} AS r (key, fingerprint, owner, outcome, ttl, expires_at)
+    // Answers one row. `mine` locks the record, or skips it when another transaction holds it, so a lock is a word in a
+    // column: a library may wrap an error, and resolve a boolean as text, where 'f' is truthy.
+    acquire: `WITH held AS (SELECT 1 FROM ${t} WHERE key = $1),
+mine AS (SELECT 1 FROM ${t} WHERE key = $1 FOR UPDATE SKIP LOCKED),
+claimed AS (INSERT INTO ${t} AS r (key, fingerprint, owner, outcome, ttl, expires_at)
 SELECT $1::text, $2::text, $3::text, NULL, NULL, ${later('$4')}
-FROM (SELECT count(*) FROM busy) AS b
+WHERE NOT EXISTS (SELECT 1 FROM held) OR EXISTS (SELECT 1 FROM mine)
 ON CONFLICT (key) DO UPDATE
   SET fingerprint = EXCLUDED.fingerprint, owner = EXCLUDED.owner, outcome = NULL, ttl = NULL,
     expires_at = EXCLUDED.expires_at
   WHERE r.expires_at <= clock_timestamp()
-RETURNING 1`,
+RETURNING 1)
+SELECT CASE
+  WHEN EXISTS (SELECT 1 FROM claimed) THEN 'taken'
+  WHEN EXISTS (SELECT 1 FROM held) AND NOT EXISTS (SELECT 1 FROM mine) THEN 'locked'
+  ELSE 'missed' END AS claim`,
     find: `SELECT fingerprint, outcome FROM ${t} WHERE key = $1 AND expires_at > clock_timestamp()`,
-    peek: `SELECT fingerprint, outcome, expires_at > clock_timestamp() AS live FROM ${t} WHERE key = $1`,
+    peek: `SELECT fingerprint, outcome, CASE WHEN expires_at > clock_timestamp() THEN 'live' ELSE 'expired' END AS state FROM ${t} WHERE key = $1`,
     extend: `UPDATE ${t} SET expires_at = ${later('$3')} WHERE key = $1 AND owner = $2 AND outcome IS NULL RETURNING 1`,
     complete: `UPDATE ${t} SET outcome = $3, ttl = $4, expires_at = ${later('$4')} WHERE key = $1 AND owner = $2 AND outcome IS NULL RETURNING 1`,
     landed: `SELECT 1 FROM ${t} WHERE key = $1 AND owner = $2 AND outcome IS NOT NULL`,
@@ -286,7 +298,9 @@ function transactionClient(transaction: unknown, own: PostgresClient): PostgresC
   ) {
     throw new ErrIdempotencyConfiguration(
       errMessage('Cannot complete the idempotency record in the given transaction: it has no query method')
-        .solutions('Pass the pg client that ran BEGIN, such as the PoolClient from pool.connect()')
+        .solutions(
+          'Pass an object whose query(text, values) runs in the transaction and resolves to { rows }, such as the pg client that ran BEGIN',
+        )
         .reference('@caffeinejs/idempotency', ErrIdempotencyConfiguration)
         .build(),
     )
@@ -308,9 +322,21 @@ function foundResult(row: { fingerprint: string; outcome: Uint8Array | null }): 
     : { state: 'completed', fingerprint: row.fingerprint, outcome: new Uint8Array(row.outcome) }
 }
 
-// SQLSTATE 55P03, lock_not_available: `FOR UPDATE NOWAIT` found the row held.
-function isLocked(error: unknown): boolean {
-  return (error as { code?: unknown } | null)?.code === '55P03'
+// The rows a statement answered: a client that is not `pg`'s may resolve another shape.
+async function rowsOf(client: PostgresClient, text: string, values: unknown[]): Promise<unknown[]> {
+  const result = await client.query(text, values)
+  if (!Array.isArray(result?.rows)) {
+    throw new ErrIdempotencyConfiguration(
+      errMessage(
+        'Cannot read the rows of an idempotency statement: query did not resolve to an object with a rows array',
+      )
+        .solutions('Wrap the client or the transaction in an object whose query(text, values) resolves to { rows }')
+        .reference('@caffeinejs/idempotency', ErrIdempotencyConfiguration)
+        .build(),
+    )
+  }
+
+  return result.rows
 }
 
 function throwIfAborted(options: IdempotencyStoreCallOptions | undefined): void {

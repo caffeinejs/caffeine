@@ -68,7 +68,9 @@ export class MemoryIdempotencyStore implements IdempotencyStore {
     if (options?.transaction !== undefined) {
       throw new ErrIdempotencyConfiguration(
         errMessage('Cannot complete the idempotency record in a transaction: the memory store has none')
-          .solutions('Use PostgresIdempotencyStore from @caffeinejs/idempotency/store/postgres')
+          .solutions(
+            'Use a store that joins the transactions of your database, such as PostgresIdempotencyStore from @caffeinejs/idempotency/store/postgres',
+          )
           .reference('@caffeinejs/idempotency', ErrIdempotencyConfiguration)
           .build(),
       )

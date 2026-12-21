@@ -9,7 +9,9 @@ export type IdempotencyConfigurer<C = unknown> = FeatureConfigurer<IdempotencyBu
  * Installs idempotency: binds `IdempotencyService` and `IdempotencyContext`, and weaves every `@Idempotent` method.
  * The HTTP plugin `idempotency()` from `@caffeinejs/idempotency/http` runs on what it binds.
  *
- * A store is mandatory; `MemoryIdempotencyStore` comes from `@caffeinejs/idempotency/store/memory`:
+ * A store is mandatory: any `IdempotencyStore`, such as `PostgresIdempotencyStore` from
+ * `@caffeinejs/idempotency/store/postgres`, or `MemoryIdempotencyStore` from `@caffeinejs/idempotency/store/memory` for
+ * one process:
  *
  * ```ts
  * .install(Idempotency(i => i.store(new PostgresIdempotencyStore(pool)).ttl(24 * Hour)))

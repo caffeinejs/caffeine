@@ -22,7 +22,10 @@ export interface IdempotencyStoreCallOptions {
 }
 
 export interface IdempotencyCompleteOptions extends IdempotencyStoreCallOptions {
-  /** A transaction of the store's own technology that the write joins. A store that has none rejects. */
+  /**
+   * What the caller passed to `complete`, unchanged: each store says what it accepts. The write joins it, and a store
+   * that has none rejects.
+   */
   transaction?: unknown
 }
 
