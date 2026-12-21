@@ -18,7 +18,7 @@ import {
   ErrHTTPUnsupportedMediaType,
   kAuthzOpts,
   listenersOf,
-  RouteInventory,
+  RouteRegistry,
   Router,
   type HTTPPlugin,
   type HTTPPluginConfigurer,
@@ -334,7 +334,7 @@ function devToolsPlugin<C>(options: DevToolsOptions, events?: EventsTool): HTTPP
 
     router.mount(
       // Linked where they serve: under the scope's path.
-      indexRouter(context.container.get(RouteInventory), `${context.server.prefix}${options.path}`, TOOLS),
+      indexRouter(context.container.get(RouteRegistry), `${context.server.prefix}${options.path}`, TOOLS),
       ...builtInRouters(context.container, context.store as ConfigStore<unknown>, options, events),
     )
 
@@ -366,7 +366,7 @@ function builtInRouters(
     configRouter(new ConfigTool(store, { showValues: options.showConfigValues, redact: options.redact })),
     routesRouter(
       new RoutesTool(
-        container.get(RouteInventory),
+        container.get(RouteRegistry),
         container.getOptional(AuthenticationSchemeProvider),
         container.getOptional(kAuthzOpts),
       ),
@@ -378,12 +378,12 @@ function builtInRouters(
 }
 
 /** `GET /devtools`: every tool, linked to each route it serves, as the application registered them. */
-function indexRouter(inventory: RouteInventory, path: string, tools: readonly ToolInfo[]) {
+function indexRouter(registry: RouteRegistry, path: string, tools: readonly ToolInfo[]) {
   return new Router('')
     .get('')
     .schema({ response: { 200: DevToolsIndexSchema } })
     .handler((): DevToolsIndex => {
-      const routes = inventory.servers.flatMap(server => server.routes)
+      const routes = registry.servers.flatMap(server => server.routes)
 
       return {
         tools: tools.map(tool => {

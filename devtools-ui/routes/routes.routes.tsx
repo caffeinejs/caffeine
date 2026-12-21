@@ -10,12 +10,11 @@ const EVERY_SERVER = '*'
 
 type RouteRecord = ServerRoutesRecord['routes'][number]
 
-/** How cross-origin protection on a route reads on its badge: a route nothing covers is what a reviewer looks for. */
-const CSRF_TONE = { protected: 'good', safe: 'good', uncovered: 'warn', exempt: 'muted', excluded: 'muted' } as const
+const CSRF_TONE = { safe: 'good', exempt: 'muted' } as const
 
 /**
  * Every route of every server and what each requires, with what protects the application as a whole above it. A
- * route nothing authenticates, authorizes or guards is marked, since that is what a reviewer looks for.
+ * route nothing authorizes is marked, since that is what a reviewer looks for.
  */
 export const routesRouter = new Router('/routes')
   .inject({ api: DevToolsAPI, config: kConfig })
@@ -62,9 +61,13 @@ export const routesRouter = new Router('/routes')
           {shown.map(server => (
             <>
               <h2 safe>{server.server === '' ? "The application's own server" : `Listener ${server.server}`}</h2>
-              <p class="muted" safe>
-                {`Gates: ${display(security.gates.find(gate => gate.server === server.server)?.gates)}${basePathOf(server)}`}
-              </p>
+              {server.basePath === '' ? (
+                ''
+              ) : (
+                <p class="muted" safe>
+                  {`Base path ${server.basePath}`}
+                </p>
+              )}
               <Table>
                 <thead>
                   <tr>
@@ -82,14 +85,18 @@ export const routesRouter = new Router('/routes')
                     <tr>
                       <td safe>{route.methods.join(' ')}</td>
                       <td>
-                        <code safe>{route.url}</code> {route.kind === 'raw' ? <Badge tone="muted" text="raw" /> : ''}
+                        <code safe>{route.url}</code>
                       </td>
                       <td safe>{display([route.group, route.handler].filter(Boolean).join('.'))}</td>
                       <td>{authentication(route)}</td>
                       <td>{authorization(route)}</td>
                       <td safe>{display(route.security.guards)}</td>
                       <td>
-                        <Badge tone={CSRF_TONE[route.security.csrf]} text={route.security.csrf} />
+                        {route.security.csrf === undefined ? (
+                          display(undefined)
+                        ) : (
+                          <Badge tone={CSRF_TONE[route.security.csrf]} text={route.security.csrf} />
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -102,10 +109,6 @@ export const routesRouter = new Router('/routes')
     })
   })
 
-function basePathOf(server: ServerRoutesRecord): string {
-  return server.basePath === '' ? '' : ` · base path ${server.basePath}`
-}
-
 function authentication(route: RouteRecord): JSX.Element {
   const auth = route.security.authentication
 
@@ -113,13 +116,7 @@ function authentication(route: RouteRecord): JSX.Element {
     return <Badge tone="muted" text="exempt" />
   }
 
-  if (auth.gate === undefined) {
-    return <Badge tone="warn" text="no gate" />
-  }
-
-  return (
-    <span safe>{`${auth.gate}: ${display(auth.schemes)}${auth.allowAnonymous ? ' (anonymous allowed)' : ''}`}</span>
-  )
+  return <span safe>{`${display(auth.schemes)}${auth.allowAnonymous ? ' (anonymous allowed)' : ''}`}</span>
 }
 
 function authorization(route: RouteRecord): JSX.Element {

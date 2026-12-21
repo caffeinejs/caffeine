@@ -2,11 +2,10 @@ import { $t, type InferSchema } from '@caffeinejs/application/schema'
 
 const Strings = $t.Array($t.String())
 
-/** One route, as `RouteInventory` from `@caffeinejs/http` records it. */
+/** One route, by what it declares. */
 export const RouteSchema = $t.Object({
   methods: Strings,
   url: $t.String(),
-  kind: $t.UnionEnum(['compiled', 'raw']),
   handler: $t.Optional($t.String()),
   group: $t.Optional($t.String()),
   produces: $t.Optional($t.String()),
@@ -26,9 +25,9 @@ export const RouteSchema = $t.Object({
   security: $t.Object({
     authentication: $t.Object({
       skipped: $t.Boolean(),
+      /** The schemes the route names; empty when it leaves the choice to its gate. */
       schemes: Strings,
       allowAnonymous: $t.Boolean(),
-      gate: $t.Optional($t.String()),
     }),
     authorization: $t.Object({
       protected: $t.Boolean(),
@@ -38,7 +37,11 @@ export const RouteSchema = $t.Object({
       defaultPolicy: $t.Boolean(),
     }),
     guards: Strings,
-    csrf: $t.UnionEnum(['protected', 'exempt', 'excluded', 'safe', 'uncovered']),
+    /**
+     * `exempt`: the route is marked exempt. `safe`: it answers safe methods alone, which are never checked. Absent
+     * otherwise: whether a `csrf()` covers it is not reported.
+     */
+    csrf: $t.Optional($t.UnionEnum(['exempt', 'safe'])),
   }),
 })
 
@@ -64,8 +67,6 @@ export const SecuritySchema = $t.Object({
     /** The policy a bare `@Authorize()` asks for. */
     defaultPolicy: $t.Optional($t.String()),
   }),
-  /** The authentication gates each server runs, by label: a server with none authenticates nobody. */
-  gates: $t.Array($t.Object({ server: $t.String(), gates: Strings })),
 })
 
 export type ServerRoutesRecord = InferSchema<typeof ServerRoutesSchema>

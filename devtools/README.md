@@ -94,13 +94,13 @@ Every path below is under `/devtools`. `GET /devtools` lists every tool with lin
 
 ### `routes`
 
-`routes` lists every route of every server. That includes the routes plugins mount and the raw ones, such as
-health probes and static files. For each route it shows:
+`routes` lists every route of every server. That includes the routes plugins mount, such as
+those of health probes and static files. For each route it shows:
 
-- the gate that authenticates it, and its schemes
-- whether it is protected, with its policies and roles, and whether the fallback policy applies to it
+- the schemes it declares
+- whether it is protected, with its policies, roles and fallback
 - its guards
-- what cross-origin protection does on it: `protected`, `exempt`, `excluded`, `safe` or `uncovered`
+- whether it is exempt from the cross-origin check or answers safe methods alone
 
 ### `refreshables`
 

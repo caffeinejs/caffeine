@@ -85,7 +85,7 @@ secret, never written in the pod spec or a `docker run` line.
 | Health               | Every indicator with its details, and the availability                                                                                                                |
 | Dependency injection | The graph, which you can drag, zoom and click to trace a binding, and the table of bindings. Filter them by key; the framework's own bindings are included on request |
 | Configuration        | Every value's path and origin, and each layer that set it. Values appear when the application shows them, with secrets masked                                         |
-| Routes               | Every route of every server: its gate and schemes, its roles and policies, its guards, its cross-origin protection                                                    |
+| Routes               | Every route of every server: its schemes, its roles and policies, its guards, whether it is exempt from cross-origin protection                                       |
 | Refreshables         | The refresh-scoped injectables, refreshed all at once, by label, or one at a time                                                                                     |
 | Container events     | What the container did since the devtools attached to it                                                                                                              |
 | Runtime              | CPU, event loop, heap and resident memory as shares, then memory, heap, CPU time and active resources                                                                 |
