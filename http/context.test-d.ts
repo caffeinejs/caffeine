@@ -9,6 +9,10 @@ declare const ctx: IContext
 
 // @ts-expect-error -- a request reads a route's options and writes none
 ctx.route!.options.cors = false
+// @ts-expect-error -- a request reads its route; a route's own hooks are added in `onRoute` alone
+ctx.route!.onRequest(() => undefined)
+// @ts-expect-error -- the compiled authorization is read, never written
+ctx.route!.authorization.authorizer = undefined
 
 declare module './context.js' {
   interface ContextVariableMap {

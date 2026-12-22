@@ -4,8 +4,8 @@ import { errMessage } from '@caffeinejs/std/err'
 
 import type { CookieSerializeOptions } from './core/cookie/options.js'
 import { ErrCaffeineWebApplication } from './core/error/common.js'
-import type { ServedRoute } from './core/lifecycle/route_definition.js'
 import type { RouteOptions } from './core/routing/options.js'
+import type { Route } from './core/routing/route.js'
 import type { AuthenticationState } from './core/security/auth/authentication_state.js'
 import { type Principal } from './core/security/identity.js'
 import type { ContextPlatform } from './core/server/platform.js'
@@ -208,7 +208,7 @@ export interface IContext<
    * The route the request matched, as `onRoute` hooks saw it. `undefined` when no route matched, and for a route
    * Caffeine did not compile itself. What the route set for its plugins is {@link IContext.options}.
    */
-  get route(): ServedRoute | undefined
+  get route(): Route | undefined
 
   /**
    * The options the matched route and its groups set with `config(...)` or `@RouteOptions(...)`, and what plugins wrote

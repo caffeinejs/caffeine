@@ -27,8 +27,8 @@ import { ErrHTTPBadRequest } from '../error/http.js'
 import { newProblem } from '../error/problem.js'
 import type { ValidationSlot } from '../error/validation.js'
 import { asError, isThenable, type SendPayload } from '../lifecycle/lifecycle.js'
-import type { ServedRoute } from '../lifecycle/route_definition.js'
 import { kNoRouteOptions, type RouteOptions } from '../routing/options.js'
+import type { Route } from '../routing/route.js'
 import type { AuthenticationState } from '../security/auth/authentication_state.js'
 import type { Principal } from '../security/identity.js'
 import type { CompiledSerializer } from '../validation/validation.js'
@@ -358,7 +358,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   }
 
   /** @see {@link IContext.route} */
-  get route(): ServedRoute | undefined {
+  get route(): Route | undefined {
     return this.#store.definition
   }
 

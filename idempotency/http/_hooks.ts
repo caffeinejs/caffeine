@@ -94,7 +94,7 @@ export function attachIdempotencyHooks(
 
   const where = `${route.methods.join('|')} ${route.url}`
 
-  if (route.route.bodyAs === 'stream' && options.fingerprint === undefined) {
+  if (route.bodyAs === 'stream' && options.fingerprint === undefined) {
     throw new ErrIdempotencyConfiguration(
       errMessage(`Cannot protect "${where}": the route reads its body as a stream, which cannot be fingerprinted`)
         .solutions(
@@ -601,7 +601,7 @@ function httpExecution(
 
       // Read once: the expiry check after the write must ask about the transaction the write went out with.
       const { transaction } = options
-      const status = options.status ?? route.route.statusCode ?? 200
+      const status = options.status ?? route.statusCode ?? 200
       // Replayed, another would be refused: the work would be committed with a receipt no retry can receive.
       if (!Number.isInteger(status) || status < 200 || status > 599) {
         throw new ErrIdempotencyConfiguration(

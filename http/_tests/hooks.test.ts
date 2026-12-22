@@ -10,7 +10,7 @@ import {
   type Guard,
   type IContext,
   Responder,
-  type RouteDefinition,
+  type Route,
   Router,
   type SendPayload,
 } from '../index.js'
@@ -806,7 +806,7 @@ describe('lifecycle hooks', () => {
   })
 
   it('hands a hook the route the request matched, and none on a miss', async () => {
-    const seen: Array<RouteDefinition | undefined> = []
+    const seen: Array<Route | undefined> = []
 
     const a = await boot(a =>
       a

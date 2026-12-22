@@ -42,3 +42,10 @@ type _NotAHook = HookFn<'preValidation'>
 expectTypeOf<keyof RequestHookMethods>().toEqualTypeOf<RequestHookName>()
 expectTypeOf<keyof ServerHookMethods>().toEqualTypeOf<keyof ServerHooks>()
 expectTypeOf<HookName>().toExtend<`on${string}`>()
+
+/** An `onRoute` hook writes the route's options and adds its hooks, and reads what the route compiled. */
+declare const definition: RouteDefinition
+definition.options.cors = false
+definition.onRequest(() => undefined)
+// @ts-expect-error -- the compiled authorization is read, never written
+definition.authorization.authorizer = undefined

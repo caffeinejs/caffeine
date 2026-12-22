@@ -1,10 +1,4 @@
-import {
-  defaultProblemFormats,
-  routeURL,
-  type AuthSchemeDescriptor,
-  type IRoute,
-  type IRouteGroup,
-} from '@caffeinejs/http'
+import { defaultProblemFormats, type AuthSchemeDescriptor, type Route } from '@caffeinejs/http'
 import { errMessage } from '@caffeinejs/std/err'
 
 import type { APIGroupDetail, OperationDetail } from '../decorators/detail.js'
@@ -37,7 +31,12 @@ const DEFAULT_PROBLEM_MEDIA_TYPES = [...defaultProblemFormats().values()].map(fo
 const FIXED_METHODS = new Set<string>(['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'])
 
 export interface GenerateInput {
-  routeGroups: Array<IRouteGroup<unknown>>
+  /**
+   * The routes to describe, in registration order, as `onRoute` hands them: `methods` as declared. A `RouteRegistry`
+   * entry also lists the HEAD the server adds for a GET, which the document would then describe as declared. The
+   * routes of one group hold the same `group` object: they are grouped by comparing it.
+   */
+  routes: readonly Route[]
   options: OpenAPIOptions
   /** How each registered authentication scheme expects credentials, when the application configured any. */
   schemes?: Map<string, AuthSchemeDescriptor>
@@ -53,10 +52,10 @@ export interface GenerateInput {
 /**
  * Builds the OpenAPI document from the routes the application already declared.
  *
- * Pure: no server, no container, no I/O. That keeps it testable against hand-built `IRouteGroup[]` fixtures and
+ * Pure: no server, no container, no I/O. That keeps it testable against hand-built `Route[]` fixtures and
  * leaves the door open for a CLI that emits the document without starting a server.
  *
- * The package's own document-serving routes reach `routeGroups` like any other registered route; their group
+ * The package's own document-serving routes reach `routes` like any other registered route; their group
  * is marked hidden, so it is skipped here the way any hidden group is. A group or route another feature marked
  * `detail.http.internal` — a single-page application's shell — is skipped the same way, and so is a route whose
  * schema says `hide: true` or one `options.include` leaves out.
@@ -70,25 +69,22 @@ export function generateDocument(input: GenerateInput): OpenAPIDocument {
   const paths: Record<string, PathItemObject> = {}
   const tags = new Map<string, TagObject>(options.tags.map(tag => [tag.name, tag]))
   const operationIds = new Map<string, string>()
-  const explicitHead = explicitHeadTemplates(input.routeGroups)
+  const explicitHead = explicitHeadTemplates(input.routes)
   const pendingHeads: PendingHead[] = []
 
-  for (const router of input.routeGroups) {
+  for (const [router, all] of Map.groupBy(input.routes, route => route.group)) {
     const group = router.detail?.openapi
     if (group?.hidden === true || router.detail?.http?.internal === true) {
       continue
     }
 
     const { include } = options
-    const routes =
-      include === undefined
-        ? router.routes
-        : router.routes.filter(route => include(router, route, routeURL(router.prefix, router.path, route.path)))
-    if (routes.length === 0 && include !== undefined) {
+    const routes = include === undefined ? all : all.filter(route => include(route))
+    if (routes.length === 0) {
       continue
     }
 
-    const tagName = options.tagFor?.(router) ?? group?.name ?? routerBaseName(router)
+    const tagName = options.tagFor?.(router, all) ?? group?.name ?? routerBaseName(router)
     if (group !== undefined && !tags.has(tagName)) {
       tags.set(tagName, tagObject(tagName, group, options))
     }
@@ -100,7 +96,6 @@ export function generateDocument(input: GenerateInput): OpenAPIDocument {
       }
 
       const pending = addRoute({
-        router,
         route,
         group,
         detail,
@@ -158,8 +153,7 @@ export function generateDocument(input: GenerateInput): OpenAPIDocument {
 }
 
 interface AddRouteInput {
-  router: IRouteGroup<unknown>
-  route: IRoute<unknown>
+  route: Route
   group: APIGroupDetail | undefined
   detail: OperationDetail | undefined
   tagName: string
@@ -183,18 +177,16 @@ interface PendingHead {
  * The templates an explicit HEAD route answers on, from every group before any is hidden or filtered out. A HEAD
  * constrained to a host or a version displaces the GET's twin only for that host or version, so it does not count.
  */
-function explicitHeadTemplates(routeGroups: GenerateInput['routeGroups']): Set<string> {
+function explicitHeadTemplates(routes: readonly Route[]): Set<string> {
   const templates = new Set<string>()
 
-  for (const router of routeGroups) {
-    for (const route of router.routes) {
-      if (!route.method.some(method => method.toUpperCase() === 'HEAD') || (route.options.constraints?.size ?? 0) > 0) {
-        continue
-      }
+  for (const route of routes) {
+    if (!route.methods.includes('HEAD') || (route.options.constraints?.size ?? 0) > 0) {
+      continue
+    }
 
-      for (const template of translatePath(routeURL(router.prefix, router.path, route.path)).templates) {
-        templates.add(template)
-      }
+    for (const template of translatePath(route.url).templates) {
+      templates.add(template)
     }
   }
 
@@ -211,14 +203,14 @@ function headResponses(responses: Record<string, ResponseObject>): Record<string
 }
 
 function addRoute(ctx: AddRouteInput): PendingHead | undefined {
-  const { router, route, group, detail, input, warn } = ctx
+  const { route, group, detail, input, warn } = ctx
   const { options } = input
 
-  const url = routeURL(router.prefix, router.path, route.path)
+  const url = route.url
   const { templates, parameters: pathParams } = translatePath(url)
-  const site = operationSite(router, route)
+  const site = operationSite(route)
 
-  const operationId = detail?.operationId ?? options.operationId?.(router, route) ?? defaultOperationId(router, route)
+  const operationId = detail?.operationId ?? options.operationId?.(route) ?? defaultOperationId(route)
 
   const existing = ctx.operationIds.get(operationId)
   if (existing !== undefined) {
@@ -226,7 +218,7 @@ function addRoute(ctx: AddRouteInput): PendingHead | undefined {
   }
   ctx.operationIds.set(operationId, site)
 
-  const context = `${route.method[0] ?? 'GET'} ${url}`
+  const context = `${route.methods[0] ?? 'GET'} ${url}`
   const derivedParameters = deriveParameters(route, pathParams, ctx.registry, context)
 
   const operation: OperationObject = {
@@ -275,7 +267,7 @@ function addRoute(ctx: AddRouteInput): PendingHead | undefined {
   for (const template of templates) {
     const item = (ctx.paths[template] ??= {})
 
-    for (const method of route.method) {
+    for (const method of route.methods) {
       const lower = method.toLowerCase()
 
       if (FIXED_METHODS.has(lower)) {
@@ -307,14 +299,13 @@ function addRoute(ctx: AddRouteInput): PendingHead | undefined {
     }
   }
 
-  const methods = route.method.map(method => method.toUpperCase())
-  return route.detail?.http?.head === true && methods.includes('GET') && !methods.includes('HEAD')
+  return route.detail?.http?.head === true && route.methods.includes('GET') && !route.methods.includes('HEAD')
     ? { templates, operation: withoutBody, operationId, site }
     : undefined
 }
 
 /** The operation's description, with the authorization note appended when the route requires more than auth. */
-function describe(detail: OperationDetail | undefined, route: IRoute<unknown>): string | undefined {
+function describe(detail: OperationDetail | undefined, route: Route): string | undefined {
   const note = authorizationNote(route)
   const described = detail?.description
 

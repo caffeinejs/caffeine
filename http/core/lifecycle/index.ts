@@ -13,4 +13,4 @@ export type {
   ServerHookMethods,
   ServerHooks,
 } from './lifecycle.js'
-export type { AuthoredHooks, RouteDefinition, RouteHookOptions, ServedRoute } from './route_definition.js'
+export type { AuthoredHooks, RouteDefinition, RouteHookOptions } from './route_definition.js'

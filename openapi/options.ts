@@ -1,6 +1,6 @@
 import type { ReadonlyConfig } from '@caffeinejs/application/config'
 import type { AnySchema } from '@caffeinejs/application/schema'
-import type { IRoute, RouteAuthzOptions, IRouteGroup } from '@caffeinejs/http'
+import type { Route, RouteAuthzOptions, RouteGroup } from '@caffeinejs/http'
 
 import { DEFAULT_DOCUMENT_NAME } from './_default_name.js'
 import type {
@@ -102,12 +102,15 @@ export interface OpenAPIOptions {
   dedupeComponents: boolean
 
   /** Which of the server's routes this document describes. Every route when absent. */
-  include?: (router: IRouteGroup<unknown>, route: IRoute<unknown>, path: string) => boolean
+  include?: (route: Route) => boolean
 
   /** Overrides the derived `operationId`. */
-  operationId?: (router: IRouteGroup<unknown>, route: IRoute<unknown>) => string
-  /** Overrides the derived tag for a controller. */
-  tagFor?: (router: IRouteGroup<unknown>) => string
+  operationId?: (route: Route) => string
+  /**
+   * Overrides the derived tag for a group. `routes` are the group's routes on this server, before `include` filters
+   * them.
+   */
+  tagFor?: (group: RouteGroup, routes: readonly Route[]) => string
   /** Overrides the component name a schema is hoisted under. */
   schemaName?: (schema: SchemaObject) => string | undefined
 

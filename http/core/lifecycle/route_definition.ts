@@ -2,7 +2,7 @@ import { errMessage } from '@caffeinejs/std/err'
 
 import { ErrConfiguration } from '../error/common.js'
 import type { RouteOptions } from '../routing/options.js'
-import type { IRoute, IRouteGroup } from '../routing/route.js'
+import type { IRoute, IRouteGroup, Route, RouteGroup } from '../routing/route.js'
 import type { HookBatch } from './batch.js'
 import { isThenable, type RequestHookMethods, type RequestHookName, type RequestHooks } from './lifecycle.js'
 
@@ -12,12 +12,11 @@ export type AuthoredHooks = { readonly [K in RequestHookName]?: readonly Request
 /**
  * One route as an `onRoute` hook sees it.
  *
- * Everything the route declares is read before `onRoute` runs, so changing `route` or `group` here changes nothing the
- * server does; `route.detail` may be enriched for readers that come later, such as a generated document. What the
- * server itself reads off the options, such as access-control exemption and constraints, it read when the route
- * compiled, before any hook writes. The limits `multipart()` writes are the exception: the server reads them as it
- * serves a request, to leave a multipart body unread. What a hook adds for this route alone goes through its `on…`
- * methods, such as `route.onRequest(...)`: without a position it runs after the server's, the scopes' and the route's
+ * Everything the route declares is read before `onRoute` runs, so changing a field here changes nothing the server
+ * does; `detail` may be enriched for readers that come later, such as a generated document. What the server itself
+ * reads off the options, such as constraints, it read when the route compiled, before any hook writes. The limits
+ * `multipart()` writes are the exception: the server reads them as it serves a request, to leave a multipart body
+ * unread. What a hook adds for this route alone goes through its `on…` methods, such as `route.onRequest(...)`: without a position it runs after the server's, the scopes' and the route's
  * own hooks of that point, in the order `onRoute` hooks add them, and {@link RouteHookOptions} places it elsewhere.
  * What a hook records for the route goes through {@link options}.
  *
@@ -25,13 +24,7 @@ export type AuthoredHooks = { readonly [K in RequestHookName]?: readonly Request
  * position `'first'` on a point other than `onSend`. Until then, a hook may add through a definition an earlier hook
  * kept.
  */
-export interface RouteDefinition<R = unknown> extends RequestHookMethods {
-  /** Upper-case, as declared. The automatic HEAD route of a GET is not listed. */
-  readonly methods: readonly string[]
-  /** The first path the route serves: the group's prefix included, the application's base path not. */
-  readonly url: string
-  readonly route: Readonly<IRoute<R>>
-  readonly group: Readonly<IRouteGroup<R>>
+export interface RouteDefinition<R = unknown> extends Route<R>, RequestHookMethods {
   /**
    * What the route and its groups declared with `config(...)` or `@RouteOptions(...)`, and what `onRoute` hooks wrote
    * for this route on this server. A plugin writes keys of its own, and a later hook sees what an earlier one wrote.
@@ -61,11 +54,6 @@ export interface RouteHookOptions {
   position?: 'first' | 'last'
 }
 
-/** A route as a request sees it, `ctx.route`: its options are frozen, read and never written. */
-export type ServedRoute<R = unknown> = Omit<RouteDefinition<R>, 'options'> & {
-  readonly options: Readonly<Partial<RouteOptions>>
-}
-
 /** A definition still open to `onRoute`: what its hooks added, and how to close it. */
 export interface OpenDefinition<R> {
   readonly definition: RouteDefinition<R>
@@ -77,10 +65,50 @@ export interface OpenDefinition<R> {
   close(): void
 }
 
+/** The read view of `group` on one server: one per group, shared by the group's routes. */
+export function groupOf<R>(group: IRouteGroup<R>): RouteGroup {
+  return {
+    name: group.name,
+    path: group.path,
+    target: group.target,
+    detail: group.detail,
+    boundTo: group.boundTo,
+  }
+}
+
+/** The read view of `route` on one server. It holds `group` and `options` themselves, not copies. */
+export function routeOf<R>(
+  route: IRoute<R>,
+  group: RouteGroup,
+  methods: readonly string[],
+  url: string,
+  options: Readonly<Partial<RouteOptions>>,
+): Route<R> {
+  return {
+    methods,
+    url,
+    name: route.name,
+    group,
+    accept: route.accept,
+    contentType: route.contentType,
+    parameters: route.parameters,
+    schema: route.schema,
+    bodyLimit: route.bodyLimit,
+    timeout: route.timeout,
+    header: route.header,
+    statusCode: route.statusCode,
+    bodyAs: route.bodyAs,
+    detail: route.detail,
+    guards: route.guards,
+    authorization: route.authorization,
+    options,
+  }
+}
+
 /** Opens the definition `onRoute` hooks are handed for one route. */
 export function openDefinition<R>(
   route: IRoute<R>,
-  group: IRouteGroup<R>,
+  group: RouteGroup,
   methods: readonly string[],
   url: string,
 ): OpenDefinition<R> {
@@ -127,13 +155,10 @@ export function openDefinition<R>(
     ;((into[name] ??= []) as RequestHooks[K][]).push(fn)
   }
 
+  // A copy: what a hook writes is this route's, never the compiled route's.
+  const options: Partial<RouteOptions> = { ...route.options }
   const definition: RouteDefinition<R> = {
-    methods,
-    url,
-    route,
-    group,
-    // A copy: what a hook writes is this route's on this server, never the compiled route's every server shares.
-    options: { ...route.options },
+    ...routeOf(route, group, methods, url, options),
     onRequest(fn, options) {
       add('onRequest', fn, options)
       return this

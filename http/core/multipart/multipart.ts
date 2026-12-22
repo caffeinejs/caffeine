@@ -128,9 +128,9 @@ export function multipart<C = unknown>(configure?: HTTPPluginConfigurer<Multipar
       // Checked wherever it is set, so a bad setting is reported as one on any route.
       const own = value === undefined ? limits : resolveLimits(routeConfig(config, value, where), where)
 
-      const schema = route.route.schema?.body
+      const schema = route.schema?.body
       const carriesBody = route.methods.some(method => BODY_METHODS.has(method))
-      const covered = carriesBody && route.route.bodyAs === undefined && (schema === undefined || hasFileSchema(schema))
+      const covered = carriesBody && route.bodyAs === undefined && (schema === undefined || hasFileSchema(schema))
 
       if (!covered) {
         // A route that carries no body, such as a GET under its controller's @Multipart(...), has nothing to cover.
@@ -144,7 +144,7 @@ export function multipart<C = unknown>(configure?: HTTPPluginConfigurer<Multipar
         }
         return
       }
-      checkStreamPicks(route.route.parameters, where)
+      checkStreamPicks(route.parameters, where)
 
       // One hook per route: the innermost multipart() writes the limits last, and the hook reads them per request.
       const hooked = route.options[kMultipart] !== undefined

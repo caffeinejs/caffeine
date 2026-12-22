@@ -19,7 +19,6 @@ import { adapter } from '../../../platform/adapter.testkit.js'
 import { type HTTPPlugin } from '../../../plugin.js'
 import { healthProbes } from '../../health/index.js'
 import { Router } from '../../routing/programmatic/programmatic.js'
-import { accessControlExempt } from '../exempt.js'
 import { authentication } from '../security.js'
 
 /**
@@ -44,24 +43,15 @@ class HeaderScheme extends BaseAuthenticationHandler<object> {
   }
 }
 
-/** Fails the way a scheme does when what it depends on is down. */
-class BrokenScheme extends BaseAuthenticationHandler<object> {
-  constructor() {
-    super({})
-  }
-
-  authenticate(): Promise<AuthenticateResult> {
-    return Promise.reject(new Error('the session store is unreachable'))
-  }
-}
-
 const ok = () => ({ ok: true })
 
-/** Routes a plugin mounts from its own slot, one of them exempt from access control. */
+/** Routes a plugin mounts from its own slot, one of them open to anonymous callers. */
 const plainRoutes: HTTPPlugin = ({ server }) => {
   server.mount(
     new Router().get('/admin-ui/users', ok).get('/assets/app.js', ok).get('/assets-but-not-really', ok),
-    new Router('/metrics').config(accessControlExempt()).get('/', ctx => ({ user: ctx.user })),
+    new Router('/metrics')
+      .authorize({ allowAnonymous: true })
+      .get('/', ctx => ({ authenticated: ctx.user.authenticated })),
   )
 }
 
@@ -116,12 +106,11 @@ describe('the authentication gate and routes a plugin mounted', () => {
       expect((await running.request('/admin-ui/users', signedIn)).status).toBe(200)
     })
 
-    it('does not run at all for a route marked exempt, so no principal is established either', async () => {
+    it('lets an anonymous caller through a route open to anonymous callers, and identifies one with a credential', async () => {
       const running = await build()
-      const response = await running.request('/metrics', signedIn)
 
-      expect(response.status).toBe(200)
-      expect(await response.json()).toEqual({ user: null })
+      expect(await (await running.request('/metrics')).json()).toEqual({ authenticated: false })
+      expect(await (await running.request('/metrics', signedIn)).json()).toEqual({ authenticated: true })
     })
 
     it('leaves the health probes to the orchestrator', async () => {
@@ -138,21 +127,6 @@ describe('the authentication gate and routes a plugin mounted', () => {
 
       expect((await running.request('/no-such-route')).status).toBe(404)
     })
-  })
-
-  // A probe used to run the default scheme like any other request, so a scheme that was failing made the
-  // orchestrator see a 500 and restart a process that was in fact alive.
-  it('keeps a failing authentication scheme away from the health probes', async () => {
-    const app = await ready(
-      createWebApplication({ adapter: adapter() })
-        .install(Authentication(auth => auth.addStrategy('Broken', new BrokenScheme())))
-        .use(authentication())
-        .use(healthProbes())
-        .mount(new Router('/compiled').get('/', ok)),
-    )
-
-    expect((await app.request('/compiled')).status).toBe(500)
-    expect((await app.request('/livez')).status).toBe(200)
   })
 })
 

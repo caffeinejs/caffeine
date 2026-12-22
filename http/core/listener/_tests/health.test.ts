@@ -15,7 +15,7 @@ import { authentication } from '../../security/security.js'
 
 /**
  * Health probes on a listener. The probes know nothing about servers: registered on one with `l.use(...)`, they
- * are raw routes there, exempt from authentication, and a server that did not register them does not serve them.
+ * are raw routes there, open to anonymous callers, and a server that did not register them does not serve them.
  */
 
 const listener = { host: '127.0.0.1', port: 0 }

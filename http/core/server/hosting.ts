@@ -8,8 +8,7 @@ import type { HTTPSetupContext } from '../../plugin.js'
 import type { IServer, ServerAddress } from '../../server.js'
 import type { CorrelationIDProvider } from '../correlation/correlation.js'
 import type { HookBatch } from '../lifecycle/batch.js'
-import type { RegisteredRoute } from '../routing/registry.js'
-import type { IRouteGroup, RouteGroupScope } from '../routing/route.js'
+import type { IRouteGroup, Route, RouteGroupScope } from '../routing/route.js'
 import { assertAuthorizationConfigured } from '../security/authz/index.js'
 import { assertAuthenticationConfigured, assertRouteSchemesResolve } from '../security/security.js'
 import { Context } from './context.js'
@@ -174,7 +173,7 @@ export interface EngineInput {
   }
   readonly basePath: string | undefined
   readonly settings: ResolvedServerSettings
-  recordRoutes(routes: readonly RegisteredRoute[]): void
+  recordRoutes(routes: readonly Route[]): void
 }
 
 /**

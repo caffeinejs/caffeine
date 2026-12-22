@@ -12,7 +12,7 @@ export function cacheRouteOf(route: RouteDefinition, head?: 'HEAD'): CacheRoute 
 
   // A programmatic group or route may be unnamed.
   const group = route.group.name
-  const name = route.route.name
+  const name = route.name
 
   if (group && typeof name === 'string' && name !== '') {
     return Object.freeze({ method, url, handler: `${group}.${name}` })

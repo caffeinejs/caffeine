@@ -610,8 +610,8 @@ describe('devtools UI over devtools that require credentials', () => {
     expect(row('DELETE', '/bearer').slice(3, 7)).toEqual(['Bearer', 'default policy', '—', '—'])
     expect(row('POST', '/signup').slice(3, 7)).toEqual(['— (anonymous allowed)', 'open', '—', '—'])
     expect(row('POST', '/hooks').slice(3, 7)).toEqual(['—', 'open', '—', 'exempt'])
-    // Outside access control, which is not an exemption from the cross-origin check.
-    expect(row('GET HEAD', '/livez').slice(3, 7)).toEqual(['exempt', 'open', '—', 'safe'])
+    // Open to anonymous callers, which is not an exemption from the cross-origin check.
+    expect(row('GET HEAD', '/livez').slice(3, 7)).toEqual(['— (anonymous allowed)', 'open', '—', 'safe'])
     expect(page).toContain('Base path /shop')
   })
 

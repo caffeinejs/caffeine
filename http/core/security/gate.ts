@@ -6,13 +6,12 @@ import type { IContext } from '../../context.js'
 import type { HTTPSetupContext } from '../../plugin.js'
 import { ErrConfiguration } from '../error/common.js'
 import type { RouteDefinition } from '../lifecycle/route_definition.js'
-import type { IRoute } from '../routing/route.js'
+import type { Route } from '../routing/route.js'
 import { ErrAuthenticationGateRequired, ErrAuthSchemeNotFound } from './auth/errors.js'
 import { kAuthSchemeDescriptors } from './auth/keys.js'
 import { AuthenticationSchemeProvider } from './auth/scheme_provider.js'
 import { AuthenticationService } from './auth/service.js'
 import type { AuthzRouteService } from './authz/route_service.js'
-import { isAccessControlExempt } from './exempt.js'
 import { anonymousUser, mergePrincipals, type Principal } from './identity.js'
 
 /** What the authentication gate has to know about the route a request matched. */
@@ -85,16 +84,13 @@ function cookieSchemeOf(container: Container): string | undefined {
   return undefined
 }
 
-/** What a gate reads off a compiled route; `skip` for one outside access control. */
-function gatedRouteOf(route: Readonly<IRoute<any>>): { readonly skip: boolean; readonly gated: GatedRoute } {
+/** What a gate reads off a route as its `onRoute` runs. */
+function gatedRouteOf(route: Route): GatedRoute {
   const options = route.authorization.options
 
   return {
-    skip: isAccessControlExempt(route.options),
-    gated: {
-      schemes: options?.schemes,
-      allowAnonymous: options?.allowAnonymous === true,
-    },
+    schemes: options?.schemes,
+    allowAnonymous: options?.allowAnonymous === true,
   }
 }
 
@@ -102,7 +98,6 @@ function gatedRouteOf(route: Readonly<IRoute<any>>): { readonly skip: boolean; r
 export interface GateEntry {
   /** The innermost gate: the one that authenticates the route. */
   readonly id: symbol
-  readonly skip: boolean
   readonly gated: GatedRoute
   /** Every gate that covered the route, by label. */
   readonly labels: ReadonlyMap<string, symbol>
@@ -142,13 +137,11 @@ export function ownRoute(route: RouteDefinition, id: symbol, label: string): voi
 
   const labels = new Map(previous?.labels)
   labels.set(label, id)
-  // What the route declares does not change from one covering gate to the next.
-  const { skip, gated } = previous ?? gatedRouteOf(route.route)
-  route.options[kGateEntry] = { id, labels, skip, gated }
+  route.options[kGateEntry] = { id, labels, gated: gatedRouteOf(route) }
 }
 
 /** The gate that owns `route`, or `undefined` when no gate covers it. */
-export function gateOf(route: RouteDefinition): GateEntry | undefined {
+export function gateOf(route: Route): GateEntry | undefined {
   return route.options[kGateEntry]
 }
 
@@ -166,7 +159,7 @@ export function assertGated(
   }[],
 ): void {
   const ungated = routes
-    .filter(({ definition }) => definition.route.authorization.authorizer != null && gateOf(definition) === undefined)
+    .filter(({ definition }) => definition.authorization.authorizer != null && gateOf(definition) === undefined)
     .map(({ methods, url }) => `${methods.join('|')} ${url}`)
 
   if (ungated.length > 0) {

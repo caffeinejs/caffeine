@@ -131,6 +131,58 @@ export interface IRoute<R = unknown> {
 }
 
 /**
+ * A route group as its server registered it. Every route of one group on one server holds the same object, so routes
+ * are grouped by comparing it.
+ */
+export interface RouteGroup {
+  /** The controller's class name, or the name the group was given. */
+  readonly name: string
+  readonly path: string
+  /** The class that declared the group, when one did. */
+  readonly target?: Function
+  readonly detail?: RouteGroupDetail
+  /** The listener that serves the group; `undefined` on the application's own server. */
+  readonly boundTo?: string
+}
+
+/**
+ * A route as its server registered it: what `ctx.route` gives a request, what a `RouteRegistry` entry is, and what an
+ * `onRoute` hook reads. A registry entry is another object than `ctx.route`: it holds the same `group` and `options`,
+ * and its `methods` differ.
+ */
+export interface Route<R = unknown> {
+  /**
+   * Upper-case, without duplicates. As declared in `onRoute` and on `ctx.route`; a `RouteRegistry` entry also lists
+   * the HEAD the server adds for a GET, unless another route has it.
+   */
+  readonly methods: readonly string[]
+  /** The first path the route serves: the group's prefix included, the server's base path not. */
+  readonly url: string
+  /** Identity within the group: a controller's method key, or the name the route was given. */
+  readonly name: string | symbol
+  readonly group: RouteGroup
+  readonly accept: readonly string[]
+  readonly contentType: string
+  readonly parameters: readonly ParameterPickOptions<R>[]
+  readonly schema?: RouteValidationSchema
+  readonly bodyLimit?: ByteSize
+  readonly timeout?: Duration
+  readonly header: ReadonlyMap<string, string | string[]>
+  readonly statusCode?: number
+  /** How the raw body reaches the handler. Set by `@Body(...)` or `.body(...)`. */
+  readonly bodyAs?: BodyMode
+  /** What packages annotated this route with. An `onRoute` hook may enrich it for readers that come later. */
+  readonly detail?: RouteDetail
+  readonly guards?: readonly CompiledGuard<Guard>[]
+  readonly authorization: Readonly<RouteAuthorization>
+  /**
+   * What the route and its groups declared with `config(...)` or `@RouteOptions(...)`, and what `onRoute` hooks wrote
+   * for it on this server. The same object on `ctx.route` and on the route's registry entry.
+   */
+  readonly options: Readonly<Partial<RouteOptions>>
+}
+
+/**
  * Hooks as a route carries them: handed the request the route is compiled against and the context, as
  * {@link RouteGroupErrorHandler} is, so a source that keeps per-request state on the request reaches it.
  */

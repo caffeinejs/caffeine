@@ -1,5 +1,5 @@
 import type { HTTPPlugin, HTTPPluginConfigurer } from '../../plugin.js'
-import type { RouteDefinition } from '../lifecycle/route_definition.js'
+import type { Route } from '../routing/route.js'
 import { ErrCSRFCrossOrigin } from './errors.js'
 import {
   isExcluded,
@@ -175,7 +175,7 @@ function csrfProtection(name: string, options: CSRFOptions): HTTPPlugin {
     }
 
     const asks = options.originChecks.length > 0 || options.siteChecks.length > 0
-    const exempt = new WeakSet<RouteDefinition>()
+    const exempt = new WeakSet<Route>()
 
     context.server.onRoute(route => {
       // A route's own mark is the more specific word: `csrf: { exempt: false }` keeps it under an excluded prefix.

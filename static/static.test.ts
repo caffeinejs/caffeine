@@ -10,9 +10,11 @@ import { InlineConfigSource } from '@caffeinejs/application/config/inline'
 import { $t } from '@caffeinejs/application/schema'
 import { CaffeineIoC } from '@caffeinejs/di'
 import {
+  AuthenticateResult,
   Authentication,
   authentication,
   Authorization,
+  BaseAuthenticationHandler,
   Catch,
   ErrConfiguration,
   ErrHTTPNotFound,
@@ -442,7 +444,33 @@ describe('staticFiles', () => {
       expect(res.headers.get('cache-control')).toBe('public, no-cache')
     })
 
-    it('serves an anonymous mount past a global guard that denies', async () => {
+    // A cookie scheme that renews a session writes the new cookie and `no-store`: a shared cache keeping that answer
+    // would hand the cookie to whoever asks for the file next.
+    it('keeps a public file uncacheable when authenticating its request renewed a session cookie', async () => {
+      class Renewing extends BaseAuthenticationHandler<object> {
+        constructor() {
+          super({})
+        }
+
+        async authenticate(ctx: IContext): Promise<AuthenticateResult> {
+          ctx.cookie('session', 'renewed').header('cache-control', 'no-store')
+          return AuthenticateResult.none()
+        }
+      }
+
+      app = start(s => s.serve(spa, { anonymous: true }))
+        .install(Authentication(a => a.addStrategy('Renewing', new Renewing())))
+        .use(authentication()) as WebApplication<never, never, unknown, NodeAdapter>
+      await app.bootstrap()
+
+      const res = await app.request('/favicon.svg')
+
+      expect(res.status).toBe(200)
+      expect(res.headers.get('set-cookie')).toContain('session=renewed')
+      expect(res.headers.get('cache-control')).toBe('no-store')
+    })
+
+    it('runs the global guards on an anonymous mount, as on any route', async () => {
       class DenyAll implements Guard {
         guard() {
           return false
@@ -456,7 +484,7 @@ describe('staticFiles', () => {
       app.container.bind(DenyAll, t => t.toSelf())
       await app.bootstrap()
 
-      expect((await app.request('/favicon.svg')).status).toBe(200)
+      expect((await app.request('/favicon.svg')).status).toBe(403)
       expect((await app.request('/private/hello.txt')).status).toBe(401)
     })
 
@@ -1458,7 +1486,7 @@ describe('staticFiles', () => {
     it('names its routes after their URLs', async () => {
       const root = await tree('named', ['app.js', 'index.html', 'docs/index.html', 'a.b.txt', 'a_b.txt'], false)
       await start(s => s.serve(root, { mode: 'scan' })).bootstrap()
-      const handlers = app!.container.get(RouteRegistry).servers[0]!.routes.map(entry => String(entry.route.name))
+      const handlers = app!.container.get(RouteRegistry).servers[0]!.routes.map(entry => String(entry.name))
 
       expect(handlers).toEqual(expect.arrayContaining(['app_js', 'index', 'index_html', 'docs', 'docs_all']))
       expect(handlers.filter(name => /^a_b_txt_[0-9a-f]{8}$/.test(name))).toHaveLength(2)

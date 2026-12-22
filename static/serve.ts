@@ -38,6 +38,17 @@ import {
   type ManifestVariant,
 } from './manifest/manifest.js'
 
+/**
+ * Writes a static answer's `Cache-Control`, unless the response already says `no-store`: what wrote it, such as an
+ * authentication scheme renewing a session cookie, made the answer one no cache may keep.
+ */
+export function writeCacheControl(ctx: IContext, cacheControl: string): IContext {
+  const written = ctx.getHeader('cache-control')
+  return written !== undefined && /(?:^|,)\s*no-store\s*(?:,|$)/i.test(written)
+    ? ctx
+    : ctx.header('cache-control', cacheControl)
+}
+
 /** What a mount decides about every file it serves, computed once when the mount is built. */
 export interface FilePolicy {
   /** `Cache-Control` written on the mount's routes. */
@@ -533,7 +544,7 @@ export class FileResponder extends Responder {
     writeHeaders(ctx.status(conditional ? decision.status : ctx.statusCode), decision.headers)
 
     if (decision.cacheControl !== undefined) {
-      ctx.header('cache-control', decision.cacheControl)
+      writeCacheControl(ctx, decision.cacheControl)
     }
 
     // A HEAD is answered through the GET, and an empty payload is written with `Content-Length: 0`: an empty stream

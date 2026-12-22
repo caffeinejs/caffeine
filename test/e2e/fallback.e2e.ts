@@ -1,12 +1,4 @@
-import {
-  accessControlExempt,
-  authentication,
-  Authentication,
-  Authorization,
-  healthProbes,
-  Router,
-  type HTTPPlugin,
-} from '@caffeinejs/http'
+import { authentication, Authentication, Authorization, healthProbes, Router, type HTTPPlugin } from '@caffeinejs/http'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { startApp, type RunningApp } from './internal/app.js'
@@ -25,7 +17,6 @@ const plainRoutes: HTTPPlugin = ({ server }) => {
   server.mount(
     new Router().get('/admin-ui/users', ok).get('/assets-but-not-really', ok),
     new Router('/assets').authorize({ allowAnonymous: true }).get('/app.js', ok),
-    new Router('/metrics').config(accessControlExempt()).get('/', ok),
   )
 }
 
@@ -65,10 +56,6 @@ describe('a fallback policy in front of routes a plugin registered on the server
   it('opens the routes a router declared public, and keeps gated a neighbour that declares nothing', async () => {
     expect((await get('/assets/app.js')).status).toBe(200)
     expect((await get('/assets-but-not-really')).status).toBe(401)
-  })
-
-  it('leaves alone a route its author marked exempt', async () => {
-    expect((await get('/metrics')).status).toBe(200)
   })
 
   it('never stands between an orchestrator and the health probes', async () => {

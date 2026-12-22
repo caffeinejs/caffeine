@@ -1,9 +1,9 @@
-import type { IRouteGroup } from '@caffeinejs/http'
+import type { RouteGroup } from '@caffeinejs/http'
 import { describe, expect, it } from 'vitest'
 
 import { routerBaseName } from './naming.js'
 
-const group = (name: string) => ({ name }) as IRouteGroup<unknown>
+const group = (name: string) => ({ name }) as RouteGroup
 
 describe('routerBaseName', () => {
   it('drops a trailing Controller', () => {

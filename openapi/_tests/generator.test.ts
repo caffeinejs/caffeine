@@ -1,6 +1,6 @@
 import type { ParameterPickOptions } from '@caffeinejs/application/framework'
 import { $t } from '@caffeinejs/application/schema'
-import { $p, type IRoute, type RouteValidationSchema } from '@caffeinejs/http'
+import { $p, type Route, type RouteValidationSchema } from '@caffeinejs/http'
 import { describe, expect, it } from 'vitest'
 
 import { ErrOpenAPIOperationConflict } from '../errors.js'
@@ -30,7 +30,7 @@ describe('generateDocument', () => {
     const router = fixtureRouter('/pets', r => r.routes([fixtureRoute('GET', '/', 'list')]))
 
     const document = generateDocument({
-      routeGroups: [router],
+      routes: router,
       options: fixtureOptions({ info: { title: 'Petstore', version: '2.0.0' } }),
     })
 
@@ -45,10 +45,33 @@ describe('generateDocument', () => {
       name: 'PetsController',
     })
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
 
     expect(operationAt(document, '/pets')?.tags).toEqual(['Pets'])
     expect(operationAt(document, '/pets')?.operationId).toBe('Pets_list')
+  })
+
+  it('names an operation by what operationId derives from the route', () => {
+    const router = fixtureRouter('/pets', r => r.routes([fixtureRoute('GET', '/', 'list')]), { name: 'Pets' })
+    const options = fixtureOptions({
+      operationId: route => `${route.group.name}.${String(route.name)}.${route.methods.join('|')}`,
+    })
+
+    const document = generateDocument({ routes: router, options })
+
+    expect(operationAt(document, '/pets')?.operationId).toBe('Pets.list.GET')
+  })
+
+  // A hand-built route can list no method: nothing in the document can describe it.
+  it('describes no operation for a route that lists no method', () => {
+    const routes = fixtureRouter('/pets', r => r.routes([fixtureRoute('GET', '/', 'list')])).map(route => ({
+      ...route,
+      methods: [],
+    }))
+
+    const document = generateDocument({ routes, options: fixtureOptions() })
+
+    expect(Object.keys(document.paths?.['/pets'] ?? {})).toEqual([])
   })
 
   it('applies the router prefix to the path', () => {
@@ -56,7 +79,7 @@ describe('generateDocument', () => {
       prefix: '/api',
     })
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
 
     expect(Object.keys(document.paths ?? {})).toEqual(['/api/pets/{id}'])
   })
@@ -73,10 +96,10 @@ describe('generateDocument', () => {
       { name: 'BController' },
     )
 
-    expect(() => generateDocument({ routeGroups: [a, b], options: fixtureOptions() })).toThrow(
+    expect(() => generateDocument({ routes: [...a, ...b], options: fixtureOptions() })).toThrow(
       ErrOpenAPIOperationConflict,
     )
-    expect(() => generateDocument({ routeGroups: [a, b], options: fixtureOptions() })).toThrow(
+    expect(() => generateDocument({ routes: [...a, ...b], options: fixtureOptions() })).toThrow(
       /AController\.list.*BController\.index/s,
     )
   })
@@ -86,7 +109,7 @@ describe('generateDocument', () => {
       r.routes([fixtureRoute('GET', '/:id', 'get').schema({ params: petIdParams, response: { 200: petSchema } })]),
     )
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
 
     expect(document.components?.schemas?.Pet).toMatchObject({ type: 'object' })
     expect(operationAt(document, '/pets/{id}')?.responses?.['200'].content?.['application/json'].schema).toEqual({
@@ -103,7 +126,7 @@ describe('generateDocument', () => {
       ]),
     )
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
     const parameters = operationAt(document, '/pets')?.parameters ?? []
 
     expect(parameters).toContainEqual(expect.objectContaining({ name: 'page', in: 'query', required: false }))
@@ -115,7 +138,7 @@ describe('generateDocument', () => {
       r.routes([fixtureRoute('GET', '/:id', 'get').parameters([$p.param('id'), $p.query('page')])]),
     )
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
     const parameters = operationAt(document, '/pets/{id}')?.parameters ?? []
 
     expect(parameters).toContainEqual(expect.objectContaining({ name: 'id', in: 'path', required: true }))
@@ -127,7 +150,7 @@ describe('generateDocument', () => {
       r.routes([fixtureRoute('GET', '/:id', 'get').schema({ params: $t.Object({ id: $t.Optional($t.String()) }) })]),
     )
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
     const id = operationAt(document, '/pets/{id}')?.parameters?.find(p => p.name === 'id')
 
     expect(id?.required).toBe(true)
@@ -142,7 +165,7 @@ describe('generateDocument', () => {
       ]),
     )
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
     const names = (operationAt(document, '/pets')?.parameters ?? []).map(p => p.name)
 
     expect(names).not.toContain('authorization')
@@ -154,7 +177,7 @@ describe('generateDocument', () => {
       r.routes([fixtureRoute('POST', '/', 'create').schema({ body: petSchema }).statusCode(201)]),
     )
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
     const operation = operationAt(document, '/pets', 'post')
 
     expect(operation?.requestBody?.required).toBe(true)
@@ -168,7 +191,7 @@ describe('generateDocument', () => {
       r.routes([fixtureRoute('POST', '/:id/images', 'upload').parameters([$p.param('id'), picks.file('file')])]),
     )
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
     const body = operationAt(document, '/pets/{id}/images', 'post')?.requestBody
 
     expect(body?.content['multipart/form-data'].schema).toEqual({
@@ -186,7 +209,7 @@ describe('generateDocument', () => {
       ]),
     )
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
     const body = operationAt(document, '/pets/{id}/images', 'post')?.requestBody
 
     expect(body?.required).toBe(true)
@@ -202,7 +225,7 @@ describe('generateDocument', () => {
   it('omits a request body on a GET', () => {
     const router = fixtureRouter('/pets', r => r.routes([fixtureRoute('GET', '/', 'list').parameters([$p.body()])]))
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
 
     expect(operationAt(document, '/pets')?.requestBody).toBeUndefined()
   })
@@ -216,7 +239,7 @@ describe('generateDocument', () => {
       ]),
     )
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
     const get = operationAt(document, '/pets/{id}/images', 'get')
     const remove = operationAt(document, '/pets/{id}/images', 'delete')
 
@@ -228,7 +251,7 @@ describe('generateDocument', () => {
   it('emits no content for a 204', () => {
     const router = fixtureRouter('/pets', r => r.routes([fixtureRoute('DELETE', '/:id', 'remove').statusCode(204)]))
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
     const responses = operationAt(document, '/pets/{id}', 'delete')?.responses
 
     expect(responses?.['204']).toEqual({ description: 'No Content' })
@@ -253,7 +276,7 @@ describe('response inference', () => {
   ])('adds the validation status of each slot it validates, for %s', (_name, schema, statuses) => {
     const router = fixtureRouter('/pets', r => r.routes([fixtureRoute('POST', '/', 'create').schema(schema)]))
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions({ errorSchema: errorSchema }) })
+    const document = generateDocument({ routes: router, options: fixtureOptions({ errorSchema: errorSchema }) })
 
     expect(Object.keys(operationAt(document, '/pets', 'post')?.responses ?? {})).toEqual(statuses)
   })
@@ -266,7 +289,7 @@ describe('response inference', () => {
     )
 
     const document = generateDocument({
-      routeGroups: [router],
+      routes: router,
       options: fixtureOptions({
         errors: { bodyValidation: 400, parameterValidation: 409, unauthorized: 401, forbidden: 403 },
       }),
@@ -281,7 +304,7 @@ describe('response inference', () => {
       r.routes([fixtureRoute('POST', '/', 'create').authorize({ roles: ['write:pets'] })]),
     )
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
     const statuses = Object.keys(operationAt(document, '/pets', 'post')?.responses ?? {})
 
     expect(statuses).toContain('401')
@@ -294,7 +317,7 @@ describe('response inference', () => {
     )
 
     const document = generateDocument({
-      routeGroups: [router],
+      routes: router,
       options: fixtureOptions({ infer: { validation: false, auth: false } }),
     })
     const statuses = Object.keys(operationAt(document, '/pets', 'post')?.responses ?? {})
@@ -312,7 +335,7 @@ describe('response inference', () => {
       ]),
     )
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
     const declared = operationAt(document, '/pets', 'post')?.responses?.['400']
 
     expect(declared?.content?.['application/json'].schema).toMatchObject({
@@ -327,7 +350,7 @@ describe('response inference', () => {
       r.routes([fixtureRoute('POST', '/', 'create').schema({ body: petSchema }).authorize()]),
     )
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
     const responses = operationAt(document, '/pets', 'post')?.responses ?? {}
 
     for (const status of ['422', '401', '403']) {
@@ -375,7 +398,7 @@ describe('response inference', () => {
       r.routes([fixtureRoute('POST', '/', 'create').schema({ body: petSchema })]),
     )
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions({ errorSchema }) })
+    const document = generateDocument({ routes: router, options: fixtureOptions({ errorSchema }) })
     const content = operationAt(document, '/pets', 'post')?.responses?.['422'].content
 
     for (const mediaType of ['application/json', 'application/problem+json']) {
@@ -393,7 +416,7 @@ describe('response inference', () => {
     )
 
     const document = generateDocument({
-      routeGroups: [router],
+      routes: router,
       options: fixtureOptions(),
       problemMediaTypes: ['application/json', 'application/problem+json', 'text/markdown', 'text/html'],
     })
@@ -410,7 +433,7 @@ describe('response inference', () => {
       r.routes([fixtureRoute('POST', '/', 'create').schema({ body: petSchema, response: { 404: errorSchema } })]),
     )
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
     const responses = operationAt(document, '/pets', 'post')?.responses ?? {}
 
     expect(Object.keys(responses['422']?.content ?? {})).toEqual([
@@ -426,7 +449,7 @@ describe('response inference', () => {
       r.routes([fixtureRoute('GET', '/', 'list').schema({ response: { '4xx': errorSchema } })]),
     )
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
 
     expect(Object.keys(operationAt(document, '/pets')?.responses ?? {})).toContain('4XX')
   })
@@ -438,7 +461,7 @@ describe('security', () => {
   it('derives securitySchemes from the registered authentication schemes', () => {
     const router = fixtureRouter('/pets', r => r.routes([fixtureRoute('GET', '/', 'list')]))
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions(), schemes })
+    const document = generateDocument({ routes: router, options: fixtureOptions(), schemes })
 
     expect(document.components?.securitySchemes?.Bearer).toEqual({
       type: 'http',
@@ -454,7 +477,7 @@ describe('security', () => {
       { defaultScheme: 'Bearer' },
     )
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions(), schemes })
+    const document = generateDocument({ routes: router, options: fixtureOptions(), schemes })
 
     expect(operationAt(document, '/pets', 'post')?.security).toEqual([{ Bearer: [] }])
   })
@@ -464,7 +487,7 @@ describe('security', () => {
       r.routes([fixtureRoute('GET', '/', 'list').authorize({ allowAnonymous: true })]),
     )
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions(), schemes })
+    const document = generateDocument({ routes: router, options: fixtureOptions(), schemes })
 
     expect(operationAt(document, '/pets')?.security).toEqual([])
   })
@@ -477,7 +500,7 @@ describe('security', () => {
       { defaultScheme: 'Bearer' },
     )
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions(), schemes })
+    const document = generateDocument({ routes: router, options: fixtureOptions(), schemes })
 
     expect(operationAt(document, '/pets', 'post')?.security).toEqual([{ Bearer: [] }])
   })
@@ -487,7 +510,7 @@ describe('security', () => {
       r.routes([fixtureRoute('POST', '/', 'create').authorize({ schemes: ['Bearer'], roles: ['write:pets'] })]),
     )
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions(), schemes })
+    const document = generateDocument({ routes: router, options: fixtureOptions(), schemes })
 
     expect(operationAt(document, '/pets', 'post')?.description).toContain('write:pets')
   })
@@ -510,7 +533,7 @@ describe('security', () => {
       }
 
       const router = fixtureRouter('/pets', r => r.routes([route]))
-      const document = generateDocument({ routeGroups: [router], options: fixtureOptions(), schemes: withScopes })
+      const document = generateDocument({ routes: router, options: fixtureOptions(), schemes: withScopes })
 
       return operationAt(document, '/pets', 'post')
     }
@@ -565,7 +588,7 @@ describe('security', () => {
           schemes: ['OAuth'],
           options: { allowAnonymous: false, defaultPolicy: false, policies: [], roleGroups: [[]] },
         },
-      } as unknown as IRoute<unknown>
+      } as unknown as Route
 
       expect(deriveSecurity(route, { OAuth: { type: 'oauth2', flows: {} } })).toEqual([{ OAuth: [] }])
     })
@@ -591,7 +614,7 @@ describe('decorator detail', () => {
       ]),
     )
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
     const operation = operationAt(document, '/pets/{id}')
 
     expect(operation?.summary).toBe('Get a pet')
@@ -608,7 +631,7 @@ describe('decorator detail', () => {
       ]),
     )
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
 
     expect(Object.keys(document.paths ?? {})).toEqual(['/pets'])
   })
@@ -621,7 +644,7 @@ describe('decorator detail', () => {
       ]),
     )
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
 
     expect(Object.keys(document.paths?.['/pets'] ?? {})).toEqual(['get'])
     expect(document.components).toBe(undefined)
@@ -639,8 +662,8 @@ describe('decorator detail', () => {
     })
 
     const document = generateDocument({
-      routeGroups: [pets, admin],
-      options: fixtureOptions({ include: (group, route) => group.path === '/pets' && route.method[0] === 'GET' }),
+      routes: [...pets, ...admin],
+      options: fixtureOptions({ include: route => route.group.path === '/pets' && route.methods[0] === 'GET' }),
     })
 
     expect(Object.keys(document.paths ?? {})).toEqual(['/pets'])
@@ -655,7 +678,7 @@ describe('decorator detail', () => {
       r.routes([fixtureRoute('GET', '/', 'list')])
     })
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
 
     expect(document.paths).toEqual({})
   })
@@ -666,7 +689,7 @@ describe('decorator detail', () => {
       r.routes([fixtureRoute('GET', '/', 'list')])
     })
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
 
     expect(document.tags).toEqual([{ name: 'Pets', description: 'Browse and manage pets' }])
     expect(operationAt(document, '/pets')?.tags).toEqual(['Pets'])
@@ -678,7 +701,7 @@ describe('decorator detail', () => {
       r.routes([fixtureRoute('GET', '/', 'list')])
     })
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
 
     expect(operationAt(document, '/pets')?.responses?.['500'].description).toBe('Something broke')
   })
@@ -692,7 +715,7 @@ describe('decorator detail', () => {
       ]),
     )
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
     const id = operationAt(document, '/pets/{id}')?.parameters?.find(p => p.name === 'id')
 
     expect(id?.description).toBe('The pet ID')
@@ -706,7 +729,7 @@ describe('version differences', () => {
     const router = fixtureRouter('/pets', r => r.routes([fixtureRoute('QUERY', '/', 'search')]))
 
     const document = generateDocument({
-      routeGroups: [router],
+      routes: router,
       options: fixtureOptions({ version: '3.1.1' }),
       onWarning: message => warnings.push(message),
     })
@@ -718,7 +741,7 @@ describe('version differences', () => {
   it('emits a QUERY route under additionalOperations in 3.2.0', () => {
     const router = fixtureRouter('/pets', r => r.routes([fixtureRoute('QUERY', '/', 'search')]))
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions({ version: '3.2.0' }) })
+    const document = generateDocument({ routes: router, options: fixtureOptions({ version: '3.2.0' }) })
 
     expect(document.openapi).toBe('3.2.0')
     expect(document.paths?.['/pets'].additionalOperations?.QUERY?.operationId).toBe('Fixture_search')
@@ -730,7 +753,7 @@ describe('document-level facts', () => {
   it('drops an unrepresentable route without a warning sink', () => {
     const router = fixtureRouter('/pets', r => r.routes([fixtureRoute('QUERY', '/', 'search')]))
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions({ version: '3.1.1' }) })
+    const document = generateDocument({ routes: router, options: fixtureOptions({ version: '3.1.1' }) })
 
     expect(document.paths?.['/pets']).toEqual({})
   })
@@ -742,7 +765,7 @@ describe('document-level facts', () => {
     })
 
     const document = generateDocument({
-      routeGroups: [router],
+      routes: router,
       options: fixtureOptions({
         security: [{ Bearer: [] }],
         externalDocs: { url: 'https://docs.example.com' },
@@ -759,12 +782,10 @@ describe('document-level facts', () => {
   it('carries a tag summary only under 3.2.0, and its external docs under both', () => {
     const router = (version: '3.1.1' | '3.2.0') =>
       generateDocument({
-        routeGroups: [
-          fixtureRouter('/pets', r => {
-            r.detail('openapi', { name: 'Pets', summary: 'Pets', externalDocs: { url: 'https://pets.example' } })
-            r.routes([fixtureRoute('GET', '/', 'list')])
-          }),
-        ],
+        routes: fixtureRouter('/pets', r => {
+          r.detail('openapi', { name: 'Pets', summary: 'Pets', externalDocs: { url: 'https://pets.example' } })
+          r.routes([fixtureRoute('GET', '/', 'list')])
+        }),
         options: fixtureOptions({ version }),
       }).tags
 
@@ -779,7 +800,7 @@ describe('document-level facts', () => {
     )
 
     const document = generateDocument({
-      routeGroups: [router],
+      routes: router,
       options: fixtureOptions({
         components: {
           schemas: { Extra: { type: 'string' } },
@@ -806,7 +827,7 @@ describe('operation detail', () => {
       ])
     })
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
 
     expect(operationAt(document, '/pets')?.externalDocs).toEqual({ url: 'https://list.example' })
     expect(operationAt(document, '/pets')?.servers).toEqual([{ url: 'https://route.example' }])
@@ -827,7 +848,7 @@ describe('operation detail', () => {
       ]),
     )
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
 
     expect(operationAt(document, '/pets', 'post')?.requestBody).toEqual({
       required: true,
@@ -851,17 +872,33 @@ describe('operation detail', () => {
       ]),
     )
 
-    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
 
     expect(operationAt(document, '/pets/{id}', 'delete')?.description).toBe('Removes a pet.\n\nRequires roles: admin.')
     expect(operationAt(document, '/pets', 'post')?.description).toBe('Adds a pet.')
+  })
+
+  it('hands tagFor the group and every route of it, whatever include leaves out', () => {
+    const router = fixtureRouter(
+      '/pets',
+      r => r.routes([fixtureRoute('GET', '/', 'list'), fixtureRoute('GET', '/probe', 'probe')]),
+      { name: 'Pets' },
+    )
+    const options = fixtureOptions({
+      include: route => route.name !== 'probe',
+      tagFor: (group, routes) => `${group.name}-${routes.length}`,
+    })
+
+    const document = generateDocument({ routes: router, options })
+
+    expect(operationAt(document, '/pets')?.tags).toEqual(['Pets-2'])
   })
 })
 
 describe('parameters', () => {
   function parametersOf(route: ReturnType<typeof fixtureRoute>, path: string, method = 'get') {
     const document = generateDocument({
-      routeGroups: [fixtureRouter('/pets', r => r.routes([route]))],
+      routes: fixtureRouter('/pets', r => r.routes([route])),
       options: fixtureOptions(),
     })
     return operationAt(document, path, method)?.parameters ?? []
@@ -962,11 +999,11 @@ describe('parameters', () => {
             : fixtureRoute('GET', '/', 'list').schema({ headers: headers as never }),
         ]),
       )
-      const [route] = router.routes as IRoute<unknown>[]
+      const [route] = router
       const withConstraints = { ...route!, options: { constraints: new Map(constraints) } }
 
       const document = generateDocument({
-        routeGroups: [{ ...router, routes: [withConstraints] }],
+        routes: [withConstraints],
         options: fixtureOptions(),
       })
       return operationAt(document, '/pets')?.parameters ?? []
@@ -1004,7 +1041,7 @@ describe('parameters', () => {
 describe('request bodies', () => {
   function bodyOf(route: ReturnType<typeof fixtureRoute>) {
     const document = generateDocument({
-      routeGroups: [fixtureRouter('/pets', r => r.routes([route]))],
+      routes: fixtureRouter('/pets', r => r.routes([route])),
       options: fixtureOptions(),
     })
     return operationAt(document, '/pets', 'post')?.requestBody
@@ -1058,11 +1095,11 @@ describe('responses', () => {
   function responsesOf(
     route: ReturnType<typeof fixtureRoute>,
     overrides: Parameters<typeof fixtureOptions>[0] = {},
-    patch: Partial<IRoute<unknown>> = {},
+    patch: Partial<Route> = {},
   ) {
     const router = fixtureRouter('/pets', r => r.routes([route]))
-    const routes = router.routes.map(compiled => ({ ...compiled, ...patch }))
-    const document = generateDocument({ routeGroups: [{ ...router, routes }], options: fixtureOptions(overrides) })
+    const routes = router.map(compiled => ({ ...compiled, ...patch }))
+    const document = generateDocument({ routes, options: fixtureOptions(overrides) })
     const item = document.paths?.['/pets'] as Record<string, OperationObject>
     return Object.values(item)[0]?.responses ?? {}
   }
@@ -1309,7 +1346,7 @@ describe('responses', () => {
     )
 
     const document = generateDocument({
-      routeGroups: [router],
+      routes: router,
       options: fixtureOptions(),
       problemMediaTypes: ['text/markdown'],
     })
@@ -1399,7 +1436,7 @@ describe('HEAD beside a GET route', () => {
 
   function documentOf(routes: Array<ReturnType<typeof fixtureRoute>>, options = fixtureOptions()) {
     const router = fixtureRouter('/file', r => r.routes(routes), { name: 'Files' })
-    return generateDocument({ routeGroups: [router], options })
+    return generateDocument({ routes: router, options })
   }
 
   it('documents a HEAD operation beside a GET route whose detail sets head', () => {
@@ -1434,7 +1471,7 @@ describe('HEAD beside a GET route', () => {
 
   it('documents no HEAD where a hidden or excluded explicit HEAD answers', () => {
     const hidden = () => probe().detail('openapi', { hidden: true })
-    const excluded = fixtureOptions({ include: (_, route) => route.name !== 'probe' })
+    const excluded = fixtureOptions({ include: route => route.name !== 'probe' })
 
     for (const [routes, options] of [
       [[flagged(), hidden()], fixtureOptions()],
@@ -1450,13 +1487,13 @@ describe('HEAD beside a GET route', () => {
     const router = fixtureRouter('/file', r => r.routes([flagged(), probe().detail('openapi', { hidden: true })]), {
       name: 'Files',
     })
-    const routes = router.routes.map(route =>
+    const routes = router.map(route =>
       route.name === 'probe'
         ? { ...route, options: { constraints: new Map([['host', { value: 'example.com' }]]) } }
         : route,
     )
 
-    const document = generateDocument({ routeGroups: [{ ...router, routes }], options: fixtureOptions() })
+    const document = generateDocument({ routes, options: fixtureOptions() })
 
     expect(operationAt(document, '/file', 'head')?.operationId).toBe('Files_file_head')
   })
@@ -1465,11 +1502,11 @@ describe('HEAD beside a GET route', () => {
     const router = fixtureRouter('/file', r => r.routes([flagged(), probe().detail('openapi', { hidden: true })]), {
       name: 'Files',
     })
-    const routes = router.routes.map(route =>
+    const routes = router.map(route =>
       route.name === 'probe' ? { ...route, options: { ...route.options, constraints: new Map() } } : route,
     )
 
-    const document = generateDocument({ routeGroups: [{ ...router, routes }], options: fixtureOptions() })
+    const document = generateDocument({ routes, options: fixtureOptions() })
 
     expect(operationAt(document, '/file', 'head')).toBe(undefined)
   })

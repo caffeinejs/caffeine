@@ -29,12 +29,12 @@ export interface MountOptions {
   /** URL prefix the files register under, without the application's base path. Default `'/'`. */
   prefix?: string
   /**
-   * Exempt every route of this mount from authentication, and mark its responses `public`. Default `false`.
+   * Open every route of this mount to anonymous callers, and mark its responses `public`. Default `false`.
    *
    * Without it the routes answer to the application's policy, which leaves them open unless the application
    * requires authentication by default, and every response is `private`, since that policy may be a cookie. A
-   * single-page application's bundle wants it: the page that has not signed in yet still loads its scripts. No
-   * principal is established for such a route.
+   * single-page application's bundle wants it: the page that has not signed in yet still loads its scripts. A caller
+   * with a credential is still identified, and the application's global guards run on such a route.
    */
   anonymous?: boolean
   /**
