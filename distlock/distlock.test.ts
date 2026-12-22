@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DistLockBackend, LockLease } from './backend.js'
 import { FaultyBackend, StalledBackend, track } from './backend.testkit.js'
 import { MemoryLockBackend } from './backend/memory/index.js'
-import { CaffeineDistLock, DistLock, type Lock } from './distlock.js'
+import { CaffeineDistLock, DistLock, IDistLock, type Lock } from './distlock.js'
 import {
   ErrDistLockConfiguration,
   ErrLockBackendTimeout,
@@ -1203,6 +1203,19 @@ describe('DistLock', () => {
   })
 })
 
+describe('IDistLock', () => {
+  it('is the DistLock key for the unnamed instance', () => {
+    expect(IDistLock()).toBe(DistLock)
+    expect(IDistLock('default')).toBe(DistLock)
+  })
+
+  it('is one key per named instance', () => {
+    expect(IDistLock('reports')).toBe(IDistLock('reports'))
+    expect(IDistLock('reports')).not.toBe(IDistLock('orders'))
+    expect(IDistLock('reports')).not.toBe(DistLock)
+  })
+})
+
 describe('backend timeout', () => {
   it('rejects tryAcquire with ErrLockBackendTimeout when the backend does not answer in time (ISS-94)', async () => {
     const { service, log, to } = stalledService(['acquire'])
@@ -1524,6 +1537,18 @@ describe('withLock release', () => {
     backend.failRelease = true
 
     await expect(service.withLock('k', () => 'done')).resolves.toBe('done')
+    expect(log.at('warn')).toHaveLength(1)
+    expect(log.at('warn')[0].fields).toMatchObject({ operation: 'release' })
+  })
+
+  it("rejects with the action's error when the release after it fails", async () => {
+    const backend = new FaultyBackend()
+    const log = new RecordingLogger()
+    const service = new CaffeineDistLock(backend, DEFAULT_DIST_LOCK_OPTIONS, log)
+    backend.failRelease = true
+    const boom = new Error('boom')
+
+    await expect(service.withLock('k', () => Promise.reject(boom))).rejects.toBe(boom)
     expect(log.at('warn')).toHaveLength(1)
     expect(log.at('warn')[0].fields).toMatchObject({ operation: 'release' })
   })

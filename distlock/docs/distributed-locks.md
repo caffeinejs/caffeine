@@ -1,0 +1,293 @@
+# Run work on one replica at a time
+
+This guide starts from the duplicate-run problem and goes through taking a lock, running work once per window,
+renewal, stopping when a lease is lost, fencing a write, and what a lease does not promise. The
+[production checklist](./production-checklist.md) and the [reference](./reference.md) follow it.
+
+## The problem
+
+A service runs as several replicas. A job that fires on a timer fires on every one of them, and two replicas that handle
+requests for the same row can both update it. Without something they share, each replica does the work as if it were
+alone.
+
+A distributed lock is a key in a store every replica reaches. The replica that takes the key does the work, and the
+others skip it or wait for it.
+
+## Install
+
+```sh
+npm install -E @caffeinejs/distlock @redis/client
+```
+
+The backend has no default. `MemoryLockBackend` from `@caffeinejs/distlock/backend/memory` keeps its keys in one
+process, so it locks only the code that shares its instance: use it in tests and for a service that runs a single
+replica. Replicas need a backend they share, such as Redis:
+
+```ts
+import { createApplication } from '@caffeinejs/application'
+import { DistributedLock } from '@caffeinejs/distlock'
+import { RedisLockBackend } from '@caffeinejs/distlock/backend/redis'
+import { createClient } from '@redis/client'
+
+const client = createClient({ url: process.env.REDIS_URL, disableOfflineQueue: true })
+client.on('error', error => console.error('redis', error))
+client.connect().catch(error => console.error('redis connect', error))
+
+const app = createApplication().install(DistributedLock(d => d.backend(new RedisLockBackend(client))))
+await app.bootstrap()
+```
+
+The client is yours to build, connect and close. Three settings matter:
+
+1. `disableOfflineQueue: true` makes a command reject at once while the client is disconnected. Without it the client
+   queues the command, and a lock call waits until `backendTimeout` and then fails with `ErrLockBackendTimeout`.
+2. The `error` listener is required: the client emits `error` each time the connection fails, and Node.js ends the
+   process on an `error` event nobody listens for.
+3. The snippet does not await `connect()`. While the server is unreachable `connect()` does not resolve, because the
+   client keeps retrying, so an application that awaited it would not start. Until the server answers, a lock call
+   rejects at once.
+
+Close the application before the client, so the lock service can release its keys:
+
+```ts
+await app.close()
+await client.close()
+```
+
+For the Bun client, `BunRedisLockBackend`, see [Redis in the package README](../README.md#redis).
+
+## Inject the service
+
+The feature binds the lock service under `DistLock`, which is both the injection key and the type:
+
+```ts
+import { Injectable } from '@caffeinejs/di'
+import { DistLock } from '@caffeinejs/distlock'
+
+@Injectable([DistLock])
+class Reports {
+  constructor(private readonly locks: DistLock) {}
+}
+```
+
+Outside the container, read it from the application: `const locks = app.container.get(DistLock)`. The snippets below
+call `locks`, which is a `DistLock` from either route.
+
+A second lock service, on a backend of its own, is installed under a name, beside the unnamed one and before
+`bootstrap()`, and injected with `IDistLock(name)`:
+
+```ts
+import { createApplication } from '@caffeinejs/application'
+import { Injectable } from '@caffeinejs/di'
+import { DistributedLock, IDistLock } from '@caffeinejs/distlock'
+import { RedisLockBackend } from '@caffeinejs/distlock/backend/redis'
+
+const app = createApplication()
+  .install(DistributedLock(d => d.backend(new RedisLockBackend(client))))
+  .install(DistributedLock('reports', d => d.backend(new RedisLockBackend(client, { prefix: 'reports:' }))))
+
+@Injectable([IDistLock('reports')])
+class Exports {
+  constructor(private readonly locks: IDistLock) {}
+}
+```
+
+Two lock services share locks and fencing tokens when they share a backend, or the same Redis store and prefix. The unnamed one
+stays under `DistLock`, which is also `IDistLock()`.
+
+## Take a lock
+
+`withLock` takes the key, runs the function and releases the key in a `finally`, on success and on a throw alike. A
+release that fails is logged and does not change what the call resolves or rejects with:
+
+```ts
+const status = await locks.withLock('invoices:export', async () => {
+  const response = await fetch('https://billing.example.com/export', { method: 'POST' })
+  return response.status
+})
+```
+
+`acquire` retries until it takes the key, then returns the `Lock` for you to release. It retries for `wait`, 5 seconds
+unless you set another, pausing between attempts, and then rejects with `ErrLockNotAcquired` whose `reason` is
+`'taken'`. The call can take up to `wait` plus one `backendTimeout`, and one more when the backend grants a key late and
+the service hands it back.
+
+```ts
+import { Second } from '@caffeinejs/std/duration'
+
+const lock = await locks.acquire('stock:reconcile', { wait: 10 * Second })
+try {
+  await fetch('https://stock.example.com/reconcile', { method: 'POST' })
+} finally {
+  await lock.release()
+}
+```
+
+A `Lock` is also an async disposable, so `await using` releases it when the scope ends:
+
+```ts
+async function reconcile(): Promise<void> {
+  await using lock = await locks.acquire('stock:reconcile')
+  await fetch('https://stock.example.com/reconcile', { method: 'POST' })
+}
+```
+
+`tryAcquire` makes one attempt and returns `undefined` when another holder has the key:
+
+```ts
+const lock = await locks.tryAcquire('stock:reconcile')
+if (lock === undefined) {
+  console.log('another replica is reconciling')
+} else {
+  try {
+    await fetch('https://stock.example.com/reconcile', { method: 'POST' })
+  } finally {
+    await lock.release()
+  }
+}
+```
+
+## Run at most once per window
+
+A job that fires on every replica every minute should run once per minute across all of them, and a replica that comes
+up late should not repeat what another did a moment ago. `once` does that: it resolves `{ executed: true, result }` on
+the replica that ran the function and `{ executed: false }` on every other caller:
+
+```ts
+import { Minute } from '@caffeinejs/std/duration'
+
+async function runReport(): Promise<void> {
+  const outcome = await locks.once(
+    'reports:hourly',
+    async () => (await fetch('https://reports.example.com/hourly', { method: 'POST' })).status,
+    { ttl: 10 * Minute },
+  )
+
+  console.log(outcome.executed ? `ran, status ${outcome.result}` : 'another replica ran it')
+}
+```
+
+When the function succeeds, `once` does not release the key. What is left of the lease is the window that keeps a later
+caller out as well as a concurrent one, and it is measured from the moment the key was taken, not from when the
+function finished, so a job on a fixed period does not drift. The window is `ttl`, which falls back to the configured
+one.
+
+When the function throws, `once` releases the key by default, so another replica can try inside the window. Pass
+`releaseOnError: false` to keep the window after a failure.
+
+Renewal is off for `once`. Pass `renew: true` when the function can outlive `ttl`: the window then ends one `ttl` after
+the last renewal rather than after the acquisition. The `Lock` the function receives stops protecting the work when the
+function returns: `lock.signal` aborts, and `release()` and `extend()` do nothing from then on. Calling
+`lock.release()` inside the function gives the window up.
+
+## Renewal
+
+`acquire`, `tryAcquire` and `withLock` renew the lease in the background for as long as the lock is held, nominally
+every third of `ttl`. A holder that is working keeps the key however long the work takes, and a holder that crashes
+stops renewing, so `ttl` is how soon another replica takes the key over after a crash. It is not a limit on how long
+the work may run.
+
+A renewal that times out is logged, and renewal goes on once the backend answers, while the lease is still good. Keep `backendTimeout` below a third of `ttl`, so a timed-out renewal
+leaves room for another before the lease runs out.
+
+`renew: false` lets the lease run out `ttl` after it was taken or last extended, whatever the holder is doing. Use it
+when the work must stop at `ttl`, and call `lock.extend()` to push the deadline out:
+
+```ts
+import { Minute } from '@caffeinejs/std/duration'
+
+const lock = await locks.acquire('import:nightly', { ttl: 5 * Minute, renew: false })
+
+// `false` means the lease was already lost.
+const stillHeld = await lock.extend(5 * Minute)
+```
+
+## Stop when the lease is lost
+
+A lease is lost when the backend refuses to extend it because another holder has the key, or when it runs out before a
+renewal is confirmed. Pass `lock.signal` to the calls the work makes, and they stop:
+
+```ts
+import { ErrLockLost } from '@caffeinejs/distlock'
+
+try {
+  await locks.withLock('rates:refresh', async lock => {
+    const response = await fetch('https://rates.example.com/latest', { signal: lock.signal })
+    return response.json()
+  })
+} catch (error) {
+  if (!(error instanceof ErrLockLost)) {
+    throw error
+  }
+
+  console.warn(`lost ${error.key}: ${error.reason}`)
+}
+```
+
+The signal aborts with an `ErrLockLost` whose `reason` is `'taken'` when the backend refused the extension and
+`'lapsed'` when the lease ran out. It aborts with the platform's `AbortError` when the lock is released, by its holder or
+because the lock service is disposed. A timer notices a lease that runs out, so code that blocks the event loop past
+the deadline is told once it yields. Read `lock.lost` to poll instead of listening to the signal.
+
+`withLock` does not stop its function when the lease is lost: the function stops only if the calls it makes take the
+signal. To react in one place, listen for the `lost` event on the lock service:
+
+```ts
+locks.events.on('lost', ({ key, reason, renewal }) => {
+  console.warn('lease lost', { key, reason, renewal })
+})
+```
+
+## Fence a write
+
+Stopping the holder is not enough, because a holder can be paused past its lease and write anyway. Make the store refuse
+it. Every `Lock` has `fencingToken`, a number that grows with every acquisition of its key. Send it with each write the
+lock protects, and have the store compare it and write in one step, refusing a number lower than the last one it
+accepted for the data this key protects. Once a newer holder's write has landed, that refuses the writes of a holder
+that paused past its lease; one that lands before is accepted.
+
+In SQL the comparison is the `WHERE` clause of the write:
+
+```sql
+UPDATE stock SET qty = $1, fence = $2 WHERE sku = $3 AND fence <= $2
+```
+
+Zero rows updated means a newer holder wrote first:
+
+```ts
+await locks.withLock('stock:sku-1', async lock => {
+  const { rowCount } = await db.query('UPDATE stock SET qty = $1, fence = $2 WHERE sku = $3 AND fence <= $2', [
+    10,
+    lock.fencingToken,
+    'sku-1',
+  ])
+
+  if (rowCount === 0) {
+    throw new Error('a newer holder wrote first')
+  }
+})
+```
+
+Fence with `fencingToken`, never with `holderID`: the holder ID is the secret the holder extends and releases the key
+with, and it does not grow.
+
+## What a lease does not promise
+
+A lease is a promise made by the lock store, not by the process that holds it. Take a key at 0 seconds with a lease of
+30 seconds, and let the holder pause for 40 seconds, because of a stalled garbage collection, a suspended virtual
+machine or a network that went quiet. The lease ends at 30 seconds, another replica takes the key and starts writing,
+and the paused holder resumes at 40 seconds still believing it holds the lock, and writes too. Renewal does not help,
+because a paused process renews nothing. Only a fenced write is refused, and only once the newer holder's write has
+landed: a write that lands before it is accepted.
+
+A fencing token is only as good as the counter it comes from. The Redis counter can hand a number out again when the
+server that comes back lacks an increment it acknowledged, after a failover to a replica that missed it or a crash
+before it reached disk. `MemoryLockBackend` starts its counter again at 1 in every new instance. The holder computes the
+deadline from its own clock when it sends the call and checks it against `Date.now()`, so a jump of its wall clock moves
+the deadline. One Redis server is not a quorum: a failover to a replica that had not received a key can give the key to
+a second holder while the first still believes it holds it.
+
+## Next
+
+1. [Production checklist](./production-checklist.md): what to set before the replicas share a real backend.
+2. [Reference](./reference.md): defaults, configuration, error codes, events, metrics and the backend contract.

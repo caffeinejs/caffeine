@@ -1,5 +1,5 @@
 import type { Logger } from '@caffeinejs/application/logger'
-import { token, type OnDestroy } from '@caffeinejs/di'
+import { token, type NamedToken, type OnDestroy } from '@caffeinejs/di'
 import { formatDuration, MAX_TIMER_DELAY, Second, type Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
@@ -230,6 +230,21 @@ export interface DistLock {
  * ```
  */
 export const DistLock = token<DistLock>(Symbol.for('@caffeinejs/distlock:dist-lock'))
+
+/** The instance name a feature carries when the application does not name one. */
+export const DEFAULT_INSTANCE = 'default'
+
+export type IDistLock = DistLock
+
+/**
+ * The key of an instance's lock service, the unnamed instance's when left out: `@Injectable([IDistLock('reports')])`,
+ * for an `IDistLock` parameter.
+ *
+ * The unnamed instance is bound under `DistLock`, so `IDistLock()` and `DistLock` are one key.
+ */
+export function IDistLock(name: string = DEFAULT_INSTANCE): NamedToken<DistLock> {
+  return name === DEFAULT_INSTANCE ? DistLock : token<DistLock>(Symbol.for(`@caffeinejs/distlock:dist-lock:${name}`))
+}
 
 /**
  * The lock service the `distlock` feature publishes under the `DistLock` key.

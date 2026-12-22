@@ -15,7 +15,7 @@ export class ErrDistLock extends Error {
 }
 
 /**
- * Thrown when the feature is installed without a backend, with a key nothing is bound to or with a setting out of range,
+ * Thrown when the feature is installed without a backend or with a setting out of range,
  * and when a call passes an empty lock key or a `retryDelay` longer than a timer can wait.
  */
 export class ErrDistLockConfiguration extends ErrDistLock {

@@ -1,0 +1,42 @@
+# Production checklist
+
+What to set and verify before replicas of a service share locks in production. The [guide](./distributed-locks.md)
+explains each concept, and the [reference](./reference.md) holds the defaults and names.
+
+1. Use a backend every replica shares, never `MemoryLockBackend`: it locks only within one process.
+   See [Install](./distributed-locks.md#install).
+2. Keep the fencing counter across a crash with the append-only file and `appendfsync always`. Redis fsyncs every write
+   then, while the default `everysec` can lose up to one second of writes on a crash.
+   See [Keys and fencing tokens](../README.md#keys-and-fencing-tokens).
+3. Set `maxmemory-policy noeviction`, so a server at its memory limit answers writes with an out-of-memory error instead
+   of evicting a lock key or the counter. See [Keys and fencing tokens](../README.md#keys-and-fencing-tokens).
+4. On a Redis Cluster, give the prefix a hash tag such as `{locks}:`, and never use a prefix that begins with another
+   backend's prefix. See [Backends](./reference.md#backends).
+5. Build the Redis client with `disableOfflineQueue: true` and attach an `error` listener, so a lock call rejects at
+   once while the server is away. See [Redis in the README](../README.md#redis).
+6. On Bun, build the client with `maxRetries: 2 ** 31 - 1` as well as `enableOfflineQueue: false`: by default it stops
+   reconnecting after 20 attempts and every lock call then fails until something calls its `connect()`.
+   See [Redis in the README](../README.md#redis).
+7. Do not await `connect()` at start-up: it does not resolve while the server is unreachable, so an application that
+   awaits it does not start. See [Redis in the README](../README.md#redis).
+8. Set `ttl` longer than the pause the work must survive: it is how soon another replica takes a key over after a crash.
+   See [Renewal](./distributed-locks.md#renewal).
+9. Keep `backendTimeout` below `ttl / 3`, so a renewal that times out leaves room for another before the lease runs out.
+   See [Configuration](./reference.md#configuration).
+10. Leave renewal on unless the work must stop at `ttl`. See [Renewal](./distributed-locks.md#renewal).
+11. Fence every protected write with `lock.fencingToken`: a lease alone does not stop a paused holder.
+    See [Fence a write](./distributed-locks.md#fence-a-write).
+12. Pass `lock.signal` to the work, so it stops when the lease is lost.
+    See [Stop when the lease is lost](./distributed-locks.md#stop-when-the-lease-is-lost).
+13. Listen for the `lost` event, or alert on the `distlock.lease.lost` counter, to learn that a holder outlived its lease.
+    See [Observability](./reference.md#observability).
+14. Pass `keyLabel` to `instrumentDistLock` to split metrics by a bounded label: they never carry the key itself, which
+    may be unbounded. See [Observability](./reference.md#observability).
+15. Avoid step changes to a holder's wall clock: the holder checks the lease deadline against its own `Date.now()`, so
+    a jump moves it. See [What a lease does not promise](./distributed-locks.md#what-a-lease-does-not-promise).
+16. Close the application on shutdown, then the Redis client. That releases the locks held from `acquire`, `tryAcquire`
+    and `withLock`, and leaves a `once` window standing. See [Lock service](./reference.md#lock-service).
+17. Stop the timers and consumers that take locks before the application closes: a `withLock` function still running is
+    not waited for, and another replica can take its key. See [Lock service](./reference.md#lock-service).
+18. Handle `ErrLockNotAcquired` with `reason: 'shutdown'` where requests take locks, for example by answering 503.
+    See [Errors](./reference.md#errors).

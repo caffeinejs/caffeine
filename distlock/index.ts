@@ -3,6 +3,7 @@ export type { DistLockBuilder } from './builder.js'
 export {
   CaffeineDistLock,
   DistLock,
+  IDistLock,
   type AcquireOptions,
   type Lock,
   type OnceOptions,
