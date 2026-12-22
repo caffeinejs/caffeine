@@ -158,6 +158,14 @@ void kafka.errorView
 // oxlint-disable-next-line import/namespace -- the name is not exported, which is what is tested
 void kafka.KafkaClientOwner
 
+// @ts-expect-error — nor is the library's own admin class.
+// oxlint-disable-next-line import/namespace -- the name is not exported, which is what is tested
+void kafka.Admin
+
+// The admin client is published under the package's own class, and its key injects that class.
+expectTypeOf<kafka.IKafkaAdmin>().toEqualTypeOf<kafka.KafkaAdmin>()
+expectTypeOf(kafka.IKafkaAdmin).toBeFunction()
+
 // The builder's wrap hands the delivery to a wrapper that runs it at once.
 expectTypeOf<Parameters<kafka.KafkaBuilder['wrap']>[0]>().toEqualTypeOf<
   <T>(event: kafka.KafkaRecordEvent, fn: () => T) => T

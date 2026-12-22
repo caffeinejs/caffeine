@@ -12,7 +12,8 @@ import { $i, type AbstractCtor, type NamedToken, Scopes, token } from '@caffeine
 import type { Duration } from '@caffeinejs/std/duration'
 import type { ConfluentSchemaRegistry } from '@platformatic/kafka'
 
-import { defaultDeserializers, defaultSerializers } from './clients.js'
+import { KafkaAdmin } from './admin.js'
+import { adminOptions, defaultDeserializers, defaultSerializers } from './clients.js'
 import {
   type KafkaConsumerConfig,
   type KafkaProducerConfig,
@@ -36,14 +37,20 @@ import type { KafkaErrorDetail, KafkaFailure, KafkaRecordEvent } from './observa
 import type { DeadLetterOptions, ErrorClassifier, KafkaRecoverer, RetryPolicy } from './retry/error_handling.js'
 import { retryTopics, type RetryStrategy, type RetryTopicOptions } from './retry/retry.js'
 import type { KafkaRuntime } from './runtime.js'
-import { DEFAULT_INSTANCE, IKafkaListenerContainer, IKafkaTemplate, kListenerContainer } from './symbols.js'
+import {
+  DEFAULT_INSTANCE,
+  IKafkaAdmin,
+  IKafkaListenerContainer,
+  IKafkaTemplate,
+  kListenerContainer,
+} from './symbols.js'
 import { KafkaTemplate } from './template.js'
 
 /**
  * Fluent configuration for one (optionally named) Kafka integration. Follows the repo feature-builder
  * convention (`.install(Kafka(k => k.brokers(...).groupID(...)))`): it accumulates settings, then at `bootstrap()`
- * time its `configure()` binds this instance's runtime, `KafkaTemplate`, and `KafkaListenerContainer` into
- * the container under per-instance keys. A second integration is `.install(Kafka('orders', k => ...))`.
+ * time its `configure()` binds this instance's runtime, `KafkaTemplate`, `KafkaListenerContainer` and `KafkaAdmin`
+ * into the container under per-instance keys. A second integration is `.install(Kafka('orders', k => ...))`.
  *
  * A fluent method is the last word: the block {@link config} is handed fills in only what the fluent methods leave
  * unset.
@@ -527,6 +534,27 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
           .toClass(KafkaTemplate, [rKey])
           .lifetime(Scopes.SINGLETON)
           .preDestroy(template => template.close()),
+      )
+    }
+
+    // Bound as a class, its constructor given the library's options. Built at start-up, which opens no connection, so
+    // the container closes it even when it is first asked for in another component's destroy hook.
+    const aKey = IKafkaAdmin(this.#name)
+    const adminOptionsOf = $i.just(adminOptions(config, this.#name))
+    if (this.#name === DEFAULT_INSTANCE) {
+      kit.container.bind(KafkaAdmin, t =>
+        t
+          .toClass(KafkaAdmin, [adminOptionsOf])
+          .names(aKey)
+          .lifetime(Scopes.SINGLETON)
+          .preDestroy(admin => admin.close()),
+      )
+    } else {
+      kit.container.bind(aKey, t =>
+        t
+          .toClass(KafkaAdmin, [adminOptionsOf])
+          .lifetime(Scopes.SINGLETON)
+          .preDestroy(admin => admin.close()),
       )
     }
 

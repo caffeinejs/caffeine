@@ -1,6 +1,7 @@
 import type { Duration } from '@caffeinejs/std/duration'
 import {
   Admin,
+  type AdminOptions,
   type BaseOptions,
   compatibilityPartitioner,
   Consumer,
@@ -137,6 +138,11 @@ export function connectionOptions(config: ResolvedKafkaConfig): BaseOptions {
     ...config.connection.options(),
     ...clientTuning(config.client),
   }
+}
+
+/** The options of an admin client of the instance: its connection settings, tagged with the instance. */
+export function adminOptions(config: ResolvedKafkaConfig, instance: string): AdminOptions {
+  return { ...connectionOptions(config), context: new KafkaClientOwner(instance) }
 }
 
 type KafkaPartitioner = NonNullable<ProducerOptions<string, unknown, string, KafkaHeaderValue>['partitioner']>
@@ -356,7 +362,7 @@ export const defaultKafkaClients: KafkaClients = {
   },
 
   createAdmin(config: ResolvedKafkaConfig, instance: string): AdminClient {
-    const admin = new Admin({ ...connectionOptions(config), context: new KafkaClientOwner(instance) })
+    const admin = new Admin(adminOptions(config, instance))
 
     return {
       async createTopics(topics: TopicSpec[]): Promise<void> {

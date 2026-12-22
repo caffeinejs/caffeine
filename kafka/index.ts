@@ -1,3 +1,4 @@
+export { KafkaAdmin } from './admin.js'
 export type {
   ConsumerClient,
   ConsumerStream,
@@ -37,5 +38,5 @@ export type { KafkaBuilder } from './kafka_builder.js'
 export { Kafka, type KafkaConfigurer } from './feature.js'
 export * from './observability/index.js'
 export * from './retry/index.js'
-export { IKafkaListenerContainer, IKafkaTemplate, RetryHeaders } from './symbols.js'
+export { IKafkaAdmin, IKafkaListenerContainer, IKafkaTemplate, RetryHeaders } from './symbols.js'
 export { KafkaTemplate, type SendOptions } from './template.js'
