@@ -39,7 +39,7 @@ describe('the compiled binary', () => {
     expect(result.stdout).toBe(`${version}\n`)
   })
 
-  test("scaffolds a project from what it embeds, with the ai/ pack's skills and no AGENTS.md or CLAUDE.md while its templates are empty", async () => {
+  test('scaffolds a project from what it embeds, without agent files while the ai/ pack is empty', async () => {
     const result = spawnSync(binary, ['scaffold', 'demo', '--arch', 'usecase'], { cwd: dir, encoding: 'utf8' })
 
     expect(result.stderr).toBe('')
@@ -50,10 +50,6 @@ describe('the compiled binary', () => {
     const copies = [
       [join(project, '.caffeinerc.ts'), join(template, '.caffeinerc.ts')],
       [join(project, 'src', 'main.ts'), join(template, 'src', 'main.ts')],
-      [
-        join(project, '.agents', 'skills', 'caffeine-distlock', 'SKILL.md'),
-        join(cli, '..', 'ai', 'skills', 'caffeine-distlock', 'SKILL.md'),
-      ],
     ]
     for (const [copy, source] of copies) {
       expect(await readFile(copy, 'utf8')).toBe(await readFile(source, 'utf8'))
@@ -63,6 +59,7 @@ describe('the compiled binary', () => {
     const entries = await readdir(project)
     expect(entries).not.toContain('AGENTS.md')
     expect(entries).not.toContain('CLAUDE.md')
+    expect(entries).not.toContain('.agents')
   })
 
   // A release builds each platform package's SBOM from this list: a bundled file missing from it is a package the SBOM
