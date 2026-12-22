@@ -148,7 +148,7 @@ describe('authentication() on the engine', () => {
       .use(authentication())
       .use(context => {
         context.server.onRoute(route => {
-          route.route.authorization.authorizer = undefined
+          ;(route.authorization as { authorizer?: unknown }).authorizer = undefined
         })
       })
       .mount(guarded('/p'))

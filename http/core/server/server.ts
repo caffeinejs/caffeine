@@ -29,12 +29,11 @@ import {
   type SendPayload,
   type ServerHooks,
 } from '../lifecycle/lifecycle.js'
-import { callOnRoute, openDefinition, type RouteDefinition } from '../lifecycle/route_definition.js'
+import { callOnRoute, groupOf, openDefinition, routeOf, type RouteDefinition } from '../lifecycle/route_definition.js'
 import { ErrRouteConflict, type DerivedConstraints, type RouteMatch, type RouteMatcher } from '../matcher/matcher.js'
 import { joinRoutePath } from '../routing/paths.js'
-import type { RegisteredRoute } from '../routing/registry.js'
 import { assertRequirements, kRouteRequirements } from '../routing/requirement.js'
-import type { IRoute, IRouteGroup, RouteGroupScope } from '../routing/route.js'
+import type { IRoute, IRouteGroup, Route, RouteGroup, RouteGroupScope } from '../routing/route.js'
 import { ScopeChains } from '../routing/scope_chain.js'
 import { assertGated } from '../security/gate.js'
 import {
@@ -126,7 +125,7 @@ const TRAILER_VALUE = /^(?:[\x21-\x7e\x80-\xff](?:[\t\x20-\x7e\x80-\xff]*[\x21-\
 /** One server of the engine: its routes, and the pipeline every request of every platform goes through. */
 export class HTTPServer {
   /** Every route as it registered, for the registry. */
-  readonly routes: readonly RegisteredRoute[]
+  readonly routes: readonly Route[]
 
   readonly #shared: ServerShared
   readonly #matcher: RouteMatcher<RouteStore>
@@ -474,9 +473,10 @@ export class HTTPServer {
     }
   }
 
-  #register(groups: readonly IRouteGroup<Context>[], settings: ResolvedServerSettings): RegisteredRoute[] {
+  #register(groups: readonly IRouteGroup<Context>[], settings: ResolvedServerSettings): Route[] {
     const registered: Array<{
       readonly definition: RouteDefinition
+      readonly route: IRoute<Context>
       readonly methods: string[]
       readonly url: string
     }> = []
@@ -490,6 +490,7 @@ export class HTTPServer {
     const twins: Twin[] = []
 
     for (const group of groups) {
+      const view = groupOf(group)
       for (const route of group.routes) {
         const methods = [...new Set(route.method.map(method => method.toUpperCase()))]
         const path = joinRoutePath((group.prefix ?? '') + group.path, route.path)
@@ -497,13 +498,13 @@ export class HTTPServer {
         assertServable(route, methods, path)
         const declared = this.#constraints.of(route, methods, path)
 
-        const store = this.#storeOf(group, route, methods, path, settings)
+        const store = this.#storeOf(group, view, route, methods, path, settings)
 
         for (const method of methods) {
           this.#matcher.add(method, path, declared, store)
         }
 
-        registered.push({ definition: store.definition!, methods, url: path })
+        registered.push({ definition: store.definition!, route, methods, url: path })
 
         if (methods.includes('GET')) {
           twins.push({ store: { ...store, twin: true }, path, methods, declared })
@@ -522,13 +523,10 @@ export class HTTPServer {
     assertGated(registered)
     assertRequirements(registered, this.#container.getManyOptional(kRouteRequirements))
 
-    return registered.map(({ definition, methods, url }) => ({
-      methods,
-      url,
-      route: definition.route,
-      group: definition.group,
-      options: definition.options,
-    }))
+    return registered.map(
+      ({ definition, route, methods, url }) =>
+        routeOf(route, definition.group, methods, url, definition.options) as Route,
+    )
   }
 
   /**
@@ -537,6 +535,7 @@ export class HTTPServer {
    */
   #storeOf(
     group: IRouteGroup<Context>,
+    view: RouteGroup,
     route: IRoute<Context>,
     methods: readonly string[],
     url: string,
@@ -562,7 +561,7 @@ export class HTTPServer {
     const batches = [this.#input.levels.root, ...levels.map(level => level.batches)]
 
     // A copy: the automatic HEAD route is added to `methods` later, and is not one the route declared.
-    const open = openDefinition(route, group, Object.freeze([...methods]), url)
+    const open = openDefinition(route, view, Object.freeze([...methods]), url)
     try {
       for (const level of batches) {
         callOnRoute(level, open.definition)

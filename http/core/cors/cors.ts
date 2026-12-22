@@ -7,9 +7,8 @@ import { appendVary } from '../../vary.js'
 import { originProblem } from '../csrf/origin.js'
 import type { ErrConfiguration } from '../error/common.js'
 import { ErrHTTPNotFound } from '../error/http.js'
-import type { RouteDefinition } from '../lifecycle/route_definition.js'
 import { Router } from '../routing/programmatic/programmatic.js'
-import { accessControlExempt } from '../security/exempt.js'
+import type { Route } from '../routing/route.js'
 import { configurationError } from '../server/error.js'
 import { HEADER_NAME } from '../server/settings.js'
 
@@ -120,7 +119,7 @@ export class CORSBuilder {
  *
  * It covers the routes of the scope it is registered in: a server's with `.use(...)`, a router's, or a controller's.
  * On a server it answers preflights to every path. On a router or a controller it serves `OPTIONS /` and `OPTIONS /*`
- * under that path, outside access control and whatever constraints the scope selects on, which take every preflight
+ * under that path, open to anonymous callers and outside whatever constraints the scope selects on, which take every preflight
  * under that path, on every host, that no more specific `OPTIONS` route takes: an `OPTIONS` route of the application's
  * at either path, or a second policy on a router at the same path, fails start-up with `ErrRouteConflict`, and its
  * `OPTIONS /*` answers a plain `OPTIONS` request under the path before a broader route of the application's would. An
@@ -175,14 +174,15 @@ function corsPolicy(config: CORSConfig): HTTPPlugin {
       context.server.mount(
         new Router()
           .detail('http', { internal: true })
-          .config(accessControlExempt(), { constraints: null })
+          .config({ constraints: null })
+          .authorize({ allowAnonymous: true })
           .options('/', notFound)
           .options('/*', notFound),
       )
     }
 
     // A request no route matched has the plugin's own.
-    const policyOf = (route: RouteDefinition | undefined): ResolvedCORS | null => {
+    const policyOf = (route: Route | undefined): ResolvedCORS | null => {
       const policy = route?.options[kCORSPolicy]
       return policy === undefined ? own : policy
     }

@@ -1,4 +1,4 @@
-import { ErrHTTPNotFound, type Responder, type ServedRoute } from '@caffeinejs/http'
+import { ErrHTTPNotFound, type Responder, type Route } from '@caffeinejs/http'
 
 import { resolveRoot } from './builder.js'
 import type { StaticRoot } from './config.js'
@@ -11,7 +11,7 @@ import { kServedMounts, type ServedMount } from './static.js'
  * slice, so every context fits.
  */
 export interface StaticContext {
-  readonly route: ServedRoute | undefined
+  readonly route: Route | undefined
 }
 
 /**

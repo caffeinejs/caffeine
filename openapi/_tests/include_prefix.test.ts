@@ -19,8 +19,8 @@ void [OrdersController]
 
 const catalog = () => new Router('/products').get('/', () => [])
 
-const isAdmin = (_group: unknown, _route: unknown, path: string) => path.startsWith('/admin')
-const isStorefront = (_group: unknown, _route: unknown, path: string) => !path.startsWith('/admin')
+const isAdmin = (route: { url: string }) => route.url.startsWith('/admin')
+const isStorefront = (route: { url: string }) => !route.url.startsWith('/admin')
 
 describe('include on a prefixed controller', () => {
   let app: WebApplication<never, never, unknown, NodeAdapter> | undefined

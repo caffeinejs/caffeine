@@ -1,5 +1,5 @@
 import { hasFileSchema } from '@caffeinejs/application/schema'
-import type { IRoute } from '@caffeinejs/http'
+import type { Route } from '@caffeinejs/http'
 
 import type { RequestBodyObject, SchemaObject } from '../spec/spec.js'
 import type { ComponentRegistry } from './components.js'
@@ -36,11 +36,11 @@ const NAMED_FILE_PICKERS = new Set(['multipart:file', 'multipart:stream'])
  * handler that takes no pickers: it is documented as `multipart/form-data` from the schema alone.
  */
 export function deriveRequestBody(
-  route: IRoute<unknown>,
+  route: Route,
   registry: ComponentRegistry,
   context: string,
 ): RequestBodyObject | undefined {
-  if (route.method.every(method => !carriesBody(method))) {
+  if (route.methods.every(method => !carriesBody(method))) {
     return undefined
   }
 
@@ -82,7 +82,7 @@ export function deriveRequestBody(
  * All of them, not just the first — `@Consumes('application/json', 'application/xml')` means the route really
  * does accept both, and documenting one silently narrows the published contract.
  */
-function requestMediaTypes(route: IRoute<unknown>, multipart: boolean): string[] {
+function requestMediaTypes(route: Route, multipart: boolean): string[] {
   const declared = route.accept.filter(value => value !== '')
   if (declared.length > 0) {
     return [...new Set(declared)]
@@ -99,7 +99,7 @@ function requestMediaTypes(route: IRoute<unknown>, multipart: boolean): string[]
  * an open-ended object instead, because the handler reads whatever was sent and no field name is knowable. No file is
  * required: a picker yields `undefined` for one the client left out.
  */
-function multipartSchema(route: IRoute<unknown>): SchemaObject {
+function multipartSchema(route: Route): SchemaObject {
   const properties: Record<string, SchemaObject> = {}
   let open = false
 

@@ -20,7 +20,6 @@ import {
   kAuthzOpts,
   PolicyEvaluator,
 } from '../security/authz/index.js'
-import { isAccessControlExempt } from '../security/exempt.js'
 import { mergeAuthz } from './inherit.js'
 import {
   applyRouteOptions,
@@ -118,9 +117,6 @@ export function createRouteGroupCompiler(context: Omit<HTTPSetupContext, 'server
       }
       const hasHeader = !!spec.header || !!route.header
 
-      // A route the framework serves on the application's behalf: no global guard and no authorization reach it.
-      const exempt = isAccessControlExempt(options)
-
       return {
         path: route.path,
         method: route.method,
@@ -143,33 +139,9 @@ export function createRouteGroupCompiler(context: Omit<HTTPSetupContext, 'server
         // write back into the spec the route was authored from.
         detail: route.detail === undefined ? undefined : { ...route.detail },
         catchBy: buildCatchByMap(container, route.catchBy, { owner, declaredBy: '"@CatchWith"' }),
-        guards: compileRouteGuardChain(
-          container,
-          compiledGuards,
-          exempt ? [] : globalGuards,
-          spec.guards,
-          route.guards,
-          owner,
-        ),
+        guards: compileRouteGuardChain(container, compiledGuards, globalGuards, spec.guards, route.guards, owner),
         hooks: compileHooks(spec.hooks, meta.hooks, route.hooks),
         authorization: (() => {
-          if (exempt) {
-            // The mark drops authorization, so a route asking for it as well would be served without it, silently.
-            if (declaresAuthzProtection(route.authz)) {
-              throw new ErrConfiguration(
-                errMessage(`Cannot serve "${owner}": it is outside access control and declares authorization`)
-                  .solutions(
-                    'Remove accessControlExempt() from the route or its group',
-                    'Remove authorize(...) from the route',
-                  )
-                  .reference('@caffeinejs/http', ErrConfiguration)
-                  .build(),
-              )
-            }
-
-            return { hasProtection: false, options: undefined, authorizer: undefined, schemes: [] }
-          }
-
           // Always compiled, never gated on a decorator being present: an undecorated route is exactly
           // the one a configured fallback policy has to reach, and compileRoutePolicy is what knows
           // whether there is one. It returns undefined when the route really is ungated.

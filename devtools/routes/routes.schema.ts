@@ -24,7 +24,6 @@ export const RouteSchema = $t.Object({
   }),
   security: $t.Object({
     authentication: $t.Object({
-      skipped: $t.Boolean(),
       /** The schemes the route names; empty when it leaves the choice to its gate. */
       schemes: Strings,
       allowAnonymous: $t.Boolean(),

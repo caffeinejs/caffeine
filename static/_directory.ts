@@ -1,5 +1,7 @@
 import { ErrHTTPNotFound, normalizeRoutePath, type IContext } from '@caffeinejs/http'
 
+import { writeCacheControl } from './serve.js'
+
 /** A file's URL as `ctx.req.path` reads a request for it: a `%` stays `%25`. */
 export function asRequested(url: string): string {
   return url.replaceAll('%', '%25')
@@ -32,7 +34,7 @@ export function toDirectory(ctx: IContext, location: string, cacheControl: strin
     search = url.slice(end, hash === -1 ? undefined : hash)
   }
 
-  return ctx.header('cache-control', cacheControl).redirect(ctx.req.basePath + location + search, 301)
+  return writeCacheControl(ctx, cacheControl).redirect(ctx.req.basePath + location + search, 301)
 }
 
 /**

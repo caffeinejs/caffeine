@@ -14,8 +14,7 @@ import {
   type HTTPPlugin,
   type HTTPPluginConfigurer,
   type HTTPSetupContext,
-  type IRoute,
-  type IRouteGroup,
+  type Route,
   type RouteAuthzOptions,
 } from '@caffeinejs/http'
 import { errMessage } from '@caffeinejs/std/err'
@@ -63,8 +62,8 @@ interface EndpointPaths {
  *
  * ```ts
  * .install(OpenAPI())
- * .use(openapi('public', o => o.include((group, route, path) => !path.startsWith('/admin'))))
- * .use(openapi('admin', o => o.include((group, route, path) => path.startsWith('/admin'))))
+ * .use(openapi('public', o => o.include(route => !route.url.startsWith('/admin'))))
+ * .use(openapi('admin', o => o.include(route => route.url.startsWith('/admin'))))
  * ```
  *
  * @throws ErrOpenAPIConfiguration when the name is not letters, digits, `-` and `_`, starting with a letter or digit,
@@ -126,16 +125,10 @@ function openapiPlugin(name: string, options: OpenAPIOptions, provider: OpenAPIP
       warnIfUnprotected(container, name, options)
     }
 
-    // A group holds only the routes that registered, in registration order; the HEAD twin of a GET is not listed.
-    const groups = new Map<IRouteGroup<unknown>, Set<IRoute<unknown>>>()
-    context.server.onRoute(({ route, group }) => {
-      let routes = groups.get(group as IRouteGroup<unknown>)
-      if (routes === undefined) {
-        routes = new Set()
-        groups.set(group as IRouteGroup<unknown>, routes)
-      }
-
-      routes.add(route as IRoute<unknown>)
+    // The routes that registered, in registration order; the HEAD twin of a GET is not listed.
+    const routes: Route[] = []
+    context.server.onRoute(route => {
+      routes.push(route)
     })
 
     // Assigned in `onReady`, which settles before any request reaches the handlers below.
@@ -147,7 +140,7 @@ function openapiPlugin(name: string, options: OpenAPIOptions, provider: OpenAPIP
       const generated =
         options.source === undefined
           ? generateDocument({
-              routeGroups: Array.from(groups, ([group, routes]) => ({ ...group, routes: [...routes] })),
+              routes,
               options: withBasePathServer(options, server.basePath),
               schemes: descriptors,
               problemMediaTypes: problemMediaTypes(container),
@@ -177,7 +170,7 @@ function openapiPlugin(name: string, options: OpenAPIOptions, provider: OpenAPIP
       yaml = toYAML(document)
       provider[kPublish](name, document)
       // Generated once: the routes it was read from need not stay held for the server's lifetime.
-      groups.clear()
+      routes.length = 0
     })
 
     if (!served) {

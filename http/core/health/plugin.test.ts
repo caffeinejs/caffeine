@@ -184,8 +184,8 @@ describe('healthProbes', () => {
     await expect(booting).rejects.toThrow('already registered at "/readyz"')
   })
 
-  // The kubelet sends no credential: a guard deciding access must never take the pod out of rotation.
-  it("leaves the application's global guards off the probes", async () => {
+  // A probe is a route like any other: a global guard that should spare it reads `ctx.options.healthProbe`.
+  it("runs the application's global guards on the probes, as on any route", async () => {
     const app = track(
       createWebApplication()
         .install(Guards(g => g.global(DenyAll)))
@@ -195,20 +195,8 @@ describe('healthProbes', () => {
     app.container.bind(DenyAll, t => t.toSelf())
     await app.run()
 
-    expect((await app.request('/readyz')).status).toBe(200)
+    expect((await app.request('/readyz')).status).toBe(403)
     expect((await app.request('/x')).status).toBe(403)
-  })
-
-  it("leaves the application's global guards off probes handed route options", async () => {
-    const app = track(
-      createWebApplication({ adapter: adapter() })
-        .install(Guards(g => g.global(DenyAll)))
-        .use(healthProbes(h => h.routeOptions({ cors: false }))),
-    )
-    app.container.bind(DenyAll, t => t.toSelf())
-    await app.run()
-
-    expect((await app.request('/readyz')).status).toBe(200)
   })
 
   it("leaves the application's fallback policy off the probes", async () => {
@@ -268,7 +256,7 @@ describe('healthProbes', () => {
   })
 
   describe('on Node', () => {
-    it("leaves the application's global guards off the probes", async () => {
+    it("runs the application's global guards on the probes, as on any route", async () => {
       const app = track(
         createWebApplication({ adapter: adapter() })
           .install(Guards(g => g.global(DenyAll)))
@@ -277,7 +265,7 @@ describe('healthProbes', () => {
       app.container.bind(DenyAll, t => t.toSelf())
       await app.run()
 
-      expect((await app.request('/readyz')).status).toBe(200)
+      expect((await app.request('/readyz')).status).toBe(403)
     })
 
     it('runs the root hooks for a probe', async () => {

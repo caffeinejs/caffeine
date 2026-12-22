@@ -16,7 +16,6 @@ import { adapter } from '../../../platform/adapter.testkit.js'
 import { type HTTPPlugin } from '../../../plugin.js'
 import { healthProbes } from '../../health/index.js'
 import { Router } from '../../routing/programmatic/programmatic.js'
-import { accessControlExempt } from '../exempt.js'
 import { authentication } from '../security.js'
 
 /**
@@ -130,14 +129,12 @@ describe('routes no authentication gate covers', () => {
       .install(header())
       .install(byDefault())
       .use(healthProbes())
-      .mount(new Router('/exempt').config(accessControlExempt()).get('/', ok))
       .mount(new Router('/anonymous').authorize({ allowAnonymous: true }).get('/', ok))
 
     try {
       await app.bootstrap()
 
       expect((await app.request('/anonymous')).status).toBe(200)
-      expect((await app.request('/exempt')).status).toBe(200)
     } finally {
       await app.close()
     }

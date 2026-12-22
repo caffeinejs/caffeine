@@ -1,12 +1,13 @@
+import { KiB } from '@caffeinejs/std/bytes'
 import { describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
 import { type HTTPPlugin, type HTTPSetupContext } from '../../plugin.js'
 import { ErrConfiguration } from '../error/common.js'
 import { Router } from '../routing/programmatic/programmatic.js'
-import type { IRoute, IRouteGroup } from '../routing/route.js'
+import type { IRoute, IRouteGroup, RouteGroup } from '../routing/route.js'
 import { HookBatch } from './batch.js'
-import { callOnRoute, openDefinition } from './route_definition.js'
+import { callOnRoute, groupOf, openDefinition } from './route_definition.js'
 
 declare module '../routing/options.js' {
   interface RouteOptions {
@@ -15,8 +16,8 @@ declare module '../routing/options.js' {
   }
 }
 
-const route = { options: { testOpened: true } } as unknown as IRoute
-const group = {} as IRouteGroup
+const route = { name: 'list', bodyLimit: 1 * KiB, options: { testOpened: true } } as unknown as IRoute
+const group: RouteGroup = { name: 'Pets', path: '/pets' }
 const kit = {} as HTTPSetupContext
 
 describe('openDefinition', () => {
@@ -146,6 +147,35 @@ describe('openDefinition', () => {
       open.definition.options.testWritten = 'late'
     }).toThrow(TypeError)
   })
+
+  it('gives what the route declares directly on the definition', () => {
+    const { definition } = openDefinition(route, group, ['GET'], '/pets')
+
+    expect(definition.name).toBe('list')
+    expect(definition.bodyLimit).toBe(1 * KiB)
+    expect(definition.group).toBe(group)
+    expect(definition.methods).toEqual(['GET'])
+    expect(definition.url).toBe('/pets')
+  })
+})
+
+describe('groupOf', () => {
+  it("gives a group's name, path, target, detail and listener, and nothing of the engine's", () => {
+    class Pets {}
+    const detail = {}
+    const compiled = {
+      name: 'Pets',
+      path: '/pets',
+      prefix: '/v1',
+      target: Pets,
+      detail,
+      boundTo: 'admin',
+      routes: [],
+      onRequest: () => undefined,
+    } as unknown as IRouteGroup
+
+    expect(groupOf(compiled)).toEqual({ name: 'Pets', path: '/pets', target: Pets, detail, boundTo: 'admin' })
+  })
 })
 
 describe('callOnRoute', () => {
@@ -195,6 +225,28 @@ describe('route options written in onRoute', () => {
       await app.bootstrap()
 
       expect(await (await app.request('/w')).json()).toEqual({ written: 'written' })
+    } finally {
+      await app.close()
+    }
+  })
+
+  it("leaves the group's error handling alone when an onRoute hook writes over it", async () => {
+    const app = createWebApplication()
+      .use(({ server }) => {
+        server.onRoute(route => {
+          ;(route.group as { handleError?: unknown }).handleError = () => 'hijacked'
+        })
+      })
+      .mount(
+        new Router('/w').get('/', () => {
+          throw new Error('boom')
+        }),
+      )
+
+    try {
+      await app.bootstrap()
+
+      expect((await app.request('/w')).status).toBe(500)
     } finally {
       await app.close()
     }

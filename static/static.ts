@@ -4,7 +4,6 @@ import { validateHeaderName, validateHeaderValue } from 'node:http'
 import { join, posix, relative } from 'node:path'
 
 import {
-  accessControlExempt,
   appendVary,
   ErrConfiguration,
   ErrRouteConflict,
@@ -780,7 +779,7 @@ function routerFor(routers: Map<string, Router>, mine: symbol, anonymous: boolea
     routers.set(key, router)
 
     if (anonymous) {
-      router.config(accessControlExempt())
+      router.authorize({ allowAnonymous: true })
     }
   }
 

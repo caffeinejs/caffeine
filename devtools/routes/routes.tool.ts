@@ -1,9 +1,8 @@
 import {
-  accessControlExempt,
   SAFE_METHODS,
   type AuthenticationSchemeProvider,
   type AuthorizationOptions,
-  type RegisteredRoute,
+  type Route,
   type RouteRegistry,
 } from '@caffeinejs/http'
 
@@ -17,9 +16,6 @@ export const routesTool: ToolInfo = {
 }
 
 type RouteRecord = ServerRoutesRecord['routes'][number]
-
-/** What `accessControlExempt()` marks a route with. */
-const EXEMPT = accessControlExempt().accessControlExempt
 
 /** Reads every server's routes and what protects them, as the application registered them. */
 export class RoutesTool {
@@ -58,10 +54,9 @@ export class RoutesTool {
   }
 }
 
-function recordOf({ methods, url, route, group, options }: RegisteredRoute): RouteRecord {
-  const { authorization, schema } = route
+function recordOf(route: Route): RouteRecord {
+  const { methods, url, group, options, authorization, schema } = route
   const declared = authorization.options
-  const skipped = route.options.accessControlExempt === EXEMPT
   const allowAnonymous = declared?.allowAnonymous === true
 
   return {
@@ -82,9 +77,9 @@ function recordOf({ methods, url, route, group, options }: RegisteredRoute): Rou
       response: schema?.response !== undefined,
     },
     security: {
-      authentication: { skipped, schemes: [...(declared?.schemes ?? [])], allowAnonymous },
+      authentication: { schemes: [...(declared?.schemes ?? [])], allowAnonymous },
       authorization: {
-        protected: !skipped && !allowAnonymous && authorization.authorizer != null,
+        protected: !allowAnonymous && authorization.authorizer != null,
         // A route that declared nothing had the fallback policy compiled in.
         fallback: declared === undefined && authorization.authorizer != null,
         policies: [...(declared?.policies ?? [])],
@@ -97,7 +92,7 @@ function recordOf({ methods, url, route, group, options }: RegisteredRoute): Rou
   }
 }
 
-function csrfOf(methods: readonly string[], options: RegisteredRoute['options']): RouteRecord['security']['csrf'] {
+function csrfOf(methods: readonly string[], options: Route['options']): RouteRecord['security']['csrf'] {
   if (options.csrf?.exempt === true) {
     return 'exempt'
   }

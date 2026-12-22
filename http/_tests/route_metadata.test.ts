@@ -1,15 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../application.js'
-import {
-  Controller,
-  Get,
-  type HTTPPlugin,
-  Router,
-  type IRoute,
-  type IRouteGroup,
-  type WebApplication,
-} from '../index.js'
+import { Controller, Get, type HTTPPlugin, Router, type RouteGroup, type WebApplication } from '../index.js'
 import { adapter } from '../platform/adapter.testkit.js'
 
 /**
@@ -30,15 +22,15 @@ void [MetaController]
 interface Seen {
   methods: readonly string[]
   url: string
-  route: Readonly<IRoute<unknown>>
-  group: Readonly<IRouteGroup<unknown>>
+  name: string | symbol
+  group: RouteGroup
 }
 
 /** Records every route registered after it, with the route and group it was compiled from. */
 function observer(seen: Seen[]): HTTPPlugin {
   return ({ server }) => {
     server.onRoute(route => {
-      seen.push({ methods: route.methods, url: route.url, route: route.route, group: route.group })
+      seen.push({ methods: route.methods, url: route.url, name: route.name, group: route.group })
     })
   }
 }
@@ -65,7 +57,7 @@ describe('route metadata on onRoute', () => {
     const get = (url: string) => seen.find(s => s.url === url && s.methods.includes('GET'))
 
     expect(get('/meta-controller/hello')?.group.target).toBe(MetaController)
-    expect(get('/meta-controller/hello')?.route.name).toBe('hello')
-    expect(get('/meta-router/hello')?.route.path).toBe('/hello')
+    expect(get('/meta-controller/hello')?.name).toBe('hello')
+    expect(get('/meta-router/hello')?.group.path).toBe('/meta-router')
   })
 })

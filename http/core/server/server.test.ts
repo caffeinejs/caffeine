@@ -2950,7 +2950,7 @@ describe('HTTPServer hooks', () => {
         .handler(() => 'ok'),
       a =>
         a.onRoute(route => {
-          ;(route.route as { guards?: unknown[] }).guards = []
+          ;(route as { guards?: unknown[] }).guards = []
         }),
     )
 

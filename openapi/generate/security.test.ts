@@ -1,4 +1,4 @@
-import type { IRoute } from '@caffeinejs/http'
+import type { Route } from '@caffeinejs/http'
 import { describe, expect, it } from 'vitest'
 
 import { defaultOpenAPIOptions } from '../options.js'
@@ -66,8 +66,8 @@ describe('buildSecuritySchemes', () => {
 })
 
 describe('deriveSecurity', () => {
-  const route = (authorization: Partial<IRoute<unknown>['authorization']>) =>
-    ({ authorization: { hasProtection: true, schemes: [], ...authorization } }) as IRoute<unknown>
+  const route = (authorization: Partial<Route['authorization']>) =>
+    ({ authorization: { hasProtection: true, schemes: [], ...authorization } }) as Route
 
   // A requirement naming no defined scheme would be a dangling reference, so the route inherits instead.
   it('states nothing for a protected route that resolved no scheme', () => {

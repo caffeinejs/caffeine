@@ -3,7 +3,6 @@ import { errMessage } from '@caffeinejs/std/err'
 import { stripBasePath } from '../../../../base_path.js'
 import type { HTTPSetupContext } from '../../../../plugin.js'
 import { Router } from '../../../routing/programmatic/programmatic.js'
-import { accessControlExempt } from '../../exempt.js'
 import { ErrAuthConfiguration } from '../errors.js'
 import { isRemoteAuthenticationError } from '../internal/remote/errors.js'
 import { OIDC_ROUTE, type OIDCMeta } from './oidc.js'
@@ -37,13 +36,13 @@ export function callbackFailure(err: unknown): {
 }
 
 /**
- * Serves each strategy's sign-in and callback routes in the scope `context.server` is, as a router outside access
- * control, and refuses a route of that scope at either path. Each is served at its own path: under a router or a
+ * Serves each strategy's sign-in and callback routes in the scope `context.server` is, as a router open to anonymous
+ * callers, and refuses a route of that scope at either path. Each is served at its own path: under a router or a
  * controller, that path must start with the scope's.
  *
  * Both are where a user who is not signed in yet arrives — sent back by the identity provider, or on the way to
- * it — so they stand outside the gate and the fallback policy. Under a router or a controller, the guards it declares
- * cover them as they cover its other routes.
+ * it — so no authorization and no fallback policy reach them. The application's global guards run on them, and under a
+ * router or a controller, the guards it declares cover them as they cover its other routes.
  *
  * @throws ErrAuthConfiguration when a path is outside the scope, where the identity provider's redirect never lands.
  */
@@ -97,7 +96,8 @@ export function mountOIDCRoutes(context: HTTPSetupContext, oidc: OIDCMeta): void
 
   const router = new Router()
     .detail('http', { internal: true })
-    .config(accessControlExempt(), { oidcRoute: OIDC_ROUTE })
+    .config({ oidcRoute: OIDC_ROUTE })
+    .authorize({ allowAnonymous: true })
 
   for (const [at, { handler }] of oidc.handlers.entries()) {
     // A failure here — the provider cannot be reached — goes to the error handlers, which answer with the error's

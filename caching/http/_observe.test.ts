@@ -10,7 +10,7 @@ function routeDef(methods: string[], caffeine?: { group: string; route: string |
     methods,
     url: '/api/pets/:id',
     options: {},
-    route: { name: caffeine?.route },
+    name: caffeine?.route,
     group: { name: caffeine?.group },
   } as unknown as RouteDefinition
 }

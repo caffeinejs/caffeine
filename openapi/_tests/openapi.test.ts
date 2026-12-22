@@ -19,6 +19,7 @@ import {
   Status,
   type AnyRouter,
   createWebApplication,
+  version,
   type WebApplication,
 } from '@caffeinejs/http'
 import { node, type NodeAdapter } from '@caffeinejs/http-node'
@@ -126,6 +127,56 @@ describe('openapi endpoints', () => {
     expect(operationAt(document, '/pets')?.operationId).toBe('listPets')
     expect(operationAt(document, '/pets')?.tags).toEqual(['Pets'])
     expect(document.tags).toContainEqual({ name: 'Pets', description: 'Browse and manage pets' })
+  })
+
+  it('hands tagFor the group and each route it registered, in order, whatever include leaves out', async () => {
+    const calls: Array<{ group: unknown; groups: unknown[]; names: unknown[]; urls: string[] }> = []
+    app = buildApp(o =>
+      o
+        .docs(false)
+        .public()
+        .include(route => route.name !== 'create')
+        .tagFor((group, routes) => {
+          calls.push({
+            group,
+            groups: routes.map(route => route.group),
+            names: routes.map(route => route.name),
+            urls: routes.map(route => route.url),
+          })
+          return 'Tagged'
+        }),
+    )
+    await app.bootstrap()
+
+    const document = (await (await app.request('/openapi.json')).json()) as OpenAPIDocument
+    const pets = calls.find(call => call.names.includes('list'))
+
+    expect(pets?.names).toEqual(['list', 'get', 'create'])
+    expect(pets?.urls).toEqual(['/pets', '/pets/:id', '/pets'])
+    expect(pets?.groups.every(group => group === pets.group)).toBe(true)
+    expect(operationAt(document, '/pets')?.tags).toEqual(['Tagged'])
+    expect(operationAt(document, '/pets', 'post')).toBe(undefined)
+  })
+
+  // The document reads a route's options once every onRoute hook has written them, not as the route compiled.
+  it('describes the constraints an onRoute hook wrote after the document plugin', async () => {
+    app = newBuilder(o => o.docs(false).public()).use(({ server }) => {
+      server.onRoute(route => {
+        if (route.url === '/pets' && route.methods.includes('GET')) {
+          Object.assign(route.options, version('2.0.0'))
+        }
+      })
+    }) as WebApplication<never, never, unknown, NodeAdapter>
+    await app.bootstrap()
+
+    const document = (await (await app.request('/openapi.json')).json()) as OpenAPIDocument
+
+    expect(operationAt(document, '/pets')?.parameters).toContainEqual({
+      name: 'Accept-Version',
+      in: 'header',
+      required: true,
+      schema: { type: 'string' },
+    })
   })
 
   // The document describes what the server sends, so a format error handling added reaches it too.

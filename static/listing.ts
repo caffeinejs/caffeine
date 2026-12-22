@@ -8,6 +8,7 @@ import type { ByteSize } from '@caffeinejs/std/bytes'
 import { contentTypeOf } from './content_type.js'
 import { nameProblem, pathServed, type DotfilePolicy, type ManifestFile } from './manifest/manifest.js'
 import { isoSecond } from './scan/scan.js'
+import { writeCacheControl } from './serve.js'
 
 /** One directory as a listing shows it: what the mount serves directly in it, each list sorted by name. */
 export interface DirectoryListing {
@@ -225,11 +226,10 @@ export function sendListing(
   renderer: ListingRenderer,
   cacheControl: string,
 ): IContext {
-  return ctx
-    .header('content-type', renderer.type)
-    .header('x-content-type-options', 'nosniff')
-    .header('cache-control', cacheControl)
-    .body(renderer.render(listing))
+  return writeCacheControl(
+    ctx.header('content-type', renderer.type).header('x-content-type-options', 'nosniff'),
+    cacheControl,
+  ).body(renderer.render(listing))
 }
 
 /** The listing of `path`, each list sorted by name, holding the first {@link LISTING_LIMIT} entries, directories first. */

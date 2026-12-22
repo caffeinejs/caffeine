@@ -65,8 +65,7 @@ export class AuthorizationBuilder implements Feature {
    * there is no decorator on those for anyone to forget.
    *
    * What stays open under it: a route declared public, a health probe, the callback an OAuth strategy receives its
-   * redirect on, a route marked `accessControlExempt()`, and a URL no route matches, which is answered 404 as it
-   * always was.
+   * redirect on, and a URL no route matches, which is answered 404 as it always was.
    *
    * Off by default, because turning it on changes what an *undecorated* route means and that has to be a
    * deliberate posture rather than something a dependency bump introduces. Turning it on is the difference

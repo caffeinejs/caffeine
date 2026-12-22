@@ -5,7 +5,6 @@ import type { IContext } from '../../context.js'
 import type { HTTPPlugin, HTTPPluginConfigurer } from '../../plugin.js'
 import { routeURL } from '../routing/paths.js'
 import { Router } from '../routing/programmatic/programmatic.js'
-import { accessControlExempt } from '../security/exempt.js'
 import { ErrHealthConfiguration } from './errors.js'
 import type { HealthOptions } from './options.js'
 import { renderProbe, type ProbeQuery } from './probes.js'
@@ -33,9 +32,10 @@ interface ProbeRequestQuery {
  * `KUBERNETES_SERVICE_HOST`, or `.enabled(false)` / a configured `enabled` turns them off outright. The budgets the
  * probes answer under are the health feature's — `.install(Health(...))` — or the defaults when it was never installed.
  *
- * The probes are routes of their own that the authentication gate, the application's global guards and its
- * authorization leave alone, so the kubelet never sees a 401 or 403. Root hooks run for them. They are
- * kept out of a generated API document.
+ * The probes are routes of their own, open to anonymous callers: no authorization and no fallback policy reach them,
+ * so the kubelet, which sends no credential, never sees a 401. The application's global guards run on them as on any
+ * route: one that refuses an anonymous caller answers a probe 403. Root hooks run for them. They are kept out of a
+ * generated API document.
  *
  * @throws ErrHealthConfiguration at start-up when another route is registered at a probe path.
  */
@@ -76,7 +76,8 @@ function probesPlugin(options: HealthOptions): HTTPPlugin {
     context.server.mount(
       new Router()
         .detail('http', { internal: true })
-        .config(...options.routeOptions, accessControlExempt(), { healthProbe: PROBE })
+        .config(...options.routeOptions, { healthProbe: PROBE })
+        .authorize({ allowAnonymous: true })
         .get(live)
         .handler(probe('livez', options, p => health.liveness(p)))
         .get(ready)

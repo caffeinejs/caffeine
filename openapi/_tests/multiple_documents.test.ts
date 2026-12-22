@@ -40,8 +40,8 @@ function backOffice() {
   return router
 }
 
-const isAdmin = (_group: unknown, _route: unknown, path: string) => path.startsWith('/admin')
-const isStorefront = (_group: unknown, _route: unknown, path: string) => !path.startsWith('/admin')
+const isAdmin = (route: { url: string }) => route.url.startsWith('/admin')
+const isStorefront = (route: { url: string }) => !route.url.startsWith('/admin')
 
 async function json(response: Response): Promise<OpenAPIDocument> {
   return (await response.json()) as OpenAPIDocument

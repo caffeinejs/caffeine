@@ -1,15 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
-import {
-  Router,
-  RouteRegistry,
-  version,
-  type RegisteredRoute,
-  type ServedRoute,
-  type ServerRoutes,
-  type WebApplication,
-} from '../../index.js'
+import { Router, RouteRegistry, version, type Route, type ServerRoutes, type WebApplication } from '../../index.js'
 import { adapter } from '../../platform/adapter.testkit.js'
 
 /**
@@ -70,7 +62,7 @@ describe('RouteRegistry', () => {
   })
 })
 
-describe('RegisteredRoute', () => {
+describe('a registry entry', () => {
   let app: WebApplication | undefined
 
   afterEach(async () => {
@@ -153,8 +145,8 @@ describe('RegisteredRoute', () => {
     ])
   })
 
-  it('holds the route, group and options a request to it sees', async () => {
-    let served: ServedRoute | undefined
+  it('holds the group, options and declared fields a request to it sees', async () => {
+    let served: Route | undefined
     app = createWebApplication({ adapter: adapter() }).mount(
       new Router('/pets').get('/').handler(ctx => {
         served = ctx.route
@@ -167,9 +159,55 @@ describe('RegisteredRoute', () => {
     const [entry] = app.container.get(RouteRegistry).servers[0].routes
 
     expect(served).not.toBe(undefined)
-    expect(entry.route).toBe(served!.route)
     expect(entry.group).toBe(served!.group)
     expect(entry.options).toBe(served!.options)
+    expect(entry.authorization).toBe(served!.authorization)
+    expect(entry.name).toEqual(served!.name)
+  })
+
+  it('gives every route of one group the same group, and another group its own', async () => {
+    app = createWebApplication({ adapter: adapter() }).mount(
+      new Router('/pets')
+        .get('/')
+        .handler(() => [])
+        .post('/')
+        .handler(() => 'id'),
+      new Router('/jobs').get('/').handler(() => []),
+    ) as WebApplication
+    await app.bootstrap()
+
+    const { routes } = app.container.get(RouteRegistry).servers[0]
+
+    expect(routes[0].group).toBe(routes[1].group)
+    expect(routes[2].group).not.toBe(routes[0].group)
+  })
+
+  it("hands no reader the engine's own parts of a route or its group", async () => {
+    let defined: object | undefined
+    let served: object | undefined
+    app = createWebApplication({ adapter: adapter() })
+      .use(({ server }) => {
+        server.onRoute(route => {
+          defined = route
+        })
+      })
+      .mount(
+        new Router('/pets').get('/').handler(ctx => {
+          served = ctx.route
+          return []
+        }),
+      ) as WebApplication
+    await app.bootstrap()
+
+    await app.request('/pets')
+    const [entry] = app.container.get(RouteRegistry).servers[0].routes
+    const engineRoute = ['route', 'path', 'method', 'dispatch', 'hooks', 'catchBy', 'hasHeader']
+    const engineGroup = ['prefix', 'routes', 'onRequest', 'handleError', 'catchBy', 'scopes']
+
+    for (const route of [entry, defined as Route, served as Route]) {
+      expect(engineRoute.filter(key => key in route)).toEqual([])
+      expect(engineGroup.filter(key => key in route.group)).toEqual([])
+    }
   })
 })
 
@@ -186,7 +224,7 @@ describe('route registry across listeners', () => {
     return app!.container.get(RouteRegistry).servers
   }
 
-  function route(server: string | undefined, url: string): RegisteredRoute | undefined {
+  function route(server: string | undefined, url: string): Route | undefined {
     return servers()
       .find(entry => entry.server === server)
       ?.routes.find(record => record.url === url)

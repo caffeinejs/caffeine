@@ -161,7 +161,7 @@ describe('routesRouter', () => {
       bodyLimit: 1 * MiB,
       schema: { params: false, querystring: false, headers: false, body: true, response: false },
       security: {
-        authentication: { skipped: false, schemes: ['Header'], allowAnonymous: false },
+        authentication: { schemes: ['Header'], allowAnonymous: false },
         // Naming schemes alone asks for the default policy.
         authorization: { protected: true, fallback: false, policies: [], roleGroups: [], defaultPolicy: true },
         guards: ['KeeperGuard'],
@@ -293,11 +293,11 @@ describe('routesRouter', () => {
     expect(authorization.fallback).toBe(false)
   })
 
-  it('reports a health probe as outside access control', async () => {
+  it('reports a health probe as open to anonymous callers', async () => {
     const at = await bootEntries()
     const { authentication, authorization } = at('/livez').security
 
-    expect(authentication.skipped).toBe(true)
+    expect(authentication.allowAnonymous).toBe(true)
     expect(authorization.protected).toBe(false)
   })
 

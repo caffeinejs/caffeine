@@ -1,6 +1,6 @@
 import type { ParameterPickOptions } from '@caffeinejs/application/framework'
 import { $t } from '@caffeinejs/application/schema'
-import type { IRoute } from '@caffeinejs/http'
+import type { Route } from '@caffeinejs/http'
 import { $multipart } from '@caffeinejs/http/multipart'
 import { describe, expect, it } from 'vitest'
 
@@ -10,11 +10,11 @@ import { deriveRequestBody } from './request_body.js'
 /** A route with what `deriveRequestBody` reads of one: its methods, accepted media types, pickers and schema. */
 const route = (method: string, options: { parameters?: ParameterPickOptions<unknown>[]; body?: unknown } = {}) =>
   ({
-    method: [method],
+    methods: [method],
     accept: [],
     parameters: options.parameters ?? [],
     schema: options.body === undefined ? undefined : { body: options.body },
-  }) as unknown as IRoute<unknown>
+  }) as unknown as Route
 
 describe('deriveRequestBody', () => {
   // The HTTP engine reads a DELETE body, so the document describes it.

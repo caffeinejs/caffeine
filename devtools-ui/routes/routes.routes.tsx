@@ -112,10 +112,6 @@ export const routesRouter = new Router('/routes')
 function authentication(route: RouteRecord): JSX.Element {
   const auth = route.security.authentication
 
-  if (auth.skipped) {
-    return <Badge tone="muted" text="exempt" />
-  }
-
   return <span safe>{`${display(auth.schemes)}${auth.allowAnonymous ? ' (anonymous allowed)' : ''}`}</span>
 }
 
@@ -123,7 +119,7 @@ function authorization(route: RouteRecord): JSX.Element {
   const authz = route.security.authorization
 
   if (!authz.protected) {
-    return <Badge tone={route.security.authentication.skipped ? 'muted' : 'warn'} text="open" />
+    return <Badge tone="warn" text="open" />
   }
 
   const required = [

@@ -3,8 +3,7 @@ import type { Container } from '@caffeinejs/di'
 import type { IContext } from '../../context.js'
 import type { HTTPPlugin, HTTPPluginConfigurer, HTTPSetupContext } from '../../plugin.js'
 import { kCookieSettings } from '../cookie/keys.js'
-import type { RouteDefinition } from '../lifecycle/route_definition.js'
-import type { IRouteGroup } from '../routing/route.js'
+import type { IRouteGroup, Route } from '../routing/route.js'
 import { ErrAuthenticationCookies, ErrAuthenticationRequired, ErrAuthSchemeNotFound } from './auth/errors.js'
 import { OIDCRoutesRef } from './auth/oidc/oidc_routes_ref.js'
 import { mountOIDCRoutes } from './auth/oidc/routes.js'
@@ -163,10 +162,10 @@ function authenticationGate(resolved: ResolvedGate): HTTPPlugin {
 
     const id = Symbol(label)
     // Captured as each route registers: what a later hook writes on the route changes nothing this gate enforces.
-    const authorizers = new WeakMap<RouteDefinition, AuthzRouteService>()
+    const authorizers = new WeakMap<Route, AuthzRouteService>()
     context.server.onRoute(route => {
       ownRoute(route, id, label)
-      const authorizer = route.route.authorization.authorizer
+      const authorizer = route.authorization.authorizer
       if (authorizer != null) {
         authorizers.set(route, authorizer)
       }
@@ -176,7 +175,7 @@ function authenticationGate(resolved: ResolvedGate): HTTPPlugin {
       // This gate's `onRoute` saw every route its `onRequest` covers: the entry names the innermost gate. A miss has
       // none, and is authenticated by the default scheme and authorized by nothing.
       const entry = route === undefined ? undefined : gateOf(route)
-      if (entry !== undefined && (entry.id !== id || entry.skip)) {
+      if (entry !== undefined && entry.id !== id) {
         return
       }
 

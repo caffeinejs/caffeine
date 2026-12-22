@@ -1,5 +1,5 @@
 import type { AnySchema } from '@caffeinejs/application/schema'
-import type { IRoute, IRouteGroup } from '@caffeinejs/http'
+import type { Route, RouteGroup } from '@caffeinejs/http'
 
 import { DEFAULT_DOCUMENT_NAME } from './_default_name.js'
 import {
@@ -226,28 +226,31 @@ export class OpenAPIOptionsBuilder {
    * Describes only the routes `fn` accepts, which is how one server's routes are split across several documents:
    *
    * ```ts
-   * .use(openapi('admin', o => o.include((group, route, path) => path.startsWith('/admin'))))
+   * .use(openapi('admin', o => o.include(route => route.url.startsWith('/admin'))))
    * ```
    *
-   * `path` is the route's path as the document lists it, without the base path and in route path syntax
-   * (`/admin/orders/:id`). Match on it rather than on `group.path`, which leaves out a `@Prefix`.
+   * `route.url` is the route's path as the document lists it, without the base path and in route path syntax
+   * (`/admin/orders/:id`). Match on it rather than on `route.group.path`, which leaves out a `@Prefix`.
    *
    * `@Operation({ hidden: true })`, `@APIGroup({ hidden: true })` and `@Schema({ hide: true })` still apply to what
    * it accepts.
    */
-  include(fn: (router: IRouteGroup<unknown>, route: IRoute<unknown>, path: string) => boolean): this {
+  include(fn: (route: Route) => boolean): this {
     this.#options.include = fn
     return this
   }
 
   /** Overrides the derived `operationId`. */
-  operationId(fn: (router: IRouteGroup<unknown>, route: IRoute<unknown>) => string): this {
+  operationId(fn: (route: Route) => string): this {
     this.#options.operationId = fn
     return this
   }
 
-  /** Overrides the derived tag for a controller. */
-  tagFor(fn: (router: IRouteGroup<unknown>) => string): this {
+  /**
+   * Overrides the derived tag for a group. `routes` are the group's routes on this server, before `include` filters
+   * them.
+   */
+  tagFor(fn: (group: RouteGroup, routes: readonly Route[]) => string): this {
     this.#options.tagFor = fn
     return this
   }
