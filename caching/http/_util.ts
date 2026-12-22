@@ -242,7 +242,7 @@ function connectionFieldsOf(connection: string | string[] | undefined): Set<stri
 /**
  * How a stored entry's headers land on a reply. On a `hit` a header an earlier hook already set belongs to this
  * request — CORS, authentication — and outranks the stored one; a `revalidation` carries only what guides a cache
- * update (RFC 9110 §15.4.5); a `replacement` writes the entry over an error response the handler produced, so the
+ * update (RFC 9110 §15.4.5), and the header `applyStoredHeaders` is also given; a `replacement` writes the entry over an error response the handler produced, so the
  * stored headers win. `Vary` accumulates in every mode.
  */
 export type StoredHeadersMode = 'hit' | 'revalidation' | 'replacement'
@@ -251,9 +251,10 @@ export function applyStoredHeaders(
   ctx: Pick<IContext, 'hasHeader' | 'header' | 'getHeader'>,
   headers: Record<string, string | string[]>,
   mode: StoredHeadersMode,
+  also?: string,
 ): void {
   if (mode === 'revalidation') {
-    for (const name of REVALIDATION_HEADERS) {
+    for (const name of also === undefined ? REVALIDATION_HEADERS : [...REVALIDATION_HEADERS, also]) {
       const value = headers[name]
       if (value !== undefined && !ctx.hasHeader(name)) {
         writeHeader(ctx, name, value)

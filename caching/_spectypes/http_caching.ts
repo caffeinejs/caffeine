@@ -7,7 +7,8 @@ import type { HTTPCachingOptions } from '../http/options.js'
  * The schema of the HTTP caching configuration block, satisfying {@link HTTPCachingOptions}. Hand the node to
  * `HTTPCaching((b, { config }) => b.config(...))`.
  *
- * The store, the ETag generator, the observer and the lock are objects or container tokens, and stay in code.
+ * The store, the ETag generator, the observer, the lock and the tag header are objects, functions or container tokens,
+ * and stay in code.
  *
  * The timeouts are `$t.Duration()`, so `CACHE__STORE_TIMEOUT=250` fails validation at `bootstrap()` where `250ms`
  * passes, and `maxEntrySize` is `$t.Bytes()`. `varyByQuery` is a `$t.List`, so `CACHE__VARY_BY_QUERY=page,sort` is

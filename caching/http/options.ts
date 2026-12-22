@@ -2,7 +2,7 @@ import type { InjectionToken } from '@caffeinejs/di'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { Duration } from '@caffeinejs/std/duration'
 
-import type { ETagGenerator } from './cache_control.js'
+import type { CacheTagHeader, ETagGenerator } from './cache_control.js'
 import type { HTTPCacheLock } from './lock.js'
 import type { CacheObserver } from './observer.js'
 import type { HTTPCacheStore } from './store.js'
@@ -78,4 +78,19 @@ export interface HTTPCachingOptions {
    * `observer.onSkip`. Defaults to 24 MiB. A streamed response is held in memory up to this size while it is sent.
    */
   maxEntrySize?: ByteSize
+  /**
+   * The response header that names each response's tags to a CDN, so that it can purge by them, such as
+   * `{ name: 'Surrogate-Key' }` for Fastly. Off by default. Without a `format`, the tags are joined with a space under
+   * `Surrogate-Key` and with a comma under any other name.
+   *
+   * Written on every response the route gives to a method it caches, whatever its status, the `304`s included, over a
+   * header of that name the handler wrote. Not on an answer a hook gives before the cache runs, nor on a response that
+   * the route or a `Cache-Control` the handler or a hook wrote makes private or no-store, nor to an identified client on a
+   * route without `privacy`, whatever the handler writes, nor when the request named no tag. A hit carries the header of
+   * the entry it serves. A value that is not a valid field value, or a `format` that throws, leaves the header out, and
+   * `observer.onError` is told with the operation `tag-header`.
+   *
+   * The tags reach every client the CDN does not remove the header for. An eviction does not purge the CDN.
+   */
+  tagHeader?: CacheTagHeader
 }

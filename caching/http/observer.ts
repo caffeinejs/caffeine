@@ -152,22 +152,23 @@ export interface CacheInvalidateEvent {
 }
 
 /**
- * The store or lock call that failed. `evict` is an eviction by tags; `lock` is an attempt on, or a release of, the
- * `HTTPCacheLock`.
+ * What failed: a store or lock call, or the tag header. `evict` is an eviction by tags; `lock` is an attempt on, or a
+ * release of, the `HTTPCacheLock`; `tag-header` is a `tagHeader` value left out of a response.
  */
-export type CacheOperation = 'get' | 'put' | 'evict' | 'lock'
+export type CacheOperation = 'get' | 'put' | 'evict' | 'lock' | 'tag-header'
 
 /**
  * A store call that rejected, or was given up on after `storeTimeout`; a lock that rejected, or did not answer within
  * `lockTimeout`. A failed `get` was treated as a miss, a failed write or eviction was skipped, a failed lock ran the
  * handler without it. A failed release may leave the key taken until its lease lapses; it is reported when the release
- * settles, which may be after the response, and not inside the request's hook.
+ * settles, which may be after the response, and not inside the request's hook. A `tag-header` value that `format` threw
+ * on, or that is not a valid field value, was left out, and the response went out without it.
  */
 export interface CacheErrorEvent {
   readonly route: CacheRoute
   readonly operation: CacheOperation
   readonly error: unknown
-  /** The tags an `evict` failed to evict. Absent for a `get`, a `put` or a `lock`. */
+  /** The tags an `evict` failed to evict. Absent for every other operation. */
   readonly tags?: readonly string[]
 }
 
@@ -194,7 +195,7 @@ export interface CacheObserver {
   /** A miss already reported, whose `5xx` a stale entry then replaced. Not a second hit. */
   onStaleIfError?(event: CacheStaleIfErrorEvent): void
   /**
-   * Without one, `HTTPCaching` logs store failures itself, on the application logger, at most once a minute for
+   * Without one, `HTTPCaching` logs these failures itself, on the application logger, at most once a minute for
    * each operation.
    */
   onError?(event: CacheErrorEvent): void

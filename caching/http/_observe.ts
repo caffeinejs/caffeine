@@ -89,7 +89,9 @@ export function storeErrorLogger(log: Logger): CacheObserver {
         { err: event.error, route: event.route, operation: event.operation },
         event.operation === 'lock'
           ? 'Cache lock call failed; the cache went on without it'
-          : `Cache store "${event.operation}" failed; the request went on without the cache`,
+          : event.operation === 'tag-header'
+            ? 'Cache tag header left out; the response went out without it'
+            : `Cache store "${event.operation}" failed; the request went on without the cache`,
       )
     },
   }

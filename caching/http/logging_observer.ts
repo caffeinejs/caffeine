@@ -85,7 +85,11 @@ export function loggingCacheObserver(log: Logger, options?: LoggingCacheObserver
     onError(event) {
       log.error(
         { route: event.route, operation: event.operation, tags: event.tags, err: event.error },
-        event.operation === 'lock' ? 'cache lock error' : 'cache store error',
+        event.operation === 'lock'
+          ? 'cache lock error'
+          : event.operation === 'tag-header'
+            ? 'cache tag header error'
+            : 'cache store error',
       )
     },
   }

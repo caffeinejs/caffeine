@@ -3,6 +3,7 @@ export {
   ETagGenerator,
   type CacheControlOptions,
   type CacheDeps,
+  type CacheTagHeader,
   type CacheTags,
 } from './cache_control.js'
 export { attachCacheInvalidateHook, type CacheInvalidateOptions } from './cache_invalidate.js'

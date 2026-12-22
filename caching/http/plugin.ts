@@ -64,6 +64,7 @@ export function HTTPCaching<C = unknown>(options?: HTTPCachingOptions | HTTPCach
       lock: resolveOptional(resolved.lock, container, 'lock'),
       varyByQuery: resolved.varyByQuery === undefined ? undefined : Object.freeze([...resolved.varyByQuery]),
       maxEntrySize: resolveMaxEntrySize(resolved.maxEntrySize),
+      tagHeader: resolved.tagHeader,
     })(context)
   }
 }
