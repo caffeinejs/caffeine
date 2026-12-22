@@ -299,4 +299,68 @@ describe('generateModuleGraph()', () => {
     const orders = await Bun.file(join(dir, 'src/orders/orders.gen.mod.ts')).text()
     expect(orders).not.toContain('needs:')
   })
+
+  it.each(['.', '', './'])('roots the graph at the project folder when root is %p', async root => {
+    const dir = tempDir()
+    dirs.push(dir)
+    await writeTree(dir, {
+      'orders/order.service.ts': `${DI}import { User } from '../users/user.service.js'\n@Injectable()\nexport class OrderService { constructor(private user: User) {} }\n`,
+      'users/user.service.ts': `${DI}@Injectable()\nexport class User {}\n`,
+    })
+
+    const result = await generateModuleGraph({ cwd: dir, config: { include: ['**/*.ts'], root } })
+
+    expect(result.modules).toBe(2)
+    const orders = await Bun.file(join(dir, 'orders/orders.gen.mod.ts')).text()
+    expect(orders).toContain("import { usersModule } from '../users/users.gen.mod.js'")
+    const rootModule = await Bun.file(join(dir, 'root.gen.mod.ts')).text()
+    expect(rootModule).toContain(['  provides: () => [', '    ordersModule,', '    usersModule,', '  ],'].join('\n'))
+  })
+
+  it.each([
+    ['./src', () => './src'],
+    ['an absolute path', (dir: string) => join(dir, 'src')],
+  ])('roots the graph at src when root is %s', async (_, root) => {
+    const dir = tempDir()
+    dirs.push(dir)
+    await writeTree(dir, {
+      'src/orders/order.service.ts': `${DI}@Injectable()\nexport class OrderService {}\n`,
+    })
+
+    const result = await generateModuleGraph({ cwd: dir, config: { include: ['src/**/*.ts'], root: root(dir) } })
+
+    expect(result.modules).toBe(1)
+    expect(await Bun.file(join(dir, 'src/orders/orders.gen.mod.ts')).exists()).toBe(true)
+    expect(await Bun.file(join(dir, 'src/root.gen.mod.ts')).exists()).toBe(true)
+  })
+
+  it('matches include globs spelled with ./ against a root spelled the same way', async () => {
+    const dir = tempDir()
+    dirs.push(dir)
+    await writeTree(dir, {
+      'src/orders/order.service.ts': `${DI}@Injectable()\nexport class OrderService {}\n`,
+    })
+
+    const result = await generateModuleGraph({ cwd: dir, config: { include: ['./src/**/*.ts'], root: './src' } })
+
+    expect(result.modules).toBe(1)
+    expect(await Bun.file(join(dir, 'src/orders/orders.gen.mod.ts')).exists()).toBe(true)
+  })
+
+  it('keeps an excluded file out when another include glob spells its folder with ./', async () => {
+    const dir = tempDir()
+    dirs.push(dir)
+    await writeTree(dir, {
+      'src/orders/order.service.ts': `${DI}@Injectable()\nexport class OrderService {}\n`,
+      'src/orders/order.service.test.ts': `${DI}@Injectable()\nexport class OrderServiceFake {}\n`,
+    })
+
+    await generateModuleGraph({
+      cwd: dir,
+      config: { include: ['src/**/*.ts', './src/**/*.ts'], exclude: ['src/**/*.test.ts'], root: 'src' },
+    })
+
+    const orders = await Bun.file(join(dir, 'src/orders/orders.gen.mod.ts')).text()
+    expect(orders).toContain(['  provides: () => [', '    OrderService,', '  ],'].join('\n'))
+  })
 })
