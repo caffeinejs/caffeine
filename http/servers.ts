@@ -321,7 +321,7 @@ function serverLogger(
 
 /** The scope of each controller in `groups`. */
 function controllerScopes(groups: readonly IRouteGroup<Context>[]): RouteGroupScope[] {
-  return groups.flatMap(group => (group.scopes ?? []).filter(scope => typeof scope.key === 'function'))
+  return groups.flatMap(group => group.scopes.filter(scope => typeof scope.key === 'function'))
 }
 
 /**
@@ -391,20 +391,15 @@ function compileMounted(
 
   return new FluentRouteSource<Context>(routers, options)
     .collect(context.container)
-    .filter(declared => !isServed(declared.scopes!, served))
-    .map(declared => {
-      const group = compile(declared.spec, declared.meta())
-      // Always set: a programmatic group is installed under every router it is nested in.
-      group.scopes = declared.scopes
-      return group
-    })
+    .filter(declared => !isServed(declared.scopes, served))
+    .map(declared => compile(declared.spec, declared.meta(), declared.scopes))
 }
 
 /** Whether `groups` already hold the group `scopes` describes: the same routers, nested the same way. */
 function isServed(scopes: readonly RouteGroupScope[], groups: readonly IRouteGroup<Context>[]): boolean {
   // Per group, never per router: a group is the one already served only when its whole chain of routers is.
   return groups.some(
-    group => group.scopes?.length === scopes.length && group.scopes.every((scope, at) => scope.key === scopes[at].key),
+    group => group.scopes.length === scopes.length && group.scopes.every((scope, at) => scope.key === scopes[at].key),
   )
 }
 

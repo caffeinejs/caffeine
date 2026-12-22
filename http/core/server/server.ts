@@ -494,7 +494,7 @@ export class HTTPServer {
     // One group's routes. Each is compiled with the hooks run first and the route read after, so a hook may write it.
     const registerGroup = (group: IRouteGroup<Context>): void => {
       const view = groupOf(group)
-      const scopes = group.scopes ?? []
+      const scopes = group.scopes
       const levels = scopes.map((_scope, at) => this.#level(scopes, at))
       const batches = [this.#input.levels.root, ...levels.map(level => level.batches)]
 
@@ -540,7 +540,7 @@ export class HTTPServer {
             { schema: definition.schema, bodyLimit: definition.bodyLimit, bodyAs: definition.bodyAs, method: methods },
             name,
             settings,
-            levels.at(-1)?.parsers ?? this.#parsers,
+            levels.at(-1)!.parsers,
           ),
           serializerFor: compileSerializers(definition, name, settings.schemaCompiler),
           hooks: composeRouteHooks({

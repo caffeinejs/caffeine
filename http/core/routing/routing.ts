@@ -36,7 +36,7 @@ export interface DeclaredRouteGroup<R> {
   meta(): RouteGroupMeta<R>
 
   /** What installs its plugins in front of the group's routes: the routers or the controller class, outermost first. */
-  readonly scopes?: readonly RouteGroupScope[]
+  readonly scopes: readonly RouteGroupScope[]
 }
 
 /** The labels a group carries, keyed by whoever reads them. Empty when nothing labelled the group. */
@@ -101,12 +101,7 @@ export function buildRouting<R>(
 
         taken.add(group)
 
-        const compiled = compileRouteGroup(group.spec, group.meta())
-        if (group.scopes !== undefined) {
-          compiled.scopes = group.scopes
-        }
-
-        groups.push(compiled)
+        groups.push(compileRouteGroup(group.spec, group.meta(), group.scopes))
       }
 
       return groups

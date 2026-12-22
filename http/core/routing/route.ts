@@ -66,9 +66,9 @@ export interface IRouteGroup<R = unknown> {
    *
    * A programmatic group lists its own router and every router it is nested under, so a plugin a parent registered
    * with `router.use(...)` reaches the groups below it the way `router.config(...)` does. A
-   * controller group lists the class.
+   * controller group lists the class. Never empty.
    */
-  scopes?: readonly RouteGroupScope[]
+  readonly scopes: readonly RouteGroupScope[]
 }
 
 /** One scope a group's routes are installed under: what registered plugins for them, and where it starts. */
