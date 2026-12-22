@@ -1,6 +1,9 @@
+import { once } from 'node:events'
+import { setInterval } from 'node:timers/promises'
+
 import { createApplication } from '@caffeinejs/application'
 import { CaffeineIoC } from '@caffeinejs/di'
-import { DistLock, DistributedLock, ErrLockLost, type OnceResult } from '@caffeinejs/distlock'
+import { DistLock, DistributedLock, ErrLockLost } from '@caffeinejs/distlock'
 import { RedisLockBackend } from '@caffeinejs/distlock/backend/redis'
 import { Millisecond, Second } from '@caffeinejs/std/duration'
 import { createClient } from '@redis/client'
@@ -78,56 +81,21 @@ async function startReplica(name: string): Promise<Replica> {
 // --- demo 1: a job on a timer, run by one replica per window ---
 
 async function demoOnce(replicas: readonly Replica[]): Promise<void> {
-  const calls: Array<Promise<void>> = []
-  const stops: Array<() => void> = []
-  const errors: unknown[] = []
-
-  const print = (name: string, tick: number, result: OnceResult<string>): void => {
-    console.log(`[${name}] tick ${tick}: ${result.executed ? 'ran the report' : 'skipped'}`)
-  }
-
-  // Records the first error and stops both timers, so no call is left running without a handler.
-  const fail = (err: unknown): void => {
-    errors.push(err)
-    for (const stop of stops) {
-      stop()
-    }
-  }
-
-  const finished = replicas.map(
-    replica =>
-      new Promise<void>(resolve => {
-        let ticks = 0
-        const timer = setInterval(() => {
-          ticks += 1
-          const tick = ticks
-
-          // The report is held for 1.5 s, so the next tick finds it taken and the one after finds it free.
-          calls.push(
-            replica.locks
-              .once('reports:hourly', () => 'report', { ttl: 1500 * Millisecond })
-              .then(result => print(replica.name, tick, result), fail),
-          )
-
-          if (tick === 4) {
-            stop()
-          }
-        }, 1 * Second)
-
-        const stop = (): void => {
-          clearInterval(timer)
-          resolve()
+  await Promise.all(
+    replicas.map(async replica => {
+      let tick = 0
+      // Leaving the loop clears the interval.
+      for await (const _ of setInterval(1 * Second)) {
+        tick += 1
+        // The report is held for 1.5 s, so the next tick finds it taken and the one after finds it free.
+        const result = await replica.locks.once('reports:hourly', () => 'report', { ttl: 1500 * Millisecond })
+        console.log(`[${replica.name}] tick ${tick}: ${result.executed ? 'ran the report' : 'skipped'}`)
+        if (tick === 4) {
+          break
         }
-        stops.push(stop)
-      }),
+      }
+    }),
   )
-
-  await Promise.all(finished)
-  await Promise.all(calls)
-
-  if (errors.length > 0) {
-    throw errors[0]
-  }
 }
 
 // --- demo 2: a section one replica at a time ---
@@ -148,17 +116,6 @@ async function demoWithLock(replicas: readonly Replica[], store: FencedStore): P
 
 // --- demo 3: a holder whose lease ran out writes after the next holder ---
 
-function aborted(signal: AbortSignal): Promise<void> {
-  return new Promise(resolve => {
-    if (signal.aborted) {
-      resolve()
-      return
-    }
-
-    signal.addEventListener('abort', () => resolve(), { once: true })
-  })
-}
-
 async function demoPausedHolder(a: Replica, b: Replica, store: FencedStore): Promise<void> {
   store.write(PAUSED_KEY, 10, 0)
 
@@ -166,7 +123,9 @@ async function demoPausedHolder(a: Replica, b: Replica, store: FencedStore): Pro
   const lock = await a.locks.acquire(PAUSED_KEY, { ttl: 1 * Second, renew: false })
   const seen = store.read(PAUSED_KEY)
 
-  await aborted(lock.signal)
+  if (!lock.signal.aborted) {
+    await once(lock.signal, 'abort')
+  }
   const reason = lock.signal.reason
   console.log(`[a] lease lost: ${reason instanceof ErrLockLost ? reason.reason : String(reason)}`)
 

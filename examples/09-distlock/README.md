@@ -62,6 +62,6 @@ stock:sku-1 = 0
 [a] wrote with token <m>: false (refused)
 ```
 
-Within a tick the two lines can come in either order, and a tick's lines can arrive after the next tick's when Redis
-answers slowly. The lock service also logs a `warn` when the lease of `a` runs out in the third part; the application
-sets that logger by default, so those lines are not listed above.
+Within a tick the two lines can come in either order. Each replica waits for its call before its next tick. The lock
+service also logs a `warn` when the lease of `a` runs out in the third part; the application sets that logger by
+default, so those lines are not listed above.
