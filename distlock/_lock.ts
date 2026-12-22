@@ -37,6 +37,8 @@ export class HeldLock implements Lock {
   // extension on the wire.
   readonly #live: Set<HeldLock> | undefined
   readonly #controller = new AbortController()
+  // Tells the service the key may be free: after a release got its answer, or when the lease is lost.
+  readonly #freed: () => void
 
   #ttl: Duration
   #lease: LockLease
@@ -54,7 +56,14 @@ export class HeldLock implements Lock {
   // never has two of this lock's at once.
   #extension: Promise<boolean> | undefined
 
-  constructor(host: LockHost, lease: LockLease, ttl: Duration, renew: boolean, live: Set<HeldLock> | undefined) {
+  constructor(
+    host: LockHost,
+    lease: LockLease,
+    ttl: Duration,
+    renew: boolean,
+    live: Set<HeldLock> | undefined,
+    freed: () => void,
+  ) {
     this.key = lease.key
     this.leaseID = ++nextLeaseID
     this.fencingToken = lease.fencingToken
@@ -62,6 +71,7 @@ export class HeldLock implements Lock {
     this.signal = this.#controller.signal
     this.#host = host
     this.#live = live
+    this.#freed = freed
     this.#lease = lease
     this.#ttl = ttl
     this.#renews = renew
@@ -129,6 +139,11 @@ export class HeldLock implements Lock {
       }),
       ctx => this.#releaseLease(ctx),
     )
+
+    // A lock whose loss was announced already said the key may be free.
+    if (!this.#lost) {
+      this.#freed()
+    }
   }
 
   [Symbol.asyncDispose](): Promise<void> {
@@ -418,6 +433,7 @@ export class HeldLock implements Lock {
     const fields = { key: this.key, leaseID: this.leaseID, fencingToken: this.fencingToken, reason, renewal }
     this.#host.log.warn(fields, 'lock lease lost')
     publishLost(() => ({ service: this.#host, ...fields }))
+    this.#freed()
   }
 
   async #releaseLease(ctx: Writable<ReleaseContext> | undefined): Promise<void> {

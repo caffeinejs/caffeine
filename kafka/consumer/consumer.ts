@@ -8,16 +8,20 @@ import { errMessage } from '@caffeinejs/std/err'
 import { authenticationFailure } from '../clients.js'
 import {
   checkID,
+  CONSUMER_EVENTS,
   type ConsumerClient,
   type ConsumerStream,
   isPositiveInteger,
   type KafkaAckMode,
+  type KafkaConsumerConfig,
   type KafkaConsumerEvent,
   type KafkaConsumerEventPayload,
   type KafkaDeserializers,
   type KafkaFallbackMode,
   type KafkaHeaderValue,
   type KafkaMessage,
+  resolveListenerConsumer,
+  STREAM_EVENTS,
 } from '../config.js'
 import type { ListenerSpec } from '../decorators/registrar.js'
 import {
@@ -91,7 +95,7 @@ export type KafkaContainerStatus =
 
 type EventListener = (payload: KafkaConsumerEventPayload) => void
 
-/** The container's events: the consumers' lifecycle events, plus `error` when a consume loop fails. */
+/** The container's events: the library events it forwards, plus `error` when a consume loop fails. */
 type ContainerEvent = KafkaConsumerEvent | 'error'
 
 // What the consumers get to close in, out of the time the application has left to stop.
@@ -150,6 +154,8 @@ interface ListenerPlan extends DeclaredTopics {
   readonly autocommit?: boolean | Duration
   readonly concurrency: number
   readonly maxBuffered: number
+  /** The settings its consumers are created with: the listener's own, over the instance's. */
+  readonly consumer: KafkaConsumerConfig
   readonly route: Route
 }
 
@@ -219,7 +225,7 @@ interface Worker {
    * kept only under `maxRecoveryFailures`, for at most `concurrency` records per owned partition.
    */
   readonly recoveryFailures: Map<string, Map<bigint, number>>
-  /** Between a `rebalance` of its current consumer and the next `join`. */
+  /** Between a `consumer:group:rebalance` of its current consumer and the next `consumer:group:join`. */
   rebalancing: boolean
   /** Runs from a broker disconnect of its current consumer until a sign it works again, or the grace passes. */
   graceTimer?: ReturnType<typeof setTimeout>
@@ -390,10 +396,11 @@ export class KafkaListenerContainer {
   }
 
   /**
-   * Subscribes to a consumer lifecycle event across every consumer this engine owns.
-   *
-   * `error` is the container's own event: a consume loop failed, or a consumer lost its group membership. The payload
-   * is `{ groupID, error }`, and the consumer reopens after a backoff. A listener that throws is ignored.
+   * Subscribes to an event across every consumer this engine owns: a `@platformatic/kafka` event of
+   * {@link KafkaConsumerEvent}, under the library's own name, with `{ groupID, detail }`, `detail` being the library's
+   * payload; or `error`. `error` is the container's own event: a consume loop failed, or a consumer lost its group
+   * membership. Its payload is `{ groupID, error }`, and the consumer reopens after a backoff. A listener that throws is
+   * ignored.
    */
   on(event: ContainerEvent, listener: EventListener): this {
     let set = this.#listeners.get(event)
@@ -660,7 +667,11 @@ export class KafkaListenerContainer {
   // Opens the worker's consumer and stream. A first open (from `start()`) also starts the worker's supervisor; a
   // reopen comes from that supervisor, which then pumps the new stream itself.
   async #open(w: Worker, supervise = true): Promise<void> {
-    const consumer = this.#runtime.clients.createConsumer(this.#runtime.config, w.groupID, this.#runtime.name)
+    const consumer = this.#runtime.clients.createConsumer(
+      { ...this.#runtime.config, consumer: w.plan.consumer },
+      w.groupID,
+      this.#runtime.name,
+    )
     w.consumer = consumer
     // The library joins the group before `consume()` returns, so the lanes listen for joins before it is called; and
     // before the engine's listeners, so a listener of a join already sees the partitions it revoked as revoked.
@@ -668,7 +679,7 @@ export class KafkaListenerContainer {
     const signal = AbortSignal.any([w.run.abort.signal, abort.signal])
     const lanes = new Lanes(w.plan.concurrency, signal, this.#isMain(w) ? w.plan.route.batch?.size : undefined)
     let session: Session | undefined
-    consumer.on?.('join', payload => this.#rejoined(w, lanes, session, payload))
+    consumer.on?.('consumer:group:join', payload => this.#rejoined(w, lanes, session, payload))
     this.#forwardEvents(consumer, w)
 
     const stream = await consumer.consume({
@@ -765,15 +776,14 @@ export class KafkaListenerContainer {
   }
 
   // Bridges a consumer's lifecycle events to this engine's listeners, and to its worker's state: only the events of the
-  // worker's current consumer, while its run goes on, change the state. `heartbeat` only changes it. `lost` fails the
-  // worker's session.
+  // worker's current consumer, while its run goes on, change the state. `consumer:heartbeat:end` only changes it. `lost`
+  // fails the worker's session.
   #forwardEvents(consumer: ConsumerClient, w: Worker): void {
     if (consumer.on === undefined) {
       return
     }
     const current = (): boolean => consumer === w.consumer && !w.run.abort.signal.aborted
-    const events: KafkaConsumerEvent[] = ['join', 'leave', 'rebalance', 'connect', 'disconnect', 'lag']
-    for (const event of events) {
+    for (const event of [...CONSUMER_EVENTS, ...STREAM_EVENTS]) {
       consumer.on(event, payload => {
         if (current()) {
           this.#observe(event, payload, w)
@@ -781,7 +791,7 @@ export class KafkaListenerContainer {
         this.#emit(event, payload)
       })
     }
-    consumer.on('heartbeat', () => {
+    consumer.on('consumer:heartbeat:end', () => {
       if (current()) {
         this.#working(w)
       }
@@ -799,14 +809,14 @@ export class KafkaListenerContainer {
   // Applies one event of a worker's current consumer to the worker's state.
   #observe(event: KafkaConsumerEvent, payload: KafkaConsumerEventPayload, w: Worker): void {
     switch (event) {
-      case 'lag':
+      case 'consumer:lag':
         this.#publishLag(w, lagPartitions(payload.detail))
         return
-      case 'rebalance':
+      case 'consumer:group:rebalance':
         w.rebalancing = true
         this.#runtime.log.info({ groupId: w.groupID }, 'Kafka consumer group rebalancing')
         return
-      case 'join': {
+      case 'consumer:group:join': {
         w.rebalancing = false
         this.#working(w)
         const detail = payload.detail as
@@ -824,10 +834,10 @@ export class KafkaListenerContainer {
         )
         return
       }
-      case 'connect':
+      case 'client:broker:connect':
         this.#working(w)
         return
-      case 'disconnect':
+      case 'client:broker:disconnect':
         if ((payload.detail as { reason?: string } | undefined)?.reason !== 'idle') {
           this.#disconnected(w)
         }
@@ -1059,6 +1069,10 @@ export class KafkaListenerContainer {
         checkListenerOption(handler, 'concurrency', spec.concurrency)
         checkListenerOption(handler, 'maxBuffered', spec.maxBuffered)
         this.#checkAutocommit(spec)
+        const consumer =
+          spec.consumer === undefined
+            ? config.consumer
+            : resolveListenerConsumer(config.consumer, spec.consumer, handler)
         const settings = {
           concurrency: spec.concurrency ?? config.concurrency,
           maxBuffered: spec.maxBuffered ?? config.maxBuffered,
@@ -1088,6 +1102,7 @@ export class KafkaListenerContainer {
           topics,
           autocommit: spec.autocommit,
           ...settings,
+          consumer,
           route,
           retryTopics: new Map(),
           deadLetterTopics: new Map(),

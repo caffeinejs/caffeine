@@ -97,6 +97,14 @@ function messages<T>(published: Published[], channel: 'contended' | 'lost'): T[]
   return published.filter(p => p.channel === channel).map(p => p.payload as unknown as T)
 }
 
+/** Each way to ask for a lock, given an empty key. */
+const emptyKeyCalls = [
+  { method: 'tryAcquire', call: (lock: DistLock) => lock.tryAcquire('') },
+  { method: 'acquire', call: (lock: DistLock) => lock.acquire('') },
+  { method: 'withLock', call: (lock: DistLock) => lock.withLock('', () => undefined) },
+  { method: 'once', call: (lock: DistLock) => lock.once('', () => undefined) },
+]
+
 describe('distlock diagnostics channels', () => {
   // A metric or a span is built from the one sub-event every call reaches. Two, or none, and every count and
   // every duration computed from the channel is wrong.
@@ -150,6 +158,15 @@ describe('distlock diagnostics channels', () => {
     )
 
     expect(published.filter(p => p.channel === 'acquire')).toHaveLength(0)
+  })
+
+  it.each(emptyKeyCalls)('an empty key given to $method publishes nothing', async ({ call }) => {
+    const { lock } = await newApp()
+    const published = record(lock)
+
+    await expect(call(lock)).rejects.toBeInstanceOf(ErrDistLockConfiguration)
+
+    expect(published).toEqual([])
   })
 
   // `attempts` is what an acquisition histogram records; it has to agree with what the contention counter saw.

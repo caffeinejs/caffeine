@@ -189,3 +189,26 @@ expectTypeOf<keyof kafka.KafkaBatchContext>().toEqualTypeOf<'attempt' | 'ack'>()
 // @ts-expect-error — the loop that runs a batch is the package's own.
 // oxlint-disable-next-line import/namespace -- the name is not exported, which is what is tested
 void kafka.deliverBatch
+
+// The events the container forwards keep the library's names: those of a consumer, and those of the stream it reads.
+expectTypeOf<kafka.KafkaConsumerEvent>().toEqualTypeOf<
+  | 'consumer:group:join'
+  | 'consumer:group:leave'
+  | 'consumer:group:rebalance'
+  | 'client:broker:connect'
+  | 'client:broker:disconnect'
+  | 'consumer:lag'
+  | 'consumer:heartbeat:stalled'
+  | 'consumer:rejoin'
+  | 'consumer:group:commit:skipped'
+  | 'consumer:group:autocommit:error'
+  | 'consumer:lag:error'
+  | 'offsetRecovered'
+  | 'partitionError'
+  | 'fetchError'
+  | 'topicDeleted'
+>()
+
+// @ts-expect-error — the events carry the library's names.
+const shortName: kafka.KafkaConsumerEvent = 'join'
+void shortName

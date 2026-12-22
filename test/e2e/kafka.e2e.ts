@@ -634,7 +634,7 @@ describe.skipIf(!up)('kafka', () => {
       joined = Promise.withResolvers<void>()
       resolve()
     }
-    engine.on('join', onJoin)
+    engine.on('consumer:group:join', onJoin)
     try {
       for (;;) {
         const event = joined.promise
@@ -655,7 +655,7 @@ describe.skipIf(!up)('kafka', () => {
         }
       }
     } finally {
-      engine.off('join', onJoin)
+      engine.off('consumer:group:join', onJoin)
     }
   }
 

@@ -3,12 +3,12 @@
 // with the Bun adapter, its responses cached in Redis through Bun's own client. It prints one line with where it
 // listens. Given the last three, its instances share a lock in the Redis at the lock URL, and `GET /_lock` tells how
 // often this instance found the lock taken (each `contended` attempt of its `DistLock`), how often it gave up on the
-// lock at `lockTimeout`, and how many product reads arrived.
+// lock at `lockTimeout`, how often its `DistLock` spent its whole wait, and how many product reads arrived.
 
 import { newNoopLogger } from '@caffeinejs/application/logger'
 import { ErrCacheStoreTimeout, HTTPCaching } from '@caffeinejs/caching/http'
 import { BunRedisHTTPCacheStore } from '@caffeinejs/caching/store/redisbun'
-import { CaffeineDistLock, DEFAULT_DIST_LOCK_OPTIONS } from '@caffeinejs/distlock'
+import { CaffeineDistLock, DEFAULT_DIST_LOCK_OPTIONS, ErrLockNotAcquired } from '@caffeinejs/distlock'
 import { BunRedisLockBackend } from '@caffeinejs/distlock/backend/redisbun'
 import { createWebApplication, Router, type IContext } from '@caffeinejs/http'
 import { bun } from '@caffeinejs/http-bun'
@@ -30,7 +30,7 @@ await client.connect()
 
 // The lock, when given one: the cache's own `DistLock`, over a connection of its own, counting what the spec reads.
 // Its `backendTimeout` is past `lockTimeout`, so a lock server that does not answer is given up on by the cache.
-const counts = { refused: 0, lockTimeouts: 0, arrived: 0 }
+const counts = { refused: 0, lockTimeouts: 0, notAcquired: 0, arrived: 0 }
 const lockClient = lockURL === undefined ? undefined : new RedisClient(lockURL, clientOptions)
 await lockClient?.connect()
 const distLock =
@@ -106,6 +106,8 @@ const app = createWebApplication({ adapter: bun() })
             onError: event => {
               if (event.operation === 'lock' && event.error instanceof ErrCacheStoreTimeout) {
                 counts.lockTimeouts++
+              } else if (event.operation === 'lock' && event.error instanceof ErrLockNotAcquired) {
+                counts.notAcquired++
               }
             },
           })

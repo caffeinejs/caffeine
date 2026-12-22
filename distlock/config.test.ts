@@ -4,7 +4,7 @@ import { InlineConfigSource } from '@caffeinejs/application/config/inline'
 import { $t, type InferSchema } from '@caffeinejs/application/schema'
 import { CaffeineIoC } from '@caffeinejs/di'
 import { Millisecond, Second, type Duration } from '@caffeinejs/std/duration'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { DistLockConfigSchema } from './_spectypes/index.js'
 import { DistLockBackend, type LockLease } from './backend.js'
@@ -12,7 +12,7 @@ import { StalledBackend } from './backend.testkit.js'
 import { MemoryLockBackend } from './backend/memory/index.js'
 import type { DistLockBuilder } from './builder.js'
 import { DistLock } from './distlock.js'
-import { ErrDistLockConfiguration, ErrLockBackendTimeout } from './errors.js'
+import { ErrDistLockConfiguration, ErrLockBackendTimeout, ErrLockNotAcquired } from './errors.js'
 import { DistributedLock } from './plugin.js'
 
 /**
@@ -41,6 +41,8 @@ class SpyBackend implements DistLockBackend {
 const opened: Array<() => Promise<unknown>> = []
 
 afterEach(async () => {
+  vi.useRealTimers()
+
   for (const close of opened.splice(0)) {
     await close()
   }
@@ -85,6 +87,20 @@ async function newLock(
   return app.container.get(DistLock)
 }
 
+/** Drives the clock over the first pause of an `acquire` on a held key: the second attempt comes `delay` after the first. */
+async function expectRetryAfter(delay: Duration, lock: DistLock, backend: SpyBackend): Promise<void> {
+  await lock.acquire('k')
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  backend.ttls.length = 0
+  lock.acquire('k').catch(() => undefined)
+
+  await vi.advanceTimersByTimeAsync(delay - 1)
+  expect(backend.ttls).toHaveLength(1)
+
+  await vi.advanceTimersByTimeAsync(1)
+  expect(backend.ttls).toHaveLength(2)
+}
+
 describe('distlock configuration', () => {
   it('reads the lease duration out of the configuration tree', async () => {
     const backend = new SpyBackend()
@@ -115,8 +131,8 @@ describe('distlock configuration', () => {
     expect(backend.ttls).toEqual([30_000])
   })
 
-  // The wait budget ends up in the error a caller has to read, so a deployment that retunes it and a call
-  // that does not say are both visible right there.
+  // The wait budget is on the error a caller catches, so a deployment that retunes it and a call that does not
+  // say are both visible right there.
   it('reads the wait budget out of the configuration tree', async () => {
     const backend = new SpyBackend()
     const lock = await newLock(backend, { wait: '60ms', retryDelay: '5ms' })
@@ -124,7 +140,7 @@ describe('distlock configuration', () => {
 
     const error = await lock.acquire('k').catch((e: unknown) => e)
 
-    expect((error as Error).message).toContain('still held after 60ms')
+    expect((error as ErrLockNotAcquired).wait).toBe(60)
   })
 
   it('lets a fluent wait win over the same setting in the tree', async () => {
@@ -134,31 +150,24 @@ describe('distlock configuration', () => {
 
     const error = await lock.acquire('k').catch((e: unknown) => e)
 
-    expect((error as Error).message).toContain('still held after 30ms')
+    expect((error as ErrLockNotAcquired).wait).toBe(30)
   })
 
-  // The retry delay is only observable in how often the loop comes round, so the assertion is on the count:
-  // 5ms across a 200ms budget is tens of attempts, where the 100ms default would be two or three.
+  // The retry delay is only observable in when the loop comes round.
   it('reads the retry delay out of the configuration tree', async () => {
     const backend = new SpyBackend()
-    const lock = await newLock(backend, { wait: '200ms', retryDelay: '5ms', retryJitter: 0 })
-    await lock.acquire('k')
+    const lock = await newLock(backend, { wait: '200ms', retryDelay: '40ms', retryJitter: 0 })
 
-    const before = backend.ttls.length
-    await lock.acquire('k').catch(() => undefined)
-
-    expect(backend.ttls.length - before).toBeGreaterThan(5)
+    await expectRetryAfter(40 * Millisecond, lock, backend)
   })
 
   it('lets a fluent retry delay win over the same setting in the tree', async () => {
     const backend = new SpyBackend()
-    const lock = await newLock(backend, { wait: '200ms', retryDelay: '200ms', retryJitter: 0 }, d => d.retryDelay(5))
-    await lock.acquire('k')
+    const lock = await newLock(backend, { wait: '200ms', retryDelay: '200ms', retryJitter: 0 }, d =>
+      d.retryDelay(40 * Millisecond),
+    )
 
-    const before = backend.ttls.length
-    await lock.acquire('k').catch(() => undefined)
-
-    expect(backend.ttls.length - before).toBeGreaterThan(5)
+    await expectRetryAfter(40 * Millisecond, lock, backend)
   })
 
   // The timeout ends up in the error a caller has to read, so a deployment that retunes it is visible right there.

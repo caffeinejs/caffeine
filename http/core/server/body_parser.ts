@@ -144,7 +144,8 @@ export interface BodyParserEntry {
 // RFC 9110 §5.6.2 `token`, on both sides of the `/`.
 const MEDIA_TYPE = /^[\w!#$%&'*+.^`|~-]+\/[\w!#$%&'*+.^`|~-]+$/
 // RFC 9110 §5.6.6 `parameter`, first in the list or after a `;`: its name, then a token or a quoted string.
-const PARAMETER = /(?:^|;)\s*([\w!#$%&'*+.^`|~-]+)=("(?:[\t !#-[\]-~\x80-\xff]|\\[\t -\xff])*"|[\w!#$%&'*+.^`|~-]+)/g
+const PARAMETER =
+  /(?:^|;)\s*([\w!#$%&'*+.^`|~-]+)=("(?:[\t !\x23-\x5b\x5d-\x7e\x80-\xff]|\\[\t -\xff])*"|[\w!#$%&'*+.^`|~-]+)/g
 // RFC 9110 §5.6.4 `quoted-pair`.
 const QUOTED_PAIR = /\\([\t -\xff])/g
 // What a quoted value writes as a `quoted-pair`, so two parameter lists never write the same.

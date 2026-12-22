@@ -5,6 +5,7 @@ import {
   compatibilityPartitioner,
   Consumer,
   type ConsumerOptions,
+  FetchIsolationLevels,
   findErrorBy,
   jsonSerializer,
   type MessagesStreamFallbackModeValue,
@@ -28,7 +29,9 @@ import {
   type KafkaSerializers,
   type ProducerClient,
   type ResolvedKafkaConfig,
+  STREAM_EVENTS,
   type TopicSpec,
+  withoutUnset,
 } from './config.js'
 import { ErrKafkaAuthentication, ErrKafkaSchemaFetch, ErrKafkaTopicProvisioning } from './errors.js'
 import { KafkaClientOwner } from './observability/observability.js'
@@ -79,26 +82,15 @@ export function headerValueDeserializer(data?: Buffer): Buffer | undefined {
   return data === undefined ? undefined : Buffer.from(data)
 }
 
-// Normalized lifecycle event → the platformatic event name it maps to.
-const EVENT_MAP: Record<KafkaConsumerEvent | 'heartbeat', string> = {
-  heartbeat: 'consumer:heartbeat:end',
-  join: 'consumer:group:join',
-  leave: 'consumer:group:leave',
-  rebalance: 'consumer:group:rebalance',
-  connect: 'client:broker:connect',
-  disconnect: 'client:broker:disconnect',
-  lag: 'consumer:lag',
-}
-
 const TOPIC_ALREADY_EXISTS = 36
+
+const ISOLATION_LEVELS = {
+  read_committed: FetchIsolationLevels.READ_COMMITTED,
+  read_uncommitted: FetchIsolationLevels.READ_UNCOMMITTED,
+} as const
 
 interface Emitter {
   on(event: string, listener: (payload: unknown) => void): unknown
-}
-
-// An option left unset is left out, so the library's own default applies.
-function withoutUnset<T extends object>(options: T): T {
-  return Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined)) as T
 }
 
 // Durations become whole milliseconds, rounded up.
@@ -125,6 +117,8 @@ function clientTuning(client: KafkaClientOptions): Partial<BaseOptions> {
     knownBrokersMaxAge: millis(client.knownBrokersMaxAge),
     maxAbsentKnownBrokers: client.maxAbsentKnownBrokers,
     maxRetryErrors: client.maxRetryErrors,
+    retries: client.retries,
+    retryDelay: millis(client.retryDelay),
     strict: client.strict,
     socketFactory: client.socketFactory,
     metrics: client.metrics,
@@ -213,11 +207,21 @@ export function consumerOptions(
   set('minBytes', consumer.fetchMinSize)
   set('maxBytes', consumer.fetchMaxSize)
   set('maxBytesPerPartition', consumer.fetchMaxPartitionSize)
+  set('fetchErrorBackoff', millis(consumer.fetchErrorBackoff))
+  set('heartbeatStallTimeout', millis(consumer.heartbeatStallTimeout))
+  set('leaveGroupTimeout', millis(consumer.leaveGroupTimeout))
+  set('highWaterMark', consumer.highWaterMark)
   return {
     ...connectionOptions(config),
     groupId: groupID,
     ...tuning,
-    ...withoutUnset({ clientRack: consumer.clientRack, checkCrcs: consumer.checkCrcs }),
+    ...withoutUnset({
+      clientRack: consumer.clientRack,
+      checkCrcs: consumer.checkCrcs,
+      autocreateTopics: consumer.autocreateTopics,
+      recoverFetchErrors: consumer.recoverFetchErrors,
+      isolationLevel: consumer.isolationLevel === undefined ? undefined : ISOLATION_LEVELS[consumer.isolationLevel],
+    }),
   }
 }
 
@@ -283,6 +287,7 @@ export const defaultKafkaClients: KafkaClients = {
   createConsumer(config: ResolvedKafkaConfig, groupID: string, instance: string): ConsumerClient {
     const options = { ...consumerOptions(config, groupID), context: new KafkaClientOwner(instance, groupID) }
     const consumer = new Consumer(options as never)
+    const streamListeners: Array<[string, (payload: unknown) => void]> = []
 
     return {
       async consume(options): Promise<ConsumerStream> {
@@ -312,6 +317,10 @@ export const defaultKafkaClients: KafkaClients = {
               reject(error)
               return
             }
+            const emitter = created as unknown as Emitter
+            for (const [name, forward] of streamListeners) {
+              emitter.on(name, forward)
+            }
             const stream = created as unknown as ConsumerStream
             if (consumer.closed) {
               stream.close().then(() => resolve(stream), reject)
@@ -324,7 +333,7 @@ export const defaultKafkaClients: KafkaClients = {
       close(force?: boolean): Promise<void> {
         return consumer.close(force)
       },
-      on(event: KafkaConsumerEvent | 'heartbeat' | 'lost', listener): void {
+      on(event: KafkaConsumerEvent | 'consumer:heartbeat:end' | 'lost', listener): void {
         if (event === 'lost') {
           // The library reports a membership it gave up on as `consumer:group:lost`, and as `error` too when a
           // heartbeat started the rejoin. An `error` nobody listens for is thrown.
@@ -332,7 +341,13 @@ export const defaultKafkaClients: KafkaClients = {
           consumer.on('error', error => listener({ groupID, error }))
           return
         }
-        ;(consumer as unknown as Emitter).on(EVENT_MAP[event], payload => listener({ groupID, detail: payload }))
+        const forward = (payload: unknown): void => listener({ groupID, detail: payload })
+        // A stream event is subscribed on each stream the consumer opens, which does not exist yet.
+        if ((STREAM_EVENTS as readonly string[]).includes(event)) {
+          streamListeners.push([event, forward])
+          return
+        }
+        ;(consumer as unknown as Emitter).on(event, forward)
       },
       startLagMonitoring(topics: string[], interval: Duration): void {
         consumer.startLagMonitoring({ topics }, Math.ceil(interval))

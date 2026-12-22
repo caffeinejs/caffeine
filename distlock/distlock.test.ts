@@ -135,6 +135,21 @@ function stalledService(stalled: LockBackendOperation[], backendTimeout: Duratio
   return { backend, service, log, to }
 }
 
+/**
+ * A {@link stalledService} with no jitter and disposed after the test, recording when each attempt found the key held,
+ * in milliseconds after the service was made.
+ */
+function waitingService() {
+  const made = stalledService([])
+  const start = Date.now()
+  close = () => made.service.onDestroy()
+  vi.spyOn(Math, 'random').mockReturnValue(0)
+  const attempts: number[] = []
+  made.service.events.on('contended', () => attempts.push(Date.now() - start))
+
+  return { ...made, attempts }
+}
+
 // Every stalled backend a test made, answered once it ends so no call is left hanging.
 const answered: StalledBackend[] = []
 
@@ -157,6 +172,14 @@ async function newLock(backend: DistLockBackend = new MemoryLockBackend()): Prom
 
   return app.container.get(DistLock)
 }
+
+/** Each way to ask for a lock, given an empty key. */
+const emptyKeyCalls = [
+  { method: 'tryAcquire', call: (lock: DistLock) => lock.tryAcquire('') },
+  { method: 'acquire', call: (lock: DistLock) => lock.acquire('') },
+  { method: 'withLock', call: (lock: DistLock) => lock.withLock('', () => undefined) },
+  { method: 'once', call: (lock: DistLock) => lock.once('', () => undefined) },
+]
 
 describe('distributed lock', () => {
   // The claim the whole package makes: while one holder has the key, nobody else gets it.
@@ -247,7 +270,40 @@ describe('distributed lock', () => {
     expect(error).toBeInstanceOf(ErrLockNotAcquired)
     expect((error as ErrLockNotAcquired).code).toBe('ERR_LOCK_NOT_ACQUIRED')
     expect((error as ErrLockNotAcquired).reason).toBe('taken')
-    expect((error as Error).message).toContain('"orders:rebuild"')
+    expect((error as ErrLockNotAcquired).key).toBe('orders:rebuild')
+    expect((error as ErrLockNotAcquired).wait).toBe(50)
+  })
+
+  // The text is the only place the unit shows.
+  it('prints the wait budget of a timeout as a duration, not as raw milliseconds', async () => {
+    const { backend, service, to } = stalledService([])
+    await backend.tryAcquire('k', 1 * Minute)
+
+    const waiting = track(service.acquire('k', { wait: 1500 * Millisecond }))
+    await to(1500)
+
+    expect(waiting.error).toBeInstanceOf(ErrLockNotAcquired)
+    expect((waiting.error as Error).message).toContain('1.5s')
+    expect((waiting.error as Error).message).not.toContain('1500')
+  })
+
+  it.each(emptyKeyCalls)('refuses an empty key in $method before it reaches the backend', async ({ call }) => {
+    const { backend, service } = stalledService([])
+
+    await expect(call(service)).rejects.toBeInstanceOf(ErrDistLockConfiguration)
+
+    expect(backend.sent.acquire).toBe(0)
+  })
+
+  it.each(['withLock', 'once'] as const)('does not run the action of %s given an empty key', async method => {
+    const { service } = stalledService([])
+    let ran = false
+
+    await service[method]('', () => {
+      ran = true
+    }).catch(() => undefined)
+
+    expect(ran).toBe(false)
   })
 
   // A timer longer than the range fires after 1 ms, so such a delay would turn every pause into a spin.
@@ -309,11 +365,273 @@ describe('distributed lock', () => {
     await expect(waiting).rejects.toBe(reason)
   })
 
+  // Many waiters on one key at a fixed pace keep the backend busy for as long as it is held.
+  it.each([
+    {
+      name: 'doubles the pause after each attempt that finds the key held, up to 1 second',
+      options: { wait: 5 * Second, retryDelay: 100 * Millisecond },
+      random: 0,
+      attempts: [0, 100, 300, 700, 1500, 2500, 3500, 4500, 5000],
+    },
+    {
+      name: 'backs off from a retryDelay shorter than the default too',
+      options: { wait: 100 * Millisecond, retryDelay: 5 * Millisecond },
+      random: 0,
+      attempts: [0, 5, 15, 35, 75, 100],
+    },
+    {
+      name: 'spreads the grown pause by the jitter, not only the first',
+      options: { wait: 1 * Second, retryDelay: 100 * Millisecond },
+      random: 0.5,
+      attempts: [0, 125, 375, 875, 1000],
+    },
+    {
+      name: 'keeps a retryDelay longer than 1 second as the pause throughout',
+      options: { wait: 10 * Second, retryDelay: 3 * Second },
+      random: 0,
+      attempts: [0, 3000, 6000, 9000, 10_000],
+    },
+    {
+      name: 'adds the jitter on top of the 1 second a pause grows to',
+      options: { wait: 5 * Second, retryDelay: 100 * Millisecond },
+      random: 0.5,
+      attempts: [0, 125, 375, 875, 1875, 3125, 4375, 5000],
+    },
+  ])('$name', async ({ options, random, attempts }) => {
+    const { backend, service, to } = stalledService([])
+    const start = Date.now()
+    close = () => service.onDestroy()
+    await backend.tryAcquire('k', 1 * Minute)
+    vi.spyOn(Math, 'random').mockReturnValue(random)
+    const at: number[] = []
+    service.events.on('contended', () => at.push(Date.now() - start))
+
+    const waiting = track(service.acquire('k', options))
+    await to(options.wait)
+
+    expect(at).toEqual(attempts)
+    expect(waiting.error).toBeInstanceOf(ErrLockNotAcquired)
+  })
+
+  it('tries again without a pause when retryDelay is 0', async () => {
+    const { backend, service, to } = stalledService([])
+    const lease = (await backend.tryAcquire('k', 1 * Minute))!
+    close = () => service.onDestroy()
+    let contended = 0
+    service.events.on('contended', () => {
+      contended += 1
+      if (contended === 5) {
+        void backend.release(lease)
+      }
+    })
+
+    const waiting = track(service.acquire('k', { retryDelay: 0 }))
+    await to(0)
+
+    expect(waiting.value?.key).toBe('k')
+  })
+
+  it('reports a wait of 0 as the budget the call had, not the default', async () => {
+    const { backend, service, to } = stalledService([])
+    close = () => service.onDestroy()
+    await backend.tryAcquire('k', 1 * Minute)
+
+    const attempt = track(service.acquire('k', { wait: 0 }))
+    await to(0)
+
+    expect(attempt.error).toBeInstanceOf(ErrLockNotAcquired)
+    expect((attempt.error as ErrLockNotAcquired).wait).toBe(0)
+  })
+
   it('makes a single attempt when the wait budget is zero', async () => {
     const lock = await newLock()
     await lock.acquire('orders:rebuild', { ttl: 1 * Minute })
 
     await expect(lock.acquire('orders:rebuild', { wait: 0 })).rejects.toBeInstanceOf(ErrLockNotAcquired)
+  })
+
+  // A caller waiting in this process need not sit out its pause once the key is free: the service knows when it is.
+  it("wakes a caller waiting for a key as soon as its holder's release lands", async () => {
+    const { service, to } = waitingService()
+    const holder = (await service.tryAcquire('k'))!
+    const waiting = track(service.acquire('k'))
+
+    await to(50)
+    await holder.release()
+    await to(50)
+
+    expect(waiting.value?.key).toBe('k')
+  })
+
+  // Woken any earlier, the caller would find the key still held and start a longer pause.
+  it('does not wake the caller before the backend has answered the release', async () => {
+    const { backend, service, to, attempts } = waitingService()
+    const holder = (await service.tryAcquire('k'))!
+    const waiting = track(service.acquire('k'))
+
+    await to(50)
+    backend.stalled.add('release')
+    const releasing = track(holder.release())
+    await to(80)
+
+    expect(waiting.settled).toBe(false)
+    expect(attempts).toEqual([0])
+
+    backend.stalled.delete('release')
+    backend.answer('release')
+    await to(80)
+
+    expect(releasing.settled).toBe(true)
+    expect(waiting.value?.key).toBe('k')
+  })
+
+  it("wakes a caller waiting for a key when its holder's lease runs out", async () => {
+    const { service, to } = waitingService()
+    await service.tryAcquire('k', { ttl: 300 * Millisecond, renew: false })
+    const waiting = track(service.acquire('k', { retryDelay: 1 * Second }))
+
+    await to(300)
+
+    expect(waiting.value?.key).toBe('k')
+  })
+
+  // The window keeps the key, so a caller woken by it would only find it held.
+  it('wakes nobody when a once window ends', async () => {
+    const { service, to, attempts } = waitingService()
+    const ran = track(
+      service.once('k', () => new Promise<void>(resolve => setTimeout(resolve, 50)), { ttl: 1 * Minute }),
+    )
+    await to(0)
+    const waiting = track(service.acquire('k', { wait: 1 * Second }))
+
+    await to(1000)
+
+    expect(ran.value).toEqual({ executed: true, result: undefined })
+    expect(attempts).toEqual([0, 100, 300, 700, 1000])
+    expect(waiting.error).toBeInstanceOf(ErrLockNotAcquired)
+  })
+
+  it('wakes nobody when the release fails', async () => {
+    const { backend, service, to, attempts } = waitingService()
+    const holder = (await service.tryAcquire('k'))!
+    const waiting = track(service.acquire('k', { wait: 300 * Millisecond }))
+    backend.failRelease = true
+
+    await to(50)
+    await holder.release().catch(() => undefined)
+    await to(300)
+
+    expect(attempts).toEqual([0, 100, 300])
+    expect(waiting.error).toBeInstanceOf(ErrLockNotAcquired)
+  })
+
+  it('wakes nobody when the release times out, even once its answer comes late', async () => {
+    const { backend, service, to, attempts } = waitingService()
+    const holder = (await service.tryAcquire('k'))!
+    const waiting = track(service.acquire('k'))
+
+    await to(50)
+    backend.stalled.add('release')
+    const releasing = track(holder.release())
+    await to(50 + T)
+
+    expect(releasing.error).toBeInstanceOf(ErrLockBackendTimeout)
+
+    backend.stalled.delete('release')
+    backend.answer('release')
+    await to(299)
+
+    expect(attempts).toEqual([0, 100])
+    expect(waiting.settled).toBe(false)
+
+    await to(300)
+
+    expect(waiting.value?.key).toBe('k')
+  })
+
+  it('wakes once when a lock that lost its lease is released', async () => {
+    const { service, to, attempts } = waitingService()
+    const holder = (await service.tryAcquire('k', { ttl: 300 * Millisecond, renew: false }))!
+    const waiters = [
+      track(service.acquire('k', { retryDelay: 1 * Second })),
+      track(service.acquire('k', { retryDelay: 1 * Second })),
+    ]
+
+    await to(300)
+
+    expect(waiters.filter(waiter => waiter.value !== undefined)).toHaveLength(1)
+
+    await holder.release()
+    await to(301)
+
+    // Both at 0, and the one that lost the race at 300.
+    expect(attempts).toEqual([0, 0, 300])
+  })
+
+  // Woken, the caller still backs off: a key taken again at once is not tried again at the shortest pause.
+  it('keeps the doubled pause of a woken caller that finds the key taken again', async () => {
+    const { service, to, attempts } = waitingService()
+    const holder = (await service.tryAcquire('k'))!
+    const waiters = [track(service.acquire('k')), track(service.acquire('k'))]
+
+    await to(50)
+    await holder.release()
+    await to(260)
+
+    expect(waiters.filter(waiter => waiter.value !== undefined)).toHaveLength(1)
+    expect(attempts).toEqual([0, 0, 50, 250])
+  })
+
+  it('does not wake a caller of another lock service on the same backend', async () => {
+    const { backend, service, to } = waitingService()
+    const other = new CaffeineDistLock(
+      backend,
+      { ...DEFAULT_DIST_LOCK_OPTIONS, backendTimeout: T },
+      new RecordingLogger(),
+    )
+    close = () => Promise.all([service.onDestroy(), other.onDestroy()])
+    const start = Date.now()
+    const seen: number[] = []
+    other.events.on('contended', () => seen.push(Date.now() - start))
+    const holder = (await service.tryAcquire('k'))!
+    const waiting = track(other.acquire('k'))
+
+    await to(50)
+    await holder.release()
+    await to(99)
+
+    expect(waiting.settled).toBe(false)
+    expect(seen).toEqual([0])
+
+    await to(100)
+
+    expect(waiting.value?.key).toBe('k')
+  })
+
+  it('does not wake a caller waiting for another key', async () => {
+    const { service, to, attempts } = waitingService()
+    await service.tryAcquire('k')
+    const other = (await service.tryAcquire('other'))!
+    const waiting = track(service.acquire('k', { wait: 300 * Millisecond }))
+
+    await to(50)
+    await other.release()
+    await to(300)
+
+    expect(attempts).toEqual([0, 100, 300])
+    expect(waiting.error).toBeInstanceOf(ErrLockNotAcquired)
+  })
+
+  it("wakes a caller waiting for a key when a renewal finds its holder's key taken", async () => {
+    const { backend, service, to, attempts } = waitingService()
+    await service.tryAcquire('k', { ttl: 300 * Millisecond })
+    const waiting = track(service.acquire('k', { retryDelay: 1 * Second, wait: 2 * Second }))
+    backend.stolen = true
+
+    await to(100)
+
+    expect(attempts).toEqual([0, 100])
+    expect(waiting.settled).toBe(false)
   })
 
   // The correctness rule a distributed lock lives or dies on: a holder whose lease already lapsed must not be
@@ -1445,6 +1763,8 @@ describe('disposal', () => {
 
     expect(waiting.error).toBeInstanceOf(ErrLockNotAcquired)
     expect((waiting.error as ErrLockNotAcquired).reason).toBe('shutdown')
+    expect((waiting.error as ErrLockNotAcquired).key).toBe('k')
+    expect((waiting.error as ErrLockNotAcquired).wait).toBe(10 * Second)
     // The other replica's, and the one the caller made before it waited.
     expect(backend.sent.acquire).toBe(2)
   })
@@ -1474,11 +1794,19 @@ describe('disposal', () => {
       } else {
         expect(call.error).toBeInstanceOf(ErrLockNotAcquired)
         expect((call.error as ErrLockNotAcquired).reason).toBe('shutdown')
+        expect((call.error as ErrLockNotAcquired).wait).toBe(method === 'once' ? 0 : DEFAULT_DIST_LOCK_OPTIONS.wait)
       }
       expect(ran).toBe(false)
       expect(await replica(backend).tryAcquire('k')).toBeDefined()
     },
   )
+
+  it.each(emptyKeyCalls)('refuses an empty key in $method once disposed', async ({ call }) => {
+    const { service } = stalledService([])
+    await service.onDestroy()
+
+    await expect(call(service)).rejects.toBeInstanceOf(ErrDistLockConfiguration)
+  })
 
   // The key really is another holder's, so the work is claimed: shutdown changes nothing about that answer.
   it('skips a once whose key another holder has, even while the service is disposed', async () => {

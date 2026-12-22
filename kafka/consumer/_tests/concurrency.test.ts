@@ -872,7 +872,7 @@ describe('the pump', () => {
     broker.produce({ topic: 'paj', value: 'a' })
     await script.until(value => value === 'a', 1)
     await flush()
-    engine.on('join', () => {
+    engine.on('consumer:group:join', () => {
       void script.saved.get('a')!.ack()
     })
     broker.rejoin('auto-join-g', { generationId: 2, assignments: [{ topic: 'paj', partitions: [1] }] })

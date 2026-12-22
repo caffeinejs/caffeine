@@ -386,6 +386,7 @@ describe.each(targets)('a storefront on Bun, cached in $name', ({ name, url, up 
 interface LockCounts {
   readonly refused: number
   readonly lockTimeouts: number
+  readonly notAcquired: number
   readonly arrived: number
 }
 
@@ -421,7 +422,7 @@ describe.each(targets)('four storefronts on Bun sharing one lock in $name', ({ n
 
     /**
      * What one instance counted: the times its lock found the key taken, the times it gave up on the lock at
-     * `lockTimeout`, and the product reads that arrived.
+     * `lockTimeout`, the times its lock spent its whole wait, and the product reads that arrived.
      */
     async function counts(instance: Instance): Promise<LockCounts> {
       const res = await fetch(`${instance.origin}/_lock`)
@@ -634,18 +635,22 @@ describe.each(targets)('four storefronts on Bun sharing one lock in $name', ({ n
       const path = `/prices/${id}`
       const down = { status: 503, body: { error: 'down' } }
       const start = catalog.arrivals.length
-      // Each call is held until the instances still waiting are seen asking for the lock again, then answered 503.
+      const before = await countsOfAll(instances())
+      // Each call is held until the catalog sees it, the first until the three other instances are seen waiting for
+      // the lock, then answered 503.
       catalog.setDefault('hang')
       const reads = Promise.all(instances().map(instance => read(instance, `/products/${id}`)))
       const settled = reads.catch(() => undefined)
       try {
         for (let k = 1; k <= 4; k++) {
           await catalog.arrived(start + k)
-          const held = await countsOfAll(instances())
-          await eventually(async () => {
-            const refused = await refusedSince(instances(), held)
-            expect(refused.filter(count => count >= 1).length).toBeGreaterThanOrEqual(4 - k)
-          })
+          if (k === 1) {
+            const held = await countsOfAll(instances())
+            await eventually(async () => {
+              const refused = await refusedSince(instances(), held)
+              expect(refused.filter(count => count >= 1)).toHaveLength(3)
+            })
+          }
           expect(catalog.inFlight).toBe(1)
           expect(asked(path)).toBe(k)
           catalog.releaseHung(down)
@@ -659,6 +664,9 @@ describe.each(targets)('four storefronts on Bun sharing one lock in $name', ({ n
       const pages = await reads
       expect(pages.map(page => page.status)).toEqual([503, 503, 503, 503])
       expect(asked(path)).toBe(4)
+      // Each ran under the lock: none gave up waiting for it and ran without.
+      const after = await countsOfAll(instances())
+      expect(after.map((count, i) => count.notAcquired - before[i]!.notAcquired)).toEqual([0, 0, 0, 0])
     })
 
     it('asks the catalog once per instance, as without a lock, when the lock server is gone', async () => {

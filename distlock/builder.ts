@@ -58,13 +58,16 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
-  /** The pause between two acquisition attempts, before jitter. */
+  /**
+   * How long to pause before the second attempt, before jitter. The pause doubles after each attempt that finds the key
+   * held, up to 1 second; a longer `retryDelay` is the pause throughout.
+   */
   retryDelay(delay: Duration): this {
     this.#retryDelay = delay
     return this
   }
 
-  /** The fraction of the retry delay added at random to each pause, between `0` and `1`. */
+  /** The fraction of each pause added to it at random, between `0` and `1`. */
   retryJitter(fraction: number): this {
     this.#retryJitter = fraction
     return this
@@ -136,7 +139,7 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
     if (!(options.retryJitter >= 0 && options.retryJitter <= 1)) {
       throw new ErrDistLockConfiguration(
         errMessage(`Cannot install distributed locking: retry jitter "${options.retryJitter}" is outside 0..1`)
-          .solutions('Pass a fraction of the retry delay, for example .retryJitter(0.5)')
+          .solutions('Pass a fraction of each pause, for example .retryJitter(0.5)')
           .reference('@caffeinejs/distlock', ErrDistLockConfiguration)
           .build(),
       )
