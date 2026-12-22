@@ -62,6 +62,18 @@ describe('generateDocument', () => {
     expect(operationAt(document, '/pets')?.operationId).toBe('Pets.list.GET')
   })
 
+  // A hand-built route can list no method: nothing in the document can describe it.
+  it('describes no operation for a route that lists no method', () => {
+    const routes = fixtureRouter('/pets', r => r.routes([fixtureRoute('GET', '/', 'list')])).map(route => ({
+      ...route,
+      methods: [],
+    }))
+
+    const document = generateDocument({ routes, options: fixtureOptions() })
+
+    expect(Object.keys(document.paths?.['/pets'] ?? {})).toEqual([])
+  })
+
   it('applies the router prefix to the path', () => {
     const router = fixtureRouter('/pets', r => r.routes([fixtureRoute('GET', '/:id', 'get')]), {
       prefix: '/api',
