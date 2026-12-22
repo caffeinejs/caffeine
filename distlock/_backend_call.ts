@@ -1,11 +1,13 @@
 import type { Duration } from '@caffeinejs/std/duration'
 
+import type { LockClock } from './clock.js'
 import { ErrLockBackendTimeout, type LockBackendOperation } from './errors.js'
 
 // Runs one backend call and settles on whichever comes first: its answer, `timeout`, or `signal` aborting. The call
 // gets a signal that aborts on either of the last two. A value that answers after the call was given up goes to
 // `onLate`; a late rejection is dropped.
 export function backendCall<T>(
+  clock: LockClock,
   operation: LockBackendOperation,
   key: string,
   timeout: Duration,
@@ -23,18 +25,17 @@ export function backendCall<T>(
   return new Promise<T>((resolve, reject) => {
     let late = false
     const cleanup = (): void => {
-      clearTimeout(timer)
+      clock.clearTimeout(timer)
       signal?.removeEventListener('abort', onAbort)
     }
 
-    const timer = setTimeout(() => {
+    const timer = clock.setTimeout(() => {
       late = true
       cleanup()
       const error = new ErrLockBackendTimeout(operation, key, timeout)
       controller.abort(error)
       reject(error)
     }, Math.ceil(timeout))
-    timer.unref?.()
 
     const onAbort = (): void => {
       late = true

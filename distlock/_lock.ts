@@ -4,6 +4,7 @@ import { MAX_TIMER_DELAY, type Duration } from '@caffeinejs/std/duration'
 import { backendCall } from './_backend_call.js'
 import { extendChannel, publishLost, releaseChannel, traced, type Writable } from './_channels.js'
 import type { DistLockBackend, LockLease } from './backend.js'
+import type { LockClock } from './clock.js'
 import type { DistLock, Lock } from './distlock.js'
 import { ErrLockBackendTimeout, ErrLockLost } from './errors.js'
 import type { ExtendContext, LostReason, ReleaseContext, WithLockContext } from './observability/channels.js'
@@ -33,6 +34,7 @@ export class HeldLock implements Lock {
   within: WithLockContext | undefined
 
   readonly #host: LockHost
+  readonly #clock: LockClock
   // The service's locks to settle at disposal, or none. This one leaves it once released, left or lost, after the
   // extension on the wire.
   readonly #live: Set<HeldLock> | undefined
@@ -50,7 +52,7 @@ export class HeldLock implements Lock {
   #lost = false
   #renews: boolean
   // One timer does both jobs: the next renewal while the lock renews, the lease's deadline otherwise.
-  #timer: ReturnType<typeof setTimeout> | undefined
+  #timer: unknown
   // The extension on the wire, renewal or explicit. It settles when the backend answers or fails, never at a timeout,
   // and never rejects: `true` when the lease was extended. The next extension is sent only after it, so the backend
   // never has two of this lock's at once.
@@ -58,6 +60,7 @@ export class HeldLock implements Lock {
 
   constructor(
     host: LockHost,
+    clock: LockClock,
     lease: LockLease,
     ttl: Duration,
     renew: boolean,
@@ -67,9 +70,10 @@ export class HeldLock implements Lock {
     this.key = lease.key
     this.leaseID = ++nextLeaseID
     this.fencingToken = lease.fencingToken
-    this.acquiredAt = Date.now()
+    this.acquiredAt = clock.now()
     this.signal = this.#controller.signal
     this.#host = host
+    this.#clock = clock
     this.#live = live
     this.#freed = freed
     this.#lease = lease
@@ -89,13 +93,13 @@ export class HeldLock implements Lock {
   }
 
   get lost(): boolean {
-    return this.#ended || this.#lost || Date.now() >= this.#lease.expiresAt
+    return this.#ended || this.#lost || this.#clock.now() >= this.#lease.expiresAt
   }
 
   // Whether the lease was gone before the hold ended: it ran out, or the backend refused to extend it. Unlike `lost`, a
   // release in time does not count.
   get lapsed(): boolean {
-    return this.#lost || (this.#ended ? this.#ranOut : Date.now() >= this.#lease.expiresAt)
+    return this.#lost || (this.#ended ? this.#ranOut : this.#clock.now() >= this.#lease.expiresAt)
   }
 
   // Whether the lease is gone for a reason nobody has reported yet: it lapsed by the clock and the timer has not
@@ -172,7 +176,7 @@ export class HeldLock implements Lock {
       return Promise.resolve()
     }
 
-    return backendCall('extend', this.key, this.#host.options.backendTimeout, undefined, () => slot).then(
+    return backendCall(this.#clock, 'extend', this.key, this.#host.options.backendTimeout, undefined, () => slot).then(
       () => undefined,
       () => undefined,
     )
@@ -180,7 +184,7 @@ export class HeldLock implements Lock {
 
   #end(): void {
     if (!this.#ended) {
-      this.#ranOut = Date.now() >= this.#lease.expiresAt
+      this.#ranOut = this.#clock.now() >= this.#lease.expiresAt
     }
 
     this.#ended = true
@@ -192,7 +196,7 @@ export class HeldLock implements Lock {
     this.#renews = false
 
     if (this.#timer !== undefined) {
-      clearTimeout(this.#timer)
+      this.#clock.clearTimeout(this.#timer)
       this.#timer = undefined
     }
 
@@ -211,7 +215,7 @@ export class HeldLock implements Lock {
 
   #arm(): void {
     if (this.#timer !== undefined) {
-      clearTimeout(this.#timer)
+      this.#clock.clearTimeout(this.#timer)
       this.#timer = undefined
     }
 
@@ -219,7 +223,7 @@ export class HeldLock implements Lock {
       return
     }
 
-    const remaining = this.#lease.expiresAt - Date.now()
+    const remaining = this.#lease.expiresAt - this.#clock.now()
     let delay = remaining
 
     if (this.#renews) {
@@ -230,15 +234,13 @@ export class HeldLock implements Lock {
     }
 
     // Clamped to what a timer can wait. A tick that comes before the deadline announces nothing and arms the timer again.
-    this.#timer = setTimeout(() => this.#tick(), Math.min(MAX_TIMER_DELAY, Math.max(1, delay)))
-    // Never the last thing keeping a process alive.
-    this.#timer.unref?.()
+    this.#timer = this.#clock.setTimeout(() => this.#tick(), Math.min(MAX_TIMER_DELAY, Math.max(1, delay)))
   }
 
   #tick(): void {
     this.#timer = undefined
 
-    if (Date.now() >= this.#lease.expiresAt) {
+    if (this.#clock.now() >= this.#lease.expiresAt) {
       this.#lose('lapsed', false)
       return
     }
@@ -269,7 +271,7 @@ export class HeldLock implements Lock {
     call: (signal: AbortSignal) => Promise<boolean>,
     ctx: Writable<ExtendContext> | undefined,
   ): Promise<boolean> {
-    return backendCall('extend', this.key, this.#host.options.backendTimeout, undefined, call).catch(
+    return backendCall(this.#clock, 'extend', this.key, this.#host.options.backendTimeout, undefined, call).catch(
       (error: unknown) => {
         if (error instanceof ErrLockBackendTimeout) {
           this.#host.log.warn(
@@ -437,8 +439,8 @@ export class HeldLock implements Lock {
   }
 
   async #releaseLease(ctx: Writable<ReleaseContext> | undefined): Promise<void> {
-    const held = Date.now() - this.acquiredAt
-    const lapsed = this.#lost || Date.now() >= this.#lease.expiresAt
+    const held = this.#clock.now() - this.acquiredAt
+    const lapsed = this.#lost || this.#clock.now() >= this.#lease.expiresAt
     const unreported = lapsed && !this.#lost
 
     if (ctx !== undefined) {
@@ -450,7 +452,7 @@ export class HeldLock implements Lock {
       // Sent even when the lease looks lapsed by the local clock: the backend compares holder ids, so it is the
       // one that decides, and a release that arrives late is a no-op rather than a key taken from its new
       // holder.
-      await backendCall('release', this.key, this.#host.options.backendTimeout, undefined, () =>
+      await backendCall(this.#clock, 'release', this.key, this.#host.options.backendTimeout, undefined, () =>
         this.#host.backend.release(this.#lease),
       )
     } catch (error) {

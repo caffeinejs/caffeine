@@ -3,11 +3,20 @@ import { randomUUID } from 'node:crypto'
 import type { Duration } from '@caffeinejs/std/duration'
 
 import type { DistLockBackend, LockLease } from '../../backend.js'
+import { systemClock, type LockClock } from '../../clock.js'
 
 interface Held {
   holderID: string
   expiresAt: number
 }
+
+export interface MemoryLockBackendOptions {
+  /** Where the backend reads the time. Defaults to the runtime's. In a test, pass the lock service's. */
+  clock?: LockClock
+}
+
+// Every this-many `tryAcquire` calls, granted or refused, drops every lapsed key.
+const SWEEP_EVERY = 1000
 
 /**
  * A backend that keeps its keys in one process.
@@ -22,14 +31,37 @@ interface Held {
  */
 export class MemoryLockBackend implements DistLockBackend {
   readonly #held = new Map<string, Held>()
+  readonly #clock: LockClock
   #fencingToken = 0
+  #acquisitions = 0
+
+  constructor(options?: MemoryLockBackendOptions) {
+    this.#clock = options?.clock ?? systemClock
+  }
+
+  /**
+   * How many keys the backend stores: those held, and those whose lease ran out that it has not dropped yet. It drops a
+   * lapsed key when that key is asked for, and every lapsed key once every 1000 `tryAcquire` calls.
+   */
+  get size(): number {
+    return this.#held.size
+  }
 
   tryAcquire(key: string, ttl: Duration): Promise<LockLease | undefined> {
+    if (++this.#acquisitions % SWEEP_EVERY === 0) {
+      this.#sweep()
+    }
+
     if (this.#live(key) !== undefined) {
       return Promise.resolve(undefined)
     }
 
-    const lease = { key, holderID: randomUUID(), fencingToken: ++this.#fencingToken, expiresAt: Date.now() + ttl }
+    const lease = {
+      key,
+      holderID: randomUUID(),
+      fencingToken: ++this.#fencingToken,
+      expiresAt: this.#clock.now() + ttl,
+    }
     this.#held.set(key, { holderID: lease.holderID, expiresAt: lease.expiresAt })
 
     return Promise.resolve(lease)
@@ -41,7 +73,7 @@ export class MemoryLockBackend implements DistLockBackend {
       return Promise.resolve(undefined)
     }
 
-    held.expiresAt = Math.max(held.expiresAt, Date.now() + ttl)
+    held.expiresAt = Math.max(held.expiresAt, this.#clock.now() + ttl)
 
     return Promise.resolve({
       key: lease.key,
@@ -60,19 +92,28 @@ export class MemoryLockBackend implements DistLockBackend {
     return Promise.resolve()
   }
 
-  // Expiry is lazy: a lapsed key is indistinguishable from a free one, and dropping it on read keeps the map
-  // from growing for keys nobody asks about again.
+  // Expiry is lazy: a lapsed key is indistinguishable from a free one. It is dropped when it is asked for, and every
+  // lapsed key once every 1000 `tryAcquire` calls, so keys nobody asks about again do not pile up.
   #live(key: string): Held | undefined {
     const held = this.#held.get(key)
     if (held === undefined) {
       return undefined
     }
 
-    if (Date.now() >= held.expiresAt) {
+    if (this.#clock.now() >= held.expiresAt) {
       this.#held.delete(key)
       return undefined
     }
 
     return held
+  }
+
+  #sweep(): void {
+    const now = this.#clock.now()
+    for (const [key, held] of this.#held) {
+      if (now >= held.expiresAt) {
+        this.#held.delete(key)
+      }
+    }
   }
 }

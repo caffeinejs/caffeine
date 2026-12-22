@@ -1,21 +1,11 @@
-import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { Minute, Second } from '@caffeinejs/std/duration'
+import { describe, expect, it } from 'vitest'
 
-import { describeExtendContract, describeFencingTokenContract } from '../../backend.testkit.js'
+import { distLockBackendContract, ManualClock } from '../../testing/index.js'
 import { MemoryLockBackend } from './index.js'
 
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms))
-}
-
-// The clock the backend reads: moves `Date` forward by `ms`, faking it from the first call until the test ends.
-function elapseDate(ms: number): void {
-  if (!vi.isFakeTimers()) {
-    vi.useFakeTimers({ toFake: ['Date'] })
-    onTestFinished(() => {
-      vi.useRealTimers()
-    })
-  }
-  vi.setSystemTime(Date.now() + ms)
 }
 
 describe('MemoryLockBackend', () => {
@@ -100,5 +90,112 @@ describe('MemoryLockBackend', () => {
   })
 })
 
-describeFencingTokenContract('MemoryLockBackend', () => new MemoryLockBackend(), elapseDate)
-describeExtendContract('MemoryLockBackend', () => new MemoryLockBackend(), elapseDate)
+describe('MemoryLockBackend on a clock it is given', () => {
+  it('runs its leases out by the clock it is given', async () => {
+    const clock = new ManualClock(0)
+    const backend = new MemoryLockBackend({ clock })
+
+    const lease = await backend.tryAcquire('k', 1 * Second)
+    expect(lease?.expiresAt).toBe(1000)
+
+    await clock.advance(1 * Second)
+
+    expect(await backend.tryAcquire('k', 1 * Second)).toBeDefined()
+  })
+
+  it('keeps lapsed keys it is not asked about until the 1000th acquisition', async () => {
+    const clock = new ManualClock(0)
+    const backend = new MemoryLockBackend({ clock })
+    for (let i = 0; i < 999; i++) {
+      await backend.tryAcquire(`k${i}`, 1 * Second)
+    }
+
+    await clock.advance(1 * Second)
+    expect(backend.size).toBe(999)
+
+    await backend.tryAcquire('last', 1 * Second)
+
+    expect(backend.size).toBe(1)
+  })
+
+  it('counts a refused acquisition toward the sweep', async () => {
+    const clock = new ManualClock(0)
+    const backend = new MemoryLockBackend({ clock })
+    await backend.tryAcquire('held', 1 * Minute)
+    for (let i = 0; i < 998; i++) {
+      await backend.tryAcquire(`k${i}`, 1 * Second)
+    }
+
+    await clock.advance(1 * Second)
+    expect(backend.size).toBe(999)
+
+    expect(await backend.tryAcquire('held', 1 * Second)).toBeUndefined()
+
+    expect(backend.size).toBe(1)
+  })
+
+  it('keeps the keys still held when it sweeps', async () => {
+    const clock = new ManualClock(0)
+    const backend = new MemoryLockBackend({ clock })
+    await backend.tryAcquire('long', 1 * Minute)
+    for (let i = 0; i < 998; i++) {
+      await backend.tryAcquire(`k${i}`, 1 * Second)
+    }
+
+    await clock.advance(1 * Second)
+    await backend.tryAcquire('last', 1 * Second)
+
+    expect(backend.size).toBe(2)
+    expect(await backend.tryAcquire('long', 1 * Second)).toBeUndefined()
+  })
+
+  it('no longer counts a key its holder released', async () => {
+    const backend = new MemoryLockBackend({ clock: new ManualClock(0) })
+    const lease = await backend.tryAcquire('k', 1 * Second)
+    expect(backend.size).toBe(1)
+
+    await backend.release(lease!)
+
+    expect(backend.size).toBe(0)
+  })
+})
+
+describe('MemoryLockBackend contract', () => {
+  for (const c of distLockBackendContract(() => {
+    const clock = new ManualClock()
+
+    return { backend: new MemoryLockBackend({ clock }), elapse: d => clock.advance(d) }
+  })) {
+    it(c.name, () => c.run())
+  }
+})
+
+describe('MemoryLockBackend sweeping again and dropping on demand', () => {
+  it('sweeps lapsed keys again on the 2000th acquisition', async () => {
+    const clock = new ManualClock(0)
+    const backend = new MemoryLockBackend({ clock })
+    for (let i = 0; i < 1000; i++) {
+      await backend.tryAcquire(`a${i}`, 1 * Second)
+    }
+    await clock.advance(1 * Second)
+    for (let i = 0; i < 999; i++) {
+      await backend.tryAcquire(`b${i}`, 1 * Minute)
+    }
+    expect(backend.size).toBe(1999)
+
+    await backend.tryAcquire('last', 1 * Minute)
+
+    expect(backend.size).toBe(1000)
+  })
+
+  it('drops a lapsed key its holder asks to extend', async () => {
+    const clock = new ManualClock(0)
+    const backend = new MemoryLockBackend({ clock })
+    const lease = await backend.tryAcquire('k', 1 * Second)
+    await clock.advance(1 * Second)
+
+    expect(await backend.extend(lease!, 1 * Second)).toBeUndefined()
+
+    expect(backend.size).toBe(0)
+  })
+})

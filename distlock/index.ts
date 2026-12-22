@@ -1,5 +1,6 @@
 export { DistLockBackend, type LockLease } from './backend.js'
 export type { DistLockBuilder } from './builder.js'
+export type { LockClock } from './clock.js'
 export {
   CaffeineDistLock,
   DistLock,

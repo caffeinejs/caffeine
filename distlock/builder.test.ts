@@ -3,7 +3,7 @@ import { InlineConfigSource } from '@caffeinejs/application/config/inline'
 import { newNoopLogger } from '@caffeinejs/application/logger'
 import { $t, type InferSchema } from '@caffeinejs/application/schema'
 import { CaffeineIoC, ErrScopeMismatch, Scopes } from '@caffeinejs/di'
-import { formatDuration, MAX_TIMER_DELAY } from '@caffeinejs/std/duration'
+import { formatDuration, MAX_TIMER_DELAY, Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { DistLockConfigSchema } from './_spectypes/index.js'
@@ -14,6 +14,7 @@ import { CaffeineDistLock, DistLock, IDistLock } from './distlock.js'
 import { ErrDistLockConfiguration } from './errors.js'
 import { DEFAULT_DIST_LOCK_OPTIONS } from './options.js'
 import { DistributedLock } from './plugin.js'
+import { ManualClock } from './testing/index.js'
 
 /** Counts the attempts made on it, so a test can tell which backend a lock runs on. */
 class CountingBackend extends MemoryLockBackend {
@@ -226,5 +227,22 @@ describe('named instances', () => {
     await app.container.get(IDistLock('reports')).tryAcquire('b')
 
     expect(seen).toEqual(['default:a', 'reports:b'])
+  })
+})
+
+describe('clock', () => {
+  it("drives the service's leases with the clock it is given", async () => {
+    const clock = new ManualClock(0)
+    const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(
+      DistributedLock(d => d.backend(new MemoryLockBackend({ clock })).clock(clock)),
+    )
+    await app.bootstrap()
+    opened.push(() => app.close())
+    const locks = app.container.get(DistLock)
+
+    const lock = await locks.acquire('k', { ttl: 1 * Second, renew: false })
+    await clock.advance(1 * Second)
+
+    expect(lock.lost).toBe(true)
   })
 })

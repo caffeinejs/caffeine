@@ -111,13 +111,15 @@ A named lock service is bound under `IDistLock(name)` alone, and the errors inst
 | `retryDelay(delay: Duration)`                                          | 100 milliseconds                           | At most `MAX_TIMER_DELAY`, 2,147,483,647 milliseconds       |
 | `retryJitter(fraction: number)`                                        | `0.5`                                      | From `0` to `1`                                             |
 | `backendTimeout(timeout: Duration)`                                    | 5 seconds                                  | Above `0` and at most `MAX_TIMER_DELAY`                     |
+| `clock(clock: LockClock)`                                              | The runtime's `Date.now()` and timers      | Any `LockClock`. In a test, a `ManualClock`                 |
 | `logger(logger: Logger \| false)`                                      | The application logger's child, `distlock` | A logger, or `false` for none                               |
 | `on(event, listener)`                                                  | None                                       | Any key of `LockEventMap`. Each call adds one more listener |
 | `config(config: Partial<DistLockConfig>)`                              | None                                       | A node of the configuration tree, read once                 |
 
 `DEFAULT_DIST_LOCK_OPTIONS` holds the defaults, and `DistLockOptions` is the resolved shape. `retryJitter` is the
 fraction of each pause added to it at random. `backendTimeout` is the longest the service waits on one backend call, an
-attempt, an extension or a release, and it should stay below a third of `ttl`.
+attempt, an extension or a release, and it should stay below a third of `ttl`. `clock` defaults to the runtime's, and
+in a test the same clock goes to `MemoryLockBackend`.
 
 The logger writes one record per lock operation. Routine records are at `debug`, and `trace` for an attempt that found
 the key held. A `warn` is written for each timed-out acquisition, each backend failure, each key granted after its lease
@@ -172,12 +174,14 @@ has no prefix, `DISTLOCK__TTL=30s` sets the lease, and an underscore inside a se
 
 | Backend                                                                            | Entry point                             | Keys live in                                         |
 | ---------------------------------------------------------------------------------- | --------------------------------------- | ---------------------------------------------------- |
-| `new MemoryLockBackend()`                                                          | `@caffeinejs/distlock/backend/memory`   | One process, one instance                            |
+| `new MemoryLockBackend(options?: { clock?: LockClock })`                           | `@caffeinejs/distlock/backend/memory`   | One process, one instance                            |
 | `new RedisLockBackend(client: RedisLockClient, options?: RedisLockBackendOptions)` | `@caffeinejs/distlock/backend/redis`    | One Redis or Valkey server                           |
 | `new BunRedisLockBackend(client: RedisClient, options?: RedisLockBackendOptions)`  | `@caffeinejs/distlock/backend/redisbun` | One Redis or Valkey server, through Bun's own client |
 
 `MemoryLockBackend` draws its fencing tokens from one counter per instance, which starts again at 1 in a new one. A
-store that kept the last token of an earlier process refuses the writes of the next while its numbers are lower.
+store that kept the last token of an earlier process refuses the writes of the next while its numbers are lower. Its
+read-only `size` counts the keys it stores: those held, and those whose lease ran out that it has not dropped yet. It
+drops a lapsed key when that key is asked for, and every lapsed key once every 1000 `tryAcquire` calls.
 
 `RedisLockClient` is `Pick<RedisClientType, 'eval'>`: a client from `createClient()` in `@redis/client`, or in `redis`
 which re-exports it, satisfies it. `BunRedisLockBackend` takes a `RedisClient` from `bun`, built with
@@ -234,6 +238,30 @@ const container = new CaffeineIoC()
 container.bind(DistLockBackend, t => t.toValue(backend))
 
 const app = createApplication({ container }).install(DistributedLock(d => d.backend(DistLockBackend)))
+```
+
+`distLockBackendContract` from `@caffeinejs/distlock/testing` returns the checks every backend must pass, as
+`{ name, run }` cases for the test runner to register. It takes a harness: a function returning the backend and
+`elapse(d)`, which lets `d` pass on the clock the backend's leases run out by, such as a `ManualClock`'s `advance` or a
+real wait. A harness that opens a connection shares it across cases and closes it in the test's own `afterAll`.
+`concurrency` is how many callers each race case starts at once, 16 by default. `ttl` is the short lease the cases let
+run out, 100 milliseconds by default: a backend whose store keeps a lease for at least a second passes that.
+
+```ts
+import { distLockBackendContract } from '@caffeinejs/distlock/testing'
+import { Second } from '@caffeinejs/std/duration'
+import { describe, it } from 'vitest'
+
+// `MyBackend`, `client` and `wait` are yours: `wait(d)` sleeps for `d`.
+const cases = distLockBackendContract(() => ({ backend: new MyBackend(client), elapse: d => wait(d) }), {
+  ttl: 1 * Second,
+})
+
+describe('MyBackend', () => {
+  for (const c of cases) {
+    it(c.name, () => c.run())
+  }
+})
 ```
 
 ## Errors
