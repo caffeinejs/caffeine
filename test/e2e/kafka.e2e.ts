@@ -11,7 +11,7 @@ import {
   ErrKafkaSend,
   ErrKafkaTopicProvisioning,
   IKafkaAdmin,
-  IKafkaTemplate,
+  IKafkaProducer,
   Kafka,
   KafkaAdmin,
   KAFKA_CHANNELS,
@@ -27,7 +27,7 @@ import {
   type KafkaPartitionLag,
   KafkaParams,
   KafkaRetry,
-  KafkaTemplate,
+  KafkaProducer,
   retryTopics,
 } from '@caffeinejs/kafka'
 import { instrumentKafka } from '@caffeinejs/kafka/otel'
@@ -105,6 +105,10 @@ const RESTRICTED = `caffeine-e2e-restricted-${RUN}`
 const IDEMPOTENT = `caffeine-e2e-idempotent-${RUN}`
 const LOST_ACK = `caffeine-e2e-lost-ack-${RUN}`
 const LOST_ACK_CONTROL = `caffeine-e2e-lost-ack-control-${RUN}`
+const LOST_ACK_PER_SEND = `caffeine-e2e-lost-ack-per-send-${RUN}`
+const LOST_ACK_PER_SEND_OFF = `caffeine-e2e-lost-ack-per-send-off-${RUN}`
+const STREAMED = `caffeine-e2e-streamed-${RUN}`
+const NO_ACKS = `caffeine-e2e-no-acks-${RUN}`
 const TRACE = `caffeine-e2e-trace-${RUN}`
 const LAG = `caffeine-e2e-lag-${RUN}`
 const READY = `caffeine-e2e-ready-${RUN}`
@@ -556,7 +560,19 @@ describe.skipIf(!up)('kafka', () => {
     await createTopics([PAIR_A, PAIR_B, PAIR_SHARED], 2)
     await createTopics([KEYS, INPLACE, TIERS, BYTES, FATAL, RECOVER, ISOLATION], 1)
     await createTopics(
-      [SECURE, HEADERS, RESTRICTED, IDEMPOTENT, LOST_ACK, LOST_ACK_CONTROL, ...CODECS.map(codecTopic)],
+      [
+        SECURE,
+        HEADERS,
+        RESTRICTED,
+        IDEMPOTENT,
+        LOST_ACK,
+        LOST_ACK_CONTROL,
+        LOST_ACK_PER_SEND,
+        LOST_ACK_PER_SEND_OFF,
+        STREAMED,
+        NO_ACKS,
+        ...CODECS.map(codecTopic),
+      ],
       1,
     )
     await createTopics([TRACE, LAG, READY, BATCH_SIZE, BATCH_PARTIAL], 1)
@@ -572,11 +588,11 @@ describe.skipIf(!up)('kafka', () => {
   })
 
   const send = async (topic: string, ...values: string[]): Promise<void> => {
-    await app.container.get<KafkaTemplate>(KafkaTemplate).sendBatch(values.map(value => ({ topic, value })))
+    await app.container.get<KafkaProducer>(KafkaProducer).sendBatch(values.map(value => ({ topic, value })))
   }
 
   const sendMessages = async (messages: KafkaOutboundMessage[]): Promise<void> => {
-    await app.container.get<KafkaTemplate>(KafkaTemplate).sendBatch(messages)
+    await app.container.get<KafkaProducer>(KafkaProducer).sendBatch(messages)
   }
 
   // A delivery application in its own group, closed when the test finishes.
@@ -661,9 +677,9 @@ describe.skipIf(!up)('kafka', () => {
     }
   }
 
-  it('writes what KafkaTemplate sends with its key, value and headers', async ({ onTestFinished, signal }) => {
+  it('writes what KafkaProducer sends with its key, value and headers', async ({ onTestFinished, signal }) => {
     const result = await app.container
-      .get<KafkaTemplate>(KafkaTemplate)
+      .get<KafkaProducer>(KafkaProducer)
       .send(SENT, { order: 42 }, { key: 'k1', headers: { 'x-trace': 't1' } })
     // A send that outlives the timeout must not open a consumer the next test would inherit.
     signal.throwIfAborted()
@@ -694,7 +710,7 @@ describe.skipIf(!up)('kafka', () => {
     expect(received?.value).toEqual({ order: 42 })
     expect(received?.headers.get('x-trace')).toBe('t1')
     expect(received?.partition).toBe(0)
-    expect(result).toEqual({ topic: SENT, partition: received!.partition, offset: received!.offset })
+    expect(result).toEqual({ offsets: [{ topic: SENT, partition: received!.partition, offset: received!.offset }] })
   })
 
   it("creates retry topics with the source topic's partition count at startup", async () => {
@@ -1147,12 +1163,12 @@ describe.skipIf(!up)('kafka', () => {
 
       const orders = isolated.container.get(OrdersConsumer)
       const audit = isolated.container.get(AuditConsumer)
-      const ordersTemplate = isolated.container.get(IKafkaTemplate('orders'))
-      const auditTemplate = isolated.container.get(IKafkaTemplate('audit'))
-      expect(ordersTemplate).not.toBe(auditTemplate)
+      const ordersProducer = isolated.container.get(IKafkaProducer('orders'))
+      const auditProducer = isolated.container.get(IKafkaProducer('audit'))
+      expect(ordersProducer).not.toBe(auditProducer)
 
-      await ordersTemplate.send(ISOLATION, 'ok', { key: 'k' })
-      await auditTemplate.send(ISOLATION, 'poison', { key: 'k' })
+      await ordersProducer.send(ISOLATION, 'ok', { key: 'k' })
+      await auditProducer.send(ISOLATION, 'poison', { key: 'k' })
 
       expect(await recorder.received(orders, ISOLATION, 2)).toEqual(['k/ok', 'audit:k/poison'])
       expect(await recorder.received(audit, ISOLATION, 2)).toEqual(['k/ok', 'audit:k/poison'])
@@ -1195,10 +1211,10 @@ describe.skipIf(!up)('kafka', () => {
         k.brokers(KAFKA_BROKER).onSendError(error => seen.push(error)),
       )
       await producing.run()
-      const template = producing.container.get<KafkaTemplate>(KafkaTemplate)
+      const kafkaProducer = producing.container.get<KafkaProducer>(KafkaProducer)
       const values = Array.from({ length: 50 }, (_, i) => `v${i}`)
 
-      await Promise.all(values.map(value => template.send(IDEMPOTENT, value)))
+      await Promise.all(values.map(value => kafkaProducer.send(IDEMPOTENT, value)))
 
       expect(await latestOffset(IDEMPOTENT)).toBe(50n)
       const records = await readRecords(IDEMPOTENT, 50, context)
@@ -1221,7 +1237,7 @@ describe.skipIf(!up)('kafka', () => {
       const topic = codecTopic(compression)
       const values = [`${compression}-1`, `${compression}-2`, `${compression}-3`]
 
-      await producing.container.get<KafkaTemplate>(KafkaTemplate).sendBatch(values.map(value => ({ topic, value })))
+      await producing.container.get<KafkaProducer>(KafkaProducer).sendBatch(values.map(value => ({ topic, value })))
 
       const records = await readRecords(topic, 3, context)
       expect(records.map(record => JSON.parse(record.value.toString()) as string)).toEqual(values)
@@ -1240,7 +1256,7 @@ describe.skipIf(!up)('kafka', () => {
       const bytes = Buffer.from(Array.from({ length: 256 }, (_, i) => i))
 
       await reading.container
-        .get<KafkaTemplate>(KafkaTemplate)
+        .get<KafkaProducer>(KafkaProducer)
         .send(HEADERS, 'headers', { headers: { 'x-bin': bytes, 'x-text': 'héllo' } })
 
       expect(await recorder.received(handler, HEADERS, 1)).toEqual([`${bytes.toString('hex')}|héllo`])
@@ -1266,9 +1282,9 @@ describe.skipIf(!up)('kafka', () => {
       )
       await producing.run()
 
-      const result = await producing.container.get<KafkaTemplate>(KafkaTemplate).send(AUTOCREATE, 'first')
+      const result = await producing.container.get<KafkaProducer>(KafkaProducer).send(AUTOCREATE, 'first')
 
-      expect(result).toEqual({ topic: AUTOCREATE, partition: 0, offset: 0n })
+      expect(result).toEqual({ offsets: [{ topic: AUTOCREATE, partition: 0, offset: 0n }] })
     })
 
     it('creates the dead-letter topic of a blocking retry, which nothing creates at start', async context => {
@@ -1298,7 +1314,7 @@ describe.skipIf(!up)('kafka', () => {
       await secured.run()
       const handler = secured.container.get(SecureConsumer)
       const received = recorder.includes(handler, SECURE, value)
-      await secured.container.get<KafkaTemplate>(KafkaTemplate).send(SECURE, value)
+      await secured.container.get<KafkaProducer>(KafkaProducer).send(SECURE, value)
       await received
     }
 
@@ -1361,7 +1377,7 @@ describe.skipIf(!up)('kafka', () => {
       await anonymous.run()
 
       const error = await anonymous.container
-        .get<KafkaTemplate>(KafkaTemplate)
+        .get<KafkaProducer>(KafkaProducer)
         .send(SECURE, `mtls-anon-${RUN}`)
         .catch((reason: unknown) => reason)
 
@@ -1427,7 +1443,7 @@ describe.skipIf(!up)('kafka', () => {
       )
       await producing.run()
 
-      await producing.container.get<KafkaTemplate>(KafkaTemplate).send(LOST_ACK, `once-${RUN}`)
+      await producing.container.get<KafkaProducer>(KafkaProducer).send(LOST_ACK, `once-${RUN}`)
       await proxy.dropped
 
       // The send resolved after a second Produce request reached the broker: the retry, which wrote nothing new.
@@ -1444,11 +1460,79 @@ describe.skipIf(!up)('kafka', () => {
       )
       await producing.run()
 
-      await producing.container.get<KafkaTemplate>(KafkaTemplate).send(LOST_ACK_CONTROL, `twice-${RUN}`)
+      await producing.container.get<KafkaProducer>(KafkaProducer).send(LOST_ACK_CONTROL, `twice-${RUN}`)
       await proxy.dropped
 
       expect(proxy.produces()).toBe(2)
       expect(await latestOffset(LOST_ACK_CONTROL)).toBe(2n)
+    })
+
+    it('writes a record once when a send asks for idempotence on a non-idempotent instance and its acknowledgement is lost', async context => {
+      const proxy = await startLossyProxy(context)
+      const producing = secureApp(context, 'kafka-producer', `caffeine-e2e-lost-ack-per-send-${RUN}`, k =>
+        k.brokers(KAFKA_PROXIED_BROKER).producer({ idempotent: false }),
+      )
+      await producing.run()
+
+      await producing.container
+        .get<KafkaProducer>(KafkaProducer)
+        .send(LOST_ACK_PER_SEND, `once-${RUN}`, { idempotent: true })
+      await proxy.dropped
+
+      // The retry reached the broker, which knew the send's producer id and sequence and wrote nothing new.
+      expect(proxy.produces()).toBe(2)
+      expect(await latestOffset(LOST_ACK_PER_SEND)).toBe(1n)
+    })
+
+    it('writes a record twice when a send turns idempotence off on the idempotent instance and its acknowledgement is lost', async context => {
+      const proxy = await startLossyProxy(context)
+      const producing = secureApp(context, 'kafka-producer', `caffeine-e2e-lost-ack-per-send-off-${RUN}`, k =>
+        k.brokers(KAFKA_PROXIED_BROKER),
+      )
+      await producing.run()
+
+      await producing.container
+        .get<KafkaProducer>(KafkaProducer)
+        .send(LOST_ACK_PER_SEND_OFF, `twice-${RUN}`, { idempotent: false })
+      await proxy.dropped
+
+      expect(proxy.produces()).toBe(2)
+      expect(await latestOffset(LOST_ACK_PER_SEND_OFF)).toBe(2n)
+    })
+
+    it('asStream writes every record once, in order', async context => {
+      const producing = secureApp(context, 'kafka-producer', `caffeine-e2e-streamed-${RUN}`, k =>
+        k.brokers(KAFKA_BROKER),
+      )
+      await producing.run()
+      const values = Array.from({ length: 7 }, (_, index) => `streamed-${index}-${RUN}`)
+
+      const stream = producing.container.get<KafkaProducer>(KafkaProducer).asStream({ batchSize: 3 })
+      for (const value of values) {
+        stream.write({ topic: STREAMED, value })
+      }
+      await stream.close()
+
+      expect(await latestOffset(STREAMED)).toBe(7n)
+      const records = await readRecords(STREAMED, 7, context)
+      expect(records.map(record => JSON.parse(record.value.toString()) as string)).toEqual(values)
+    })
+
+    it('acks none resolves unwritableNodes and no offsets', async context => {
+      const producing = secureApp(context, 'kafka-producer', `caffeine-e2e-no-acks-${RUN}`, k =>
+        k.brokers(KAFKA_BROKER),
+      )
+      await producing.run()
+
+      const result = await producing.container
+        .get<KafkaProducer>(KafkaProducer)
+        .send(NO_ACKS, `unacknowledged-${RUN}`, { acks: 'none', idempotent: false })
+
+      expect(result).toEqual({ unwritableNodes: [] })
+      // The send resolved once the request was written; the record is read before the offset is checked.
+      const [record] = await readRecords(NO_ACKS, 1, context)
+      expect(JSON.parse(record!.value.toString())).toBe(`unacknowledged-${RUN}`)
+      expect(await latestOffset(NO_ACKS)).toBe(1n)
     })
 
     it('reports a topic-creation authorisation error at start-up', async context => {

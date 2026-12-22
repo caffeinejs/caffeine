@@ -11,10 +11,10 @@ import { KafkaRetry } from '../../decorators/kafka_retry.js'
 import { ErrKafkaDeserialization } from '../../errors.js'
 import type { KafkaConfigurer } from '../../feature.js'
 import type { KafkaFailure } from '../../observability/observability.js'
+import { KafkaProducer } from '../../producer.js'
 import type { RecoverContext } from '../../retry/error_handling.js'
 import { blockingRetry, retryTopics, type RetryStrategy } from '../../retry/retry.js'
 import { IKafkaListenerContainer } from '../../symbols.js'
-import { KafkaTemplate } from '../../template.js'
 import type { KafkaListenerContainer } from '../consumer.js'
 
 class ErrDecode extends Error {
@@ -87,7 +87,7 @@ describe('deserialization-error path', () => {
     const built = app
     await built.run()
 
-    await built.container.get<KafkaTemplate>(KafkaTemplate).send('de-topic', 'not-decodable')
+    await built.container.get<KafkaProducer>(KafkaProducer).send('de-topic', 'not-decodable')
 
     const { error, record, ctx } = await received.promise
     expect(error).toBeInstanceOf(ErrKafkaDeserialization)
@@ -116,7 +116,7 @@ describe('deserialization-error path', () => {
 
     try {
       const bytes = Buffer.from([0xff, 0x00, 0x80])
-      await app.container.get<KafkaTemplate>(KafkaTemplate).send('de-topic', 'not-decodable', { headers: { h: bytes } })
+      await app.container.get<KafkaProducer>(KafkaProducer).send('de-topic', 'not-decodable', { headers: { h: bytes } })
 
       const record = await received.promise
       expect(record.headers.get('h')).toEqual(bytes)
@@ -182,7 +182,7 @@ describe('deserialization-error path', () => {
     await app.run()
 
     try {
-      await app.container.get<KafkaTemplate>(KafkaTemplate).send('de-topic', 'not-decodable')
+      await app.container.get<KafkaProducer>(KafkaProducer).send('de-topic', 'not-decodable')
       await done.promise
       await broker.committedOn('de-topic', 1)
 
@@ -201,7 +201,7 @@ describe('deserialization-error path', () => {
     await app.run()
 
     try {
-      await app.container.get<KafkaTemplate>(KafkaTemplate).send('de-topic', 'not-decodable')
+      await app.container.get<KafkaProducer>(KafkaProducer).send('de-topic', 'not-decodable')
 
       const [sent] = await broker.sentTo('de-topic-de-group.DLT', 1)
       expect(sent!.value).toStrictEqual(Buffer.from('not-decodable'))
@@ -410,9 +410,9 @@ describe('per-listener deserializers', () => {
     // one consumer per listener: instance-default JSON + the avro override
     expect(broker.streams).toHaveLength(2)
 
-    const template = built.container.get<KafkaTemplate>(KafkaTemplate)
-    await template.send('pld-json', { plain: 1 })
-    await template.send('pld-avro', { raw: 2 })
+    const kafkaProducer = built.container.get<KafkaProducer>(KafkaProducer)
+    await kafkaProducer.send('pld-json', { plain: 1 })
+    await kafkaProducer.send('pld-avro', { raw: 2 })
 
     expect((await jsonReceived.promise).value).toEqual({ plain: 1 })
     expect((await avroReceived.promise).value).toEqual({ via: 'avro', data: { raw: 2 } })

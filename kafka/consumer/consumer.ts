@@ -48,6 +48,7 @@ import {
   type KafkaPartitionLag,
   recordEvent,
 } from '../observability/observability.js'
+import type { KafkaProducer } from '../producer.js'
 import {
   type BackOff,
   buildClassifier,
@@ -69,7 +70,6 @@ import {
 } from '../retry/retry.js'
 import type { KafkaRuntime } from '../runtime.js'
 import { kSend, kSendBytes, RetryHeaders } from '../symbols.js'
-import type { KafkaTemplate } from '../template.js'
 import { deliverBatch, type KafkaBatchContext, splitBatch } from './batch.js'
 import { KafkaContext, kSignals } from './context.js'
 import { extractDeserError, rawOf, wrapDeserializers } from './deser.js'
@@ -349,7 +349,7 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
  */
 export class KafkaListenerContainer {
   readonly #runtime: KafkaRuntime
-  readonly #template: KafkaTemplate
+  readonly #producer: KafkaProducer
   readonly #handlers: Handlers
   readonly #listeners = new Map<ContainerEvent, Set<EventListener>>()
   // The listener group ids paused. Kept here, not on a worker: a pause outlives a reopened consumer and a restart.
@@ -365,9 +365,9 @@ export class KafkaListenerContainer {
   // Whether the instance's `wrap` that misbehaved was logged already: once per engine.
   #wrapWarned = false
 
-  constructor(runtime: KafkaRuntime, template: KafkaTemplate, handlers: Handlers) {
+  constructor(runtime: KafkaRuntime, producer: KafkaProducer, handlers: Handlers) {
     this.#runtime = runtime
-    this.#template = template
+    this.#producer = producer
     this.#handlers = handlers
   }
 
@@ -881,7 +881,7 @@ export class KafkaListenerContainer {
   }
 
   /**
-   * Stops dispatching, waits for in-flight records and their commits, then closes every consumer. The template closes
+   * Stops dispatching, waits for in-flight records and their commits, then closes every consumer. The `KafkaProducer` closes
    * with its binding, after every instance drained. Idempotent: a call made while a stop is under way joins it.
    *
    * The wait is up to `drainTimeout`, or less when `timeLeft` leaves less, keeping 2 seconds of it to close. With no
@@ -1827,7 +1827,7 @@ export class KafkaListenerContainer {
       instance: this.#runtime.name,
       consumer: s.consumer,
       stream: s.stream,
-      template: this.#template,
+      producer: this.#producer,
       sourceTopic,
       attempt: refusal !== undefined ? 0 : (attempt ?? 0),
     })
@@ -1941,13 +1941,13 @@ export class KafkaListenerContainer {
         }
         const named = deadLetterTopic
         recover = (record, error, ctx) =>
-          deadLetterRecoverer(this.#template, { ...options, topic: () => named(ctx.sourceTopic).topic })(
+          deadLetterRecoverer(this.#producer, { ...options, topic: () => named(ctx.sourceTopic).topic })(
             record,
             error,
             ctx,
           )
       } else {
-        recover = deadLetterRecoverer(this.#template, options)
+        recover = deadLetterRecoverer(this.#producer, options)
       }
     }
 
@@ -2086,9 +2086,9 @@ export class KafkaListenerContainer {
         const raw = rawOf(message)
         try {
           if (raw?.captured) {
-            await this.#template[kSendBytes]({ topic, key: raw.key, value: raw.value, headers })
+            await this.#producer[kSendBytes]({ topic, key: raw.key, value: raw.value, headers })
           } else {
-            await this.#template[kSend]({ topic, key: message.key, value: message.value, headers })
+            await this.#producer[kSend]({ topic, key: message.key, value: message.value, headers })
           }
         } catch (error) {
           this.#report(w, message, pending, 'forward', context.attempt, error, false)

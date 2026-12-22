@@ -5,8 +5,8 @@ import { describe, it, expect } from 'vitest'
 import { ErrKafkaMissingBrokers } from './errors.js'
 import { Kafka, type KafkaConfigurer } from './feature.js'
 import { KafkaListenerContainer } from './index.js'
-import { IKafkaTemplate, kListenerContainer } from './symbols.js'
-import { KafkaTemplate } from './template.js'
+import { KafkaProducer } from './producer.js'
+import { IKafkaProducer, kListenerContainer } from './symbols.js'
 
 describe('kafka feature', () => {
   it('returns the same builder from .install()', () => {
@@ -16,7 +16,7 @@ describe('kafka feature', () => {
     expect(app.install(kfk(k => k.brokers('localhost:9092')))).toBe(app)
   })
 
-  it('binds the default template and a labelled engine through configure()', async () => {
+  it('binds the default KafkaProducer and a labelled engine through configure()', async () => {
     const container = new CaffeineIoC()
     const kfk = <C>(configure?: KafkaConfigurer<C>, i?: string) =>
       i === undefined ? Kafka(configure) : Kafka(i, configure)
@@ -25,9 +25,9 @@ describe('kafka feature', () => {
     const built = app
     await built.bootstrap()
 
-    expect(built.container.getOptional(KafkaTemplate)).toBeInstanceOf(KafkaTemplate)
-    // default template is also reachable by its instance key (name alias)
-    expect(built.container.getOptional(IKafkaTemplate('default'))).toBe(built.container.getOptional(KafkaTemplate))
+    expect(built.container.getOptional(KafkaProducer)).toBeInstanceOf(KafkaProducer)
+    // default KafkaProducer is also reachable by its instance key (name alias)
+    expect(built.container.getOptional(IKafkaProducer('default'))).toBe(built.container.getOptional(KafkaProducer))
     expect(built.container.getMany(kListenerContainer)).toHaveLength(1)
 
     await built.close()
@@ -44,7 +44,7 @@ describe('kafka feature', () => {
     await built.close()
   })
 
-  it('binds distinct templates for multiple named instances', async () => {
+  it('binds distinct KafkaProducers for multiple named instances', async () => {
     const kfk = <C>(configure?: KafkaConfigurer<C>, i?: string) =>
       i === undefined ? Kafka(configure) : Kafka(i, configure)
     const app = createApplication({})
@@ -54,10 +54,10 @@ describe('kafka feature', () => {
     const built = app
     await built.bootstrap()
 
-    const def = built.container.getOptional(KafkaTemplate)
-    const orders = built.container.getOptional(IKafkaTemplate('orders'))
-    expect(def).toBeInstanceOf(KafkaTemplate)
-    expect(orders).toBeInstanceOf(KafkaTemplate)
+    const def = built.container.getOptional(KafkaProducer)
+    const orders = built.container.getOptional(IKafkaProducer('orders'))
+    expect(def).toBeInstanceOf(KafkaProducer)
+    expect(orders).toBeInstanceOf(KafkaProducer)
     expect(def).not.toBe(orders)
     expect(built.container.getMany(kListenerContainer)).toHaveLength(2)
 

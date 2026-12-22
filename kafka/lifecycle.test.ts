@@ -24,8 +24,8 @@ import type { ConsumerClient, KafkaClients } from './config.js'
 import { KafkaHandler } from './decorators/kafka_handler.js'
 import { KafkaListener } from './decorators/kafka_listener.js'
 import { ErrKafkaListenerConfiguration, ErrKafkaUnknownInstance } from './errors.js'
-import { IKafkaListenerContainer, IKafkaTemplate } from './symbols.js'
-import type { KafkaTemplate } from './template.js'
+import type { KafkaProducer } from './producer.js'
+import { IKafkaListenerContainer, IKafkaProducer } from './symbols.js'
 
 // Names an instance that no test below configures — isolated in its own file so it does not orphan
 // handlers in other suites.
@@ -100,17 +100,17 @@ class LazyTwoConsumer {
 }
 
 // The close-order test: a listener of the default instance that, held past the start of the close, sends through
-// instance `b`'s template.
+// instance `b`'s KafkaProducer.
 let liCloseStarted = deferred<void>()
 let liCloseHeld = deferred<void>()
 let liCloseOutcome: unknown
 
-@KafkaHandler([IKafkaTemplate('b')])
+@KafkaHandler([IKafkaProducer('b')])
 @Profile('li-close')
 class LateSender {
-  readonly #b: KafkaTemplate
+  readonly #b: KafkaProducer
 
-  constructor(b: KafkaTemplate) {
+  constructor(b: KafkaProducer) {
     this.#b = b
   }
 
@@ -342,7 +342,7 @@ describe('closing every instance', () => {
     expect(liLateClient!.open).toBe(false)
   })
 
-  it('drains every instance before closing any template, so a late send leaves no producer open', async () => {
+  it('drains every instance before closing any KafkaProducer, so a late send leaves no producer open', async () => {
     liCloseStarted = deferred()
     liCloseHeld = deferred()
     liCloseOutcome = undefined
@@ -353,7 +353,7 @@ describe('closing every instance', () => {
       .install(KafkaWithClients(broker.clients(), 'b', k => k.brokers('b')))
     await app.run()
 
-    await app.container.get<KafkaTemplate>(IKafkaTemplate('b')).send('b-warm', 'warm')
+    await app.container.get<KafkaProducer>(IKafkaProducer('b')).send('b-warm', 'warm')
     broker.produce({ topic: 'a-topic', value: 'a1' })
     await liCloseStarted.promise
     const closing = app.close()
@@ -517,8 +517,8 @@ describe('when Kafka starts', () => {
 
     await app.run()
     const readiness = await app.health.readiness()
-    await app.container.get<KafkaTemplate>(IKafkaTemplate()).send('li-transient-out', 'v')
-    await app.container.get<KafkaTemplate>(IKafkaTemplate('ghost')).send('li-transient-out', 'v')
+    await app.container.get<KafkaProducer>(IKafkaProducer()).send('li-transient-out', 'v')
+    await app.container.get<KafkaProducer>(IKafkaProducer('ghost')).send('li-transient-out', 'v')
     await app.close()
 
     expect(readiness.outcomes.map(o => [o.name, o.status]).sort()).toEqual([

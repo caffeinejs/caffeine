@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { ConsumerClient, ConsumerStream, KafkaMessage } from '../config.js'
 import { ErrKafkaInvalidDuration } from '../errors.js'
-import { KafkaTemplate } from '../template.js'
+import { KafkaProducer, type SendOptions } from '../producer.js'
 import { KafkaContext, kSignals } from './context.js'
 
 function fakeMessage(commit: () => void = () => {}): KafkaMessage {
@@ -23,20 +23,20 @@ function fakeMessage(commit: () => void = () => {}): KafkaMessage {
   }
 }
 
-function makeContext(message: KafkaMessage, template: KafkaTemplate): KafkaContext {
+function makeContext(message: KafkaMessage, producer: KafkaProducer): KafkaContext {
   return new KafkaContext({
     message,
     groupID: 'g1',
     instance: 'orders',
     consumer: {} as ConsumerClient,
     stream: {} as ConsumerStream,
-    template,
+    producer,
   })
 }
 
 describe('KafkaContext', () => {
   it('exposes the record metadata', () => {
-    const ctx = makeContext(fakeMessage(), {} as KafkaTemplate)
+    const ctx = makeContext(fakeMessage(), {} as KafkaProducer)
     expect(ctx.topic).toBe('orders')
     expect(ctx.partition).toBe(2)
     expect(ctx.offset).toBe(42n)
@@ -51,7 +51,7 @@ describe('KafkaContext', () => {
 
   it('ack() commits the message and marks the signal', async () => {
     const commit = vi.fn()
-    const ctx = makeContext(fakeMessage(commit), {} as KafkaTemplate)
+    const ctx = makeContext(fakeMessage(commit), {} as KafkaProducer)
 
     await ctx.ack()
 
@@ -61,7 +61,7 @@ describe('KafkaContext', () => {
 
   it('commit() commits the message, as ack() does', async () => {
     const commit = vi.fn()
-    const ctx = makeContext(fakeMessage(commit), {} as KafkaTemplate)
+    const ctx = makeContext(fakeMessage(commit), {} as KafkaProducer)
 
     await ctx.commit()
 
@@ -70,7 +70,7 @@ describe('KafkaContext', () => {
 
   it('nack() does not commit', () => {
     const commit = vi.fn()
-    const ctx = makeContext(fakeMessage(commit), {} as KafkaTemplate)
+    const ctx = makeContext(fakeMessage(commit), {} as KafkaProducer)
 
     ctx.nack(1500 * Millisecond)
 
@@ -80,7 +80,7 @@ describe('KafkaContext', () => {
   it.each([-1 * Millisecond, Number.NaN, Number.POSITIVE_INFINITY, MAX_TIMER_DELAY + 1 * Millisecond])(
     'nack() refuses the delay %s, which a timer cannot wait for',
     delay => {
-      const ctx = makeContext(fakeMessage(), {} as KafkaTemplate)
+      const ctx = makeContext(fakeMessage(), {} as KafkaProducer)
 
       let thrown: unknown
       try {
@@ -95,27 +95,44 @@ describe('KafkaContext', () => {
   )
 
   it.each([0, MAX_TIMER_DELAY])('nack() does not refuse the delay %s, a bound of what a timer can wait for', delay => {
-    const ctx = makeContext(fakeMessage(), {} as KafkaTemplate)
+    const ctx = makeContext(fakeMessage(), {} as KafkaProducer)
 
     expect(() => ctx.nack(delay)).not.toThrow()
   })
 
-  it('send() proxies the instance template and resolves its result', async () => {
-    const entry = { topic: 'other', partition: 0, offset: 3n }
-    const send = vi.fn().mockResolvedValue(entry)
-    const template = { send } as unknown as KafkaTemplate
-    const ctx = makeContext(fakeMessage(), template)
+  it('send() proxies the instance KafkaProducer and resolves its result', async () => {
+    const result = { offsets: [{ topic: 'other', partition: 0, offset: 3n }] }
+    const send = vi.fn().mockResolvedValue(result)
+    const producer = { send } as unknown as KafkaProducer
+    const ctx = makeContext(fakeMessage(), producer)
 
-    expect(await ctx.send('other', { hi: 1 }, { key: 'kk' })).toBe(entry)
+    expect(await ctx.send('other', { hi: 1 }, { key: 'kk' })).toBe(result)
 
     expect(send).toHaveBeenCalledWith('other', { hi: 1 }, { key: 'kk' })
   })
 
-  it('send() resolves undefined when the template does, as under acks none', async () => {
-    const template = { send: vi.fn().mockResolvedValue(undefined) } as unknown as KafkaTemplate
-    const ctx = makeContext(fakeMessage(), template)
+  it("send() forwards only the record's fields, whatever else the options object holds", async () => {
+    const send = vi.fn().mockResolvedValue({})
+    const ctx = makeContext(fakeMessage(), { send } as unknown as KafkaProducer)
+    const options: SendOptions = { key: 'k', acks: 'none', idempotent: false }
 
-    expect(await ctx.send('other', { hi: 1 })).toBe(undefined)
+    await ctx.send('t', 1, options)
+
+    expect(send.mock.calls[0]?.[2]).toStrictEqual({
+      key: 'k',
+      headers: undefined,
+      partition: undefined,
+      timestamp: undefined,
+      metadata: undefined,
+    })
+  })
+
+  it("send() resolves the producer's result under acks none", async () => {
+    const result = { unwritableNodes: [] }
+    const producer = { send: vi.fn().mockResolvedValue(result) } as unknown as KafkaProducer
+    const ctx = makeContext(fakeMessage(), producer)
+
+    expect(await ctx.send('other', { hi: 1 })).toBe(result)
   })
 
   it('names the topic a retry-topic record came from, and its own topic for any other', () => {
@@ -126,7 +143,7 @@ describe('KafkaContext', () => {
       instance: 'orders',
       consumer: {} as ConsumerClient,
       stream: {} as ConsumerStream,
-      template: {} as KafkaTemplate,
+      producer: {} as KafkaProducer,
     }
 
     expect(new KafkaContext({ ...init, sourceTopic: 'orders' }).sourceTopic).toBe('orders')
@@ -142,7 +159,7 @@ describe('KafkaContext', () => {
       instance: 'orders',
       consumer,
       stream,
-      template: {} as KafkaTemplate,
+      producer: {} as KafkaProducer,
     })
 
     expect(ctx.consumer).toBe(consumer)

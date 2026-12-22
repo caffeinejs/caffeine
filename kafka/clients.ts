@@ -11,6 +11,7 @@ import {
   jsonSerializer,
   type MessagesStreamFallbackModeValue,
   MessagesStreamModes,
+  type ProduceOptions,
   Producer,
   type ProducerOptions,
   stringDeserializer,
@@ -20,6 +21,7 @@ import sjson from 'secure-json-parse'
 
 import {
   type AdminClient,
+  ACKS,
   type ConsumerClient,
   type ConsumerStream,
   type KafkaClientOptions,
@@ -27,8 +29,9 @@ import {
   type KafkaConsumerEvent,
   type KafkaDeserializers,
   type KafkaHeaderValue,
+  type KafkaProduceOptions,
   type KafkaSerializers,
-  type ProducerClient,
+  type LibraryProducer,
   type ResolvedKafkaConfig,
   STREAM_EVENTS,
   type TopicSpec,
@@ -95,7 +98,8 @@ interface Emitter {
 }
 
 // Durations become whole milliseconds, rounded up.
-const millis = (value: Duration | undefined): number | undefined => (value === undefined ? undefined : Math.ceil(value))
+export const millis = (value: Duration | undefined): number | undefined =>
+  value === undefined ? undefined : Math.ceil(value)
 
 function clientTuning(client: KafkaClientOptions): Partial<BaseOptions> {
   return withoutUnset({
@@ -145,7 +149,9 @@ export function adminOptions(config: ResolvedKafkaConfig, instance: string): Adm
   return { ...connectionOptions(config), context: new KafkaClientOwner(instance) }
 }
 
-type KafkaPartitioner = NonNullable<ProducerOptions<string, unknown, string, KafkaHeaderValue>['partitioner']>
+type KafkaPartitioner = NonNullable<
+  ProducerOptions<string, unknown, string, KafkaHeaderValue | undefined>['partitioner']
+>
 
 /**
  * A partitioner that puts a keyed record where the Java client puts it, so a key has one partition whichever client
@@ -164,29 +170,46 @@ function javaPartitioner(): KafkaPartitioner {
   }
 }
 
+/** The library's options of one send. Unset options are left out, so the producer's own apply. */
+export function produceOptions(
+  options: KafkaProduceOptions,
+): ProduceOptions<string, unknown, string, KafkaHeaderValue | undefined> {
+  return withoutUnset({
+    acks: options.acks === undefined ? undefined : ACKS[options.acks],
+    idempotent: options.idempotent,
+    compression: options.compression,
+    sendTimeout: millis(options.sendTimeout),
+    autocreateTopics: options.autocreateTopics,
+    repeatOnStaleMetadata: options.repeatOnStaleMetadata,
+  })
+}
+
 /**
  * The library's producer options. `retries` is always set: left unset, the library retries an idempotent producer
  * without end. Durations become whole milliseconds, rounded up.
  */
 export function producerOptions(
   config: ResolvedKafkaConfig,
-): ProducerOptions<string, unknown, string, KafkaHeaderValue> {
+): ProducerOptions<string, unknown, string, KafkaHeaderValue | undefined> {
   const { producer } = config
   return {
     ...connectionOptions(config),
     serializers: { ...config.serializers, headerKey: stringSerializer, headerValue: headerValueSerializer },
     ...(config.registry === undefined ? {} : { beforeSerialization: config.registry.beforeSerialization }),
-    idempotent: producer.idempotent,
-    compression: producer.compression,
+    acks: producer.acks,
+    ...produceOptions({
+      idempotent: producer.idempotent,
+      compression: producer.compression,
+      sendTimeout: producer.sendTimeout,
+      autocreateTopics: producer.autocreateTopics,
+      repeatOnStaleMetadata: producer.repeatOnStaleMetadata,
+    }),
     partitioner: javaPartitioner(),
     retries: producer.retries,
     ...(producer.linger === undefined ? {} : { linger: Math.ceil(producer.linger) }),
     ...(producer.retryDelay === undefined ? {} : { retryDelay: Math.ceil(producer.retryDelay) }),
-    ...(producer.sendTimeout === undefined ? {} : { sendTimeout: Math.ceil(producer.sendTimeout) }),
     ...(producer.maxBatchSize === undefined ? {} : { batchMaxBytes: producer.maxBatchSize }),
     ...withoutUnset({
-      autocreateTopics: producer.autocreateTopics,
-      repeatOnStaleMetadata: producer.repeatOnStaleMetadata,
       maxBufferedMessages: producer.maxBufferedMessages,
       maxBufferedBytes: producer.maxBufferedSize,
       orderedSends: producer.orderedSends,
@@ -285,9 +308,9 @@ export function sendFailure(error: unknown): string {
  * place the vendor generics are pinned.
  */
 export const defaultKafkaClients: KafkaClients = {
-  createProducer(config: ResolvedKafkaConfig, instance: string): ProducerClient {
+  createProducer(config: ResolvedKafkaConfig, instance: string): LibraryProducer {
     const options = { ...producerOptions(config), context: new KafkaClientOwner(instance) }
-    return new Producer(options as never) as unknown as ProducerClient
+    return new Producer(options as never) as unknown as LibraryProducer
   },
 
   createConsumer(config: ResolvedKafkaConfig, groupID: string, instance: string): ConsumerClient {

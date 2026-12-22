@@ -39,6 +39,7 @@ import {
   defaultSerializers,
   headerValueDeserializer,
   headerValueSerializer,
+  produceOptions,
   producerOptions,
   sendFailure,
 } from './clients.js'
@@ -456,7 +457,7 @@ describe('client options', () => {
   ] as const
 
   it.each(tlsInputs)(
-    'prints no secret from the producer the template exposes, even with console.dir, given %s',
+    'prints no secret from the producer the KafkaProducer exposes, even with console.dir, given %s',
     async (_name, tls, secrets) => {
       const keyed = resolve({ sasl: { mechanism: 'PLAIN', username: 'u', password: PASSWORD }, tls })
       const producer = defaultKafkaClients.createProducer(keyed, 'default')
@@ -497,6 +498,35 @@ describe('client options', () => {
 
   it.each([true, false])('hands the library a boolean retries as it is: %s', retries => {
     expect(producerOptions(resolve({ producer: { retries } })).retries).toBe(retries)
+  })
+
+  it("builds the producer with the instance's acks", () => {
+    expect(producerOptions(resolve({ producer: { acks: 'leader', idempotent: false } })).acks).toBe(1)
+    expect(producerOptions(config).acks).toBe(-1)
+  })
+
+  it("produceOptions converts each option it is given, acks to the library's number and sendTimeout to whole milliseconds rounded up", () => {
+    expect(
+      produceOptions({
+        acks: 'leader',
+        compression: 'gzip',
+        sendTimeout: 1.5 * Millisecond,
+        autocreateTopics: true,
+        repeatOnStaleMetadata: false,
+        idempotent: false,
+      }),
+    ).toEqual({
+      acks: 1,
+      compression: 'gzip',
+      sendTimeout: 2,
+      autocreateTopics: true,
+      repeatOnStaleMetadata: false,
+      idempotent: false,
+    })
+  })
+
+  it('produceOptions leaves out what is not set', () => {
+    expect(produceOptions({})).toStrictEqual({})
   })
 
   it('hands a consumer its topic creation, fetch recovery, isolation level, buffer, stall and leave settings, and the producer none', () => {

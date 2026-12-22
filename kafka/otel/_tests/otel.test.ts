@@ -50,8 +50,8 @@ import {
   type KafkaLagMessage,
   type KafkaSendContext,
 } from '../../observability/observability.js'
+import { KafkaProducer } from '../../producer.js'
 import { retryTopics } from '../../retry/retry.js'
-import { KafkaTemplate } from '../../template.js'
 import { instrumentKafka, type KafkaInstrumentationOptions } from '../otel.js'
 
 class ErrListener extends Error {
@@ -86,13 +86,13 @@ class BasicConsumer {
   }
 }
 
-@KafkaHandler([KafkaTemplate])
+@KafkaHandler([KafkaProducer])
 @Profile('ot-children')
 class ChildrenConsumer {
-  readonly #template: KafkaTemplate
+  readonly #kafkaProducer: KafkaProducer
 
-  constructor(template: KafkaTemplate) {
-    this.#template = template
+  constructor(kafkaProducer: KafkaProducer) {
+    this.#kafkaProducer = kafkaProducer
   }
 
   @KafkaListener({ topics: 'ot-c', groupID: 'ot-cg' })
@@ -100,7 +100,7 @@ class ChildrenConsumer {
   async on(ctx: KafkaContext): Promise<void> {
     trace.getTracer('x').startSpan('inner').end()
     await ctx.send('ot-out-a', 1)
-    await this.#template.send('ot-out-b', 2)
+    await this.#kafkaProducer.send('ot-out-b', 2)
   }
 }
 
@@ -233,7 +233,7 @@ async function boot(
   )
   apps.push(app)
   await app.run()
-  return { broker, template: app.container.get<KafkaTemplate>(KafkaTemplate) }
+  return { broker, kafkaProducer: app.container.get<KafkaProducer>(KafkaProducer) }
 }
 
 const named = (all: readonly ReadableSpan[], name: string): ReadableSpan[] => all.filter(span => span.name === name)
@@ -344,9 +344,9 @@ describe('instrumentKafka', () => {
 
   it('records a send span and a process span that is its child through the record headers', async () => {
     instrument()
-    const { broker, template } = await boot('ot-basic')
+    const { broker, kafkaProducer } = await boot('ot-basic')
 
-    await template.send('ot-t', 'v')
+    await kafkaProducer.send('ot-t', 'v')
     await broker.committedOn('ot-t', 1)
     const done = await spans(2)
 
@@ -376,11 +376,55 @@ describe('instrumentKafka', () => {
     expect(broker.sent[0]!.headers instanceof Map && broker.sent[0]!.headers.has('traceparent')).toBe(true)
   })
 
+  it("links a stream batch's send span to each writer, and gives each record its writer's trace", async () => {
+    instrument()
+    const { broker, kafkaProducer } = await boot('ot-basic')
+    const tracer = trace.getTracer('ot-writers')
+    const writers = [tracer.startSpan('writer a'), tracer.startSpan('writer b')]
+    const stream = kafkaProducer.asStream({ batchSize: 2, batchTime: -1 })
+
+    for (const [index, writer] of writers.entries()) {
+      context.with(trace.setSpan(context.active(), writer), () => stream.write({ topic: 'ot-stream', value: index }))
+    }
+    await stream.close()
+    for (const writer of writers) {
+      writer.end()
+    }
+    const done = await spans(3)
+
+    const send = one(done, 'send ot-stream')
+    expect(send.links.map(link => link.context.spanId)).toEqual(writers.map(writer => writer.spanContext().spanId))
+    for (const [index, writer] of writers.entries()) {
+      const headers = broker.sent[index]!.headers as Map<string, unknown>
+      expect(String(headers.get('traceparent'))).toBe(
+        `00-${writer.spanContext().traceId}-${writer.spanContext().spanId}-01`,
+      )
+    }
+  })
+
+  it('gives a stream record written before instrumentation started no trace headers', async () => {
+    const { broker, kafkaProducer } = await boot('ot-basic')
+    const writer = trace.getTracer('ot-writers').startSpan('writer')
+    const stream = kafkaProducer.asStream({ batchSize: 2, batchTime: -1 })
+    context.with(trace.setSpan(context.active(), writer), () => stream.write({ topic: 'ot-stream', value: 0 }))
+
+    instrument()
+    context.with(trace.setSpan(context.active(), writer), () => stream.write({ topic: 'ot-stream', value: 1 }))
+    await stream.close()
+    writer.end()
+
+    const [early, late] = broker.sent.map(record => record.headers as Map<string, unknown>)
+    expect(early!.has('traceparent')).toBe(false)
+    expect(String(late!.get('traceparent'))).toBe(
+      `00-${writer.spanContext().traceId}-${writer.spanContext().spanId}-01`,
+    )
+  })
+
   it('names a send of several topics send, with the record count', async () => {
     instrument()
-    const { template } = await boot('ot-basic')
+    const { kafkaProducer } = await boot('ot-basic')
 
-    await template.sendBatch([
+    await kafkaProducer.sendBatch([
       { topic: 'ot-x', value: 1 },
       { topic: 'ot-y', value: 2 },
     ])
@@ -536,13 +580,13 @@ describe('instrumentKafka', () => {
   it('records the metrics with their units, attributes and durations in seconds', async () => {
     instrument()
     const gate = deferred<void>()
-    const { broker, template } = await boot('ot-basic', k => k, { sendGate: gate.promise })
+    const { broker, kafkaProducer } = await boot('ot-basic', k => k, { sendGate: gate.promise })
     const held = deferred<void>()
     otHeld = held.promise
     vi.useFakeTimers({ toFake: ['performance'] })
 
     // The send takes 250 ms, the delivery 500 ms.
-    const sending = template.send('ot-t', 'v')
+    const sending = kafkaProducer.send('ot-t', 'v')
     vi.advanceTimersByTime(250)
     gate.resolve()
     await sending
@@ -630,9 +674,9 @@ describe('instrumentKafka', () => {
   it('ends the spans it started before it was stopped', async () => {
     const gate = deferred<void>()
     const stop = instrument()
-    const { template } = await boot('ot-basic', k => k, { sendGate: gate.promise })
+    const { kafkaProducer } = await boot('ot-basic', k => k, { sendGate: gate.promise })
 
-    const sending = template.send('ot-t', 'v')
+    const sending = kafkaProducer.send('ot-t', 'v')
     stop()
     // A send and a delivery that start after the stop and settle while the first send is still open.
     const lateRecord = {
@@ -665,9 +709,9 @@ describe('instrumentKafka', () => {
 
   it('adds error.type to the send metrics of a failed send', async () => {
     instrument()
-    const { template } = await boot('ot-basic', k => k, { sendError: () => new ErrSink('down') })
+    const { kafkaProducer } = await boot('ot-basic', k => k, { sendError: () => new ErrSink('down') })
 
-    await template.send('ot-t', 'v').catch(() => undefined)
+    await kafkaProducer.send('ot-t', 'v').catch(() => undefined)
     await spans(1)
 
     expect((await points('messaging.client.sent.messages')).map(p => p.attributes['error.type'])).toEqual(['ErrSink'])
@@ -758,9 +802,9 @@ describe('instrumentKafka', () => {
 
   it('puts neither the record key nor its value in any attribute', async () => {
     instrument()
-    const { broker, template } = await boot('ot-basic')
+    const { broker, kafkaProducer } = await boot('ot-basic')
 
-    await template.send('ot-t', 'value-9e2b', { key: 'key-9e2b' })
+    await kafkaProducer.send('ot-t', 'value-9e2b', { key: 'key-9e2b' })
     await broker.committedOn('ot-t', 1)
     const done = await spans(2)
 
@@ -779,10 +823,10 @@ describe('instrumentKafka', () => {
 
   it('records nothing once stopped', async () => {
     const stop = instrument()
-    const { broker, template } = await boot('ot-basic', k => k.lagInterval(1000))
+    const { broker, kafkaProducer } = await boot('ot-basic', k => k.lagInterval(1000))
     stop()
 
-    await template.send('ot-t', 'v')
+    await kafkaProducer.send('ot-t', 'v')
     await broker.committedOn('ot-t', 1)
     broker.fireLag('ot-g', new Map([['ot-t', [3n]]]))
 
@@ -799,9 +843,9 @@ describe('instrumentKafka', () => {
       },
     } as unknown as Tracer
     instrument({ tracerProvider: { getTracer: () => tracer } as TracerProvider })
-    const { template } = await boot('ot-basic', k => k, { sendError: () => new ErrSink('down') })
+    const { kafkaProducer } = await boot('ot-basic', k => k, { sendError: () => new ErrSink('down') })
 
-    await template.send('ot-t', 'v').catch(() => undefined)
+    await kafkaProducer.send('ot-t', 'v').catch(() => undefined)
 
     expect((await points('messaging.client.sent.messages')).map(p => [p.attributes['error.type'], p.value])).toEqual([
       ['ErrSink', 1],
@@ -812,9 +856,9 @@ describe('instrumentKafka', () => {
   it('records with the global meter provider when given none', async () => {
     metrics.setGlobalMeterProvider(meterProvider)
     stops.push(instrumentKafka())
-    const { template } = await boot('ot-basic')
+    const { kafkaProducer } = await boot('ot-basic')
 
-    await template.send('ot-t', 'v')
+    await kafkaProducer.send('ot-t', 'v')
 
     expect(
       (await points('messaging.client.sent.messages')).map(p => [p.attributes['messaging.destination.name'], p.value]),
@@ -898,9 +942,9 @@ describe('instrumentKafka', () => {
       },
     } as unknown as Tracer
     instrument({ tracerProvider: { getTracer: () => tracer } as TracerProvider })
-    const { broker, template } = await boot('ot-basic')
+    const { broker, kafkaProducer } = await boot('ot-basic')
 
-    await template.send('ot-t', 'v')
+    await kafkaProducer.send('ot-t', 'v')
     await broker.committedOn('ot-t', 1)
 
     // Once for the send's start, once for the delivery's.
@@ -1086,9 +1130,9 @@ describe('instrumentKafka', () => {
     it("puts the cluster id an instance's client read on its send and process spans", async () => {
       instrument()
       operate(baseMetadataChannel.name, metadata('default', 'cluster-1'))
-      const { template } = await boot('ot-basic')
+      const { kafkaProducer } = await boot('ot-basic')
 
-      await template.send('ot-t', 'v')
+      await kafkaProducer.send('ot-t', 'v')
       const done = await spans(2)
 
       expect(one(done, 'send ot-t').attributes['kafka.cluster.id']).toBe('cluster-1')
@@ -1099,12 +1143,12 @@ describe('instrumentKafka', () => {
       instrument()
       const held = deferred<void>()
       otHeld = held.promise
-      const { template } = await boot('ot-basic')
+      const { kafkaProducer } = await boot('ot-basic')
       operate(baseMetadataChannel.name, metadata('other', 'cluster-x'))
       operate(baseMetadataChannel.name, metadata('default', null))
       operate(baseMetadataChannel.name, metadata('default', ''))
 
-      await template.send('ot-t', 'v')
+      await kafkaProducer.send('ot-t', 'v')
       await otStarted.promise
 
       expect(Object.keys(one(await spans(1), 'send ot-t').attributes)).not.toContain('kafka.cluster.id')
@@ -1116,12 +1160,12 @@ describe('instrumentKafka', () => {
     it('reads no cluster id from a client no instance created, and reports nothing for it', async () => {
       const reported = vi.spyOn(diag, 'error').mockImplementation(() => undefined)
       instrument()
-      const { template } = await boot('ot-basic')
+      const { kafkaProducer } = await boot('ot-basic')
 
       for (const context of [undefined, { instance: 'default' }]) {
         operate(baseMetadataChannel.name, { client: { context, currentMetadata: { id: 'cluster-x' } } })
       }
-      await template.send('ot-t', 'v')
+      await kafkaProducer.send('ot-t', 'v')
 
       expect(Object.keys(one(await spans(1), 'send ot-t').attributes)).not.toContain('kafka.cluster.id')
       expect(reported).not.toHaveBeenCalled()
@@ -1130,9 +1174,9 @@ describe('instrumentKafka', () => {
     it('adds the cluster id read before the stop to a span that ends after it', async () => {
       const gate = deferred<void>()
       const stop = instrument()
-      const { template } = await boot('ot-basic', k => k, { sendGate: gate.promise })
+      const { kafkaProducer } = await boot('ot-basic', k => k, { sendGate: gate.promise })
 
-      const sending = template.send('ot-t', 'v')
+      const sending = kafkaProducer.send('ot-t', 'v')
       operate(baseMetadataChannel.name, metadata('default', 'cluster-1'))
       stop()
       gate.resolve()
@@ -1144,9 +1188,9 @@ describe('instrumentKafka', () => {
     it('adds the cluster id to a send span whose own send is the first to read it', async () => {
       const gate = deferred<void>()
       instrument()
-      const { template } = await boot('ot-basic', k => k, { sendGate: gate.promise })
+      const { kafkaProducer } = await boot('ot-basic', k => k, { sendGate: gate.promise })
 
-      const sending = template.send('ot-t', 'v')
+      const sending = kafkaProducer.send('ot-t', 'v')
       operate(baseMetadataChannel.name, metadata('default', 'cluster-1'))
       gate.resolve()
       await sending
@@ -1158,9 +1202,9 @@ describe('instrumentKafka', () => {
   describe('the attribute hooks', () => {
     it('adds what sendAttributes returns to the send span, from the record as given, and to no metric', async () => {
       instrument({ sendAttributes: send => ({ 'app.tenant': String(send.records[0]!.message.key) }) })
-      const { template } = await boot('ot-basic')
+      const { kafkaProducer } = await boot('ot-basic')
 
-      await template.send('ot-t', 1, { key: 't1' })
+      await kafkaProducer.send('ot-t', 1, { key: 't1' })
       const send = one(await spans(1), 'send ot-t')
 
       expect(send.attributes['app.tenant']).toBe('t1')
@@ -1171,9 +1215,9 @@ describe('instrumentKafka', () => {
 
     it('adds what processAttributes returns to the process span, from the record, and to no metric', async () => {
       instrument({ processAttributes: delivery => ({ 'app.key': String(delivery.record.key) }) })
-      const { broker, template } = await boot('ot-basic')
+      const { broker, kafkaProducer } = await boot('ot-basic')
 
-      await template.send('ot-t', 1, { key: 't1' })
+      await kafkaProducer.send('ot-t', 1, { key: 't1' })
       await broker.committedOn('ot-t', 1)
       const process = one(await spans(2), 'process ot-t')
 
@@ -1188,9 +1232,9 @@ describe('instrumentKafka', () => {
         sendAttributes: () => ({ 'messaging.destination.name': 'elsewhere' }),
         processAttributes: () => ({ 'messaging.consumer.group.name': 'other' }),
       })
-      const { template } = await boot('ot-basic')
+      const { kafkaProducer } = await boot('ot-basic')
 
-      await template.send('ot-t', 'v')
+      await kafkaProducer.send('ot-t', 'v')
       const done = await spans(2)
 
       expect(one(done, 'send ot-t').attributes['messaging.destination.name']).toBe('ot-t')
@@ -1200,9 +1244,9 @@ describe('instrumentKafka', () => {
     it('leaves the cluster id out until it is known, also when a hook returns one', async () => {
       const guess = () => ({ 'kafka.cluster.id': 'guessed' })
       instrument({ sendAttributes: guess, processAttributes: guess })
-      const { template } = await boot('ot-basic')
+      const { kafkaProducer } = await boot('ot-basic')
 
-      await template.send('ot-t', 'v')
+      await kafkaProducer.send('ot-t', 'v')
       const done = await spans(2)
 
       expect(Object.keys(one(done, 'send ot-t').attributes)).not.toContain('kafka.cluster.id')
@@ -1216,9 +1260,9 @@ describe('instrumentKafka', () => {
       })
       const extra = () => ({ 'app.a': 1, 'app.b': 2, 'app.c': 3, 'app.d': 4 })
       instrument({ tracerProvider: limited, sendAttributes: extra, processAttributes: extra })
-      const { template } = await boot('ot-basic')
+      const { kafkaProducer } = await boot('ot-basic')
 
-      await template.send('ot-t', 'v')
+      await kafkaProducer.send('ot-t', 'v')
       const done = await spans(2)
 
       expect(Object.keys(one(done, 'send ot-t').attributes)).toEqual([
@@ -1253,9 +1297,9 @@ describe('instrumentKafka', () => {
           throw processError
         },
       })
-      const { broker, template } = await boot('ot-basic')
+      const { broker, kafkaProducer } = await boot('ot-basic')
 
-      await template.send('ot-t', 'v')
+      await kafkaProducer.send('ot-t', 'v')
       await broker.committedOn('ot-t', 1)
       const done = await spans(2)
 

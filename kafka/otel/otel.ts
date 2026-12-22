@@ -12,6 +12,7 @@ import {
   SpanStatusCode,
   trace,
   type Attributes,
+  type Context,
   type Exception,
   type Link,
   type MeterProvider,
@@ -118,7 +119,8 @@ const headerSetter: TextMapSetter<KafkaSendRecord> = {
  *
  * Spans: `send <topic>` (PRODUCER) around each send, its context injected into every record's headers, and
  * `process <topic>` (CONSUMER) around each record's, or each batch's, delivery, the child of the send span its headers
- * carry. A batch's span is instead a child of the active context and links to the send span of every record that
+ * carry. The send of an `asStream()` batch links to the span of each write that gave it a record, and each record
+ * carries its write's context instead, or none when it was written before anything traced. A batch's span is instead a child of the active context and links to the send span of every record that
  * carries one. Every failure of a record adds a `kafka.failure` event to the active process span. Both spans carry
  * `kafka.cluster.id` once a client of their instance has read it from the broker: a span that ends before has none.
  *
@@ -265,16 +267,35 @@ export function instrumentKafka(options: KafkaInstrumentationOptions = {}): () =
       ...(ctx.records.length > 1 ? { 'messaging.batch.message_count': ctx.records.length } : {}),
       ...clusterOf(ctx.instance),
     }
+    // A record a stream batched carries the context it was written in, and the send span links to it; a record
+    // written before anything traced carries none. A record of a send carries the send span.
+    const written = ctx.records.map((record): Context | null | undefined =>
+      typeof record.written === 'function' ? record.written(() => context.active()) : record.written,
+    )
+    const links: Link[] = []
+    const linked = new Set<string>()
+    for (const given of written) {
+      const writer = given === undefined || given === null ? undefined : trace.getSpanContext(given)
+      if (writer !== undefined && isSpanContextValid(writer) && !linked.has(writer.spanId)) {
+        linked.add(writer.spanId)
+        links.push({ context: writer })
+      }
+    }
     const span = tracer.startSpan(
       topics.size === 1 ? `send ${topic}` : 'send',
-      { kind: SpanKind.PRODUCER, attributes: hooked(attributes, options.sendAttributes, ctx) },
+      { kind: SpanKind.PRODUCER, attributes: hooked(attributes, options.sendAttributes, ctx), links },
       context.active(),
     )
     open.set(ctx, { span, t0: performance.now() })
     inFlight++
     const carried = trace.setSpan(context.active(), span)
-    for (const record of ctx.records) {
-      propagation.inject(carried, record, headerSetter)
+    for (const [index, record] of ctx.records.entries()) {
+      const given = written[index]
+      if (given === undefined) {
+        propagation.inject(carried, record, headerSetter)
+      } else if (given !== null) {
+        propagation.inject(given, record, headerSetter)
+      }
     }
   })
 

@@ -2,7 +2,7 @@ import { type NamedToken, token } from '@caffeinejs/di'
 
 import type { KafkaAdmin } from './admin.js'
 import type { KafkaListenerContainer } from './consumer/consumer.js'
-import type { KafkaTemplate } from './template.js'
+import type { KafkaProducer } from './producer.js'
 
 /** The default instance name used when a kafka integration is declared without an explicit name. */
 export const DEFAULT_INSTANCE = 'default'
@@ -22,15 +22,15 @@ export const RetryHeaders = {
   NOT_BEFORE: 'x-retry-not-before',
 } as const
 
-export type IKafkaTemplate = KafkaTemplate
+export type IKafkaProducer = KafkaProducer
 
 /**
- * The key of an instance's `KafkaTemplate`, the default instance's when left out:
- * `@KafkaHandler([IKafkaTemplate('orders')])`, for an `IKafkaTemplate` parameter. The default instance's template is
- * also bound under the `KafkaTemplate` class.
+ * The key of an instance's `KafkaProducer`, the default instance's when left out:
+ * `@KafkaHandler([IKafkaProducer('orders')])`, for an `IKafkaProducer` parameter. The default instance's `KafkaProducer` is
+ * also bound under the `KafkaProducer` class.
  */
-export function IKafkaTemplate(name: string = DEFAULT_INSTANCE): NamedToken<KafkaTemplate> {
-  return token<KafkaTemplate>(Symbol.for(`@caffeinejs/kafka:template:${name}`))
+export function IKafkaProducer(name: string = DEFAULT_INSTANCE): NamedToken<KafkaProducer> {
+  return token<KafkaProducer>(Symbol.for(`@caffeinejs/kafka:producer:${name}`))
 }
 
 export type IKafkaAdmin = KafkaAdmin
@@ -59,7 +59,7 @@ export function IKafkaListenerContainer(name: string = DEFAULT_INSTANCE): NamedT
   return token<KafkaListenerContainer>(Symbol.for(`@caffeinejs/kafka:engine:${name}`))
 }
 
-/** Internal: the `KafkaTemplate` method that sends a record's key and value as the bytes already in hand. */
+/** Internal: the `KafkaProducer` method that sends a record's key and value as the bytes already in hand. */
 export const kSendBytes = Symbol('@caffeinejs/kafka:send-bytes')
 
 /** Internal: sends a record as given, unwrapped and never reported to `onSendError`. The engine forwards with it. */

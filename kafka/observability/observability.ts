@@ -8,9 +8,9 @@ import { ErrKafkaNackExhausted, ErrKafkaSend, ErrKafkaStreamEnded } from '../err
  *
  * `send` and `handle` are tracing channels: subscribe with `tracingChannel(name)` and each call publishes `start`,
  * `end`, `asyncStart` and `asyncEnd` around one context object, with `error` before `asyncEnd` when the call rejects.
- * `send` wraps each send of `KafkaTemplate` (so also `KafkaContext.send`, retry-topic forwards and dead letters);
- * `handle` wraps the delivery of one record, or of one batch of a batch listener, to its listeners. `failure` publishes
- * a {@link KafkaFailure} and `lag` a {@link KafkaLagMessage}, both on plain channels.
+ * `send` wraps each send of `KafkaProducer` (so also `KafkaContext.send`, retry-topic forwards and dead letters) and
+ * each batch of `asStream()`; `handle` wraps the delivery of one record, or of one batch of a batch listener, to its
+ * listeners. `failure` publishes a {@link KafkaFailure} and `lag` a {@link KafkaLagMessage}, both on plain channels.
  *
  * Channels are process-wide, so every payload names the instance that published it in `instance`.
  */
@@ -65,8 +65,8 @@ export interface KafkaHandleContext extends KafkaRecordEvent {
    * delivered once whatever a runner does: one that throws, or returns without calling `fn`, is bypassed.
    *
    * Everything the delivery starts runs inside the runner: the listeners, in-process retries and their backoffs, sends
-   * through `KafkaContext.send` or `KafkaTemplate`, retry-topic forwards, the recoverer and the dead-letter publish.
-   * Reading the record and committing it run outside.
+   * through `KafkaContext.send` or `KafkaProducer`, each batch of `asStream()`, retry-topic forwards, the recoverer and
+   * the dead-letter publish. Reading the record and committing it run outside.
    *
    * @example
    * const correlation = new AsyncLocalStorage<string>()
@@ -93,6 +93,12 @@ export interface KafkaSendRecord {
   readonly message: Readonly<Omit<KafkaOutboundMessage, 'key'>> & { readonly key?: string | Buffer | null }
   /** Sets one header on the record sent, as a trace propagator does; a header already there is replaced. Bytes are copied. */
   setHeader(name: string, value: KafkaHeaderValue): void
+  /**
+   * For a record an `asStream()` stream batched, runs `fn` in the async context of the `write` or `end` that gave the
+   * record, which the other records of its batch may not share; `null` when the record was written while nothing
+   * subscribed to the `send` channel. Absent for a record of a send, which shares the send's own context.
+   */
+  readonly written?: (<T>(fn: () => T) => T) | null
 }
 
 export interface KafkaSendContext {
