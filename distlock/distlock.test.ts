@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DistLockBackend, LockLease } from './backend.js'
 import { FaultyBackend, StalledBackend, track } from './backend.testkit.js'
 import { MemoryLockBackend } from './backend/memory/index.js'
-import { CaffeineDistLock, DistLock, type Lock } from './distlock.js'
+import { CaffeineDistLock, DistLock, IDistLock, type Lock } from './distlock.js'
 import {
   ErrDistLockConfiguration,
   ErrLockBackendTimeout,
@@ -1200,6 +1200,19 @@ describe('DistLock', () => {
 
     expect(copy.CaffeineDistLock).not.toBe(CaffeineDistLock)
     expect(copy.DistLock).toBe(DistLock)
+  })
+})
+
+describe('IDistLock', () => {
+  it('is the DistLock key for the unnamed instance', () => {
+    expect(IDistLock()).toBe(DistLock)
+    expect(IDistLock('default')).toBe(DistLock)
+  })
+
+  it('is one key per named instance', () => {
+    expect(IDistLock('reports')).toBe(IDistLock('reports'))
+    expect(IDistLock('reports')).not.toBe(IDistLock('orders'))
+    expect(IDistLock('reports')).not.toBe(DistLock)
   })
 })
 

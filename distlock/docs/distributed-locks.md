@@ -73,6 +73,28 @@ class Reports {
 Outside the container, read it from the application: `const locks = app.container.get(DistLock)`. The snippets below
 call `locks`, which is a `DistLock` from either route.
 
+A second lock service, on a backend of its own, is installed under a name, beside the unnamed one and before
+`bootstrap()`, and injected with `IDistLock(name)`:
+
+```ts
+import { createApplication } from '@caffeinejs/application'
+import { Injectable } from '@caffeinejs/di'
+import { DistributedLock, IDistLock } from '@caffeinejs/distlock'
+import { RedisLockBackend } from '@caffeinejs/distlock/backend/redis'
+
+const app = createApplication()
+  .install(DistributedLock(d => d.backend(new RedisLockBackend(client))))
+  .install(DistributedLock('reports', d => d.backend(new RedisLockBackend(client, { prefix: 'reports:' }))))
+
+@Injectable([IDistLock('reports')])
+class Exports {
+  constructor(private readonly locks: IDistLock) {}
+}
+```
+
+Two lock services share locks and fencing tokens when they share a backend, or the same Redis store and prefix. The unnamed one
+stays under `DistLock`, which is also `IDistLock()`.
+
 ## Take a lock
 
 `withLock` takes the key, runs the function and releases the key in a `finally`, on success and on a throw alike. A

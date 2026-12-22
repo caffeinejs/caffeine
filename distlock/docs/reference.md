@@ -6,7 +6,7 @@ explains how the pieces fit, and the [production checklist](./production-checkli
 
 ## Lock service
 
-`DistLock` is the injection key and the type of the service the `distlock` feature publishes. Every call below rejects
+`DistLock` is the injection key and the type of the service the `distlock` feature publishes. A lock service installed under a name is injected with `IDistLock(name)`; `IDistLock()` is `DistLock`. Every call below rejects
 with a backend's own error as it came, and with the reason of the caller's `signal` when it aborts while the key is
 being taken. `withLock` and `once` also reject with the error their function throws, and a failed release after the
 function is logged, not thrown. The `signal` option cancels only the acquisition: once the function runs, it stops only
@@ -96,10 +96,12 @@ was configured with.
 
 ## Configuration
 
-`DistributedLock(configure?)` is the feature factory. Its callback receives a `DistLockBuilder` and a kit that holds the
+`DistributedLock(configure?)`, or `DistributedLock(name, configure)` for a second lock service, is the feature factory. Its callback receives a `DistLockBuilder` and a kit that holds the
 application's resolved `config`, as in `DistributedLock((d, { config }) => d.backend(...))`. Every setting is set on the
 builder, and a setter written in code beats the configuration tree, which beats the default. Installing with a value outside its range, or without a
 backend, throws `ErrDistLockConfiguration`.
+
+A named lock service is bound under `IDistLock(name)` alone, and the errors installing it name it. The name `'default'` is the unnamed lock service, so installing both throws `ErrFeatureAlreadyInstalled`. A backend given as a key that nothing binds fails `bootstrap()` with `ErrUnresolvableDependencies` from `@caffeinejs/di`.
 
 | Method                                                                 | Default                                    | Allowed                                                     |
 | ---------------------------------------------------------------------- | ------------------------------------------ | ----------------------------------------------------------- |
@@ -240,7 +242,7 @@ Every class extends `ErrDistLock`, which carries `code: string`.
 
 | Class                      | `code`                        | Fields                                                            | Thrown when                                                                                                                                                                                                                                                     |
 | -------------------------- | ----------------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ErrDistLockConfiguration` | `ERR_DIST_LOCK_CONFIGURATION` | None                                                              | The feature is installed without a backend, or with a key nothing is bound to or a setting out of range; a call passes an empty key or a `retryDelay` longer than a timer can wait.                                                                             |
+| `ErrDistLockConfiguration` | `ERR_DIST_LOCK_CONFIGURATION` | None                                                              | The feature is installed without a backend or with a setting out of range; a call passes an empty key or a `retryDelay` longer than a timer can wait.                                                                                                           |
 | `ErrLockNotAcquired`       | `ERR_LOCK_NOT_ACQUIRED`       | `key`, `wait`, `reason: 'taken' \| 'shutdown'`                    | `taken`: `acquire` or `withLock` spent its whole `wait` budget without taking the key. `shutdown`: the lock service is disposed and grants no more locks. `wait` is the budget the call had, not the time it spent, and `0` from `once`.                        |
 | `ErrLockFencingToken`      | `ERR_LOCK_FENCING_TOKEN`      | `cause`                                                           | A backend grants a key with a fencing token that is not a positive safe integer. `cause` is the failure of handing the key back, when there was one.                                                                                                            |
 | `ErrLockLost`              | `ERR_LOCK_LOST`               | `key`, `fencingToken`, `reason: 'taken' \| 'lapsed'`              | Not thrown by the service's own calls: it is what `Lock.signal` aborts with when the lease is lost, and reaches a caller when the work rethrows the signal's reason. `taken`: the backend refused to extend it. `lapsed`: it ran out with no renewal confirmed. |
