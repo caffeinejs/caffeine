@@ -1,4 +1,4 @@
-import { join, relative, resolve } from 'node:path'
+import { join, posix, relative, resolve } from 'node:path'
 
 import type { ModuleGraphConfig } from '../../config.js'
 import {
@@ -31,13 +31,13 @@ export interface GenerateModuleGraphOptions {
 export async function generateModuleGraph(
   opts: GenerateModuleGraphOptions,
 ): Promise<{ changed: boolean; modules: number }> {
-  const root = opts.config.root ?? DEFAULT_GRAPH_ROOT
+  const root = posixRel(opts.cwd, resolve(opts.cwd, opts.config.root ?? DEFAULT_GRAPH_ROOT))
   const importExtension = opts.config.importExtension ?? '.js'
   const depth = opts.config.depth ?? DEFAULT_DEPTH
   const depths = opts.config.depths ?? {}
   const maxDepth = opts.config.maxDepth ?? DEFAULT_MAX_DEPTH
   const skip = opts.config.skip ?? []
-  const exclude = [...(opts.config.exclude ?? []), `**/*${GENERATED_MOD_SUFFIX}`]
+  const exclude = [...(opts.config.exclude ?? []), '**/node_modules/**', `**/*${GENERATED_MOD_SUFFIX}`]
   const moduleName = opts.config.moduleName ?? (name => name)
 
   const tsconfigPath = resolve(opts.cwd, opts.config.tsconfig ?? 'tsconfig.json')
@@ -248,8 +248,9 @@ async function globFiles(cwd: string, include: string[], exclude: string[]): Pro
     const glob = new Bun.Glob(pattern)
     for await (const rel of glob.scan({ cwd, onlyFiles: true })) {
       const normalized = rel.replaceAll('\\', '/')
-      if (!excludeGlobs.some(g => g.match(normalized))) {
-        seen.add(normalized)
+      const projectRel = posix.normalize(normalized)
+      if (!excludeGlobs.some(g => g.match(normalized) || g.match(projectRel))) {
+        seen.add(projectRel)
       }
     }
   }

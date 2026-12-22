@@ -7,7 +7,8 @@ export const moduleGraphConfigSchema = Type.Object(
     }),
     exclude: Type.Optional(
       Type.Array(Type.String(), {
-        description: 'Globs removed from the include set, such as bootstrap files and tests',
+        description:
+          'Globs removed from the include set, such as bootstrap files and tests; files under node_modules are always removed',
       }),
     ),
     root: Type.Optional(

@@ -20,6 +20,9 @@ export function isHandwrittenMod(rel: string): boolean {
 
 export function toRootRel(cwdRel: string, root: string): string | undefined {
   const normalizedRoot = root.replace(/\/+$/u, '')
+  if (!normalizedRoot) {
+    return cwdRel.startsWith('../') ? undefined : cwdRel
+  }
   if (cwdRel === normalizedRoot) {
     return undefined
   }

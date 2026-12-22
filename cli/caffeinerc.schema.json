@@ -25,7 +25,7 @@
           }
         },
         "exclude": {
-          "description": "Globs removed from the include set, such as bootstrap files and tests",
+          "description": "Globs removed from the include set, such as bootstrap files and tests; files under node_modules are always removed",
           "type": "array",
           "items": {
             "type": "string"

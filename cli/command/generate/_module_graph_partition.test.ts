@@ -18,6 +18,12 @@ describe('module graph partition', () => {
     expect(toRootRel('other/foo.ts', 'src')).toBeUndefined()
   })
 
+  it('maps every path inside the project folder onto an empty root, and none outside it', () => {
+    expect(toRootRel('app.ts', '')).toBe('app.ts')
+    expect(toRootRel('orders/foo.ts', '')).toBe('orders/foo.ts')
+    expect(toRootRel('../lib/foo.ts', '')).toBeUndefined()
+  })
+
   it('assigns depth-0 files to the app bucket', () => {
     expect(moduleDir('', { depth: 1, depths: {} })).toBe('')
   })
