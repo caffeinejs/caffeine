@@ -1,4 +1,5 @@
 import { generateKeyPairSync } from 'node:crypto'
+import { subscribe, unsubscribe } from 'node:diagnostics_channel'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,13 +10,14 @@ import { ErrConfigValidation, type InferConfig } from '@caffeinejs/application/c
 import { EnvConfigSource } from '@caffeinejs/application/config/env'
 import { InlineConfigSource } from '@caffeinejs/application/config/inline'
 import { $t } from '@caffeinejs/application/schema'
-import { $i, type Container, Profile, type Provider } from '@caffeinejs/di'
+import { $i, type Container, Injectable, type OnDestroy, Profile, type Provider, Scopes } from '@caffeinejs/di'
 import { GiB, MiB } from '@caffeinejs/std/bytes'
 import { Day, MAX_TIMER_DELAY, Millisecond, Minute, Second } from '@caffeinejs/std/duration'
-import { ConfluentSchemaRegistry, UserError } from '@platformatic/kafka'
-import { describe, expect, it } from 'vitest'
+import { Admin, ConfluentSchemaRegistry, type CreationEvent, instancesChannel, UserError } from '@platformatic/kafka'
+import { describe, expect, it, vi } from 'vitest'
 
 import { KafkaConfigSchema } from './_spectypes/index.js'
+import { KafkaAdmin } from './admin.js'
 import { deferred, FakeBroker, KafkaWithClients } from './broker.testkit.js'
 import { defaultDeserializers, defaultSerializers } from './clients.js'
 import type { ConsumerClient, KafkaClients, KafkaConfig, ProducerClient, ResolvedKafkaConfig } from './config.js'
@@ -26,8 +28,9 @@ import { ErrKafkaInvalidDuration } from './errors.js'
 import type { KafkaConfigurer } from './feature.js'
 import type { KafkaBuilder } from './kafka_builder.js'
 import { RecordingLogger } from './log.testkit.js'
+import { KafkaClientOwner } from './observability/observability.js'
 import { startRegistry } from './schema_registry.testkit.js'
-import { IKafkaTemplate } from './symbols.js'
+import { IKafkaAdmin, IKafkaTemplate } from './symbols.js'
 
 // The application owns the schema: it declares one block per kafka instance — by importing the feature's own
 // schema rather than restating it — and each `.extend` points its instance at the matching block.
@@ -1529,5 +1532,247 @@ describe('schemaRegistry', () => {
     expect(write('default')()).toBeInstanceOf(Buffer)
     expect(write('orders')).toThrow(UserError)
     expect(configOf(app.container, 'plain').registry).toBe(undefined)
+  })
+})
+
+@Injectable([IKafkaAdmin('orders')])
+@Profile('kb-admin')
+class OrdersAdminUser {
+  constructor(readonly admin: IKafkaAdmin) {}
+}
+
+@Injectable([KafkaAdmin])
+@Profile('kb-admin-destroy')
+class AdminDestroyUser implements OnDestroy {
+  adminOpenOnDestroy: boolean | undefined
+
+  constructor(readonly admin: KafkaAdmin) {}
+
+  onDestroy(): void {
+    this.adminOpenOnDestroy = !this.admin.closed
+  }
+}
+
+@Injectable([$i.provide(KafkaAdmin)])
+@Profile('kb-admin-late')
+class LateAdminUser implements OnDestroy {
+  admin: KafkaAdmin | undefined
+
+  constructor(readonly provider: Provider<KafkaAdmin>) {}
+
+  onDestroy(): void {
+    this.admin = this.provider.get()
+  }
+}
+
+describe('admin client', () => {
+  const orders = (broker: FakeBroker) =>
+    KafkaWithClients(broker.clients(), 'orders', k => k.brokers('b:9092').clientID('orders-svc'))
+
+  it("injects the default instance's admin by class and by key", async ({ onTestFinished }) => {
+    const broker = new FakeBroker()
+    const app = createApplication().install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b:9092').clientID('svc')),
+    )
+    onTestFinished(() => app.close())
+    await app.bootstrap()
+
+    const admin = app.container.get(KafkaAdmin)
+
+    expect(app.container.get(IKafkaAdmin())).toBe(admin)
+    expect(admin).toBeInstanceOf(Admin)
+  })
+
+  it("builds the admin from the instance's client id and tags it with the instance", async ({ onTestFinished }) => {
+    const broker = new FakeBroker()
+    const app = createApplication().install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b:9092').clientID('svc')),
+    )
+    onTestFinished(() => app.close())
+    await app.bootstrap()
+
+    const admin = app.container.get(KafkaAdmin)
+
+    expect(admin.clientId).toBe('svc')
+    expect(admin.context).toBeInstanceOf(KafkaClientOwner)
+    expect(admin.context).toStrictEqual(new KafkaClientOwner('default'))
+  })
+
+  it("opens the admin's connections with the instance's client settings, on the first request only", async ({
+    onTestFinished,
+  }) => {
+    const asked: string[] = []
+    const broker = new FakeBroker()
+    const app = createApplication().install(
+      KafkaWithClients(broker.clients(), k =>
+        k.brokers('b:9092').client({
+          retries: 0,
+          socketFactory: ({ host, port }) => {
+            asked.push(`${host}:${port}`)
+            throw new Error('no network in this test')
+          },
+        }),
+      ),
+    )
+    onTestFinished(() => app.close())
+    await app.bootstrap()
+
+    const admin = app.container.get(KafkaAdmin)
+    expect(asked).toEqual([])
+
+    await expect(admin.metadata({ topics: [] })).rejects.toThrow()
+    expect(asked).toEqual(['b:9092'])
+  })
+
+  it('gives a named instance an admin of its own, under its name only', async ({ onTestFinished }) => {
+    const broker = new FakeBroker()
+    const app = createApplication()
+      .install(KafkaWithClients(broker.clients(), k => k.brokers('b:9092').clientID('svc')))
+      .install(orders(broker))
+    onTestFinished(() => app.close())
+    await app.bootstrap()
+
+    const named = app.container.get(IKafkaAdmin('orders'))
+
+    expect(named).not.toBe(app.container.get(KafkaAdmin))
+    expect(named.clientId).toBe('orders-svc')
+    expect(named.context).toStrictEqual(new KafkaClientOwner('orders'))
+    expect(app.container.get(IKafkaAdmin('orders'))).toBe(named)
+  })
+
+  it('binds no KafkaAdmin when only a named instance is installed', async ({ onTestFinished }) => {
+    const broker = new FakeBroker()
+    const app = createApplication().install(orders(broker))
+    onTestFinished(() => app.close())
+    await app.bootstrap()
+
+    expect(app.container.has(KafkaAdmin)).toBe(false)
+    expect(app.container.has(IKafkaAdmin())).toBe(false)
+    expect(app.container.get(IKafkaAdmin('orders'))).toBeInstanceOf(KafkaAdmin)
+  })
+
+  it("keeps each admin a singleton when the container's default scope is transient", async ({ onTestFinished }) => {
+    const broker = new FakeBroker()
+    const app = createApplication({ container: { defaultScopeID: Scopes.TRANSIENT } })
+      .install(KafkaWithClients(broker.clients(), k => k.brokers('b:9092')))
+      .install(orders(broker))
+    onTestFinished(() => app.close())
+    await app.bootstrap()
+
+    const admin = app.container.get(KafkaAdmin)
+
+    expect(app.container.get(KafkaAdmin)).toBe(admin)
+    expect(app.container.get(IKafkaAdmin())).toBe(admin)
+    expect(app.container.get(IKafkaAdmin('orders'))).toBe(app.container.get(IKafkaAdmin('orders')))
+  })
+
+  it("hands the named instance's admin to a class that names its key", async ({ onTestFinished }) => {
+    const broker = new FakeBroker()
+    const app = createApplication({ profiles: ['kb-admin'] }).install(orders(broker))
+    onTestFinished(() => app.close())
+    await app.bootstrap()
+
+    expect(app.container.get(OrdersAdminUser).admin).toBe(app.container.get(IKafkaAdmin('orders')))
+  })
+
+  it("builds each instance's admin once, at start-up", async ({ onTestFinished }) => {
+    const admins: unknown[] = []
+    const collect = (event: unknown): void => {
+      const { type, instance } = event as CreationEvent<unknown>
+      if (type === 'admin') {
+        admins.push(instance)
+      }
+    }
+    subscribe(instancesChannel.name, collect)
+    onTestFinished(() => {
+      unsubscribe(instancesChannel.name, collect)
+    })
+    const broker = new FakeBroker()
+    const app = createApplication()
+      .install(KafkaWithClients(broker.clients(), k => k.brokers('b:9092')))
+      .install(orders(broker))
+    onTestFinished(() => app.close())
+    await app.bootstrap()
+
+    expect(admins).toHaveLength(2)
+    expect(admins).toContain(app.container.get(KafkaAdmin))
+    expect(admins).toContain(app.container.get(IKafkaAdmin('orders')))
+  })
+
+  it.for(['default', 'orders'])(
+    "closes the %s instance's admin with the application, and waits for the close to finish",
+    async instance => {
+      const broker = new FakeBroker()
+      const app = createApplication().install(KafkaWithClients(broker.clients(), instance, k => k.brokers('b:9092')))
+      await app.bootstrap()
+      const admin = app.container.get(IKafkaAdmin(instance))
+      const asked = deferred<void>()
+      const finish = deferred<void>()
+      const close = admin.close.bind(admin) as () => Promise<void>
+      vi.spyOn(admin as { close(): Promise<void> }, 'close').mockImplementation(async () => {
+        asked.resolve()
+        await finish.promise
+        await close()
+      })
+
+      const closing = app.close().then(() => 'closed')
+      await asked.promise
+      const early = await Promise.race([closing, new Promise(resolve => setImmediate(() => resolve('pending')))])
+      finish.resolve()
+
+      expect(early).toBe('pending')
+      expect(await closing).toBe('closed')
+      expect(admin.closed).toBe(true)
+    },
+  )
+
+  it("closes a named instance's admin with the application", async () => {
+    const broker = new FakeBroker()
+    const app = createApplication().install(orders(broker))
+    await app.bootstrap()
+    const admin = app.container.get(IKafkaAdmin('orders'))
+
+    await app.close()
+
+    expect(admin.closed).toBe(true)
+  })
+
+  it('closes the application when the application closed the admin itself first', async () => {
+    const broker = new FakeBroker()
+    const app = createApplication().install(KafkaWithClients(broker.clients(), k => k.brokers('b:9092')))
+    await app.bootstrap()
+    const admin = app.container.get(KafkaAdmin)
+    await admin.close()
+
+    await expect(app.close()).resolves.toBe(undefined)
+    expect(admin.closed).toBe(true)
+  })
+
+  it('closes an admin a component first asks for in its own destroy hook', async () => {
+    const broker = new FakeBroker()
+    const app = createApplication({ profiles: ['kb-admin-late'] }).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b:9092')),
+    )
+    await app.run()
+    const user = app.container.get(LateAdminUser)
+
+    await app.close()
+
+    expect(user.admin).toBeInstanceOf(KafkaAdmin)
+    expect(user.admin!.closed).toBe(true)
+  })
+
+  it('keeps the admin open for the destroy hook of a component that injects it', async () => {
+    const broker = new FakeBroker()
+    const app = createApplication({ profiles: ['kb-admin-destroy'] }).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b:9092')),
+    )
+    await app.run()
+    const user = app.container.get(AdminDestroyUser)
+
+    await app.close()
+
+    expect(user.adminOpenOnDestroy).toBe(true)
+    expect(user.admin.closed).toBe(true)
   })
 })

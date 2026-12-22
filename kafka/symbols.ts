@@ -1,5 +1,6 @@
 import { type NamedToken, token } from '@caffeinejs/di'
 
+import type { KafkaAdmin } from './admin.js'
 import type { KafkaListenerContainer } from './consumer/consumer.js'
 import type { KafkaTemplate } from './template.js'
 
@@ -30,6 +31,16 @@ export type IKafkaTemplate = KafkaTemplate
  */
 export function IKafkaTemplate(name: string = DEFAULT_INSTANCE): NamedToken<KafkaTemplate> {
   return token<KafkaTemplate>(Symbol.for(`@caffeinejs/kafka:template:${name}`))
+}
+
+export type IKafkaAdmin = KafkaAdmin
+
+/**
+ * The key of an instance's `KafkaAdmin`, the default instance's when left out: `@Injectable([IKafkaAdmin('orders')])`,
+ * for an `IKafkaAdmin` parameter. The default instance's admin is also bound under the `KafkaAdmin` class.
+ */
+export function IKafkaAdmin(name: string = DEFAULT_INSTANCE): NamedToken<KafkaAdmin> {
+  return token<KafkaAdmin>(Symbol.for(`@caffeinejs/kafka:admin:${name}`))
 }
 
 /** Internal: the label every `@KafkaHandler` carries. */

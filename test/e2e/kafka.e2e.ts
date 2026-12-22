@@ -10,8 +10,10 @@ import {
   ErrKafkaDeserialization,
   ErrKafkaSend,
   ErrKafkaTopicProvisioning,
+  IKafkaAdmin,
   IKafkaTemplate,
   Kafka,
+  KafkaAdmin,
   KAFKA_CHANNELS,
   type KafkaCompression,
   type KafkaBuilder,
@@ -1243,6 +1245,17 @@ describe.skipIf(!up)('kafka', () => {
 
       expect(await recorder.received(handler, HEADERS, 1)).toEqual([`${bytes.toString('hex')}|héllo`])
     })
+
+    it("creates and describes a topic through the instance's admin client", async context => {
+      const topic = `caffeine-e2e-admin-${RUN}`
+      const app = secureApp(context, 'kafka-admin', `caffeine-e2e-admin-${RUN}`, k => k.brokers(KAFKA_BROKER))
+      await app.bootstrap()
+      const admin = app.container.get(KafkaAdmin)
+
+      await admin.createTopics({ topics: [topic], partitions: 2, replicas: 1 })
+
+      expect((await admin.metadata({ topics: [topic] })).topics.get(topic)?.partitionsCount).toBe(2)
+    })
   })
 
   // Each needs `auto.create.topics.enable`, which the compose broker sets and a custom KAFKA_BROKER may not.
@@ -1288,6 +1301,21 @@ describe.skipIf(!up)('kafka', () => {
       await secured.container.get<KafkaTemplate>(KafkaTemplate).send(SECURE, value)
       await received
     }
+
+    it("reaches the secured broker through the admin client with the instance's SASL and TLS", async context => {
+      const secured = secureApp(context, 'kafka-admin', `caffeine-e2e-admin-plain-${RUN}`, k =>
+        k.config({
+          brokers: KAFKA_SECURE_BROKER,
+          sasl: { mechanism: 'PLAIN', ...SASL_USERS.plain },
+          tls: { ca: testTLSCertificate() },
+        }),
+      )
+      await secured.bootstrap()
+
+      const { topics } = await secured.container.get(IKafkaAdmin()).metadata({ topics: [SECURE] })
+
+      expect(topics.get(SECURE)?.partitionsCount).toBe(1)
+    })
 
     it('connects with SASL PLAIN over TLS from the configuration block', async context => {
       const secured = secureApp(context, 'kafka-secure', `caffeine-e2e-plain-${RUN}`, k =>
