@@ -1528,6 +1528,18 @@ describe('withLock release', () => {
     expect(log.at('warn')[0].fields).toMatchObject({ operation: 'release' })
   })
 
+  it("rejects with the action's error when the release after it fails", async () => {
+    const backend = new FaultyBackend()
+    const log = new RecordingLogger()
+    const service = new CaffeineDistLock(backend, DEFAULT_DIST_LOCK_OPTIONS, log)
+    backend.failRelease = true
+    const boom = new Error('boom')
+
+    await expect(service.withLock('k', () => Promise.reject(boom))).rejects.toBe(boom)
+    expect(log.at('warn')).toHaveLength(1)
+    expect(log.at('warn')[0].fields).toMatchObject({ operation: 'release' })
+  })
+
   it("returns the action's result when the release after it times out", async () => {
     const { service, to } = stalledService(['release'])
 
