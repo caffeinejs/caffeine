@@ -44,8 +44,8 @@ export class FluentRouteSource<R = unknown> implements RouteSource<R> {
 
       seen.add(state)
 
-      const { childrenOf, server, parent, levels } = this.#options
-      for (const flat of flattenRouter<R>(state, container, childrenOf, parent, levels)) {
+      const { childrenOf, server, parent, levels, parents } = this.#options
+      for (const flat of flattenRouter<R>(state, container, childrenOf, parent, levels, parents)) {
         const spec = server === undefined ? flat.spec : bindGroup(flat.spec, server)
 
         groups.push({ name: flat.name, spec, meta: () => ({ ...parent?.meta, name: flat.name }), scopes: flat.scopes })
@@ -62,8 +62,10 @@ export interface FluentRouteOptions<R> {
   readonly childrenOf?: ChildrenOf
   /** The listener these routers are mounted on; `undefined` for the application's own server. */
   readonly server?: string
-  /** What the routers nest under when a controller's plugin mounted them. */
+  /** The place the routers nest under: a controller, or a router and those above it. */
   readonly parent?: FlatParent<R>
   /** Each place's own route-option levels, kept across the walks of one server. */
   readonly levels?: ScopeChains<RouteOptionsLevel[] | undefined>
+  /** Each place's {@link FlatParent}, recorded as the walks go, for the routers mounted at it later. */
+  readonly parents?: ScopeChains<FlatParent<R>>
 }

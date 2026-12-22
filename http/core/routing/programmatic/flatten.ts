@@ -30,10 +30,12 @@ export interface FlatRouteGroup<R> {
  *
  * @param childrenOf - A router's children at one place, the chain `scopes` ending with it, as start-up sees them: those
  *   it declared, by default, and on a server also those its plugins mounted there.
- * @param parent - What `root` nests under when it is not mounted on a server: the controller whose plugin mounted it,
- *   its spec, full path and scope.
+ * @param parent - What `root` nests under when it is not mounted on a server: the place the routers nest under, a
+ *   controller, or a router and those above it, with its spec, full path, scopes and injection.
  * @param levels - Each place's own route-option levels, kept across walks of one server, so a router's configurer
  *   runs once per place it is mounted at, however often its place is walked.
+ * @param parents - Each place's {@link FlatParent}, recorded as it is walked, so a router mounted later at that place
+ *   nests under it as a walk from there would.
  */
 export function flattenRouter<R>(
   root: RouterState,
@@ -41,12 +43,15 @@ export function flattenRouter<R>(
   childrenOf: ChildrenOf = state => state.children,
   parent?: FlatParent<R>,
   levels?: ScopeChains<RouteOptionsLevel[] | undefined>,
+  parents?: ScopeChains<FlatParent<R>>,
 ): FlatRouteGroup<R>[] {
   const out: FlatRouteGroup<R>[] = []
-  walk<R>(root, parent?.path ?? '', parent?.spec, undefined, parent?.scopes ?? [], {
+  walk<R>(root, parent?.path ?? '', parent?.spec, parent?.injection, parent?.scopes ?? [], {
     container,
     childrenOf,
     levels,
+    parents,
+    meta: parent?.meta,
     out,
     stack: [],
   })
@@ -56,14 +61,16 @@ export function flattenRouter<R>(
 /** A router's children at one place it is mounted at: `scopes` is its mount chain there, ending with it. */
 export type ChildrenOf = (state: RouterState, scopes: readonly RouteGroupScope[]) => readonly RouterState[]
 
-/** What a router nests under when a controller's plugin mounted it. */
+/** The place the routers nest under: a controller, or a router and those above it. */
 export interface FlatParent<R> {
   readonly spec: RouteGroupSpec<R>
-  /** The controller's full path: where the router's path starts. */
+  /** The place's full path: where the router's path starts. */
   readonly path: string
   readonly scopes: readonly RouteGroupScope[]
-  /** What the controller's routes run with besides their spec: its instance, hook methods and error handlers. */
+  /** What the place's routes run with besides their spec: its instance, hook methods and error handlers. */
   readonly meta?: Pick<RouteGroupMeta<R>, 'onRequest' | 'handleError' | 'hooks'>
+  /** The dependencies the place's routes declared, which the routers under it inherit. */
+  readonly injection?: ObjectInjectionSpec
 }
 
 /**
@@ -87,6 +94,9 @@ interface Walk<R> {
   readonly container: Container
   readonly childrenOf: ChildrenOf
   readonly levels: ScopeChains<RouteOptionsLevel[] | undefined> | undefined
+  readonly parents: ScopeChains<FlatParent<R>> | undefined
+  /** What the routers of the walk's parent run with. */
+  readonly meta: FlatParent<R>['meta']
   readonly out: FlatRouteGroup<R>[]
   /** The routers from the root down to the one being walked. */
   readonly stack: RouterState[]
@@ -131,6 +141,7 @@ function walk<R>(
   own.options = context.levels === undefined ? owned() : context.levels.at(scopes, owned)
 
   const spec = parentSpec === undefined ? own : inheritGroupSpec(parentSpec, own)
+  context.parents?.at(scopes, () => ({ spec, path: scopePath, scopes, injection, meta: context.meta }))
 
   assertUniqueRouteNames(spec.routes, name)
 

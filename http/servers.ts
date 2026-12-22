@@ -153,28 +153,33 @@ export class ServerSet {
       // Then the plugins of what it serves, each scoped to its place: the routers mounted on it and those its plugins
       // mounted, parents before children, then its controllers.
       await scoped.resolveRouters([...definition.routers, ...slot.mounted], context)
+      const controllerParent = (scope: RouteGroupScope): FlatParent<Context> => {
+        const spec = getRouteGroup(scope.key as Function)!.toRouteGroup<Context>()
+        const meta = controllerSetup(scope.key as Function, spec, context.container)
+        return { spec, path: scope.path, scopes: [scope], meta }
+      }
       const controllerMounts: Array<{ routers: readonly AnyRouter[]; parent: FlatParent<Context> }> = []
       for (const scope of controllerScopes(entry.groups)) {
         const spec = getRouteGroup(scope.key as Function)!.toRouteGroup<Context>()
         const routers = await scoped.resolveController(scope, spec.uses ?? [], context)
         if (routers.length > 0) {
-          const meta = controllerSetup(scope.key as Function, spec, context.container)
-          controllerMounts.push({ routers, parent: { spec, path: scope.path, scopes: [scope], meta } })
+          controllerMounts.push({ routers, parent: controllerParent(scope) })
         }
       }
 
       // What the plugins mounted, compiled as the server's own routers are: under the routers whose plugins mounted
       // them, at its root, or under a controller. A group the server already serves is served once, as a router
       // mounted twice in one place is: each batch joins the served groups before the next is compiled.
-      const compile = (routers: readonly AnyRouter[], parent?: FlatParent<Context>): void => {
-        entry.groups.push(
-          ...compileMounted(routers, entry.groups, context, input.compileRouteGroup, {
-            childrenOf: scoped.childrenOf,
-            server: definition.name,
-            parent,
-            levels: definition.levels,
-          }),
-        )
+      const compile = (routers: readonly AnyRouter[], parent?: FlatParent<Context>): IRouteGroup<Context>[] => {
+        const groups = compileMounted(routers, entry.groups, context, input.compileRouteGroup, {
+          childrenOf: scoped.childrenOf,
+          server: definition.name,
+          parent,
+          levels: definition.levels,
+          parents: definition.parents,
+        })
+        entry.groups.push(...groups)
+        return groups
       }
       if (scoped.routersMounted) {
         compile(definition.routers)
@@ -182,6 +187,15 @@ export class ServerSet {
       compile(slot.mounted)
       for (const { routers, parent } of controllerMounts) {
         compile(routers, parent)
+      }
+
+      // What a `mount` made while the server registers its routes compiles: placed at the slot it was called on, under
+      // that place, and served at once.
+      const lateGroups = (at: PluginSlot, routers: readonly AnyRouter[]): IRouteGroup<Context>[] => {
+        const chain = scoped.chainOf(at)
+        scoped.place(routers, chain)
+        const parent = chain.length === 0 ? undefined : definition.parents.at(chain, () => controllerParent(chain[0]!))
+        return compile(routers, parent)
       }
 
       return buildEngine({
@@ -195,6 +209,9 @@ export class ServerSet {
         settings: hosting.settings,
         recordRoutes: routes =>
           input.registry[kRecordServer]({ server: definition.name, basePath: basePath ?? '', routes }),
+        registering: add => {
+          identity.late = add && ((at, routers) => add(lateGroups(at, routers)))
+        },
       })
     })
     entry.engine = engine
@@ -302,7 +319,7 @@ function serverLogger(
   return name === undefined ? base : { ...base, logger: base.logger.child({ server: name }) }
 }
 
-/** The scope of each controller in `groups`: a controller's group carries one only when it registered plugins. */
+/** The scope of each controller in `groups`. */
 function controllerScopes(groups: readonly IRouteGroup<Context>[]): RouteGroupScope[] {
   return groups.flatMap(group => (group.scopes ?? []).filter(scope => typeof scope.key === 'function'))
 }

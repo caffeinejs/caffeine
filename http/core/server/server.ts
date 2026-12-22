@@ -6,8 +6,8 @@ import { ContextStorage, ExecutionContext, type Container, type ContextKey, type
 import { formatDuration, type Duration } from '@caffeinejs/std/duration'
 
 import { stripBasePath } from '../../base_path.js'
-import { ErrWaitUntilClosed, type ServerContext, type TrailerValue } from '../../context.js'
-import type { HTTPSetupContext } from '../../plugin.js'
+import { ErrWaitUntilClosed, type IContext, type ServerContext, type TrailerValue } from '../../context.js'
+import type { HTTPSetupContext, RouteScopeServer } from '../../plugin.js'
 import { compileConstraints, type CompiledConstraints } from '../constraints/derive.js'
 import { kCookieSettings } from '../cookie/keys.js'
 import { kCookieFlush, kPendingCookies, ServerCookies, type CookieWriter } from '../cookie/server_cookies.js'
@@ -33,7 +33,7 @@ import { callOnRoute, groupOf, openDefinition, routeOf, type RouteDefinition } f
 import { ErrRouteConflict, type DerivedConstraints, type RouteMatch, type RouteMatcher } from '../matcher/matcher.js'
 import { joinRoutePath } from '../routing/paths.js'
 import { assertRequirements, kRouteRequirements } from '../routing/requirement.js'
-import type { IRoute, IRouteGroup, Route, RouteGroup, RouteGroupScope } from '../routing/route.js'
+import type { IRoute, IRouteGroup, Route, RouteGroupScope } from '../routing/route.js'
 import { ScopeChains } from '../routing/scope_chain.js'
 import { assertGated } from '../security/gate.js'
 import {
@@ -108,7 +108,14 @@ export interface HTTPServerInput {
     readonly root: readonly HookBatch[]
     readonly scoped: Iterable<HookBatch>
     of(scopes: readonly RouteGroupScope[], at: number): readonly HookBatch[]
+    /** The server an `onRoute` hook is handed for a route at the place `scopes`: the server's own for none. */
+    serverOf(scopes: readonly RouteGroupScope[]): RouteScopeServer
   }
+  /**
+   * Called with what registers a group while the routes register, and with `undefined` once they have: a route mounted
+   * from an `onRoute` hook is handed to it, and registers at once.
+   */
+  readonly registering?: (add: ((groups: readonly IRouteGroup<Context>[]) => void) | undefined) => void
 }
 
 const EMPTY_PARAMS: Readonly<Record<string, string | undefined>> = Object.freeze({})
@@ -139,8 +146,6 @@ export class HTTPServer {
   readonly #root: StoreHooks
   /** The server's own parsers: what a route outside every scope reads its body with. */
   readonly #parsers: BodyParserTable
-  // How many entries at the head of `#root.onSend` are the server's own: a hook placed first runs after them.
-  readonly #leading: number
   /** Each scope's level, by mount chain. */
   readonly #scoped = new ScopeChains<ScopeLevel>()
   /** Every batch whose server hooks run on this server: the root's, then each scope's, in the order they registered. */
@@ -161,6 +166,7 @@ export class HTTPServer {
     // Absent, the request scope fails each request at `enter`, as it did before hooks existed.
     const storage = container.getOptional(ContextStorage)
 
+    this.#constraints = compileConstraints(settings.constraints)
     this.#shared = {
       correlationID: input.correlationID,
       store: container.get(ConfigStore),
@@ -176,6 +182,7 @@ export class HTTPServer {
       cookies: cookieSettings.enabled ? ServerCookies.resolve(cookieSettings, container, writeCookies) : undefined,
       storage,
       responderKit: Object.freeze({ container, closing: this.#drain.signal }),
+      constraints: this.#constraints,
     }
     this.#return503OnClosing = settings.return503OnClosing
     this.#basePath = input.basePath
@@ -183,12 +190,8 @@ export class HTTPServer {
     this.#contextKey = input.contextKey
     this.#storage = storage
     this.#input = input
-    this.#constraints = compileConstraints(input.routeGroups, settings.constraints)
     this.#matcher = settings.matcher<RouteStore>(settings.constraints)
-    const root = compileLevel(input.levels.root)
-    const vary = this.#constraints.vary
-    this.#root = vary === undefined ? root : { ...root, onSend: [vary, ...root.onSend] }
-    this.#leading = vary === undefined ? 0 : 1
+    this.#root = compileLevel(input.levels.root)
     for (const batch of [...input.levels.root, ...input.levels.scoped]) {
       this.#batches.add(batch)
     }
@@ -476,7 +479,6 @@ export class HTTPServer {
   #register(groups: readonly IRouteGroup<Context>[], settings: ResolvedServerSettings): Route[] {
     const registered: Array<{
       readonly definition: RouteDefinition
-      readonly route: IRoute<Context>
       readonly methods: string[]
       readonly url: string
     }> = []
@@ -489,27 +491,97 @@ export class HTTPServer {
     }
     const twins: Twin[] = []
 
-    for (const group of groups) {
+    // One group's routes. Each is compiled with the hooks run first and the route read after, so a hook may write it.
+    const registerGroup = (group: IRouteGroup<Context>): void => {
       const view = groupOf(group)
+      const scopes = group.scopes ?? []
+      const levels = scopes.map((_scope, at) => this.#level(scopes, at))
+      const batches = [this.#input.levels.root, ...levels.map(level => level.batches)]
+
       for (const route of group.routes) {
-        const methods = [...new Set(route.method.map(method => method.toUpperCase()))]
+        const written = [...new Set(route.method.map(method => method.toUpperCase()))]
         const path = joinRoutePath((group.prefix ?? '') + group.path, route.path)
+        // The same object for every request on this route.
+        const target: GuardTarget = { clazz: group.target as Ctor<unknown> | undefined, handler: route.name }
 
-        assertServable(route, methods, path)
-        const declared = this.#constraints.of(route, methods, path)
+        const handle = route.dispatch(engineCompilers) as (req: Context, res: Context) => unknown
+        const initial = (ctx: IContext): unknown => handle(ctx as unknown as Context, ctx as unknown as Context)
 
-        const store = this.#storeOf(group, view, route, methods, path, settings)
+        // Before the hooks, which may edit the declared map in place: the route registers under what it declared.
+        const declared = this.#constraints.of(route, written, path)
+
+        const open = openDefinition(route, view, Object.freeze(written), path, initial)
+        const definition = open.definition as RouteDefinition
+        try {
+          for (const level of batches) {
+            callOnRoute(level, definition, this.#input.levels.serverOf(scopes))
+          }
+        } finally {
+          open.close()
+        }
+
+        const methods = [...definition.methods]
+        const url = definition.url
+        const handler = definition.handler
+        const name = `${methods.join('|')} ${url}`
+
+        assertServable(definition, methods, url)
+
+        const store: RouteStore = {
+          route,
+          group,
+          handle: handler === initial ? handle : (ctx: Context) => handler(ctx as unknown as IContext),
+          headers: [...definition.header],
+          contentType: definition.contentType || undefined,
+          status:
+            typeof definition.statusCode === 'number' && definition.statusCode > 0 ? definition.statusCode : undefined,
+          timeout: definition.timeout ?? settings.handlerTimeout,
+          input: compileRouteInput(
+            { schema: definition.schema, bodyLimit: definition.bodyLimit, bodyAs: definition.bodyAs, method: methods },
+            name,
+            settings,
+            levels.at(-1)?.parsers ?? this.#parsers,
+          ),
+          serializerFor: compileSerializers(definition, name, settings.schemaCompiler),
+          hooks: composeRouteHooks({
+            root: this.#root,
+            scopes: levels.map(level => level.hooks),
+            group,
+            guards: route.guards,
+            target,
+            compiled: route.hooks,
+            added: open.added,
+            first: open.placed.first,
+            last: open.placed.last,
+          }),
+          definition,
+          twin: false,
+          onContext: contextHooks(batches.flat()),
+        }
 
         for (const method of methods) {
-          this.#matcher.add(method, path, declared, store)
+          this.#matcher.add(method, url, declared, store)
         }
 
-        registered.push({ definition: store.definition!, route, methods, url: path })
+        registered.push({ definition, methods, url })
 
         if (methods.includes('GET')) {
-          twins.push({ store: { ...store, twin: true }, path, methods, declared })
+          twins.push({ store: { ...store, twin: true }, path: url, methods, declared })
         }
       }
+    }
+
+    this.#input.registering?.(added => {
+      for (const group of added) {
+        registerGroup(group)
+      }
+    })
+    try {
+      for (const group of [...groups]) {
+        registerGroup(group)
+      }
+    } finally {
+      this.#input.registering?.(undefined)
     }
 
     // After every explicit route, so an explicit HEAD route wins whichever was declared first.
@@ -523,73 +595,9 @@ export class HTTPServer {
     assertGated(registered)
     assertRequirements(registered, this.#container.getManyOptional(kRouteRequirements))
 
-    return registered.map(
-      ({ definition, route, methods, url }) =>
-        routeOf(route, definition.group, methods, url, definition.options) as Route,
+    return registered.map(({ definition, methods }) =>
+      routeOf(definition, definition.group, methods, definition.url, definition.options),
     )
-  }
-
-  /**
-   * One route's store. Everything the route declares is read first; then `onRoute` runs, root plugins' first, then
-   * each scope's, outermost first; then the hooks are composed, with what `onRoute` added last.
-   */
-  #storeOf(
-    group: IRouteGroup<Context>,
-    view: RouteGroup,
-    route: IRoute<Context>,
-    methods: readonly string[],
-    url: string,
-    settings: ResolvedServerSettings,
-  ): RouteStore {
-    const guards = route.guards
-    const compiled = route.hooks
-    // The same object for every request on this route.
-    const target: GuardTarget = { clazz: group.target as Ctor<unknown> | undefined, handler: route.name }
-    const name = `${methods.join('|')} ${url}`
-    const scopes = group.scopes ?? []
-    const levels = scopes.map((_scope, at) => this.#level(scopes, at))
-    const statics = {
-      handle: route.dispatch(engineCompilers) as (req: Context, res: Context) => unknown,
-      headers: [...route.header],
-      contentType: route.contentType || undefined,
-      status: typeof route.statusCode === 'number' && route.statusCode > 0 ? route.statusCode : undefined,
-      timeout: route.timeout ?? settings.handlerTimeout,
-      input: compileRouteInput(route, name, settings, levels.at(-1)?.parsers ?? this.#parsers),
-      serializerFor: compileSerializers(route, name, settings.schemaCompiler),
-    }
-
-    const batches = [this.#input.levels.root, ...levels.map(level => level.batches)]
-
-    // A copy: the automatic HEAD route is added to `methods` later, and is not one the route declared.
-    const open = openDefinition(route, view, Object.freeze([...methods]), url)
-    try {
-      for (const level of batches) {
-        callOnRoute(level, open.definition)
-      }
-    } finally {
-      open.close()
-    }
-
-    return {
-      route,
-      group,
-      ...statics,
-      hooks: composeRouteHooks({
-        root: this.#root,
-        scopes: levels.map(level => level.hooks),
-        group,
-        guards,
-        target,
-        compiled,
-        added: open.added,
-        first: open.placed.first,
-        last: open.placed.last,
-        leading: this.#leading,
-      }),
-      definition: open.definition as RouteDefinition,
-      twin: false,
-      onContext: contextHooks(batches.flat()),
-    }
   }
 
   // A scope's level at one place, the mount chain `scopes[0..at]`, compiled on first use.
@@ -1289,7 +1297,8 @@ class Pipeline<N, R> {
     }
 
     const onSend = this.#store.hooks.onSend
-    if (onSend.length === 0) {
+    const vary = this.#shared.constraints.vary
+    if (onSend.length === 0 && vary === undefined) {
       return this.#send()
     }
 
@@ -1298,6 +1307,7 @@ class Pipeline<N, R> {
     const origin = ctx.payload ?? null
     let sent: SendPayload | Promise<SendPayload>
     try {
+      vary?.(ctx)
       sent = runSendHooks(onSend, ctx, origin, afterSend)
     } catch (err) {
       return this.#sendFailed(err)
@@ -1481,7 +1491,7 @@ class Pipeline<N, R> {
  * Refuses a route whose `@Timeout` no timer can wait out, at start-up rather than as a route that never times out as
  * declared.
  */
-function assertServable(route: IRoute<Context>, methods: readonly string[], url: string): void {
+function assertServable(route: { readonly timeout?: Duration }, methods: readonly string[], url: string): void {
   const timeout = route.timeout
 
   if (timeout !== undefined && !isTimeout(timeout)) {

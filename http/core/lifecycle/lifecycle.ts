@@ -1,7 +1,7 @@
 import { errMessage } from '@caffeinejs/std/err'
 
 import type { IContext } from '../../context.js'
-import type { HTTPSetupContext } from '../../plugin.js'
+import type { HTTPSetupContext, RouteScopeServer } from '../../plugin.js'
 import { ErrConfiguration } from '../error/common.js'
 import type { BodyMode } from '../routing/spec.js'
 import type {
@@ -124,11 +124,18 @@ export interface ServerHooks<C = unknown> {
    */
   onContext: (ctx: IContext<Record<never, never>, C>, kit: HTTPSetupContext<C>) => void
   /**
-   * Runs once for each route, after every plugin has registered and before the route serves. It reads the route and
-   * may add hooks to it with its `on…` methods, such as `route.onRequest(...)`. Synchronous: a returned promise is
-   * refused at start-up.
+   * Runs once for each route, after every plugin has registered and before the server reads the route. It reads the
+   * route, writes the fields of {@link RouteDefinition} the server reads afterwards, and may add hooks to it with its
+   * `on…` methods, such as `route.onRequest(...)`. Synchronous; what it returns is ignored.
+   *
+   * `kit.server` is the route's own scope: `kit.server.mount(...)` registers routers at once, under the route's place.
+   * A hook sees what the `onRoute` hooks that ran before it wrote, so a hook that rewrites routes is registered before
+   * the plugins that read them.
    */
-  onRoute: (route: RouteDefinition, kit: HTTPSetupContext<C>) => void
+  onRoute: (
+    route: RouteDefinition,
+    kit: Omit<HTTPSetupContext<C>, 'server'> & { readonly server: RouteScopeServer },
+  ) => void | undefined | RouteDefinition
   /** Runs once the server is built, before it serves a request. */
   onReady: (kit: HTTPSetupContext<C>) => void | Promise<void>
   /**

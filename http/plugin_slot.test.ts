@@ -1,5 +1,5 @@
 import { CaffeineIoC, contextKey, ErrNoResolutionForKey, ErrOutOfScope, Scopes, token } from '@caffeinejs/di'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication, type WebApplication } from './application.js'
 import type { IContext } from './context.js'
@@ -9,7 +9,7 @@ import { findMyWayMatcher } from './core/matcher/find_my_way.js'
 import { Router } from './core/routing/programmatic/programmatic.js'
 import { adapter } from './platform/adapter.testkit.js'
 import type { HTTPPlugin, HTTPSetupContext } from './plugin.js'
-import { PluginSlot } from './plugin_slot.js'
+import { PluginSlot, type SlotIdentity } from './plugin_slot.js'
 
 const kit = {} as HTTPSetupContext
 const noop = (): void => undefined
@@ -225,6 +225,86 @@ describe('PluginSlot', () => {
 
   it('refuses to report a server before it belongs to one', () => {
     expect(() => new PluginSlot().basePath).toThrow(ErrConfiguration)
+  })
+})
+
+describe('mount while the server registers its routes', () => {
+  function identity(): SlotIdentity {
+    return {
+      name: undefined,
+      basePath: '',
+      matcher: findMyWayMatcher,
+      address: () => undefined,
+      contextKey: contextKey<IContext>('test'),
+    }
+  }
+
+  it('hands the routers over while the server registers its routes', () => {
+    const slot = new PluginSlot('/r')
+    const server = identity()
+    slot.forServer(server)
+    const late = vi.fn()
+    server.late = late
+    const router = new Router('/x')
+
+    slot.mount(router)
+
+    expect(late).toHaveBeenCalledTimes(1)
+    expect(late).toHaveBeenCalledWith(slot, [router])
+    expect(slot.mounted).toEqual([])
+  })
+
+  it("mounts through a plugin's own server after the plugin returned, while the server registers", async () => {
+    const slot = new PluginSlot()
+    const server = identity()
+    slot.forServer(server)
+    let kept: HTTPSetupContext['server'] | undefined
+    await slot.resolve(
+      [
+        ({ server }: HTTPSetupContext) => {
+          kept = server
+        },
+      ],
+      { ...kit, server: slot },
+      'here',
+      noop,
+    )
+    const late = vi.fn()
+    server.late = late
+    const router = new Router('/x')
+
+    kept!.mount(router)
+
+    expect(late).toHaveBeenCalledWith(slot, [router])
+  })
+
+  it('refuses a mount once registration ended', async () => {
+    const slot = new PluginSlot()
+    const server = identity()
+    slot.forServer(server)
+    let kept: HTTPSetupContext['server'] | undefined
+    await slot.resolve(
+      [
+        ({ server }: HTTPSetupContext) => {
+          kept = server
+        },
+      ],
+      { ...kit, server: slot },
+      'here',
+      noop,
+    )
+    server.late = vi.fn()
+    server.late = undefined
+
+    let outcome: unknown
+    try {
+      kept!.mount(new Router('/x'))
+    } catch (err) {
+      outcome = err
+    }
+
+    expect(outcome).toBeInstanceOf(ErrConfiguration)
+    expect((outcome as ErrConfiguration).code).toBe('ERR_CONFIGURATION')
   })
 })
 

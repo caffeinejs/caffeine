@@ -53,7 +53,7 @@ export class ControllerRouteSource<R = unknown> implements RouteSource<R> {
             container.wrap(key as InjectionToken<ControllerInstance>),
           ),
         // A controller's routes live under its prefix plus its path.
-        scopes: spec.uses?.length ? [{ key, path: (spec.prefix ?? '') + spec.path }] : undefined,
+        scopes: [{ key, path: (spec.prefix ?? '') + spec.path }],
       }
     })
   }

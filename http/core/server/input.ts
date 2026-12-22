@@ -57,7 +57,7 @@ declare module '../routing/options.js' {
  *   neither a TypeBox schema nor a Standard Schema, or one the server's schema compiler refuses.
  */
 export function compileRouteInput(
-  route: IRoute<Context>,
+  route: Pick<IRoute<Context>, 'schema' | 'bodyLimit' | 'bodyAs'> & { readonly method: readonly string[] },
   name: string,
   settings: ResolvedServerSettings,
   parsers: BodyParserTable,

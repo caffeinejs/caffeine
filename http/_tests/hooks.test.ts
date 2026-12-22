@@ -1,20 +1,36 @@
-import { Injectable } from '@caffeinejs/di'
-import { afterEach, describe, expect, it } from 'vitest'
+import { $t } from '@caffeinejs/application/schema'
+import { CaffeineIoC, Injectable } from '@caffeinejs/di'
+import { Byte, KiB } from '@caffeinejs/std/bytes'
+import { Millisecond, Second } from '@caffeinejs/std/duration'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../application.js'
+import { ErrRouteConflict } from '../core/matcher/matcher.js'
+import type { AnyRouter } from '../core/routing/programmatic/programmatic.js'
 import {
   type ActionResult,
   Catch,
+  Controller,
+  ErrAuthenticationRequired,
+  ErrConfiguration,
   ErrHTTPNotFound,
   type ErrorHandler,
+  Get,
   type Guard,
+  type HTTPPlugin,
   type IContext,
+  Keys,
+  kVersionHeader,
   Responder,
   type Route,
+  type RouteDefinition,
   Router,
+  UseGuards,
   type SendPayload,
+  version,
 } from '../index.js'
 import { adapter, type NodeAdapter } from '../platform/adapter.testkit.js'
+import type { RouteScopeServer } from '../plugin.js'
 
 // The lifecycle as every application runs it: this file is in the Node and fetch projects alike.
 
@@ -25,6 +41,13 @@ class TracingGuard implements Guard {
   guard(): boolean {
     trace.push('guard')
     return true
+  }
+}
+
+@Injectable()
+class DenyGuard implements Guard {
+  guard(): boolean {
+    return false
   }
 }
 
@@ -114,6 +137,7 @@ async function boot(build: (app: App) => unknown): Promise<App> {
 declare module '../core/routing/options.js' {
   interface RouteOptions {
     testFlag?: string
+    testCompanion?: boolean
   }
 }
 
@@ -827,5 +851,602 @@ describe('lifecycle hooks', () => {
     expect(seen[0]?.methods).toEqual(['GET'])
     expect(seen[0]?.options.testFlag).toBe('on')
     expect(seen[1]).toBe(undefined)
+  })
+})
+
+/** A plugin whose `onRoute` hook runs `write` on every route it covers. */
+function rewriting(write: (route: RouteDefinition) => void): HTTPPlugin {
+  return ({ server }) => {
+    server.onRoute(route => void write(route))
+  }
+}
+
+describe('an onRoute hook that writes its route', () => {
+  it('enforces a body limit a hook writes', async () => {
+    const a = await boot(a =>
+      a
+        .use(
+          rewriting(route => {
+            route.bodyLimit = 10 * Byte
+          }),
+        )
+        .mount(new Router('/b').post('/').handler(() => 'ok')),
+    )
+    const post = (body: string) => a.request('/b', { method: 'POST', body, headers: { 'content-type': 'text/plain' } })
+
+    expect((await post('x'.repeat(11))).status).toBe(413)
+    expect((await post('x'.repeat(10))).status).toBe(200)
+  })
+
+  it('expires a request at a timeout a hook writes', async () => {
+    const observer = heldObserver()
+    const a = await boot(a =>
+      a
+        .use(
+          rewriting(route => {
+            route.timeout = 50 * Millisecond
+          }),
+        )
+        .mount(new Router('/t').get('/').handler(observer.hook)),
+    )
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    try {
+      const answering = a.request('/t')
+      await observer.started
+      await vi.advanceTimersByTimeAsync(50 * Millisecond)
+      const res = await answering
+
+      expect(res.status).toBe(503)
+    } finally {
+      observer.release()
+      vi.useRealTimers()
+    }
+  })
+
+  it("replaces the route's schema with a schema a hook writes", async () => {
+    const a = await boot(a =>
+      a
+        .use(
+          rewriting(route => {
+            route.schema = { headers: $t.Object({ 'x-need': $t.String() }) }
+          }),
+        )
+        .mount(
+          new Router('/s')
+            .post('/')
+            .schema({ body: $t.Object({ a: $t.String() }) })
+            .handler(() => 'ok'),
+        ),
+    )
+    const post = (headers: Record<string, string>) =>
+      a.request('/s', {
+        method: 'POST',
+        body: JSON.stringify({ a: 1 }),
+        headers: { 'content-type': 'application/json', ...headers },
+      })
+
+    expect((await post({})).status).toBe(400)
+    expect((await post({ 'x-need': 'yes' })).status).toBe(200)
+  })
+
+  it('answers with a handler a hook wraps', async () => {
+    const a = await boot(a =>
+      a
+        .use(
+          rewriting(route => {
+            const handler = route.handler
+            route.handler = ctx => ({ wrapped: handler(ctx) })
+          }),
+        )
+        .mount(new Router('/w').get('/').handler(() => 'inner')),
+    )
+
+    expect(await (await a.request('/w')).json()).toEqual({ wrapped: 'inner' })
+  })
+
+  it('serves a route at the methods and url a hook moves it to', async () => {
+    const a = await boot(a =>
+      a
+        .use(
+          rewriting(route => {
+            route.url = '/new'
+            route.methods = ['GET', 'PUT']
+          }),
+        )
+        .mount(new Router('/m').get('/old').handler(() => 'moved')),
+    )
+
+    expect((await a.request('/new')).status).toBe(200)
+    expect((await a.request('/new', { method: 'PUT' })).status).toBe(200)
+    expect((await a.request('/new', { method: 'HEAD' })).status).toBe(200)
+    expect((await a.request('/m/old')).status).toBe(404)
+    expect((await a.request('/m/old', { method: 'PUT' })).status).toBe(404)
+  })
+
+  it('answers the status, content type and headers a hook writes', async () => {
+    const a = await boot(a =>
+      a
+        .use(
+          rewriting(route => {
+            route.statusCode = 201
+            route.contentType = 'text/x-written'
+            route.header = new Map([['x-written', 'yes']])
+          }),
+        )
+        .mount(new Router('/h').get('/').handler(() => 'ok')),
+    )
+
+    const res = await a.request('/h')
+
+    expect(res.status).toBe(201)
+    expect(res.headers.get('content-type')).toBe('text/x-written')
+    expect(res.headers.get('x-written')).toBe('yes')
+  })
+
+  it('shows a later hook and ctx.route what a hook wrote', async () => {
+    const seen: Array<number | undefined> = []
+    const a = await boot(a =>
+      a
+        .use(
+          rewriting(route => {
+            route.bodyLimit = 1 * KiB
+          }),
+        )
+        .use(rewriting(route => void seen.push(route.bodyLimit)))
+        .onRequest(ctx => void seen.push(ctx.route?.bodyLimit))
+        .mount(new Router('/r').get('/').handler(() => 'ok')),
+    )
+
+    await a.request('/r')
+
+    expect(seen).toEqual([1 * KiB, 1 * KiB])
+  })
+
+  it('changes nothing the router does for a constraint a hook writes', async () => {
+    const a = await boot(a =>
+      a
+        .use(
+          rewriting(route => {
+            route.options.constraints = version('2.0.0').constraints
+          }),
+        )
+        .mount(new Router('/c').get('/').handler(() => 'ok')),
+    )
+
+    expect((await a.request('/c')).status).toBe(200)
+  })
+
+  it('keeps the declared constraints when a hook deletes one from the declared map', async () => {
+    const a = await boot(a =>
+      a
+        .use(
+          rewriting(route => {
+            route.options.constraints?.delete('version')
+          }),
+        )
+        .mount(
+          new Router('/c')
+            .config(version('2.0.0'))
+            .get('/')
+            .handler(() => 'ok'),
+        ),
+    )
+
+    expect((await a.request('/c')).status).toBe(404)
+    expect((await a.request('/c', { headers: { 'accept-version': '2.0.0' } })).status).toBe(200)
+  })
+
+  it('adds a HEAD route for a route a hook turns into a GET, and none for one it turns from a GET', async () => {
+    const a = await boot(a =>
+      a
+        .use(
+          rewriting(route => {
+            route.methods = route.url === '/m/post' ? ['GET'] : ['POST']
+          }),
+        )
+        .mount(
+          new Router('/m')
+            .post('/post')
+            .handler(() => 'was post')
+            .get('/get')
+            .handler(() => 'was get'),
+        ),
+    )
+
+    expect((await a.request('/m/post', { method: 'HEAD' })).status).toBe(200)
+    expect((await a.request('/m/get', { method: 'HEAD' })).status).toBe(404)
+  })
+
+  it('serializes the answer with a response schema a hook writes', async () => {
+    const a = await boot(a =>
+      a
+        .use(
+          rewriting(route => {
+            route.schema = { response: { 200: $t.Object({ id: $t.Integer() }) } }
+          }),
+        )
+        .mount(new Router('/r').get('/').handler(() => ({ id: 1, secret: 'x' }))),
+    )
+
+    expect(await (await a.request('/r')).json()).toEqual({ id: 1 })
+  })
+
+  it('reads the body as a hook writes bodyAs', async () => {
+    const a = await boot(a =>
+      a
+        .use(
+          rewriting(route => {
+            route.bodyAs = 'buffer'
+          }),
+        )
+        .mount(
+          new Router('/b').post('/').handler(ctx => {
+            const body = ctx.req.body() as unknown
+            return { bytes: body instanceof Uint8Array, text: new TextDecoder().decode(body as Uint8Array) }
+          }),
+        ),
+    )
+
+    const res = await a.request('/b', { method: 'POST', body: 'raw', headers: { 'content-type': 'text/plain' } })
+
+    expect(await res.json()).toEqual({ bytes: true, text: 'raw' })
+  })
+
+  it('does not fail start-up for an async hook that slipped past the types', async () => {
+    const a = await boot(a =>
+      a
+        .use(({ server }) => {
+          server.onRoute((async () => undefined) as unknown as () => void)
+        })
+        .mount(new Router('/a').get('/').handler(() => 'ok')),
+    )
+
+    expect((await a.request('/a')).status).toBe(200)
+  })
+
+  it('serves a declared timeout a hook corrects', async () => {
+    const a = createWebApplication({ adapter: adapter() })
+      .use(
+        rewriting(route => {
+          route.timeout = 5 * Second
+        }),
+      )
+      .mount(
+        new Router('/t')
+          .get('/')
+          .timeout(0)
+          .handler(() => 'ok'),
+      )
+    app = a as App
+
+    await expect(a.bootstrap()).resolves.toBe(undefined)
+  })
+
+  it('fails start-up for a body limit a hook writes that is not a size', async () => {
+    const a = createWebApplication({ adapter: adapter() })
+      .use(
+        rewriting(route => {
+          route.bodyLimit = 1.5
+        }),
+      )
+      .mount(new Router('/b').post('/').handler(() => 'ok'))
+    app = a as App
+
+    await expect(a.bootstrap()).rejects.toBeInstanceOf(ErrConfiguration)
+  })
+
+  it('fails start-up for a hook that writes GET on a route with a body schema', async () => {
+    const a = createWebApplication({ adapter: adapter() })
+      .use(
+        rewriting(route => {
+          route.methods = ['GET']
+        }),
+      )
+      .mount(
+        new Router('/g')
+          .post('/')
+          .schema({ body: $t.Object({ a: $t.String() }) })
+          .handler(() => 'ok'),
+      )
+    app = a as App
+
+    await expect(a.bootstrap()).rejects.toBeInstanceOf(ErrConfiguration)
+  })
+})
+
+/** A router that answers `body` at `path`, marked as one a hook mounted: the hooks that mount skip it. */
+function companion(path: string, body = 'companion'): AnyRouter {
+  return new Router(path)
+    .config({ testCompanion: true })
+    .get('/')
+    .handler(() => body)
+}
+
+/** A plugin whose `onRoute` hook mounts `build()` through the route's own `server`, for every route but a companion. */
+function mounting(build: () => AnyRouter): HTTPPlugin {
+  return ({ server }) => {
+    server.onRoute((route, kit) => {
+      if (route.options.testCompanion) {
+        return
+      }
+
+      kit.server.mount(build())
+    })
+  }
+}
+
+describe('an onRoute hook that mounts', () => {
+  it("nests a mounted route under the route's router", async () => {
+    const a = await boot(a =>
+      a.use(mounting(() => companion('/companion'))).mount(
+        new Router('/admin')
+          .guards([DenyGuard])
+          .get('/')
+          .handler(() => 'admin'),
+      ),
+    )
+
+    expect((await a.request('/admin/companion')).status).toBe(403)
+    expect((await a.request('/companion')).status).toBe(404)
+  })
+
+  it('runs every hook that covers a mounted route', async () => {
+    const urls: string[] = []
+    const a = await boot(a =>
+      a
+        .use(mounting(() => companion('/companion')))
+        .use(({ server }) => {
+          server.onRoute(route => void urls.push(route.url))
+        })
+        .mount(new Router('/src').get('/').handler(() => 'src')),
+    )
+
+    expect(urls).toEqual(['/src/companion', '/src'])
+    expect((await a.request('/src/companion')).status).toBe(200)
+  })
+
+  it("mounts in the plugin's own scope through the server the plugin closed over", async () => {
+    const a = await boot(a =>
+      a
+        .use(({ server }) => {
+          server.onRoute(route => {
+            if (!route.options.testCompanion) {
+              server.mount(companion('/companion'))
+            }
+          })
+        })
+        .mount(new Router('/admin').get('/').handler(() => 'admin')),
+    )
+
+    expect((await a.request('/companion')).status).toBe(200)
+    expect((await a.request('/admin/companion')).status).toBe(404)
+  })
+
+  it('fails start-up for a mounted router that uses a plugin', async () => {
+    const a = createWebApplication({ adapter: adapter() })
+      .use(mounting(() => companion('/companion').use(() => undefined)))
+      .mount(new Router('/src').get('/').handler(() => 'src'))
+    app = a as App
+
+    await expect(a.bootstrap()).rejects.toBeInstanceOf(ErrConfiguration)
+  })
+
+  it('fails start-up for a mounted route that asks for authorization with no authentication', async () => {
+    const a = createWebApplication({ adapter: adapter() })
+      .use(
+        mounting(() =>
+          new Router('/secret')
+            .config({ testCompanion: true })
+            .authorize()
+            .get('/', () => 'secret'),
+        ),
+      )
+      .mount(new Router('/src').get('/').handler(() => 'src'))
+    app = a as App
+
+    await expect(a.bootstrap()).rejects.toBeInstanceOf(ErrAuthenticationRequired)
+  })
+
+  it('fails start-up for a mounted route at a method and path another route holds', async () => {
+    const a = createWebApplication({ adapter: adapter() })
+      .use(mounting(() => companion('/taken')))
+      .mount(
+        new Router('/src')
+          .get('/')
+          .handler(() => 'src')
+          .get('/taken')
+          .config({ testCompanion: true })
+          .handler(() => 'taken'),
+      )
+    app = a as App
+
+    await expect(a.bootstrap()).rejects.toBeInstanceOf(ErrRouteConflict)
+  })
+
+  it('matches a mounted router by a version no other route declares, and varies on it', async () => {
+    const a = await boot(a =>
+      a
+        .use(
+          mounting(() =>
+            new Router('/versioned')
+              .config(version('2.0.0'), { testCompanion: true })
+              .get('/')
+              .handler(() => 'v2'),
+          ),
+        )
+        .mount(new Router('/src').get('/').handler(() => 'src')),
+    )
+
+    const matched = await a.request('/src/versioned', { headers: { 'accept-version': '2.0.0' } })
+    const unmatched = await a.request('/src/versioned')
+
+    expect(matched.status).toBe(200)
+    expect(matched.headers.get('vary')).toBe(kVersionHeader)
+    expect(unmatched.status).toBe(404)
+  })
+
+  it('nests a router mounted from a mounted route under it', async () => {
+    const nesting: HTTPPlugin = ({ server }) => {
+      server.onRoute((route, kit) => {
+        if (route.url === '/src') {
+          kit.server.mount(new Router('/one').get('/').handler(() => 'one'))
+        } else if (route.url === '/src/one') {
+          kit.server.mount(new Router('/two').get('/').handler(() => 'two'))
+        }
+      })
+    }
+    const a = await boot(a => a.use(nesting).mount(new Router('/src').get('/').handler(() => 'src')))
+
+    const res = await a.request('/src/one/two')
+
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('two')
+  })
+})
+
+@Injectable()
+class Greeter {
+  readonly value = 'injected'
+}
+
+describe('a route an onRoute hook mounted', () => {
+  it('refuses a mount through a kept hook server once the routes have registered', async () => {
+    let kept: RouteScopeServer | undefined
+    let refused: unknown
+    const a = await boot(a =>
+      a
+        .use(({ server }) => {
+          server.onRoute((_route, kit) => {
+            kept = kit.server
+          })
+          server.onReady(() => {
+            try {
+              kept!.mount(companion('/late'))
+            } catch (err) {
+              refused = err
+            }
+          })
+        })
+        .mount(new Router('/src').get('/').handler(() => 'src')),
+    )
+
+    expect(refused).toBeInstanceOf(ErrConfiguration)
+    expect((await a.request('/src/late')).status).toBe(404)
+  })
+
+  it("runs the request hooks of the route's scope on a route a hook mounted there", async () => {
+    const seen: string[] = []
+    const a = await boot(a =>
+      a.use(mounting(() => companion('/companion'))).mount(
+        new Router('/p')
+          .use(({ server }) => {
+            server.onRequest(ctx => void seen.push(ctx.req.path))
+          })
+          .get('/')
+          .handler(() => 'p'),
+      ),
+    )
+
+    expect((await a.request('/p/companion')).status).toBe(200)
+    expect(seen).toEqual(['/p/companion'])
+  })
+
+  it('answers HEAD on a GET route a hook mounted', async () => {
+    const a = await boot(a =>
+      a.use(mounting(() => companion('/companion'))).mount(new Router('/src').get('/').handler(() => 'src')),
+    )
+
+    expect((await a.request('/src/companion', { method: 'HEAD' })).status).toBe(200)
+  })
+
+  it("hands a mounted route the dependencies its place's router declared", async () => {
+    const a = await boot(a =>
+      a
+        .use(
+          mounting(() =>
+            new Router('/companion')
+              .config({ testCompanion: true })
+              .get('/')
+              .handler(((_ctx: IContext, deps: { svc: Greeter }) => deps.svc.value) as never),
+          ),
+        )
+        .mount(
+          new Router('/p')
+            .inject({ svc: Greeter })
+            .get('/')
+            .handler(() => 'p'),
+        ),
+    )
+
+    const res = await a.request('/p/companion')
+
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('injected')
+  })
+})
+
+// A decorated class is served by every default container built after it: these two run last, each with a container of
+// its own.
+describe('an onRoute hook under a controller', () => {
+  it("hands a hook its route's own scope as kit.server", async () => {
+    const prefixes: string[] = []
+    const recording: HTTPPlugin = ({ server }) => {
+      server.onRoute((_route, kit) => void prefixes.push(kit.server.prefix))
+    }
+    @Controller('/pets')
+    class Pets {
+      @Get('/')
+      list() {
+        return []
+      }
+    }
+    const container = new CaffeineIoC({ decorators: false })
+    container.bind(Pets, t => t.toSelf().labels(Keys.CONTROLLER))
+    app = createWebApplication({ adapter: adapter(), container }) as App
+    app.use(recording).mount(new Router('/outer').mount(new Router('/inner').get('/').handler(() => 'ok')))
+    await app.bootstrap()
+
+    expect(prefixes.sort()).toEqual(['/outer/inner', '/pets'])
+  })
+
+  it("nests a mounted route under a controller's path", async () => {
+    @Controller('/pets')
+    class Pets {
+      @Get('/')
+      list() {
+        return []
+      }
+    }
+    const container = new CaffeineIoC({ decorators: false })
+    container.bind(Pets, t => t.toSelf().labels(Keys.CONTROLLER))
+    const a = createWebApplication({ adapter: adapter(), container }).use(mounting(() => companion('/companion')))
+    app = a as App
+    await a.bootstrap()
+
+    expect((await a.request('/pets/companion')).status).toBe(200)
+    expect((await a.request('/companion')).status).toBe(404)
+  })
+})
+
+describe('a route an onRoute hook mounted under a guarded controller', () => {
+  it("guards a route a hook mounted under the controller with the controller's guards", async () => {
+    @UseGuards(DenyGuard)
+    @Controller('/vault')
+    class Vault {
+      @Get('/')
+      list() {
+        return []
+      }
+    }
+    const container = new CaffeineIoC({ decorators: false })
+    container.bind(Vault, t => t.toSelf().labels(Keys.CONTROLLER))
+    container.bind(DenyGuard, t => t.toSelf())
+    const a = createWebApplication({ adapter: adapter(), container }).use(mounting(() => companion('/companion')))
+    app = a as App
+    await a.bootstrap()
+
+    expect((await a.request('/vault')).status).toBe(403)
+    expect((await a.request('/vault/companion')).status).toBe(403)
   })
 })

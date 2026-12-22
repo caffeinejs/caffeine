@@ -170,4 +170,22 @@ describe('a controller scope', () => {
 
     expect(group!.scopes?.map(scope => scope.path)).toEqual(['/v1/pets'])
   })
+
+  it('a controller that uses no plugin is a scope at its own path', async () => {
+    @Controller('/pets')
+    class Pets {
+      @Get('/')
+      list() {
+        return []
+      }
+    }
+
+    const container = new CaffeineIoC({ decorators: false })
+    container.bind(Pets, t => t.toSelf().labels(Keys.CONTROLLER))
+    await container.init()
+
+    const [group] = new ControllerRouteSource().collect(container)
+
+    expect(group!.scopes?.map(scope => scope.path)).toEqual(['/pets'])
+  })
 })
