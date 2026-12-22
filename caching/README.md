@@ -348,11 +348,13 @@ narrow case that stays.
 ### Tags for a CDN
 
 A CDN or Varnish in front of the application purges by the same idea, under the name cache tags or surrogate keys.
-`tagHeader` sends each response's tags in the header the CDN reads, written by a function of your own:
+`tagHeader` sends each response's tags in the header the CDN reads. The tags are joined with a space under
+`Surrogate-Key`, as Fastly reads them, and with a comma under any other name; `format` writes the value instead:
 
 ```ts
-HTTPCaching(b => b.store(store).tagHeader({ name: 'Surrogate-Key', format: tags => tags.join(' ') })) // Fastly
-HTTPCaching(b => b.store(store).tagHeader({ name: 'Cache-Tag', format: tags => tags.join(',') })) // Cloudflare
+HTTPCaching(b => b.store(store).tagHeader({ name: 'Surrogate-Key' })) // Fastly: "catalog pets"
+HTTPCaching(b => b.store(store).tagHeader({ name: 'Cache-Tag' })) // Cloudflare: "catalog,pets"
+HTTPCaching(b => b.store(store).tagHeader({ name: 'xkey', format: tags => tags.join(' ') })) // Varnish
 ```
 
 - It goes on every response the route gives to a method it caches, whatever its status, the `304`s included. An answer
@@ -362,7 +364,7 @@ HTTPCaching(b => b.store(store).tagHeader({ name: 'Cache-Tag', format: tags => t
   set `privacy: 'public'` to tag those. It replaces a header of that name the handler or a hook wrote.
 - A hit carries the header of the entry it serves: the tags of the request that stored it, which its eviction goes by.
   An entry stored before `tagHeader` was set or changed keeps the header it holds until it expires.
-- `format` answers for the CDN's separator and limits, and for encoding a tag read from the request. A value that is not
+- A `format` of your own answers for the CDN's separator and limits, and for encoding a tag read from the request. A value that is not
   a valid header field value, or a `format` that throws, leaves the header out of the response and of its entry, and
   `onError` is told with the operation `tag-header`.
 - The tags reach every client the CDN does not remove the header for.
@@ -499,7 +501,7 @@ context, with the `container` and the application `logger`.
       .statusHeader('X-Cache')
       .varyByQuery(['page', 'q'])
       .maxEntrySize(1 * MiB)
-      .tagHeader({ name: 'Surrogate-Key', format: tags => tags.join(' ') })
+      .tagHeader({ name: 'Surrogate-Key' })
       .storeTimeout(250 * Millisecond)
       .lockTimeout(5 * Second)
       .observer(loggingCacheObserver(logger)),
@@ -518,7 +520,7 @@ context, with the `container` and the application `logger`.
 | `storeTimeout`  | How long one store call may take. Default two seconds. See "When the store fails".                                                                                            |
 | `lockTimeout`   | How long a request waits for another's handler run. Default ten seconds. With `lock`, also the longest the cache waits for it.                                                |
 | `lock`          | A lock the replicas share, or a token. See "One handler run per miss, across replicas".                                                                                       |
-| `tagHeader`     | The header that names each response's tags to a CDN, and the function that writes its value. Off by default. See "Tags for a CDN".                                            |
+| `tagHeader`     | The header that names each response's tags to a CDN, and optionally the function that writes its value. Off by default. See "Tags for a CDN".                                 |
 
 `store`, `etagGenerator`, `observer` and `lock` each take the value or a container token. A token bound to nothing fails
 at `app.bootstrap()`, and so does a missing `store`. Nothing is bound into the container for you.

@@ -1296,20 +1296,62 @@ describe('the tag header', () => {
     expect(tagOf(hit)).toBe('catalog pets')
   })
 
-  it('writes the name and the value it is given, on a miss, a hit and a 304', async () => {
-    const app = await start(catalog().define, { tagHeader: { name: 'Cache-Tag', format: tags => tags.join(',') } })
+  // Fastly splits its key header on spaces; Cloudflare, Akamai, Google Cloud CDN and CloudFront split theirs on commas.
+  it.each([
+    ['Surrogate-Key', 'catalog pets'],
+    ['surrogate-KEY', 'catalog pets'],
+    ['Cache-Tag', 'catalog,pets'],
+    ['Edge-Cache-Tag', 'catalog,pets'],
+  ])('joins the tags for %s when no format is given', async (name, value) => {
+    const app = await start(catalog().define, { tagHeader: { name } })
 
     const miss = await app.request('/catalog')
-    expect(miss.headers.get('cache-tag')).toBe('catalog,pets')
+    expect(miss.headers.get(name)).toBe(value)
+
+    const hit = await app.request('/catalog')
+    expect(hit.headers.get('x-cache')).toBe('HIT')
+    expect(hit.headers.get(name)).toBe(value)
+  })
+
+  it('leaves out a joined value the server would refuse when no format is given', async () => {
+    const recording = recorder()
+    const app = await start(
+      router => {
+        router
+          .get('/search')
+          .config({ cache: { ttl: 60 * Second, tags: req => [`q:${req.query('q')}`] } })
+          .handler(() => 'results')
+      },
+      { tagHeader: { name: 'Cache-Tag' }, observer: recording.observer },
+    )
+
+    const first = await app.request('/search?q=%C4%80')
+    expect(first.status).toBe(200)
+    expect(first.headers.get('cache-tag')).toBe(null)
+    expect(recording.errors).toHaveLength(1)
+    expect(recording.errors[0]!.operation).toBe('tag-header')
+    expect(recording.errors[0]!.error).toBeInstanceOf(ErrConfiguration)
+
+    const second = await app.request('/search?q=%C4%80')
+    expect(second.status).toBe(200)
+    expect(second.headers.get('x-cache')).toBe('HIT')
+    expect(second.headers.get('cache-tag')).toBe(null)
+  })
+
+  it('writes the name and the value it is given, on a miss, a hit and a 304', async () => {
+    const app = await start(catalog().define, { tagHeader: { name: 'Cache-Tag', format: tags => tags.join('|') } })
+
+    const miss = await app.request('/catalog')
+    expect(miss.headers.get('cache-tag')).toBe('catalog|pets')
     expect(tagOf(miss)).toBe(null)
 
     const hit = await app.request('/catalog')
     expect(hit.headers.get('x-cache')).toBe('HIT')
-    expect(hit.headers.get('cache-tag')).toBe('catalog,pets')
+    expect(hit.headers.get('cache-tag')).toBe('catalog|pets')
 
     const revalidated = await app.request('/catalog', { headers: { 'if-none-match': hit.headers.get('etag')! } })
     expect(revalidated.status).toBe(304)
-    expect(revalidated.headers.get('cache-tag')).toBe('catalog,pets')
+    expect(revalidated.headers.get('cache-tag')).toBe('catalog|pets')
   })
 
   it('leaves out the tag header the handler wrote when format throws, on the miss and the hit', async () => {

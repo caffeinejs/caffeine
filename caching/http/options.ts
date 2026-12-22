@@ -80,7 +80,8 @@ export interface HTTPCachingOptions {
   maxEntrySize?: ByteSize
   /**
    * The response header that names each response's tags to a CDN, so that it can purge by them, such as
-   * `{ name: 'Surrogate-Key', format: tags => tags.join(' ') }` for Fastly. Off by default.
+   * `{ name: 'Surrogate-Key' }` for Fastly. Off by default. Without a `format`, the tags are joined with a space under
+   * `Surrogate-Key` and with a comma under any other name.
    *
    * Written on every response the route gives to a method it caches, whatever its status, the `304`s included, over a
    * header of that name the handler wrote. Not on an answer a hook gives before the cache runs, nor on a response that

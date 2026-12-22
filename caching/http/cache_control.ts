@@ -96,10 +96,11 @@ export type CacheTags = string[] | ((req: IContext['req']) => readonly string[])
 export interface CacheTagHeader {
   name: string
   /**
-   * The value, such as `tags => tags.join(' ')` for Fastly. It answers for the CDN's separator and limits, and for
-   * encoding a tag read from the request.
+   * The value. It answers for the CDN's separator and limits, and for encoding a tag read from the request. Unset, the
+   * tags are joined with a space under `Surrogate-Key`, as Fastly reads them, and with a comma under any other name, as
+   * Cloudflare, Akamai, Google Cloud CDN and CloudFront do.
    */
-  format: (tags: readonly string[]) => string
+  format?: (tags: readonly string[]) => string
 }
 
 export interface CacheControlOptions {
@@ -368,6 +369,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
   const maxEntrySize = deps.maxEntrySize ?? DEFAULT_MAX_ENTRY_SIZE
   const tagHeader = deps.tagHeader
   const tagHeaderName = tagHeader?.name.toLowerCase()
+  const tagSeparator = tagHeaderName === 'surrogate-key' ? ' ' : ','
 
   // Resolved here, once per route. Every call site below is `observer?.onX?.({...})`: the optional call
   // short-circuits before its argument is built, so an unobserved route allocates no event.
@@ -541,7 +543,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
 
     let value: string
     try {
-      value = tagHeader!.format(tags)
+      value = tagHeader!.format === undefined ? tags.join(tagSeparator) : tagHeader!.format(tags)
     } catch (error) {
       observer?.onError?.({ route: routeOf(ctx), operation: 'tag-header', error })
       return
@@ -551,9 +553,11 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
       // The value is left out of the message: it can come from the request.
       const error = new ErrConfiguration(
         errMessage(
-          `Cannot send the "${tagHeader!.name}" header on "${routeMethods(route)} ${route.url}": format returned a value that is not a valid header field value`,
+          `Cannot send the "${tagHeader!.name}" header on "${routeMethods(route)} ${route.url}": its value is not a valid header field value`,
         )
-          .solutions('Encode a tag read from the request in format, such as with encodeURIComponent')
+          .solutions(
+            "Encode a tag read from the request, in the route's tags function or in format, such as with encodeURIComponent",
+          )
           .reference('@caffeinejs/http', ErrConfiguration)
           .build(),
       )
