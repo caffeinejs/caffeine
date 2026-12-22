@@ -2,7 +2,7 @@ import type { EventEmitter } from 'node:events'
 
 import { FeatureBuilder, kFeatureName, type FeatureConfigureKit, type FeatureConfigurer } from '@caffeinejs/application'
 import { Logger, newNoopLogger } from '@caffeinejs/application/logger'
-import { $i, DeferredCtor, isValidKey, Scopes, token, type InjectionsFor, type InjectionToken } from '@caffeinejs/di'
+import { $i, isValidKey, Scopes, token, type InjectionsFor, type InjectionToken } from '@caffeinejs/di'
 import { formatDuration, MAX_TIMER_DELAY, type Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
@@ -195,11 +195,9 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
         .internal(),
     )
 
-    // A key is resolved at `init()`, so a backend bound after this feature configures is found. A deferred key is
-    // unwrapped here: by now its module has loaded, and a constructor injection does not take a bare `DeferredCtor`.
-    const backendKey = backend instanceof DeferredCtor ? backend.unwrap() : backend
+    // A key is resolved at `init()`, so a backend bound after this feature configures is found.
     const injections: InjectionsFor<ConstructorParameters<typeof CaffeineDistLock>> = [
-      isValidKey<DistLockBackend>(backendKey) ? backendKey : $i.just(backendKey),
+      isValidKey<DistLockBackend>(backend) ? backend : $i.just(backend),
       $i.just(options),
       loggerKey,
     ]

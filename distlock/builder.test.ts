@@ -2,7 +2,7 @@ import { createApplication, ErrFeatureAlreadyInstalled, newConfiguration } from 
 import { InlineConfigSource } from '@caffeinejs/application/config/inline'
 import { newNoopLogger } from '@caffeinejs/application/logger'
 import { $t, type InferSchema } from '@caffeinejs/application/schema'
-import { CaffeineIoC, DeferredCtor, ErrScopeMismatch, Scopes } from '@caffeinejs/di'
+import { CaffeineIoC, ErrScopeMismatch, Scopes } from '@caffeinejs/di'
 import { formatDuration, MAX_TIMER_DELAY } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -109,21 +109,6 @@ describe('DistLockBuilder.backend given a key', () => {
     const app = createApplication({ container }).install(DistributedLock(d => d.backend(DistLockBackend)))
 
     await expect(app.bootstrap()).rejects.toBeInstanceOf(ErrScopeMismatch)
-  })
-
-  it('resolves a backend given as a deferred key', async () => {
-    const backend = new CountingBackend()
-    const container = new CaffeineIoC({ decorators: false })
-    container.bind(CountingBackend, t => t.toValue(backend))
-    const app = createApplication({ container }).install(
-      DistributedLock(d => d.backend(new DeferredCtor(() => CountingBackend))),
-    )
-    await app.bootstrap()
-    opened.push(() => app.close())
-
-    await container.get(DistLock).tryAcquire('k')
-
-    expect(backend.attempts).toBe(1)
   })
 })
 
