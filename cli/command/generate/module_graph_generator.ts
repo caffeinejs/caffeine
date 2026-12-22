@@ -37,7 +37,7 @@ export async function generateModuleGraph(
   const depths = opts.config.depths ?? {}
   const maxDepth = opts.config.maxDepth ?? DEFAULT_MAX_DEPTH
   const skip = opts.config.skip ?? []
-  const exclude = [...(opts.config.exclude ?? []), `**/*${GENERATED_MOD_SUFFIX}`]
+  const exclude = [...(opts.config.exclude ?? []), '**/node_modules/**', `**/*${GENERATED_MOD_SUFFIX}`]
   const moduleName = opts.config.moduleName ?? (name => name)
 
   const tsconfigPath = resolve(opts.cwd, opts.config.tsconfig ?? 'tsconfig.json')
