@@ -41,6 +41,7 @@ import {
   compileSerializers,
   connectionFields,
   HeldStream,
+  kChunkFailure,
   kAbandon,
   kClientLeft,
   kOnClientLeave,
@@ -707,7 +708,7 @@ class InFlight implements SendHooks, WorkKeeper, Drainable {
    * Runs `onResponse` or `onRequestAborted`, then `onRequestEnd`, then releases the request scope and the drain,
    * once. An arrow: a platform may call it detached.
    */
-  readonly sent = (whole: boolean): void => {
+  readonly sent = (whole: boolean, failure?: unknown): void => {
     if (this.#finished) {
       return
     }
@@ -718,7 +719,7 @@ class InFlight implements SendHooks, WorkKeeper, Drainable {
     this.ctx?.markResponded()
 
     const gone = !whole || this.#leaving !== undefined || this.#cutReason !== undefined
-    const first = gone ? this.#leave(this.#cutReason) : this.#run('onResponse')
+    const first = gone ? this.#leave(this.#cutReason ?? failure) : this.#run('onResponse')
     const ran = isThenable(first) ? first.then(() => this.#run('onRequestEnd')) : this.#run('onRequestEnd')
     if (isThenable(ran)) {
       const release = (): void => this.#release()
@@ -1466,7 +1467,7 @@ class Pipeline<N, R> {
     const head = this.#head
     let payload = this.#outgoing()
 
-    if (payload !== null && status === 204) {
+    if (status === 204) {
       payload = dropped(payload)
       delete headers['content-length']
       delete headers['content-type']
@@ -1483,7 +1484,7 @@ class Pipeline<N, R> {
       payload = dropped(payload)
       headers['content-length'] = '0'
     } else if (payload === null) {
-      if (status !== 204 && status !== 304 && (!head || this.#store.twin)) {
+      if (status !== 304 && (!head || this.#store.twin)) {
         headers['content-length'] = '0'
       }
     } else {
@@ -1494,8 +1495,27 @@ class Pipeline<N, R> {
       }
 
       if (head) {
-        payload = dropped(payload)
+        // The answer says 200 where the GET fails: only the log tells.
+        const held = ctx.heldStream
+        held?.onFailure(err => this.#logLate({ reqId: ctx.req.id, err }, 'The body of a HEAD answer failed'))
+        // The source itself: cancelled as web bytes, one that works fails with an `AbortError`.
+        payload = dropped(held ?? payload)
       }
+    }
+
+    // A Node stream that failed while it was held, or while a chunked body was, is answered as an error: nothing has gone
+    // out yet.
+    const heldFailure = payload === null ? undefined : ctx.heldStream?.failure
+    const failure = heldFailure ?? ctx[kChunkFailure]?.(payload)
+    if (failure !== undefined) {
+      if (this.#answeringError) {
+        this.#logSend(failure, 'Cannot send the answer')
+      }
+      if (heldFailure !== undefined) {
+        // Its failure ended it: nothing is left to drop. A chunked body may hold other sources open.
+        ctx.replacePayload(null)
+      }
+      return this.#answerAgain(failure)
     }
 
     // No trailer follows an answer that cannot carry one (RFC 9110 §15.3.5, §15.4.5; RFC 9112 §6.3).

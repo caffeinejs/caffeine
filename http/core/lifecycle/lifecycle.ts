@@ -101,7 +101,8 @@ export type OnAfterHandlerHook<V = Record<never, never>, C = Record<never, never
  * the runtime refuses to send its headers.
  *
  * Exactly one of `onResponse` and `onRequestAborted` runs, the second when the request ends before its answer has left
- * whole. `onRequestEnd` runs last, after either.
+ * whole: `ctx.signal.reason` tells a streamed answer that failed from a client that left. `onRequestEnd` runs last, after
+ * either.
  */
 export interface RequestHooks<V = Record<never, never>, C = Record<never, never>> {
   onRequest: RequestHook<V, C>

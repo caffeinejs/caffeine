@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { newNoopLogger } from '@caffeinejs/application/logger'
 import {
   $p,
   Args,
@@ -507,6 +508,80 @@ describe('bun() on Bun', () => {
       { hook: 'onRequestAborted', path: '/endless' },
       { hook: 'onRequestEnd', path: '/endless' },
     ])
+  })
+
+  it('aborts ctx.signal with the failure of a streamed answer that fails part-way', async () => {
+    const failure = new Error('the source failed')
+    const reason = Promise.withResolvers<unknown>()
+    const held = Promise.withResolvers<void>()
+    let pulled = false
+    const { origin } = await serve(LOCAL, {}, app => {
+      app
+        .onRequestEnd(ctx => reason.resolve(ctx.signal.reason))
+        .mount(
+          new Router('/broken').get('/').handler(
+            () =>
+              new ReadableStream<Uint8Array>({
+                async pull(controller) {
+                  if (pulled) {
+                    await held.promise
+                    throw failure
+                  }
+                  pulled = true
+                  controller.enqueue(new Uint8Array(16 * 1024))
+                },
+              }),
+          ),
+        )
+    })
+
+    const reader = (await fetch(`${origin}/broken`)).body!.getReader()
+    expect((await reader.read()).done).toBe(false)
+    held.resolve()
+
+    await expect(reader.read()).rejects.toThrow()
+    expect(await reason.promise).toBe(failure)
+  })
+
+  it('logs the failure of a web stream whose cancel fails once its client leaves', async () => {
+    const failure = new Error('the cursor would not close')
+    const logged = Promise.withResolvers<void>()
+    let failures = 0
+    const { origin } = await serve(LOCAL, {}, app => {
+      app
+        .logger(b =>
+          b.use({
+            ...newNoopLogger(),
+            error: (fields: unknown) => {
+              if ((fields as { err?: unknown }).err === failure) {
+                failures++
+                logged.resolve()
+              }
+            },
+          }),
+        )
+        .mount(
+          new Router('/endless').get('/').handler(
+            () =>
+              new ReadableStream<Uint8Array>({
+                pull(controller) {
+                  controller.enqueue(new Uint8Array(16 * 1024))
+                },
+                cancel() {
+                  throw failure
+                },
+              }),
+          ),
+        )
+    })
+    const client = new AbortController()
+    const res = await fetch(`${origin}/endless`, { signal: client.signal })
+    await res.body!.getReader().read()
+
+    client.abort()
+    await logged.promise
+
+    expect(failures).toBe(1)
   })
 
   // An idle keep-alive connection must not hold the exit until Bun's 72 s idle cut, past this test's budget.

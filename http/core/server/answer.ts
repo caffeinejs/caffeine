@@ -39,6 +39,12 @@ export const kClientLeft = Symbol('caffeine.http.client.left')
 export const kOnClientLeave = Symbol('caffeine.http.client.on-leave')
 
 /**
+ * On `Context`, once it is answered with a chunked body: what a Node stream that body is reading has failed with, for the
+ * payload that body goes out as; `undefined` for another payload.
+ */
+export const kChunkFailure = Symbol('caffeine.http.answer.chunk-failure')
+
+/**
  * On `Context`: a server close cut the request before it was answered: what waits for its client to leave is called
  * now, and what is added later at once.
  */
@@ -296,7 +302,7 @@ export type ChunkSource = AsyncIterable<unknown> | Generator<unknown, unknown, u
 type ChunkIterator = AsyncIterator<unknown> | Iterator<unknown>
 const TEXT = 'text/plain; charset=utf-8'
 const DONE: IteratorReturnResult<undefined> = { done: true, value: undefined }
-const noop = (): void => undefined
+export const noop = (): void => undefined
 /** The serializer for a status and the answer's media type, `'application/json'` by default. */
 export type SerializerLookup = (status: number, type?: string) => CompiledSerializer | undefined
 
@@ -432,11 +438,13 @@ export function answer(ctx: Context, result: unknown, unwrapped = false, firstPa
   // A late result of a first pass that is over: the timeout's or the error handlers' answer stands, and nobody reads
   // this one, so a stream it holds is let go.
   if (firstPass && ctx.expired) {
-    discardChunk(result)
+    discardChunk(result, dropReporter(ctx))
     return
   }
 
   if (ctx.sent) {
+    // Not closed: it may be the stream being sent.
+    onStreamError(result, noop)
     return
   }
 
@@ -464,18 +472,27 @@ export function answer(ctx: Context, result: unknown, unwrapped = false, firstPa
  * A throw or a rejection is left to the caller, once the value that entry was handed is let go: a stream or a
  * source it holds would otherwise stay open. A request the entry answered keeps the value, which may be its answer,
  * unless its first pass is over.
+ *
+ * `from` and `heard`, the value whose failures are heard already, are for its own calls, after an entry waited on.
  */
 export function runAfterHandler(
   ctx: Context,
   entries: readonly ValueEntry<Context>[],
   value: unknown,
   from = 0,
+  heard?: unknown,
 ): unknown {
   let current = value
 
   for (let i = from; i < entries.length; i++) {
     if (ctx.sent || ctx.expired) {
       break
+    }
+
+    // It may fail while the hook runs, or after it, once the hook has answered in its place.
+    if (current !== heard) {
+      heard = current
+      onStreamError(current, noop)
     }
 
     let result: unknown
@@ -489,7 +506,7 @@ export function runAfterHandler(
     if (isThenable(result)) {
       const before = current
       return Promise.resolve(result).then(
-        settled => runAfterHandler(ctx, entries, valueAfter(ctx, before, settled), i + 1),
+        settled => runAfterHandler(ctx, entries, valueAfter(ctx, before, settled), i + 1, before),
         (err: unknown) => {
           letGo(ctx, before)
           throw err
@@ -512,7 +529,7 @@ function valueAfter(ctx: Context, current: unknown, result: unknown): unknown {
 // answer stands there, and nobody reads this one.
 function letGo(ctx: Context, value: unknown): void {
   if (ctx.expired || !ctx.sent) {
-    discardChunk(value)
+    discardChunk(value, dropReporter(ctx))
   }
 }
 
@@ -524,8 +541,27 @@ function letGo(ctx: Context, value: unknown): void {
 export class HeldStream {
   #bytes?: ReadableStream<Uint8Array>
   #read = false
+  #failure: Error | undefined
 
-  constructor(readonly source: object) {}
+  constructor(readonly source: object) {
+    onStreamError(source, err => {
+      this.#failure ??= err
+    })
+  }
+
+  /** What the source failed with, if it did. `errored` tells of a failure from before it was held. */
+  get failure(): Error | undefined {
+    return this.#failure ?? (this.source as { errored?: Error | null }).errored ?? undefined
+  }
+
+  /** Calls `fn` with what the source failed with, or fails with later. */
+  onFailure(fn: (err: Error) => void): void {
+    if (this.failure === undefined) {
+      onStreamError(this.source, fn)
+    } else {
+      fn(this.failure)
+    }
+  }
 
   /**
    * The stream as web bytes, built once. Nothing is read from the source until something reads them, so a hook handed
@@ -636,27 +672,43 @@ function serializeJSON(
  * `Readable.from(['a'])` yields strings, which go out encoded as UTF-8.
  */
 export function asBytes(ctx: Context, stream: object): ReadableStream<Uint8Array> {
-  return webStreamOf(stream).pipeThrough(
-    new TransformStream<unknown, Uint8Array>({
-      transform(chunk, controller) {
-        if (typeof chunk === 'string') {
-          controller.enqueue(ENCODER.encode(chunk))
-        } else if (chunk instanceof Uint8Array) {
-          controller.enqueue(chunk)
-        } else {
-          const err = new ErrInvalidPayloadType(
-            errMessage(`Cannot send a stream chunk of type ${typeof chunk}: a stream sends text or bytes`)
-              .solutions('Enqueue strings or Uint8Array chunks')
-              .reference('@caffeinejs/http', ErrInvalidPayloadType)
-              .build(),
-          )
-          // The head has left already: the log is all that tells why the body was cut.
-          ctx.logger.error({ reqId: ctx.req.id, err }, 'Cannot finish the response body: a chunk was refused')
-          controller.error(err)
-        }
-      },
+  const source = webStreamOf(stream)
+  const bytes = new TransformStream<unknown, Uint8Array>({
+    transform(chunk, controller) {
+      if (typeof chunk === 'string') {
+        controller.enqueue(ENCODER.encode(chunk))
+      } else if (chunk instanceof Uint8Array) {
+        controller.enqueue(chunk)
+      } else {
+        const err = new ErrInvalidPayloadType(
+          errMessage(`Cannot send a stream chunk of type ${typeof chunk}: a stream sends text or bytes`)
+            .solutions('Enqueue strings or Uint8Array chunks')
+            .reference('@caffeinejs/http', ErrInvalidPayloadType)
+            .build(),
+        )
+        // The head has left already: the log is all that tells why the body was cut.
+        ctx.logger.error({ reqId: ctx.req.id, err }, 'Cannot finish the response body: a chunk was refused')
+        controller.error(err)
+      }
+    },
+  })
+
+  // `pipeThrough` throws on a stream something else reads, where `pipeTo` only rejects.
+  if (source.locked) {
+    return source.pipeThrough(bytes)
+  }
+
+  // `pipeThrough` would hide a cancel that failed. The pipe rejects with that failure, or else with what ended it, which
+  // `writable` keeps.
+  const failed = dropReporter(ctx)
+  source.pipeTo(bytes.writable).catch((err: unknown) =>
+    bytes.writable.getWriter().closed.catch((ended: unknown) => {
+      if (err !== ended) {
+        failed(err)
+      }
     }),
   )
+  return bytes.readable
 }
 
 // `stream` as a web stream. A Node stream goes through `Readable.toWeb`, whose cancel destroys it: `ReadableStream.from`
@@ -750,36 +802,45 @@ function responseChunk(): ErrInvalidPayloadType {
 export interface OpenSource {
   readonly iterator: ChunkIterator
   readonly close?: (reason?: unknown) => void
+  /** What the Node stream it reads has failed with, before a read meets it. */
+  readonly failure?: () => Error | undefined
 }
 
-/** The source a chunk opens in place, as `yield*` would; `undefined` for a chunk that is a value. */
-export function openNested(value: unknown): OpenSource | undefined {
+/**
+ * The source a chunk opens in place, as `yield*` would; `undefined` for a chunk that is a value. `failed` hears of a web
+ * stream that could not be cancelled.
+ */
+export function openNested(value: unknown, failed: (err: unknown) => void): OpenSource | undefined {
   if (typeof value !== 'object' || value === null || ArrayBuffer.isView(value)) {
     return undefined
   }
 
   if (isResponse(value)) {
     // Refused whole: its body would stay open with nothing to read it.
-    const body = (value as Response).body
-    if (body !== null && !body.locked) {
-      void body.cancel().catch(noop)
-    }
+    cancelStream((value as Response).body, failed)
 
     throw responseChunk()
   }
 
   if (value instanceof Blob) {
-    return readerOf(value.stream())
+    return readerOf(value.stream(), failed)
   }
 
   if (typeof (value as { pipe?: unknown }).pipe === 'function') {
     const stream = value as { destroy?: () => void }
+    // Heard, not read from `errored`, which the streams of some libraries do not have.
+    let heard: Error | undefined
+    onStreamError(value, err => {
+      heard ??= err
+    })
+    const failure = (): Error | undefined => heard
     // A stream of the old kind, with `pipe` and `data` events and no async iterator, is read through a Readable, which
     // `wrap()` does not tie to the stream's destruction.
     if (!(Symbol.asyncIterator in value)) {
       const wrapper = new Readable({ objectMode: true }).wrap(value as NodeJS.ReadableStream)
       return {
         iterator: wrapper[Symbol.asyncIterator](),
+        failure,
         close: () => {
           wrapper.destroy()
           stream.destroy?.()
@@ -788,11 +849,11 @@ export function openNested(value: unknown): OpenSource | undefined {
     }
 
     // `return()` on a stream's iterator waits for the read it has pending: destroyed instead, which ends that read.
-    return { iterator: openChunks(value as ChunkSource), close: () => stream.destroy?.() }
+    return { iterator: openChunks(value as ChunkSource), failure, close: () => stream.destroy?.() }
   }
 
   if (isWebStream(value)) {
-    return readerOf(value as ReadableStream<unknown>)
+    return readerOf(value as ReadableStream<unknown>, failed)
   }
 
   if (isChunkSource(value)) {
@@ -806,7 +867,7 @@ export function openNested(value: unknown): OpenSource | undefined {
  * A web stream read through its own reader: cancelling it settles the read it has pending and releases the source. The
  * lock is given back once the stream ends or is cancelled.
  */
-function readerOf(stream: ReadableStream<unknown>): OpenSource {
+function readerOf(stream: ReadableStream<unknown>, failed: (err: unknown) => void): OpenSource {
   const reader = stream.getReader()
   let cancelling: Promise<void> | undefined
   // One cancel serves `close` and `return`: the lock is given back once the stream's own cancel settles.
@@ -823,18 +884,59 @@ function readerOf(stream: ReadableStream<unknown>): OpenSource {
         }),
       return: reason => cancel(reason).then(() => DONE),
     },
-    close: reason => void cancel(reason).catch(noop),
+    // A stream that failed rejects with its own failure, which is what closes it: known already.
+    close: reason =>
+      void cancel(reason).catch((err: unknown) => {
+        if (err !== reason) {
+          failed(err)
+        }
+      }),
   }
 }
 
-/** Lets go of a chunk or an answer nobody will read: a stream or a source it holds would otherwise stay open. */
-export function discardChunk(value: unknown): void {
+/**
+ * Hears the failures of `value` when it is a Node stream. One nobody listens to ends the process, and a file that cannot
+ * open fails after it was destroyed.
+ */
+export function onStreamError(value: unknown, fn: (err: Error) => void): void {
+  const stream = value as
+    | { pipe?: unknown; on?: (event: 'error', fn: (err: Error) => void) => unknown }
+    | null
+    | undefined
+  if (typeof stream?.pipe === 'function' && typeof stream.on === 'function') {
+    stream.on('error', fn)
+  }
+}
+
+/** Logs, for the request of `ctx`, that a web stream nobody reads any more could not be cancelled. */
+export function dropReporter(ctx: Context): (err: unknown) => void {
+  return err => {
+    try {
+      ctx.logger.error({ reqId: ctx.req.id, err }, 'Cannot cancel the stream of an answer')
+    } catch {
+      // A logger that throws loses the line: nobody waits for the cancel.
+    }
+  }
+}
+
+// One something else reads is that reader's to cancel.
+function cancelStream(stream: ReadableStream | null, failed: (err: unknown) => void): void {
+  if (stream !== null && !stream.locked) {
+    void stream.cancel().catch(failed)
+  }
+}
+
+/**
+ * Lets go of a chunk or an answer nobody will read: a stream or a source it holds would otherwise stay open. `failed`
+ * hears of a web stream that could not be cancelled.
+ */
+export function discardChunk(value: unknown, failed: (err: unknown) => void): void {
   if (typeof value !== 'object' || value === null) {
     return
   }
 
   if (isResponse(value)) {
-    void (value as Response).body?.cancel().catch(noop)
+    cancelStream((value as Response).body, failed)
     return
   }
 
@@ -842,9 +944,10 @@ export function discardChunk(value: unknown): void {
   // object is a row, whose methods are not this body's to call.
   if (isStream(value)) {
     if (typeof (value as { pipe?: unknown }).pipe === 'function') {
+      onStreamError(value, noop)
       ;(value as { destroy?: () => void }).destroy?.()
     } else {
-      void (value as ReadableStream).cancel().catch(noop)
+      cancelStream(value as ReadableStream, failed)
     }
 
     return
@@ -868,15 +971,18 @@ type Enter = <R>(fn: () => R) => R
 class ChunkCursor {
   readonly #stack: OpenSource[]
   readonly #enter: Enter
+  readonly #failed: (err: unknown) => void
   #released = false
   #kind: BodyKind | undefined
   #bodyType = ''
   /** The default type the first chunk names; `undefined` while none was read, or when a type was declared. */
   type: string | undefined
 
-  constructor(root: ChunkIterator, enter: Enter) {
+  /** `failed` hears of a web stream that could not be cancelled. */
+  constructor(root: ChunkIterator, enter: Enter, failed: (err: unknown) => void) {
     this.#stack = [{ iterator: root }]
     this.#enter = enter
+    this.#failed = failed
   }
 
   /**
@@ -905,11 +1011,11 @@ class ChunkCursor {
       const value = isThenable(step.value) ? await step.value : step.value
       // Released while the read was pending: what it yielded is let go too, or a stream it holds stays open.
       if (this.#released) {
-        discardChunk(value)
+        discardChunk(value, this.#failed)
         return undefined
       }
 
-      const nested = this.#enter(() => openNested(value))
+      const nested = this.#enter(() => openNested(value, this.#failed))
       if (nested !== undefined) {
         this.#stack.push(nested)
         continue
@@ -926,6 +1032,17 @@ class ChunkCursor {
 
   get released(): boolean {
     return this.#released
+  }
+
+  /** What a Node stream still open has failed with, found by no read yet. */
+  get failure(): Error | undefined {
+    for (const entry of this.#stack) {
+      const failure = entry.failure?.()
+      if (failure !== undefined) {
+        return failure
+      }
+    }
+    return undefined
   }
 
   /** Whether the body is of text, known once a chunk was read: its chunks take no serializer. */
@@ -1062,12 +1179,14 @@ class ChunkBody {
   stream(ctx: Context, status: number): ReadableStream<Uint8Array> {
     const write = this.#write === undefined ? ctx.serializerFor(status) : this.#write.write
     const enter = ctx.requestFrame()
-    return ReadableStream.from<Uint8Array>({
+    const body = ReadableStream.from<Uint8Array>({
       [Symbol.asyncIterator]: () => ({
         next: () => this.#next(ctx, write, enter),
         return: (reason?: unknown) => this.#release(reason, enter),
       }),
     })
+    ctx[kChunkFailure] = payload => (payload === body ? this.#cursor?.failure : undefined)
+    return body
   }
 
   async #next(ctx: Context, write: CompiledSerializer | undefined, enter: Enter): Promise<IteratorResult<Uint8Array>> {
@@ -1087,6 +1206,7 @@ class ChunkBody {
       cursor = this.#cursor ??= new ChunkCursor(
         enter(() => openChunks(this.#source!)),
         enter,
+        dropReporter(ctx),
       )
       chunk = await cursor.next(
         () => (this.#declared ? ctx.getHeader('content-type') : undefined),
@@ -1141,7 +1261,7 @@ class ChunkBody {
         return
       }
 
-      this.#cursor = new ChunkCursor(own, enter)
+      this.#cursor = new ChunkCursor(own, enter, noop)
     }
 
     this.#cursor.release(reason)
@@ -1161,6 +1281,7 @@ async function primeChunks(ctx: Context, source: ChunkSource): Promise<void> {
     cursor = new ChunkCursor(
       enter(() => openChunks(source)),
       enter,
+      dropReporter(ctx),
     )
   } catch (err) {
     // A source that is its own iterator is open already, though it would not hand one out.

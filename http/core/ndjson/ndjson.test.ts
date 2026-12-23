@@ -1,11 +1,13 @@
 import { Readable } from 'node:stream'
 
+import { newNoopLogger } from '@caffeinejs/application/logger'
 import { $t } from '@caffeinejs/application/schema'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
 import { NDJSON } from '../../index.js'
 import { Router } from '../routing/programmatic/programmatic.js'
+import { failing, lost, uncaughtDuring } from '../server/failing_stream.testkit.js'
 
 async function* rows() {
   yield { n: 1 }
@@ -152,4 +154,77 @@ describe('NDJSON', () => {
     await leftClosed.promise
     await answered.catch(() => undefined)
   })
+})
+
+it('answers 500 through onError for rows of a Node stream that failed while an async onAfterHandler hook ran', async () => {
+  const failure = new Error('the cursor is gone')
+  const source = failing(failure)
+  const seen: Error[] = []
+  const served = createWebApplication()
+    .onError((_ctx, err) => void seen.push(err))
+    .onAfterHandler(async () => {
+      source.destroy()
+      await lost(source)
+    })
+    .mount(new Router('/f').get('/').handler(() => NDJSON(source)))
+  await served.bootstrap()
+
+  try {
+    let status: number | undefined
+    const uncaught = await uncaughtDuring(async () => {
+      status = (await served.fetch(new Request('http://localhost/f'))).status
+    })
+
+    expect(uncaught).toEqual([])
+    expect(status).toBe(500)
+    expect(seen.length).toBe(1)
+    expect(seen[0]).toBe(failure)
+  } finally {
+    await served.close()
+  }
+})
+
+// Returned after the client left, so nothing reads a row: the stream is let go as it is.
+it('logs the failure of a web stream nothing read whose cancel fails', async () => {
+  const failure = new Error('the cursor would not close')
+  const started = Promise.withResolvers<void>()
+  const held = Promise.withResolvers<void>()
+  const logged = Promise.withResolvers<void>()
+  let failures = 0
+  const error = (fields: unknown): void => {
+    if ((fields as { err?: unknown }).err === failure) {
+      failures++
+      logged.resolve()
+    }
+  }
+  const served = createWebApplication()
+    .logger(b => b.use({ ...newNoopLogger(), error }))
+    .mount(
+      new Router('/f').get('/').handler(async () => {
+        started.resolve()
+        await held.promise
+        return NDJSON(
+          new ReadableStream({
+            cancel() {
+              throw failure
+            },
+          }),
+        )
+      }),
+    )
+  await served.bootstrap()
+
+  try {
+    const client = new AbortController()
+    const answered = Promise.resolve(served.fetch(new Request('http://localhost/f', { signal: client.signal })))
+    await started.promise
+    client.abort()
+    held.resolve()
+    await logged.promise
+    await answered.catch(() => undefined)
+
+    expect(failures).toBe(1)
+  } finally {
+    await served.close()
+  }
 })

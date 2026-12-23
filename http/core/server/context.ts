@@ -38,10 +38,13 @@ import {
   isHopByHop,
   kAbandon,
   kAnswer,
+  kChunkFailure,
   kClientLeft,
   kOnClientLeave,
   kResponderKit,
   kUnlinkClient,
+  noop,
+  onStreamError,
   REPRESENTATION_HEADERS,
   shapeAnswer,
 } from './answer.js'
@@ -232,7 +235,9 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   #onLeave?: Array<(reason: unknown) => void>
   #unlinked = false
   /** Why `ctx.signal` aborts, before it was first read: the first reason given. */
-  #abortReason?: { readonly reason: unknown }
+  #abortReason?: { readonly reason: unknown };
+
+  [kChunkFailure]?: (payload: unknown) => Error | undefined
 
   constructor(
     shared: ServerShared,
@@ -950,6 +955,8 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   // `#send` past its refusals.
   #answerWith(body: unknown, statusCode?: number): this {
     if (this.#alreadyAnswered()) {
+      // Not closed: it may be the stream being sent.
+      onStreamError(body, noop)
       return this
     }
 

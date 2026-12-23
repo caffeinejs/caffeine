@@ -1,7 +1,8 @@
 import type { IContext } from '../../context.js'
 import { MediaType } from '../../media.js'
 import { Responder, type ActionResult } from '../../response.js'
-import { discardChunk, isStream, type ChunkSource } from '../server/answer.js'
+import { type ChunkSource, discardChunk, dropReporter, isStream, noop, onStreamError } from '../server/answer.js'
+import type { Context } from '../server/context.js'
 
 /**
  * Sends `rows` as JSON lines under `application/x-ndjson`, one row per line, read as the response is written.
@@ -30,11 +31,13 @@ export function NDJSON(rows: ChunkSource): Responder {
 class NDJSONResult extends Responder {
   constructor(readonly rows: ChunkSource) {
     super()
+    // It may fail before it is answered with, while an async `onAfterHandler` hook runs.
+    onStreamError(rows, noop)
   }
 
   respond(ctx: IContext): ActionResult {
     ctx.header('content-type', MediaType.APPLICATION_NDJSON)
-    return isStream(this.rows) ? spliced(this.rows) : this.rows
+    return isStream(this.rows) ? spliced(this.rows, dropReporter(ctx as unknown as Context)) : this.rows
   }
 }
 
@@ -42,7 +45,7 @@ class NDJSONResult extends Responder {
  * A stream as the one chunk of a source: the engine reads a stream handed over as a chunk as its rows. Released before
  * it handed the stream over, it closes the stream, which nothing else would.
  */
-function spliced(stream: ChunkSource): AsyncIterableIterator<unknown> {
+function spliced(stream: ChunkSource, failed: (err: unknown) => void): AsyncIterableIterator<unknown> {
   let handed = false
   const source: AsyncIterableIterator<unknown> = {
     [Symbol.asyncIterator]: () => source,
@@ -57,7 +60,7 @@ function spliced(stream: ChunkSource): AsyncIterableIterator<unknown> {
     return: () => {
       if (!handed) {
         handed = true
-        discardChunk(stream)
+        discardChunk(stream, failed)
       }
 
       return Promise.resolve({ done: true, value: undefined })
