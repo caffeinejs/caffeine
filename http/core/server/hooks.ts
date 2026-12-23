@@ -1,7 +1,7 @@
 import { runGuards, type CompiledGuard } from '@caffeinejs/application/framework'
 
 import type { IContext } from '../../context.js'
-import { httpGuardDenial, type Guard, type GuardContext, type GuardTarget } from '../guards/guard.js'
+import { httpGuardDenial, type Guard, type GuardTarget } from '../guards/guard.js'
 import type { HookBatch } from '../lifecycle/batch.js'
 import {
   callbackEntry,
@@ -50,8 +50,9 @@ export function compileLevel(batches: readonly HookBatch[]): StoreHooks {
 
 /**
  * A route's hooks in the program's fixed order: the server's root level, each scope outermost first, the group's own
- * `onRequest` and the guards, the route's compiled hooks, then what `onRoute` added, then what it added at position
- * `'last'`. What it added at `'first'` runs ahead of every other `onSend` entry.
+ * `onRequest`, the route's compiled hooks, then what `onRoute` added, then what it added at position `'last'`. The guards
+ * sit at `onBeforeValidation`, between the scopes and the compiled hooks. What `onRoute` added at `'first'` runs ahead of
+ * every other `onSend` entry.
  */
 export function composeRouteHooks(input: {
   readonly root: StoreHooks
@@ -88,17 +89,11 @@ export function composeRouteHooks(input: {
   if (guards !== undefined && guards.length > 0) {
     const target = input.target
 
-    hooks.onRequest.push(
+    hooks.onBeforeValidation.push(
       callbackEntry<Context>((ctx, done) =>
         // A guard that settles after the route timeout expired the request hands on to no other: the stages after
         // this one stop on the expiry too.
-        runGuards(
-          guards,
-          { kind: 'http', context: ctx as unknown as GuardContext, target },
-          httpGuardDenial,
-          done,
-          () => !ctx.expired,
-        ),
+        runGuards(guards, { kind: 'http', context: ctx, target }, httpGuardDenial, done, () => !ctx.expired),
       ),
     )
   }
@@ -108,7 +103,7 @@ export function composeRouteHooks(input: {
     for (const point of REQUEST_HOOK_NAMES) {
       // The engine's context is also the request the route is compiled against.
       for (const entry of compiled[point] as readonly ((req: Context, ctx: IContext, arg: unknown) => unknown)[]) {
-        ;(hooks[point] as unknown[]).push((ctx: Context, arg: unknown) => entry(ctx, asIContext(ctx), arg))
+        ;(hooks[point] as unknown[]).push((ctx: Context, arg: unknown) => entry(ctx, ctx, arg))
       }
     }
   }
@@ -156,9 +151,4 @@ function empty(): Mutable {
 // Hooks written against `IContext`, called with the engine's context.
 function push(hooks: Mutable, point: RequestHookName, fns: readonly ((...args: never[]) => unknown)[]): void {
   ;(hooks[point] as unknown[]).push(...fns)
-}
-
-// Handed to code typed on `IContext`.
-function asIContext(ctx: Context): IContext {
-  return ctx as unknown as IContext
 }

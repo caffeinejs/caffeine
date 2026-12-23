@@ -28,8 +28,8 @@ describe('a route that declares hooks of its own', () => {
     router
       .get('/data')
       .config({ cache: { ttl: 60 * Second } })
-      .onRequest(async () => {})
-      .onRequest(async () => {})
+      .onBeforeValidation(async () => {})
+      .onBeforeValidation(async () => {})
       .onSend(async () => {})
       .onSend(async () => {})
       .handler(() => ({ ok: true }))
@@ -58,5 +58,42 @@ describe('a route that declares hooks of its own', () => {
     const head = await app.request('/data', { method: 'HEAD' })
     expect(head.headers.get('x-cache')).toBe('HIT')
     expect([misses.length, hits.length]).toEqual([2, 1])
+  })
+
+  // A hook at the lookup's own point comes before it wherever it was added, so it sees a hit as it sees a miss.
+  it("runs the server's, a plugin's, the router's and the route's onBeforeValidation hooks on a hit", async () => {
+    const trace: string[] = []
+    let handled = 0
+    const router = new Router('')
+      .use(({ server }) => {
+        server.onBeforeValidation(() => void trace.push('plugin'))
+      })
+      .onBeforeValidation(() => void trace.push('router'))
+    router
+      .get('/data')
+      .config({ cache: { ttl: 60 * Second } })
+      .onBeforeValidation(() => void trace.push('route'))
+      .handler(() => ({ n: ++handled }))
+
+    const app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
+      .onBeforeValidation(() => void trace.push('server'))
+      .use(
+        cachePlugin({
+          store: new MemoryHTTPCacheStore(),
+          etagGenerator: undefined,
+          statusHeader: 'X-Cache',
+        }),
+      )
+      .mount(router)
+    close = () => app.close()
+    await app.bootstrap()
+    await app.request('/data')
+    trace.length = 0
+
+    const hit = await app.request('/data')
+
+    expect(hit.headers.get('x-cache')).toBe('HIT')
+    expect(trace).toEqual(['server', 'plugin', 'router', 'route'])
+    expect(handled).toBe(1)
   })
 })

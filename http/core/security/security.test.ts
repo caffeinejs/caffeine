@@ -112,6 +112,23 @@ describe('authentication() on the engine', () => {
     expect(await passed.text()).toBe('ok')
   })
 
+  // The body of a caller nobody knows is not worth reading, so its fault is not what the caller hears about.
+  it('refuses a caller with no credential before its body is read', async () => {
+    const { app } = gated()
+    const router = new Router('/p').authorize({ roles: [] })
+    router.post('/').handler(() => 'ok')
+    app.use(authentication()).mount(router)
+    await app.bootstrap()
+
+    const res = await app.request('/p', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{"n":',
+    })
+
+    expect(res.status).toBe(401)
+  })
+
   it('covers the routes of the router it is on, and only those', async () => {
     const inside = gated()
     inside.app.mount(guarded('/p').use(authentication()))

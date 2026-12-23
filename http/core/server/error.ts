@@ -1,6 +1,5 @@
 import { errMessage } from '@caffeinejs/std/err'
 
-import type { IContext } from '../../context.js'
 import { appendVary } from '../../vary.js'
 import { ErrConfiguration } from '../error/common.js'
 import { codeForStatus, errorStatus, hasPublicMessage } from '../error/encode.js'
@@ -54,7 +53,7 @@ function scoped(ctx: Context, store: RouteStore, err: Error): boolean | PromiseL
   const handler = catchBy(store.route?.catchBy, err) ?? catchBy(store.group?.catchBy, err)
 
   if (handler !== undefined) {
-    return andThen(answer(ctx, handler.get().handle(asIContext(ctx), err)), () => true)
+    return andThen(answer(ctx, handler.get().handle(ctx, err)), () => true)
   }
 
   const groupHandler = store.group?.handleError
@@ -63,7 +62,7 @@ function scoped(ctx: Context, store: RouteStore, err: Error): boolean | PromiseL
     return false
   }
 
-  return andThen(groupHandler(ctx, asIContext(ctx), err), result =>
+  return andThen(groupHandler(ctx, ctx, err), result =>
     result === kErrorUnhandled ? false : andThen(answer(ctx, result), () => true),
   )
 }
@@ -73,7 +72,7 @@ function global(shared: ServerShared, ctx: Context, err: Error): void | Promise<
   const handler = shared.errors.provide(err)
 
   if (handler !== undefined) {
-    return answer(ctx, handler.get().handle(asIContext(ctx), err))
+    return answer(ctx, handler.get().handle(ctx, err))
   }
 
   defaultProblem(shared, ctx, err)
@@ -93,7 +92,7 @@ export function defaultProblem(shared: ServerShared, ctx: Context, err: Error): 
     const { slot, issues } = err
     const reqId = ctx.req.id
     const problem = buildValidationProblem(
-      asIContext(ctx),
+      ctx,
       slot,
       issues.slice(0, validation.maxErrors).map(issue => standardIssue(slot, issue)),
       issues.length,
@@ -160,13 +159,7 @@ export function defaultProblem(shared: ServerShared, ctx: Context, err: Error): 
 
 /** Answers with `problem`, in the format the request asks for, so the response varies on Accept. */
 export function sendProblem(shared: ServerShared, ctx: Context, problem: Problem, err?: Error): void {
-  const { contentType, body } = shared.encodeProblem(
-    ctx.req.header('accept'),
-    asIContext(ctx),
-    problem,
-    shared.logger,
-    err,
-  )
+  const { contentType, body } = shared.encodeProblem(ctx.req.header('accept'), ctx, problem, shared.logger, err)
 
   appendVary(ctx, ['Accept'])
   ctx.header('content-type', contentType)
@@ -208,11 +201,6 @@ function globalStage(shared: ServerShared, ctx: Context, err: Error): void | Pro
 
 function catchBy(map: CatchByMap | undefined, err: Error): ReturnType<CatchByMap['get']> {
   return map === undefined || map.size === 0 ? undefined : resolveByErrorChain(map, err)
-}
-
-// Handed to code typed on `IContext`.
-function asIContext(ctx: Context): IContext {
-  return ctx as unknown as IContext
 }
 
 /** The solution that sends a reader to the Node adapter. */

@@ -94,6 +94,10 @@ export type OnAfterHandlerHook<V = Record<never, never>, C = Record<never, never
  * handler has returned, `onSend` before the answer goes out, and `onResponse` once it has left. `onError` runs when the
  * request fails at any point up to `onSend`, or an `onSend` hook fails over an answer that is not an error's.
  *
+ * The guards run at `onBeforeValidation`: after the hooks the server and its plugins added there, and before those of the
+ * router, the controller and the route. Every `onRequest` hook runs before them, so one that answers a request answers it
+ * for a caller no guard has checked.
+ *
  * Exactly one of `onResponse` and `onRequestAborted` runs, the second when the request ends before its answer has left
  * whole. `onRequestEnd` runs last, after either.
  */

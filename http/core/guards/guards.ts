@@ -29,7 +29,7 @@ export class GuardsBuilder implements Feature {
 
 /**
  * The global-guards feature: the container Keys of guards that run on every route, in registration order,
- * before controller- and method-level `@UseGuards`.
+ * before controller- and method-level `@UseGuards`. They run once the request's body is read: see {@link Guard}.
  *
  * The callback runs immediately: guards have nothing to read from the configuration tree, so there is no
  * `(g, kit)` callback — unlike `Authentication((a, kit) => …)`. Installing it is not required for

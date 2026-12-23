@@ -27,10 +27,6 @@ export class GuardResult implements GuardOutcome {
 
 export type GuardReturn = boolean | GuardResult | Promise<boolean | GuardResult>
 
-export type GuardContext<C extends IContext = IContext> = Omit<C, 'req'> & {
-  readonly req: Omit<C['req'], 'body'>
-}
-
 export interface GuardTarget {
   /** The class that declared the route, when a class did. A route declared without one leaves it undefined. */
   readonly clazz?: Ctor<unknown>
@@ -40,12 +36,21 @@ export interface GuardTarget {
 export interface GuardInput {
   /** Always `'http'`. A guard that also implements another transport's guard interface narrows on it. */
   readonly kind: 'http'
-  context: GuardContext
+  context: IContext
   target: GuardTarget
 }
 
 /**
- * A request predicate resolved from the container and run before the request body is read.
+ * A request predicate resolved from the container, run once the request body is read and before the request is validated.
+ *
+ * `context.req.body()` is the parsed body as the `onBeforeValidation` hooks of the server and its plugins left it, which
+ * no schema has checked: the bytes on a route that reads it as `'buffer'`, and `undefined` for a form `multipart()` reads.
+ * On a `'stream'` route it is the stream itself, unread: a guard that reads it leaves the handler none.
+ *
+ * A guard does not spare the server the body. Except for a stream and such a form, the body of a request it refuses has
+ * been read, up to the route's `bodyLimit`, and one that cannot be read or parsed is answered before any guard runs. A
+ * check that must refuse a caller before that is a plugin's
+ * `onRequest` hook, as `authentication()` is.
  *
  * Return `true` (or `{ ok: true }`) to continue. Return `false` or `{ ok: false, reason }` to deny with 403,
  * and {@link GuardResult.unauthenticated} to deny with 401. Throw any other `ErrHTTP` for a different status —

@@ -292,8 +292,8 @@ update() {}
 
 The two functions must name a tag the same way, and they are not handed the same request:
 
-- On a route that caches, the function runs for each request that reads the store, before the request is validated and
-  before its body is read. `req` holds what the client sent: `req.param('id')` of `/products/042` is `'042'`.
+- On a route that caches, the function runs for each request that reads the store, before the request is validated. `req`
+  holds what the client sent: `req.param('id')` of `/products/042` is `'042'`.
 - On a route that evicts, it runs once, after validation and before the handler. `req` holds the converted values: a
   route that validates `id` as an integer reads `42`.
 - A route that accepts several spellings of one value normalizes it in both functions, so that `042` and `42` are one

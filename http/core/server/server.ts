@@ -530,7 +530,7 @@ export class HTTPServer {
         const store: RouteStore = {
           route,
           group,
-          handle: handler === initial ? handle : (ctx: Context) => handler(ctx as unknown as IContext),
+          handle: handler === initial ? handle : (ctx: Context) => handler(ctx),
           headers: [...definition.header],
           contentType: definition.contentType || undefined,
           status:

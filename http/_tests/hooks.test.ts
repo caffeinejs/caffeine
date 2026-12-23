@@ -142,8 +142,8 @@ declare module '../core/routing/options.js' {
 }
 
 describe('lifecycle hooks', () => {
-  // The program's fixed order: the application's own hooks, then a router plugin's, then the guards, then the router's,
-  // then the route's, then what onRoute added.
+  // The program's fixed order: the application's own hooks, then a router plugin's, then the router's, then the route's,
+  // then what onRoute added. The guards wait for the body, so they run after every one of them.
   it('runs onRequest hooks in the fixed order', async () => {
     const pets = new Router('/pets')
       .use(({ server: ops }) => {
@@ -167,6 +167,33 @@ describe('lifecycle hooks', () => {
     const res = await a.request('/pets')
 
     expect(await res.text()).toBe('ok')
+    expect(trace).toEqual(['app', 'router plugin', 'router', 'route', 'onRoute', 'guard'])
+  })
+
+  // What a server does to every body, such as decrypting it, is done by the time a guard reads it. What a router does
+  // to its own waits until the guards let the request through.
+  it("runs the guards between the server's onBeforeValidation hooks and the router's", async () => {
+    const pets = new Router('/pets')
+      .use(({ server: ops }) => {
+        ops.onBeforeValidation(() => void trace.push('router plugin'))
+      })
+      .guards([TracingGuard])
+      .onBeforeValidation(() => void trace.push('router'))
+      .get('/')
+      .onBeforeValidation(() => void trace.push('route'))
+      .handler(() => 'ok')
+
+    const a = await boot(a =>
+      a
+        .onBeforeValidation(() => void trace.push('app'))
+        .use(({ server: ops }) => {
+          ops.onRoute(route => route.onBeforeValidation(() => void trace.push('onRoute')))
+        })
+        .mount(pets),
+    )
+
+    await a.request('/pets')
+
     expect(trace).toEqual(['app', 'router plugin', 'guard', 'router', 'route', 'onRoute'])
   })
 

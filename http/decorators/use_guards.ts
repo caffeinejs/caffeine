@@ -6,7 +6,8 @@ import { defineClassOrMemberDecorator } from './_decorator_util.js'
 import { configureRoute, configureRouteGroup } from './registrar/registrar.js'
 
 /**
- * Attaches one or more container-managed {@link Guard} classes to a controller or a single route.
+ * Attaches one or more container-managed {@link Guard} classes to a controller or a single route. They run once the
+ * request's body is read, before the request is validated.
  *
  * Guards are referenced by class or by a name given with `@Named`, and are resolved through the
  * container. Execution order is global (`.install(Guards(g => g.global(...)))`), then controller, then method.

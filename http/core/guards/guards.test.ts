@@ -1,6 +1,7 @@
 import { ErrGuardConfiguration } from '@caffeinejs/application/framework'
+import { $t } from '@caffeinejs/application/schema'
 import { CaffeineIoC, ErrInvalidDecorator, Injectable, Lifetime, Scopes, reflect, token } from '@caffeinejs/di'
-import { describe, it, expect } from 'vitest'
+import { beforeEach, describe, it, expect } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
 import {
@@ -679,21 +680,28 @@ describe('denial', () => {
   })
 })
 
-describe('on_request', () => {
+describe('before_validation', () => {
   @Injectable()
   class HeaderGuard implements Guard {
     guard(input: GuardInput): boolean {
-      // `body` is off the guard's view of the request by type; reached through a cast, it answers undefined,
-      // which is the point: the guard runs before the body has been parsed.
-      return (
-        (input.context.req as { body?: () => unknown }).body!() === undefined &&
-        input.context.req.header('x-token') === 'ok'
-      )
+      const body = input.context.req.body() as { secret?: number } | undefined
+      return body?.secret === 1 && input.context.req.header('x-token') === 'ok'
     }
   }
 
-  @Controller('/on-request')
-  class OnRequestController {
+  const seen: unknown[] = []
+
+  // Lets a request with the token through, as `HeaderGuard` does, and records the body it was handed.
+  @Injectable()
+  class RecordingGuard implements Guard {
+    guard(input: GuardInput): boolean {
+      seen.push(input.context.req.body())
+      return input.context.req.header('x-token') === 'ok'
+    }
+  }
+
+  @Controller('/before-validation')
+  class BeforeValidationController {
     @UseGuards(HeaderGuard)
     @Post('/echo')
     echo() {
@@ -707,20 +715,82 @@ describe('on_request', () => {
     }
   }
 
-  void [HeaderGuard, OnRequestController]
+  void [HeaderGuard, RecordingGuard, BeforeValidationController]
 
-  it('runs before the body is parsed and can read headers', async () => {
+  beforeEach(() => {
+    seen.length = 0
+  })
+
+  const json = (body: string, headers: Record<string, string> = {}) => ({
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body,
+  })
+
+  // A guard decides who may ask, so it answers before a schema says what was wrong with the question.
+  it('hands a guard the body as it was sent, and answers its denial over a failing schema', async () => {
+    const router = new Router('/guarded-body').guards([RecordingGuard])
+    router
+      .post('/')
+      .schema({ body: $t.Object({ n: $t.Integer() }) })
+      .handler(() => 'ok')
+    const app = buildApp().mount(router)
+    await app.bootstrap()
+
+    const res = await app.request('/guarded-body', json('{"n":"x"}'))
+
+    expect(res.status).toBe(403)
+    expect(seen).toEqual([{ n: 'x' }])
+
+    await app.close()
+  })
+
+  it('hands a guard a raw stream, unread for the handler', async () => {
+    const router = new Router('/guarded-stream').guards([RecordingGuard])
+    router
+      .post('/')
+      .body('stream')
+      .handler(async ctx => {
+        const stream = ctx.req.body() as ReadableStream
+        return { same: stream === seen[0], text: await new Response(stream).text() }
+      })
+    const app = buildApp().mount(router)
+    await app.bootstrap()
+
+    const res = await app.request('/guarded-stream', json('{"whole":true}', { 'x-token': 'ok' }))
+
+    expect(seen[0]).toBeInstanceOf(ReadableStream)
+    expect(await res.json()).toEqual({ same: true, text: '{"whole":true}' })
+
+    await app.close()
+  })
+
+  it('answers a body it cannot parse before the guard runs', async () => {
+    const router = new Router('/guarded-malformed').guards([RecordingGuard])
+    router.post('/').handler(() => 'ok')
+    const app = buildApp().mount(router)
+    await app.bootstrap()
+
+    const res = await app.request('/guarded-malformed', json('{"n":'))
+
+    expect(res.status).toBe(400)
+    expect(seen).toEqual([])
+
+    await app.close()
+  })
+
+  it('runs once the body is parsed and can read headers', async () => {
     const app = buildApp()
     await app.bootstrap()
 
-    const denied = await app.request('/on-request/echo', {
+    const denied = await app.request('/before-validation/echo', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ secret: 1 }),
     })
     expect(denied.status).toBe(403)
 
-    const allowed = await app.request('/on-request/echo', {
+    const allowed = await app.request('/before-validation/echo', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-token': 'ok' },
       body: JSON.stringify({ secret: 1 }),

@@ -480,8 +480,8 @@ export class Router<
    * mounted on, once per place, with `context.server` scoped to this router there: what it mounts nests under the
    * router, and the hooks it adds run in front of the router's routes.
    *
-   * Those hooks run before the hooks the router's own `on…` methods add, whatever order the calls are written in: a
-   * router's hooks run after the guards. A router is written without knowing which application it will be mounted
+   * Those hooks run before the hooks the router's own `on…` methods add at the same point, whatever order the calls are
+   * written in, and at `onBeforeValidation` the guards run between the two. A router is written without knowing which application it will be mounted
    * into, so the configuration there is typed `unknown`.
    *
    * ```ts
