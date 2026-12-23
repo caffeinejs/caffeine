@@ -36,6 +36,7 @@ import {
   type CompiledHooks,
   type RouteDispatch,
   type RouteGroupHook,
+  type RouteGroupScope,
 } from './route.js'
 import type { RouteAuthz, RouteSpec, RouteGroupSpec } from './spec.js'
 
@@ -57,7 +58,11 @@ export interface RouteGroupMeta<R> {
 }
 
 /** Compiles a spec into a registrable {@link IRouteGroup}. See {@link createRouteGroupCompiler}. */
-export type RouteGroupCompiler = <R>(spec: RouteGroupSpec<R>, meta: RouteGroupMeta<R>) => IRouteGroup<R>
+export type RouteGroupCompiler = <R>(
+  spec: RouteGroupSpec<R>,
+  meta: RouteGroupMeta<R>,
+  scopes: readonly RouteGroupScope[],
+) => IRouteGroup<R>
 
 /**
  * Builds the compiler every route source shares.
@@ -90,7 +95,11 @@ export function createRouteGroupCompiler(context: Omit<HTTPSetupContext, 'server
   // A router's level is one array in every group nested under it: resolved once, its configurers run once.
   const resolvedLevels = new WeakMap<RouteOptionsLevel, Partial<RouteOptions>>()
 
-  return function compileRouteGroup<R>(spec: RouteGroupSpec<R>, meta: RouteGroupMeta<R>): IRouteGroup<R> {
+  return function compileRouteGroup<R>(
+    spec: RouteGroupSpec<R>,
+    meta: RouteGroupMeta<R>,
+    scopes: readonly RouteGroupScope[],
+  ): IRouteGroup<R> {
     // Once for the group, shared by every route that sets none of its own; a route's own keys replace the group's.
     const groupOptions =
       spec.options === undefined
@@ -181,6 +190,7 @@ export function createRouteGroupCompiler(context: Omit<HTTPSetupContext, 'server
       detail: spec.detail,
       boundTo: boundTo(spec.labels),
       routes: spec.routes.map(compileRoute),
+      scopes,
     }
   }
 }

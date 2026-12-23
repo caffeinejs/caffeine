@@ -1,7 +1,8 @@
-import { createApplication, newConfiguration } from '@caffeinejs/application'
+import { createApplication, ErrFeatureAlreadyInstalled, newConfiguration } from '@caffeinejs/application'
 import { InlineConfigSource } from '@caffeinejs/application/config/inline'
+import { newNoopLogger } from '@caffeinejs/application/logger'
 import { $t, type InferSchema } from '@caffeinejs/application/schema'
-import { CaffeineIoC, DeferredCtor, ErrScopeMismatch, Scopes } from '@caffeinejs/di'
+import { CaffeineIoC, ErrScopeMismatch, Scopes } from '@caffeinejs/di'
 import { formatDuration, MAX_TIMER_DELAY } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -9,8 +10,9 @@ import { DistLockConfigSchema } from './_spectypes/index.js'
 import { DistLockBackend } from './backend.js'
 import { MemoryLockBackend } from './backend/memory/index.js'
 import type { DistLockBuilder } from './builder.js'
-import { DistLock } from './distlock.js'
+import { CaffeineDistLock, DistLock, IDistLock } from './distlock.js'
 import { ErrDistLockConfiguration } from './errors.js'
+import { DEFAULT_DIST_LOCK_OPTIONS } from './options.js'
 import { DistributedLock } from './plugin.js'
 
 /** Counts the attempts made on it, so a test can tell which backend a lock runs on. */
@@ -108,19 +110,121 @@ describe('DistLockBuilder.backend given a key', () => {
 
     await expect(app.bootstrap()).rejects.toBeInstanceOf(ErrScopeMismatch)
   })
+})
 
-  it('resolves a backend given as a deferred key', async () => {
-    const backend = new CountingBackend()
-    const container = new CaffeineIoC({ decorators: false })
-    container.bind(CountingBackend, t => t.toValue(backend))
-    const app = createApplication({ container }).install(
-      DistributedLock(d => d.backend(new DeferredCtor(() => CountingBackend))),
-    )
+describe('named instances', () => {
+  const newBareApp = () => createApplication({ container: new CaffeineIoC({ decorators: false }) })
+
+  it('runs each instance on its own backend', async () => {
+    const a = new CountingBackend()
+    const b = new CountingBackend()
+    const app = newBareApp()
+      .install(DistributedLock(d => d.backend(a)))
+      .install(DistributedLock('reports', d => d.backend(b)))
     await app.bootstrap()
     opened.push(() => app.close())
 
-    await container.get(DistLock).tryAcquire('k')
+    await app.container.get(DistLock).tryAcquire('k')
 
-    expect(backend.attempts).toBe(1)
+    expect(a.attempts).toBe(1)
+    expect(b.attempts).toBe(0)
+
+    await app.container.get(IDistLock('reports')).tryAcquire('k')
+
+    expect(b.attempts).toBe(1)
+    expect(app.container.get(DistLock)).not.toBe(app.container.get(IDistLock('reports')))
+  })
+
+  it('binds a named instance under its key alone', async () => {
+    const app = newBareApp().install(DistributedLock('reports', d => d.backend(new MemoryLockBackend())))
+    await app.bootstrap()
+    opened.push(() => app.close())
+
+    expect(app.container.has(IDistLock('reports'))).toBe(true)
+    expect(app.container.has(DistLock)).toBe(false)
+  })
+
+  it('refuses a second instance under the same name', () => {
+    const app = newBareApp().install(DistributedLock('reports', d => d.backend(new MemoryLockBackend())))
+
+    expect(() => app.install(DistributedLock('reports', d => d.backend(new MemoryLockBackend())))).toThrow(
+      ErrFeatureAlreadyInstalled,
+    )
+  })
+
+  it("frees a named instance's held key when the application closes", async () => {
+    const backend = new MemoryLockBackend()
+    const app = newBareApp().install(DistributedLock('reports', d => d.backend(backend)))
+    await app.bootstrap()
+    const fresh = new CaffeineDistLock(backend, DEFAULT_DIST_LOCK_OPTIONS, newNoopLogger())
+    opened.push(() => fresh.onDestroy())
+
+    const held = await app.container.get(IDistLock('reports')).tryAcquire('k')
+
+    expect(held).not.toBe(undefined)
+    expect(await fresh.tryAcquire('k')).toBe(undefined)
+
+    await app.close()
+
+    expect(await fresh.tryAcquire('k')).not.toBe(undefined)
+  })
+
+  it('names a named instance in its configuration errors', async () => {
+    const withoutBackend = newBareApp().install(DistributedLock('reports', d => d))
+    const outOfRange = newBareApp().install(
+      DistributedLock('reports', d => d.backend(new MemoryLockBackend()).retryJitter(2)),
+    )
+
+    for (const app of [withoutBackend, outOfRange]) {
+      const err = await app.bootstrap().catch((e: unknown) => e)
+
+      expect(err).toBeInstanceOf(ErrDistLockConfiguration)
+      expect((err as ErrDistLockConfiguration).message).toContain('"reports"')
+    }
+  })
+
+  it('takes the name default as the unnamed instance', () => {
+    const app = newBareApp().install(DistributedLock(d => d.backend(new MemoryLockBackend())))
+
+    expect(() => app.install(DistributedLock('default', d => d.backend(new MemoryLockBackend())))).toThrow(
+      ErrFeatureAlreadyInstalled,
+    )
+  })
+
+  it('runs two named instances side by side', async () => {
+    const a = new CountingBackend()
+    const b = new CountingBackend()
+    const app = newBareApp()
+      .install(DistributedLock('reports', d => d.backend(a)))
+      .install(DistributedLock('orders', d => d.backend(b)))
+    await app.bootstrap()
+    opened.push(() => app.close())
+
+    await app.container.get(IDistLock('reports')).tryAcquire('k')
+    await app.container.get(IDistLock('orders')).tryAcquire('k')
+
+    expect(a.attempts).toBe(1)
+    expect(b.attempts).toBe(1)
+    expect(app.container.get(IDistLock('reports'))).not.toBe(app.container.get(IDistLock('orders')))
+  })
+
+  it('delivers events to the listeners of their own instance', async () => {
+    const seen: string[] = []
+    const app = newBareApp()
+      .install(
+        DistributedLock(d => d.backend(new MemoryLockBackend()).on('acquire', ctx => seen.push(`default:${ctx.key}`))),
+      )
+      .install(
+        DistributedLock('reports', d =>
+          d.backend(new MemoryLockBackend()).on('acquire', ctx => seen.push(`reports:${ctx.key}`)),
+        ),
+      )
+    await app.bootstrap()
+    opened.push(() => app.close())
+
+    await app.container.get(DistLock).tryAcquire('a')
+    await app.container.get(IDistLock('reports')).tryAcquire('b')
+
+    expect(seen).toEqual(['default:a', 'reports:b'])
   })
 })

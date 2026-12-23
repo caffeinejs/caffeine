@@ -3,7 +3,7 @@ import { errMessage } from '@caffeinejs/std/err'
 import { appendVary, type VaryReply } from '../../vary.js'
 import { ErrConfiguration } from '../error/common.js'
 import type { DerivedConstraints } from '../matcher/matcher.js'
-import type { IRoute, IRouteGroup } from '../routing/route.js'
+import type { RouteOptions } from '../routing/options.js'
 import type { ConstraintRequest, ConstraintStrategy } from './constraints.js'
 import { kVersionHeader, VERSION_CONSTRAINT } from './keys.js'
 
@@ -16,11 +16,11 @@ const BUILT_IN: ReadonlyMap<string, string> = new Map([
 // What a request deriving nothing hands the matcher, which only reads it.
 const NONE: DerivedConstraints = Object.freeze({})
 
-/** What a server's routes declare with `constraint()` and `version()`, compiled once. */
+/** What a server's routes declare with `constraint()` and `version()`. */
 export interface CompiledConstraints {
   /**
-   * The `onSend` entry adding each header a route declared to `Vary`, first spelling kept; `undefined` when none did.
-   * It goes first, so every `onSend` hook sees it, and a miss carries it too.
+   * Adds each header a route declared to `Vary`, first spelling kept; `undefined` until a route declares one. The
+   * server calls it ahead of every `onSend` hook, on a miss too.
    */
   readonly vary: ((reply: VaryReply) => void) | undefined
   /** Whether any route declared a constraint: until one does, nothing is derived. */
@@ -32,34 +32,18 @@ export interface CompiledConstraints {
    *
    * @throws ErrConfiguration for a declaration that is not a `Map`, or a name no strategy and no built-in matches.
    */
-  of(route: IRoute<any>, methods: readonly string[], url: string): DerivedConstraints | undefined
+  of(
+    route: { readonly options: Readonly<Partial<RouteOptions>> },
+    methods: readonly string[],
+    url: string,
+  ): DerivedConstraints | undefined
 }
 
-/** Compiles what `groups` declare, deriving custom names with `strategies` and the rest with the built-ins. */
-export function compileConstraints(
-  groups: readonly IRouteGroup<any>[],
-  strategies: readonly ConstraintStrategy<unknown>[],
-): CompiledConstraints {
-  const names = new Set<string>()
-  // By lower-cased name, the first spelling kept.
-  const headers = new Map<string, string>()
-
-  for (const group of groups) {
-    for (const route of group.routes) {
-      const declared = route.options.constraints
-      if (!(declared instanceof Map)) {
-        continue
-      }
-
-      for (const [name, { header }] of declared) {
-        names.add(name)
-        if (header !== undefined && !headers.has(header.toLowerCase())) {
-          headers.set(header.toLowerCase(), header)
-        }
-      }
-    }
-  }
-
+/**
+ * Compiles the constraints routes declare as they register: custom names derive with `strategies`, the rest with the
+ * built-ins.
+ */
+export function compileConstraints(strategies: readonly ConstraintStrategy<unknown>[]): CompiledConstraints {
   // Every name a request can derive, a custom strategy replacing the built-in of its name. A declared name missing
   // here is refused by `of`.
   const known = new Map<string, (req: ConstraintRequest) => unknown>()
@@ -69,17 +53,23 @@ export function compileConstraints(
   for (const strategy of strategies) {
     known.set(strategy.name, req => strategy.deriveConstraint(req))
   }
-  const derivers = [...names].flatMap(name => {
-    const deriver = known.get(name)
-    return deriver === undefined ? [] : [[name, deriver] as const]
-  })
 
-  // A cache keyed on the URL alone would serve one client another's answer.
-  const varied = [...headers.values()]
+  // What the routes registered so far declared.
+  const names = new Set<string>()
+  const derivers: Array<readonly [string, (req: ConstraintRequest) => unknown]> = []
+  // Lower-cased, so a header is listed once whatever its spelling.
+  const headers = new Set<string>()
+  // A cache keyed on the URL alone would serve one client another's answer. The first spelling of each header.
+  const varied: string[] = []
+  const addVary = (reply: VaryReply): void => appendVary(reply, varied)
 
   return {
-    vary: varied.length === 0 ? undefined : (reply: VaryReply) => appendVary(reply, varied),
-    derives: derivers.length > 0,
+    get vary() {
+      return varied.length === 0 ? undefined : addVary
+    },
+    get derives() {
+      return derivers.length > 0
+    },
 
     derive(req) {
       let derived: Record<string, unknown> | undefined
@@ -122,6 +112,17 @@ export function compileConstraints(
           )
         }
         constraints[name] = value
+      }
+
+      for (const [name, { header }] of declared) {
+        if (!names.has(name)) {
+          names.add(name)
+          derivers.push([name, known.get(name)!])
+        }
+        if (header !== undefined && !headers.has(header.toLowerCase())) {
+          headers.add(header.toLowerCase())
+          varied.push(header)
+        }
       }
 
       return constraints

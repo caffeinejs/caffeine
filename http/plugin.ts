@@ -19,7 +19,8 @@ import type { ServerAddress } from './server.js'
  *
  * A body parser added here covers the scope's routes and what is nested in it, over the parsers of the scope above.
  *
- * Its operations work only while that plugin runs, and are refused after; its identity stays readable.
+ * Its operations work while that plugin runs, and `mount` also while the server registers its routes, from an `onRoute`
+ * hook. After, they are refused; its identity stays readable.
  *
  * @throws ErrConfiguration from every operation called outside that registration, a context kept past it included.
  */
@@ -75,6 +76,25 @@ export interface ScopedServer<C = unknown>
    * used through `context.server.use(...)` nest at most 16 deep.
    */
   use(plugin: HTTPPlugin<C> | NamedToken<HTTPPlugin<C>>): this
+}
+
+/**
+ * The server an `onRoute` hook is handed, scoped to the route's own place: its identity, and `mount`, which registers
+ * the routers at once.
+ */
+export interface RouteScopeServer extends Pick<
+  ScopedServer,
+  'name' | 'basePath' | 'prefix' | 'matcher' | 'address' | 'contextKey'
+> {
+  /**
+   * Serves routers as {@link ScopedServer.mount} does, registered at once: each route is compiled and run through
+   * every `onRoute` hook before this returns. A router that uses a plugin is refused at start-up. A router mounted
+   * under the route's own router, itself included, nests there as any other: a hook that mounts on every route it
+   * sees, the mounted ones included, mounts without end.
+   *
+   * @throws ErrConfiguration for a router that uses a plugin, which cannot run once the server registers its routes.
+   */
+  mount(...routers: AnyRouter[]): this
 }
 
 /**

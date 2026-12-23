@@ -2,7 +2,7 @@ import { createApplication, newConfiguration } from '@caffeinejs/application'
 import { ErrConfigValidation, type InferConfig } from '@caffeinejs/application/config'
 import { InlineConfigSource } from '@caffeinejs/application/config/inline'
 import { $t, type InferSchema } from '@caffeinejs/application/schema'
-import { CaffeineIoC } from '@caffeinejs/di'
+import { CaffeineIoC, ErrUnresolvableDependencies } from '@caffeinejs/di'
 import { Millisecond, Second, type Duration } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -248,7 +248,7 @@ describe('distlock configuration', () => {
       DistributedLock(d => d.backend(DistLockBackend)),
     )
 
-    await expect(app.bootstrap()).rejects.toBeInstanceOf(ErrDistLockConfiguration)
+    await expect(app.bootstrap()).rejects.toBeInstanceOf(ErrUnresolvableDependencies)
   })
 
   it('resolves a backend bound under a key', async () => {

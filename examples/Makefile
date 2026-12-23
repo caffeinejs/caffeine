@@ -103,6 +103,12 @@ example\:react-ssr: ## run the React SSR example in dev mode (live editing; http
 	@npm run build
 	@cd examples/08-react-ssr && ../../node_modules/.bin/tsx watch src/main.ts
 
+.PHONY: example\:distlock
+example\:distlock: ## run the distlock example (Redis in Docker): two replicas share one lock
+	@docker compose -f test/services/redis/docker-compose.yml up -d --wait redis
+	@npm run build
+	@cd examples/09-distlock && ../../node_modules/.bin/tsx index.ts
+
 help::
 	@printf "\033[36m%-20s\033[0m %s\n" "example:petstore" "run the petstore example (Postgres, Prometheus, Tempo, Grafana in Docker; app on host at http://localhost:9999)"
 	@printf "\033[36m%-20s\033[0m %s\n" "example:petstore-devtools" "run the devtools UI for a running petstore example (UI at http://127.0.0.1:9091)"
@@ -113,3 +119,4 @@ help::
 	@printf "\033[36m%-20s\033[0m %s\n" "example:ad-exchange-traffic" "send a running ad exchange example steady traffic with bursts, until Ctrl+C"
 	@printf "\033[36m%-20s\033[0m %s\n" "example:blog" "run the blog example in dev mode (rebuilds and reloads on every change; http://127.0.0.1:9020)"
 	@printf "\033[36m%-20s\033[0m %s\n" "example:react-ssr" "run the React SSR example in dev mode (live editing; http://127.0.0.1:9030)"
+	@printf "\033[36m%-20s\033[0m %s\n" "example:distlock" "run the distlock example (Redis in Docker): two replicas share one lock"

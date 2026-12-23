@@ -66,9 +66,9 @@ export interface IRouteGroup<R = unknown> {
    *
    * A programmatic group lists its own router and every router it is nested under, so a plugin a parent registered
    * with `router.use(...)` reaches the groups below it the way `router.config(...)` does. A
-   * controller group lists the class. Undefined when nothing scoped anything here.
+   * controller group lists the class. Never empty.
    */
-  scopes?: readonly RouteGroupScope[]
+  readonly scopes: readonly RouteGroupScope[]
 }
 
 /** One scope a group's routes are installed under: what registered plugins for them, and where it starts. */
@@ -152,8 +152,8 @@ export interface RouteGroup {
  */
 export interface Route<R = unknown> {
   /**
-   * Upper-case, without duplicates. As declared in `onRoute` and on `ctx.route`; a `RouteRegistry` entry also lists
-   * the HEAD the server adds for a GET, unless another route has it.
+   * As declared, upper-case and without duplicates, unless an `onRoute` hook wrote them; a `RouteRegistry` entry also
+   * lists the HEAD the server adds for a GET, unless another route has it.
    */
   readonly methods: readonly string[]
   /** The first path the route serves: the group's prefix included, the server's base path not. */

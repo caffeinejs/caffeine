@@ -8,6 +8,8 @@ import { ErrRouteConflict } from '../matcher/matcher.js'
 import type { RouteOptions } from '../routing/options.js'
 import { Router } from '../routing/programmatic/programmatic.js'
 import type { ConstraintRequest, ConstraintStorage, ConstraintStrategy } from './constraints.js'
+import { compileConstraints } from './derive.js'
+import { kVersionHeader } from './keys.js'
 import { constraint, version } from './route.js'
 
 let app: { close(): Promise<void> } | undefined
@@ -338,5 +340,29 @@ describe('route constraints on the engine', () => {
     await built.bootstrap()
 
     expect((await built.request('/plain')).headers.get('vary')).toBe(null)
+  })
+})
+
+describe('compileConstraints', () => {
+  it('derives nothing until a route registers a constraint', () => {
+    const compiled = compileConstraints([])
+
+    expect(compiled.derives).toBe(false)
+
+    compiled.of({ options: version('1.0.0') }, ['GET'], '/x')
+
+    expect(compiled.derives).toBe(true)
+  })
+
+  it('adds a header to Vary once a route that declares it registers', () => {
+    const compiled = compileConstraints([])
+
+    expect(compiled.vary).toBe(undefined)
+
+    compiled.of({ options: version('1.0.0') }, ['GET'], '/x')
+    const sent = new Map<string, string>()
+    compiled.vary!({ getHeader: () => undefined, header: (name, value) => void sent.set(name, value) })
+
+    expect(sent.get('vary')).toBe(kVersionHeader)
   })
 })

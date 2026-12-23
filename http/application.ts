@@ -895,7 +895,11 @@ function routeSources<C>(definitions: readonly ServerDefinition<C>[]): RouteSour
     new ControllerRouteSource<Context>(),
     ...definitions.map(
       definition =>
-        new FluentRouteSource<Context>(definition.routers, { server: definition.name, levels: definition.levels }),
+        new FluentRouteSource<Context>(definition.routers, {
+          server: definition.name,
+          levels: definition.levels,
+          parents: definition.parents,
+        }),
     ),
   ]
 }

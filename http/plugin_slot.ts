@@ -31,6 +31,11 @@ export interface SlotIdentity {
   /** Reads where the server listens, each time it is asked. */
   readonly address: () => ServerAddress | undefined
   readonly contextKey: ContextKey<IContext>
+  /**
+   * Set while the server registers its routes, by the server that does: what a `mount` is handed over to, which
+   * registers the routers at once. Unset otherwise.
+   */
+  late?: (slot: PluginSlot, routers: readonly AnyRouter[]) => void
 }
 
 /**
@@ -87,6 +92,11 @@ export class PluginSlot extends HookAdder<any> implements ScopedServer<any> {
   /** Whether the slot is a router's or a controller's, nested in its server's. */
   get nested(): boolean {
     return this.#nested
+  }
+
+  /** Whether the server is registering its routes, so a `mount` registers its routers at once. */
+  get registering(): boolean {
+    return this.#identity?.late !== undefined
   }
 
   /** The server this slot belongs to. Called once, before the slot opens. */
@@ -191,6 +201,12 @@ export class PluginSlot extends HookAdder<any> implements ScopedServer<any> {
   }
 
   mount(...routers: AnyRouter[]): this {
+    const late = this.#identity?.late
+    if (late !== undefined) {
+      late(this, routers)
+      return this
+    }
+
     assertOpen(this.#open, 'mount')
     this.mounted.push(...routers)
     return this
@@ -278,7 +294,10 @@ class EntryServer extends HookAdder<any> implements ScopedServer<any> {
   }
 
   mount(...routers: AnyRouter[]): this {
-    assertOpen(this.#open, 'mount')
+    if (!this.#slot.registering) {
+      assertOpen(this.#open, 'mount')
+    }
+
     this.#slot.mount(...routers)
     return this
   }

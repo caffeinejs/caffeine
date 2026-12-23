@@ -1,7 +1,8 @@
-import { CaffeineIoC } from '@caffeinejs/di'
+import { CaffeineIoC, token } from '@caffeinejs/di'
 import { describe, expect, it } from 'vitest'
 
-import { flattenRouter } from './flatten.js'
+import { ScopeChains } from '../scope_chain.js'
+import { flattenRouter, type FlatParent } from './flatten.js'
 import { Router } from './programmatic.js'
 import { stateOf, type RouterState } from './state.js'
 
@@ -187,5 +188,48 @@ describe('group paths', () => {
     )
 
     expect(groups.map(({ spec }) => `${spec.prefix ?? ''}${spec.path}${spec.routes[0]!.path}`)).toEqual(['/api/v1/x'])
+  })
+})
+
+/**
+ * A router mounted once the server registers its routes starts from the place it is mounted at, not from a walk of its
+ * own.
+ */
+describe('the place a router nests under', () => {
+  it("records each place's parent", () => {
+    const child = new Router('/c').get('/', () => undefined)
+    const root = new Router('/r').mount(child)
+    const parents = new ScopeChains<FlatParent<unknown>>()
+
+    flattenRouter(stateOf(root)!, new CaffeineIoC(), undefined, undefined, undefined, parents)
+
+    const chain = [
+      { key: stateOf(root)!, path: '/r' },
+      { key: stateOf(child)!, path: '/r/c' },
+    ]
+    expect(parents.get(chain)?.path).toBe('/r/c')
+    expect(parents.get(chain)?.scopes).toEqual(chain)
+  })
+
+  it("nests a router under a recorded parent with the parent's injection", async () => {
+    const dependency = token<number>('dependency')
+    const container = new CaffeineIoC()
+    container.bind(dependency, t => t.toValue(1))
+    await container.init()
+    const above = new Router('/p').get('/', () => undefined)
+    const [place] = flattenRouter(stateOf(above)!, container)
+    const parent: FlatParent<unknown> = {
+      spec: place!.spec,
+      path: '/p',
+      scopes: place!.scopes,
+      injection: { dependency },
+    }
+    const nested = new Router('/n').get('/', () => undefined)
+
+    const [group] = flattenRouter(stateOf(nested)!, container, undefined, parent)
+    const [bare] = flattenRouter(stateOf(nested)!, container, undefined, { ...parent, injection: undefined })
+
+    expect(group!.spec.routes[0]!.parameters).toHaveLength(2)
+    expect(bare!.spec.routes[0]!.parameters).toHaveLength(1)
   })
 })

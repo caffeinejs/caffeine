@@ -1,30 +1,47 @@
+import type { ByteSize } from '@caffeinejs/std/bytes'
+import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
+import type { IContext } from '../../context.js'
+import type { RouteScopeServer } from '../../plugin.js'
 import { ErrConfiguration } from '../error/common.js'
 import type { RouteOptions } from '../routing/options.js'
 import type { IRoute, IRouteGroup, Route, RouteGroup } from '../routing/route.js'
+import type { BodyMode, RouteDetail, RouteValidationSchema } from '../routing/spec.js'
 import type { HookBatch } from './batch.js'
-import { isThenable, type RequestHookMethods, type RequestHookName, type RequestHooks } from './lifecycle.js'
+import type { RequestHookMethods, RequestHookName, RequestHooks } from './lifecycle.js'
 
 /** Request hooks as written, by point, in the order they were added. */
 export type AuthoredHooks = { readonly [K in RequestHookName]?: readonly RequestHooks[K][] }
 
 /**
- * One route as an `onRoute` hook sees it.
+ * One route as an `onRoute` hook sees it and writes it.
  *
- * Everything the route declares is read before `onRoute` runs, so changing a field here changes nothing the server
- * does; `detail` may be enriched for readers that come later, such as a generated document. What the server itself
- * reads off the options, such as constraints, it read when the route compiled, before any hook writes. The limits
- * `multipart()` writes are the exception: the server reads them as it serves a request, to leave a multipart body
- * unread. What a hook adds for this route alone goes through its `on…` methods, such as `route.onRequest(...)`: without a position it runs after the server's, the scopes' and the route's
- * own hooks of that point, in the order `onRoute` hooks add them, and {@link RouteHookOptions} places it elsewhere.
- * What a hook records for the route goes through {@link options}.
+ * The server reads `methods`, `url`, `handler`, `schema`, `bodyLimit`, `timeout`, `accept`, `contentType`, `header`,
+ * `statusCode`, `bodyAs` and `detail` once the last `onRoute` hook for this route returns: the last write wins.
+ * `name`, `group`, `parameters`, `guards` and `authorization` are read-only. The router registers the route under the
+ * constraints it declared, whatever a hook writes to `options.constraints`. The limits `multipart()` writes are read as
+ * the server serves a request, to leave a multipart body unread. What a hook adds for this route alone goes through its
+ * `on…` methods, such as `route.onRequest(...)`: without a position it runs after the server's, the scopes' and the
+ * route's own hooks of that point, in the order `onRoute` hooks add them, and {@link RouteHookOptions} places it
+ * elsewhere. What a hook records for the route goes through {@link options}.
  *
- * @throws ErrConfiguration from an `on…` method once the last `onRoute` hook for this route has returned, and for
- * position `'first'` on a point other than `onSend`. Until then, a hook may add through a definition an earlier hook
- * kept.
+ * @throws ErrConfiguration from an `on…` method for position `'first'` on a point other than `onSend`.
  */
 export interface RouteDefinition<R = unknown> extends Route<R>, RequestHookMethods {
+  methods: readonly string[]
+  url: string
+  schema?: RouteValidationSchema
+  bodyLimit?: ByteSize
+  timeout?: Duration
+  accept: readonly string[]
+  contentType: string
+  header: ReadonlyMap<string, string | string[]>
+  statusCode?: number
+  bodyAs?: BodyMode
+  detail?: RouteDetail
+  /** What serves the route: the one it compiled, until a hook writes another. */
+  handler: (ctx: IContext) => unknown
   /**
    * What the route and its groups declared with `config(...)` or `@RouteOptions(...)`, and what `onRoute` hooks wrote
    * for this route on this server. A plugin writes keys of its own, and a later hook sees what an earlier one wrote.
@@ -61,7 +78,7 @@ export interface OpenDefinition<R> {
   readonly added: AuthoredHooks
   /** The hooks added with one. */
   readonly placed: { readonly first: AuthoredHooks; readonly last: AuthoredHooks }
-  /** Refuses every later hook. */
+  /** Freezes `options`. */
   close(): void
 }
 
@@ -78,7 +95,7 @@ export function groupOf<R>(group: IRouteGroup<R>): RouteGroup {
 
 /** The read view of `route` on one server. It holds `group` and `options` themselves, not copies. */
 export function routeOf<R>(
-  route: IRoute<R>,
+  route: Omit<Route<R>, 'methods' | 'url' | 'group' | 'options'>,
   group: RouteGroup,
   methods: readonly string[],
   url: string,
@@ -111,26 +128,17 @@ export function openDefinition<R>(
   group: RouteGroup,
   methods: readonly string[],
   url: string,
+  handler: (ctx: IContext) => unknown,
 ): OpenDefinition<R> {
   const added: { [K in RequestHookName]?: RequestHooks[K][] } = {}
   const first: { [K in RequestHookName]?: RequestHooks[K][] } = {}
   const last: { [K in RequestHookName]?: RequestHooks[K][] } = {}
-  let open = true
 
   const add = <K extends RequestHookName>(
     name: K,
     fn: RequestHooks[K],
     options: RouteHookOptions | undefined,
   ): void => {
-    if (!open) {
-      throw new ErrConfiguration(
-        errMessage(`Cannot add a hook to "${methods.join('|')} ${url}": onRoute has returned`)
-          .solutions(`Call route.${name}(...) inside the onRoute hook`)
-          .reference('@caffeinejs/http', ErrConfiguration)
-          .build(),
-      )
-    }
-
     const position = options?.position
     if (position === 'first' && name !== 'onSend') {
       throw new ErrConfiguration(
@@ -159,6 +167,7 @@ export function openDefinition<R>(
   const options: Partial<RouteOptions> = { ...route.options }
   const definition: RouteDefinition<R> = {
     ...routeOf(route, group, methods, url, options),
+    handler,
     onRequest(fn, options) {
       add('onRequest', fn, options)
       return this
@@ -202,35 +211,20 @@ export function openDefinition<R>(
     added,
     placed: { first, last },
     close: () => {
-      open = false
       Object.freeze(definition.options)
     },
   }
 }
 
-/**
- * Calls every `onRoute` of `batches`, in order, each with its own batch's context.
- *
- * @throws ErrConfiguration when one returns a promise: it runs while routes register, and nothing would wait on it.
- */
-export function callOnRoute<R>(batches: readonly HookBatch[], definition: RouteDefinition<R>): void {
+/** Calls every `onRoute` of `batches`, in order, each with its own batch's context and the route's `server`. */
+export function callOnRoute<R>(
+  batches: readonly HookBatch[],
+  definition: RouteDefinition<R>,
+  server: RouteScopeServer,
+): void {
   for (const batch of batches) {
     for (const onRoute of batch.onRoute) {
-      const result: unknown = onRoute(definition as unknown as RouteDefinition, batch.kit)
-
-      if (isThenable(result)) {
-        // Observed, so the rejection the hook may still make is not reported as unhandled over this refusal.
-        Promise.resolve(result).catch(() => undefined)
-
-        throw new ErrConfiguration(
-          errMessage(
-            `Cannot run the onRoute hook for "${definition.methods.join('|')} ${definition.url}": it returned a promise`,
-          )
-            .solutions('Make onRoute synchronous: it runs while routes register')
-            .reference('@caffeinejs/http', ErrConfiguration)
-            .build(),
-        )
-      }
+      onRoute(definition as unknown as RouteDefinition, { ...batch.kit, server })
     }
   }
 }

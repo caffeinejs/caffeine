@@ -7,6 +7,7 @@ import { resolveAppURL } from '../../base_path.js'
 import type { ContextVars, HeaderOptions, IContext, ServerContext, TrailerValue } from '../../context.js'
 import type { InferBody, IRequest, UnsignedCookie } from '../../request.js'
 import { Responder, type ResponderKit } from '../../response.js'
+import type { CompiledConstraints } from '../constraints/derive.js'
 import type { CookieSerializeOptions } from '../cookie/options.js'
 import type { CookieOperation } from '../cookie/serialize.js'
 import {
@@ -98,6 +99,8 @@ export interface ServerShared extends Pick<
   /** `undefined` when the container has none: a request then has no scope to keep. */
   readonly storage: ContextStorage | undefined
   readonly responderKit: ResponderKit
+  /** What the routes declared so far: the `Vary` entry the server runs ahead of every `onSend` hook. */
+  readonly constraints: Pick<CompiledConstraints, 'vary'>
 }
 
 type Params = Readonly<Record<string, string | undefined>>

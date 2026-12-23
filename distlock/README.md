@@ -9,6 +9,10 @@ OpenTelemetry instruments are under `@caffeinejs/distlock/observability/otel`.
 npm install -E @caffeinejs/distlock
 ```
 
+Documentation: [guide](https://github.com/caffeinejs/caffeine/blob/main/distlock/docs/distributed-locks.md),
+[production checklist](https://github.com/caffeinejs/caffeine/blob/main/distlock/docs/production-checklist.md),
+[reference](https://github.com/caffeinejs/caffeine/blob/main/distlock/docs/reference.md).
+
 Install every `@caffeinejs/*` package at the same exact version: [Versioning](https://github.com/caffeinejs/caffeine/blob/main/docs/versioning.md).
 
 ## Redis

@@ -6,6 +6,9 @@ import { createWebApplication, type WebApplication } from '../../application.js'
 import { type HTTPPlugin } from '../../plugin.js'
 import type { Guard } from '../guards/guard.js'
 import { Router } from '../routing/programmatic/programmatic.js'
+import type { IRouteGroup } from '../routing/route.js'
+import type { Context } from './context.js'
+import { compileLevel, composeRouteHooks } from './hooks.js'
 
 let app: WebApplication<any, any, any> | undefined
 const trace: string[] = []
@@ -134,6 +137,26 @@ describe('composeRouteHooks', () => {
 
     expect(res.status).toBe(503)
     expect(checked).toBe(0)
+  })
+})
+
+describe('composeRouteHooks without hooks of its own', () => {
+  it("a route under scopes that add no hook shares the server's hooks", () => {
+    const root = compileLevel([])
+
+    const hooks = composeRouteHooks({
+      root,
+      scopes: [compileLevel([])],
+      group: {} as IRouteGroup<Context>,
+      guards: undefined,
+      target: { clazz: undefined, handler: 'x' },
+      compiled: undefined,
+      added: {},
+      first: {},
+      last: {},
+    })
+
+    expect(hooks).toBe(root)
   })
 })
 
