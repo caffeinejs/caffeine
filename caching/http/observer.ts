@@ -61,7 +61,11 @@ export type CacheMissReason =
 export type CacheSkipReason =
   /** The response set a cookie and the route did not declare itself public. */
   | 'set-cookie'
-  /** The response carries a content coding and the cache key does not vary on `Accept-Encoding`. */
+  /**
+   * The response's own `Vary` names a header, other than `Origin` and `Accept-Encoding`, that the route's `vary` does not
+   * list. Or, on a route without its own `key`, the response carries a content coding and the route's `vary` does not
+   * list `Accept-Encoding`.
+   */
   | 'uncovered-vary'
   /** The payload is larger than `maxEntrySize`. */
   | 'entry-too-large'

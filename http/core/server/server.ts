@@ -1307,7 +1307,6 @@ class Pipeline<N, R> {
     const origin = ctx.payload ?? null
     let sent: SendPayload | Promise<SendPayload>
     try {
-      vary?.(ctx)
       sent = runSendHooks(onSend, ctx, origin, afterSend)
     } catch (err) {
       return this.#sendFailed(err)
@@ -1325,6 +1324,8 @@ class Pipeline<N, R> {
 
   #sendWith(payload: SendPayload, origin: SendPayload): R {
     const ctx = this.#ctx
+    // After the hooks, so that one reading `Vary`, such as a cache's, reads what the application and its plugins wrote.
+    this.#shared.constraints.vary?.(ctx)
     ctx.closeSending()
 
     // The stream the first hook was handed, answered in place of with a value that cannot read it: cancelled, so its
@@ -1372,6 +1373,7 @@ class Pipeline<N, R> {
 
     if (this.#answeringError) {
       this.#trailerFree = true
+      this.#shared.constraints.vary?.(ctx)
       sendProblem(this.#shared, ctx, newProblem({ status: 500, code: 'ERR_INTERNAL' }))
       return this.#send()
     }
