@@ -246,3 +246,21 @@ describe('clock', () => {
     expect(lock.lost).toBe(true)
   })
 })
+
+describe('closing an application', () => {
+  // Otherwise a test that replaces the lock service with a fake of its own fails when it closes the application.
+  it('closes when a double is bound in place of the lock service', async () => {
+    const double = {} as DistLock
+    const container = new CaffeineIoC({ decorators: false })
+    container.overrides(ops => {
+      ops.rebind(DistLock, t => t.toValue(double))
+    })
+    const app = createApplication({ container, logger: false }).install(
+      DistributedLock(d => d.backend(new MemoryLockBackend())),
+    )
+    await app.run()
+
+    expect(app.container.get(DistLock)).toBe(double)
+    await expect(app.close()).resolves.toBeUndefined()
+  })
+})

@@ -70,9 +70,13 @@ export interface DistLockInstrumentationOptions {
  * `distlock.hold.duration` (histogram, by whether the lease lapsed), and the counters `distlock.contended`,
  * `distlock.lease.lost`, `distlock.backend.errors` and `distlock.once`.
  *
- * `distlock.acquire.attempts` and `distlock.contended` count attempts, whose pause grows the longer a key stays held,
- * so fewer of them are made per second the longer a caller waits. `distlock.acquire.duration` measures the wait itself:
- * alert on it.
+ * `distlock.acquire.attempts` and `distlock.contended` count attempts. For `acquire` and `withLock` their pause grows the
+ * longer a key stays held, so fewer of them are made per second the longer a caller waits. `distlock.acquire.duration`
+ * measures the wait itself: alert on it for the mode `wait`.
+ *
+ * A replica that takes part in an election with `lead` and does not lead makes an attempt about every third of its `ttl`,
+ * for as long as it follows. Each is an acquisition of its own with the mode `try`, and one that finds the key held counts
+ * in `distlock.contended`, which carries no mode.
  *
  * A handler that throws is reported to `diag.error` and never reaches the lock or the process.
  */

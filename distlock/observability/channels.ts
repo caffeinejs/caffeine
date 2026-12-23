@@ -22,7 +22,10 @@ export const DIST_LOCK_CHANNELS = {
   lost: 'caffeinejs:distlock:lost',
 } as const
 
-/** Which call an acquisition came from: `tryAcquire`, `acquire`, or the one inside `once`. */
+/**
+ * Which call an acquisition came from. `try` is `tryAcquire` or one attempt of `lead`, `wait` is `acquire` or `withLock`,
+ * and `once` is the one inside `once`.
+ */
 export type AcquireMode = 'try' | 'wait' | 'once'
 
 /**

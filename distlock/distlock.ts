@@ -6,8 +6,10 @@ import { errMessage } from '@caffeinejs/std/err'
 import { backendCall } from './_backend_call.js'
 import { acquireChannel, onceChannel, publishContended, traced, withLockChannel, type Writable } from './_channels.js'
 import { HeldLock } from './_lock.js'
+import { sleep } from './_sleep.js'
 import { type DistLockBackend, type LockLease } from './backend.js'
 import { systemClock, type LockClock } from './clock.js'
+import { kWithdraw, LeaseElection, type Election, type LeadOptions } from './election.js'
 import { ErrDistLockConfiguration, ErrLockFencingToken, ErrLockNotAcquired } from './errors.js'
 import type {
   AcquireContext,
@@ -218,6 +220,24 @@ export interface DistLock {
    * @throws ErrLockBackendTimeout when the backend does not answer within `backendTimeout`.
    */
   once<T>(key: string, fn: (lock: Lock) => T | Promise<T>, options?: OnceOptions): Promise<OnceResult<T>>
+
+  /**
+   * Takes part in the election of one leader for `key` among the replicas that call this with it. The leader holds the
+   * key, renewed, until its lease is lost or its lock is released; the others keep trying to take it. A leader that lost
+   * the key tries again too.
+   *
+   * It returns at once, before the first attempt is answered. A backend that fails is logged and tried again.
+   *
+   * A replica that does not lead stops trying before a running application destroys its components. In one that `run()`
+   * had not finished starting, that happens only when the lock service is disposed, so a component calls
+   * {@link Election.stop} as it is destroyed. Disposal also releases the key of the one that leads.
+   *
+   * Name `key` after the role, such as `"reports:hourly"`, not after an item: it is held or tried for until the election
+   * ends. Call this once for each key and share the election: two calls in one process compete like two replicas.
+   *
+   * @throws ErrDistLockConfiguration when the key is empty.
+   */
+  lead(key: string, options?: LeadOptions): Election
 }
 
 /**
@@ -271,6 +291,8 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
   readonly #pauses = new Map<string, Set<() => void>>()
   // Aborts when disposal begins: nothing is granted from then on, and the callers waiting to try again wake.
   readonly #disposal = new AbortController()
+  // Aborts when this service takes part in no more elections, which is before disposal under an application.
+  readonly #withdrawal = new AbortController()
   #events: LockEvents | undefined
   readonly #clock: LockClock
 
@@ -288,8 +310,8 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
 
   /**
    * Shuts the lock service down when the container is disposed. It grants nothing from here on, wakes the callers still
-   * waiting for a key, and releases the locks held from `tryAcquire`, `acquire` and `withLock`, whose signals abort. It
-   * does not wait for a `withLock` action still running: another replica can take the key while that action goes on.
+   * waiting for a key, and releases the locks held from `tryAcquire`, `acquire`, `withLock` and `lead`, whose signals
+   * abort. It does not wait for work still running under one: another replica can take the key while that work goes on.
    *
    * A `once` window is left standing, or the next replica up would redo the work. It is no longer renewed, and an
    * action still running under it is told when its lease runs out: its signal aborts at the deadline.
@@ -305,6 +327,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
    */
   async onDestroy(): Promise<void> {
     this.#disposal.abort()
+    this.#withdrawal.abort()
 
     const held = [...this.#held]
     const windows = [...this.#windows]
@@ -366,6 +389,17 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
       (): Writable<OnceContext> => ({ service: this, key, ttl }),
       ctx => this.#once(key, fn, ttl, options, ctx),
     )
+  }
+
+  lead(key: string, options: LeadOptions = {}): Election {
+    requireKey(key)
+
+    return new LeaseElection(this, this.#clock, key, options, this.#withdrawal.signal)
+  }
+
+  // Called when the application stops its features: a replica that does not lead by now never will.
+  [kWithdraw](): void {
+    this.#withdrawal.abort()
   }
 
   #acquireTraced(key: string, options: AcquireOptions, parent?: WithLockContext): Promise<HeldLock> {
@@ -782,36 +816,4 @@ function settleHold(ctx: Writable<WithLockContext> | undefined, lock: HeldLock, 
 
 function jittered(delayMs: number, jitter: number): number {
   return jitter <= 0 ? delayMs : delayMs + Math.random() * delayMs * jitter
-}
-
-// Resolves after `ms`, as soon as one of `signals` aborts, or when the function it adds to `pauses` is called, which
-// leaves `pauses` once the pause is over. Never rejects: the caller looks at what ended it.
-function sleep(
-  clock: LockClock,
-  ms: Duration,
-  pauses: Set<() => void>,
-  ...signals: Array<AbortSignal | undefined>
-): Promise<void> {
-  if (ms <= 0 || signals.some(signal => signal?.aborted)) {
-    return Promise.resolve()
-  }
-
-  return new Promise(resolve => {
-    const wake = (): void => {
-      clock.clearTimeout(timer)
-      pauses.delete(wake)
-      for (const signal of signals) {
-        signal?.removeEventListener('abort', wake)
-      }
-
-      resolve()
-    }
-
-    const timer = clock.setTimeout(wake, ms)
-    pauses.add(wake)
-
-    for (const signal of signals) {
-      signal?.addEventListener('abort', wake, { once: true })
-    }
-  })
 }

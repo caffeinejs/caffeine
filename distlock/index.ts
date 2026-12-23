@@ -10,6 +10,7 @@ export {
   type OnceOptions,
   type OnceResult,
 } from './distlock.js'
+export type { Election, LeadOptions } from './election.js'
 export {
   ErrDistLock,
   ErrDistLockConfiguration,
