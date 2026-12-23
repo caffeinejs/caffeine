@@ -24,7 +24,12 @@ function declared(name: string, configure?: (group: RouteGroupBuilder) => void) 
   configure?.(builder)
 
   const meta = vi.fn(() => ({ name }))
-  const group: DeclaredRouteGroup<unknown> = { name, spec: builder.toRouteGroup(), meta }
+  const group: DeclaredRouteGroup<unknown> = {
+    name,
+    spec: builder.toRouteGroup(),
+    meta,
+    scopes: [{ key: {}, path: '' }],
+  }
 
   return { group, meta }
 }
@@ -113,6 +118,7 @@ describe('route hooks', () => {
       name: 'pets',
       spec: group.toRouteGroup(),
       meta: () => ({ name: 'pets' }),
+      scopes: [{ key: {}, path: '' }],
     }
 
     const [compiled] = buildRouting([source(declaredGroup)], await context()).select(() => true)

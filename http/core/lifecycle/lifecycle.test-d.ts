@@ -1,7 +1,9 @@
+import { KiB } from '@caffeinejs/std/bytes'
 import { expectTypeOf } from 'vitest'
 
 import type { IContext } from '../../context.js'
-import type { HTTPSetupContext } from '../../plugin.js'
+import type { HTTPSetupContext, RouteScopeServer } from '../../plugin.js'
+import type { AnyRouter } from '../routing/programmatic/programmatic.js'
 import type { ContextPlatform } from '../server/platform.js'
 import type {
   HookFn,
@@ -19,7 +21,9 @@ expectTypeOf<Parameters<HookFn<'onSend'>>[1]>().toEqualTypeOf<SendPayload>()
 expectTypeOf<Parameters<HookFn<'onBeforeValidation'>>[1]>().toEqualTypeOf<unknown>()
 expectTypeOf<Parameters<HookFn<'onAfterHandler'>>[1]>().toEqualTypeOf<unknown>()
 expectTypeOf<Parameters<HookFn<'onError'>>[1]>().toEqualTypeOf<Error>()
-expectTypeOf<Parameters<HookFn<'onRoute'>>>().toEqualTypeOf<[RouteDefinition, HTTPSetupContext<unknown>]>()
+expectTypeOf<Parameters<HookFn<'onRoute'>>>().toEqualTypeOf<
+  [RouteDefinition, Omit<HTTPSetupContext<unknown>, 'server'> & { readonly server: RouteScopeServer }]
+>()
 expectTypeOf<Parameters<HookFn<'onReady'>>>().toEqualTypeOf<[HTTPSetupContext<unknown>]>()
 expectTypeOf<Parameters<HookFn<'onListen'>>>().toEqualTypeOf<[HTTPSetupContext<unknown>]>()
 expectTypeOf<Parameters<HookFn<'onBeforeClose'>>>().toEqualTypeOf<[HTTPSetupContext<unknown>]>()
@@ -49,3 +53,20 @@ definition.options.cors = false
 definition.onRequest(() => undefined)
 // @ts-expect-error -- the compiled authorization is read, never written
 definition.authorization.authorizer = undefined
+
+/** An `onRoute` hook writes the fields the server reads afterwards, and none that it settled before. */
+definition.bodyLimit = 1 * KiB
+// @ts-expect-error -- the compiled guards are read, never written
+definition.guards = []
+
+/** An `onRoute` hook is synchronous, and may end on a route call that returns the route. */
+// @ts-expect-error -- an async hook returns a promise nothing waits on
+export const asyncHook: HookFn<'onRoute'> = async () => undefined
+export const chained: HookFn<'onRoute'> = route => route.onSend(() => undefined)
+
+/** An `onRoute` hook's server is its route's scope: it mounts routers, and nothing else of a plugin's server. */
+declare const kit: Parameters<HookFn<'onRoute'>>[1]
+declare const router: AnyRouter
+expectTypeOf(kit.server.mount(router)).not.toHaveProperty('use')
+expectTypeOf(kit.server).not.toHaveProperty('use')
+expectTypeOf(kit.server).not.toHaveProperty('onRequest')

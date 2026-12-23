@@ -1,3 +1,4 @@
+import { KiB } from '@caffeinejs/std/bytes'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
@@ -81,6 +82,21 @@ describe('a registry entry', () => {
     expect(routes).toHaveLength(1)
     expect(routes[0].methods).toEqual(['GET', 'HEAD'])
     expect(routes[0].url).toBe('/pets')
+  })
+
+  it('holds the body limit an onRoute hook wrote', async () => {
+    app = createWebApplication({ adapter: adapter() })
+      .use(({ server }) => {
+        server.onRoute(route => {
+          route.bodyLimit = 1 * KiB
+        })
+      })
+      .mount(new Router('/pets').get('/').handler(() => [])) as WebApplication
+    await app.bootstrap()
+
+    const { routes } = app.container.get(RouteRegistry).servers[0]
+
+    expect(routes[0].bodyLimit).toBe(1 * KiB)
   })
 
   it('leaves HEAD out of a GET route whose HEAD another route answers, whichever was declared first', async () => {

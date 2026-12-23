@@ -2,8 +2,7 @@ import { KiB } from '@caffeinejs/std/bytes'
 import { describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
-import { type HTTPPlugin, type HTTPSetupContext } from '../../plugin.js'
-import { ErrConfiguration } from '../error/common.js'
+import { type HTTPPlugin, type HTTPSetupContext, type RouteScopeServer } from '../../plugin.js'
 import { Router } from '../routing/programmatic/programmatic.js'
 import type { IRoute, IRouteGroup, RouteGroup } from '../routing/route.js'
 import { HookBatch } from './batch.js'
@@ -19,10 +18,11 @@ declare module '../routing/options.js' {
 const route = { name: 'list', bodyLimit: 1 * KiB, options: { testOpened: true } } as unknown as IRoute
 const group: RouteGroup = { name: 'Pets', path: '/pets' }
 const kit = {} as HTTPSetupContext
+const server = {} as RouteScopeServer
 
 describe('openDefinition', () => {
   it('hands the route its options and records the hooks added while open', () => {
-    const open = openDefinition(route, group, ['GET'], '/pets')
+    const open = openDefinition(route, group, ['GET'], '/pets', () => undefined)
     const hook = (): void => undefined
 
     open.definition.onSend(hook).onSend(hook)
@@ -33,7 +33,7 @@ describe('openDefinition', () => {
 
   // A placed hook is kept apart from the default ones, so the server can run it at its place among the others.
   it('records a hook given a position apart from the default ones', () => {
-    const open = openDefinition(route, group, ['GET'], '/pets')
+    const open = openDefinition(route, group, ['GET'], '/pets', () => undefined)
     const first = (): void => undefined
     const last = (): void => undefined
 
@@ -46,7 +46,7 @@ describe('openDefinition', () => {
   })
 
   it("records an onBeforeValidation hook given position 'last' apart from the default ones", () => {
-    const open = openDefinition(route, group, ['POST'], '/pets')
+    const open = openDefinition(route, group, ['POST'], '/pets', () => undefined)
     const last = (): void => undefined
 
     open.definition.onBeforeValidation(last, { position: 'last' })
@@ -56,7 +56,7 @@ describe('openDefinition', () => {
   })
 
   it("records an onAfterHandler hook given position 'last' apart from the default ones", () => {
-    const open = openDefinition(route, group, ['POST'], '/pets')
+    const open = openDefinition(route, group, ['POST'], '/pets', () => undefined)
     const last = (): void => undefined
 
     open.definition.onAfterHandler(last, { position: 'last' })
@@ -67,7 +67,7 @@ describe('openDefinition', () => {
 
   // Ahead of every other hook, a request-side hook would run before the gates and guards that refuse the request.
   it("refuses position 'first' outside onSend", () => {
-    const open = openDefinition(route, group, ['POST'], '/pets')
+    const open = openDefinition(route, group, ['POST'], '/pets', () => undefined)
 
     expect(() => open.definition.onBeforeHandler(() => undefined, { position: 'first' })).toThrow(
       `Cannot add an onBeforeHandler hook to "POST /pets" at position 'first': only onSend takes it`,
@@ -77,7 +77,7 @@ describe('openDefinition', () => {
   // Every request hook but `onBeforeValidation`, `onAfterHandler`, `onSend` and `onError` has one function type: a
   // method wired to another point would still compile.
   it('adds each hook at the point its method names', () => {
-    const open = openDefinition(route, group, ['GET'], '/pets')
+    const open = openDefinition(route, group, ['GET'], '/pets', () => undefined)
     const hooks = {
       onRequest: () => undefined,
       onBeforeValidation: () => undefined,
@@ -114,23 +114,9 @@ describe('openDefinition', () => {
     })
   })
 
-  // A hook added after the route was installed would never run: refused so the plugin finds out.
-  it('refuses a hook once onRoute has returned', () => {
-    const open = openDefinition(route, group, ['GET', 'POST'], '/pets')
-    open.close()
-
-    expect(() => open.definition.onRequest(() => undefined)).toThrow(ErrConfiguration)
-    expect(() => open.definition.onRequest(() => undefined)).toThrow(
-      'Cannot add a hook to "GET|POST /pets": onRoute has returned',
-    )
-    expect(() => open.definition.onRequest(() => undefined)).toThrow(
-      'Call route.onRequest(...) inside the onRoute hook',
-    )
-  })
-
   // What a hook writes is this route's on this server: the compiled route, which every server shares, keeps its own.
   it('hands each definition a copy of the route options to write', () => {
-    const open = openDefinition(route, group, ['GET'], '/pets')
+    const open = openDefinition(route, group, ['GET'], '/pets', () => undefined)
 
     open.definition.options.testWritten = 'here'
 
@@ -140,7 +126,7 @@ describe('openDefinition', () => {
 
   // Read on every request: a write after start-up would change a route's setting under requests in flight.
   it('freezes the options once onRoute has returned', () => {
-    const open = openDefinition(route, group, ['GET'], '/pets')
+    const open = openDefinition(route, group, ['GET'], '/pets', () => undefined)
     open.close()
 
     expect(() => {
@@ -148,8 +134,15 @@ describe('openDefinition', () => {
     }).toThrow(TypeError)
   })
 
+  it('a hook added after the hooks returned does not throw', () => {
+    const open = openDefinition(route, group, ['GET', 'POST'], '/pets', () => undefined)
+    open.close()
+
+    expect(() => open.definition.onRequest(() => undefined)).not.toThrow()
+  })
+
   it('gives what the route declares directly on the definition', () => {
-    const { definition } = openDefinition(route, group, ['GET'], '/pets')
+    const { definition } = openDefinition(route, group, ['GET'], '/pets', () => undefined)
 
     expect(definition.name).toBe('list')
     expect(definition.bodyLimit).toBe(1 * KiB)
@@ -186,19 +179,20 @@ describe('callOnRoute', () => {
     first.add('onRoute', (_route, k) => void seen.push((k as unknown as { name: string }).name))
     second.add('onRoute', (_route, k) => void seen.push((k as unknown as { name: string }).name))
 
-    callOnRoute([first, second], openDefinition(route, group, ['GET'], '/pets').definition)
+    callOnRoute([first, second], openDefinition(route, group, ['GET'], '/pets', () => undefined).definition, server)
 
     expect(seen).toEqual(['first', 'second'])
   })
 
-  // Nothing waits on onRoute: a promise would let a route serve before the hook finished with it.
-  it('refuses an onRoute that returns a promise', () => {
+  it('hands each hook the server it is given', () => {
     const batch = new HookBatch(kit)
-    batch.add('onRoute', (async () => undefined) as unknown as () => void)
+    const seen: unknown[] = []
+    batch.add('onRoute', (_route, k) => void seen.push(k.server))
 
-    expect(() => callOnRoute([batch], openDefinition(route, group, ['GET'], '/pets').definition)).toThrow(
-      'Cannot run the onRoute hook for "GET /pets": it returned a promise',
-    )
+    callOnRoute([batch], openDefinition(route, group, ['GET'], '/pets', () => undefined).definition, server)
+
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toBe(server)
   })
 })
 

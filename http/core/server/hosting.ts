@@ -4,7 +4,7 @@ import { contextKey, ContextStorage, Scopes, type Container, type ContextKey } f
 import { Second, type Duration } from '@caffeinejs/std/duration'
 
 import { IContext } from '../../context.js'
-import type { HTTPSetupContext } from '../../plugin.js'
+import type { HTTPSetupContext, RouteScopeServer } from '../../plugin.js'
 import type { IServer, ServerAddress } from '../../server.js'
 import type { CorrelationIDProvider } from '../correlation/correlation.js'
 import type { HookBatch } from '../lifecycle/batch.js'
@@ -170,10 +170,17 @@ export interface EngineInput {
     batchesOf(scopes: readonly RouteGroupScope[], at: number): readonly HookBatch[]
     /** Every scope's hooks. */
     readonly batches: Iterable<HookBatch>
+    /** The server an `onRoute` hook is handed for a route at the place `scopes`. */
+    serverOf(scopes: readonly RouteGroupScope[]): RouteScopeServer
   }
   readonly basePath: string | undefined
   readonly settings: ResolvedServerSettings
   recordRoutes(routes: readonly Route[]): void
+  /**
+   * Called with what registers a group while the engine registers its routes, and with `undefined` once it has: a route
+   * mounted from an `onRoute` hook is handed to it.
+   */
+  readonly registering: (add: ((groups: readonly IRouteGroup<Context>[]) => void) | undefined) => void
 }
 
 /**
@@ -213,11 +220,15 @@ export function buildEngine(input: EngineInput): HTTPServer {
     root: input.root,
     scoped: input.scoped.batches,
     of: (scopes: readonly RouteGroupScope[], at: number) => input.scoped.batchesOf(scopes, at),
+    serverOf: (scopes: readonly RouteGroupScope[]) => input.scoped.serverOf(scopes),
   }
 
-  assertAuthenticationConfigured(container, input.routeGroups)
-  assertRouteSchemesResolve(container, input.routeGroups)
-  assertAuthorizationConfigured(container, input.routeGroups)
+  const assertGroups = (groups: readonly IRouteGroup<Context>[]): void => {
+    assertAuthenticationConfigured(container, groups)
+    assertRouteSchemesResolve(container, groups)
+    assertAuthorizationConfigured(container, groups)
+  }
+  assertGroups(input.routeGroups)
 
   const server = new HTTPServer({
     routeGroups: input.routeGroups,
@@ -228,6 +239,14 @@ export function buildEngine(input: EngineInput): HTTPServer {
     correlationID: input.correlationID,
     logger: input.context.logger,
     levels,
+    registering: add =>
+      input.registering(
+        add &&
+          (groups => {
+            assertGroups(groups)
+            add(groups)
+          }),
+      ),
   })
 
   input.recordRoutes(server.routes)

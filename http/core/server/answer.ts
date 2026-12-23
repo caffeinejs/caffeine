@@ -323,7 +323,7 @@ type SerializerEntry =
  * @throws ErrConfiguration for a response schema `compiler` cannot compile, or a malformed response object.
  */
 export function compileSerializers(
-  route: IRoute<Context>,
+  route: Pick<IRoute<Context>, 'schema'>,
   context: string,
   compiler: SchemaCompiler,
 ): SerializerLookup {

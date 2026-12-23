@@ -13,6 +13,8 @@ ctx.route!.options.cors = false
 ctx.route!.onRequest(() => undefined)
 // @ts-expect-error -- the compiled authorization is read, never written
 ctx.route!.authorization.authorizer = undefined
+// @ts-expect-error -- a request reads its route's limits and writes none
+ctx.route!.bodyLimit = 1
 
 declare module './context.js' {
   interface ContextVariableMap {

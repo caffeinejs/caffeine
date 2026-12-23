@@ -1,7 +1,9 @@
 import { ErrPipelineSealed } from './core/error/common.js'
 import type { RouteOptionsLevel } from './core/routing/options.js'
+import type { FlatParent } from './core/routing/programmatic/flatten.js'
 import type { AnyRouter } from './core/routing/programmatic/programmatic.js'
 import { ScopeChains } from './core/routing/scope_chain.js'
+import type { Context } from './core/server/context.js'
 import type { HTTPSetupContext } from './plugin.js'
 import type { PluginTarget } from './plugin_slot.js'
 import type { ServerConfigurer } from './server.js'
@@ -53,6 +55,11 @@ export class ServerDefinition<C = unknown> {
    * what their plugins mount, so a router's configurer runs once per place.
    */
   readonly levels = new ScopeChains<RouteOptionsLevel[] | undefined>()
+  /**
+   * Each mount place's {@link FlatParent}, recorded by the walk that compiles its routers, so a router mounted at that
+   * place once the server registers its routes nests under it.
+   */
+  readonly parents = new ScopeChains<FlatParent<Context>>()
 
   /** @param name - The listener's name; `undefined` for the application's own server. */
   constructor(readonly name?: string) {}

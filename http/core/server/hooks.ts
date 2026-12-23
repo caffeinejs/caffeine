@@ -51,8 +51,7 @@ export function compileLevel(batches: readonly HookBatch[]): StoreHooks {
 /**
  * A route's hooks in the program's fixed order: the server's root level, each scope outermost first, the group's own
  * `onRequest` and the guards, the route's compiled hooks, then what `onRoute` added, then what it added at position
- * `'last'`. What it added at `'first'` runs ahead of all of them on `onSend`, after the root's `leading` framework
- * entries.
+ * `'last'`. What it added at `'first'` runs ahead of every other `onSend` entry.
  */
 export function composeRouteHooks(input: {
   readonly root: StoreHooks
@@ -64,8 +63,6 @@ export function composeRouteHooks(input: {
   readonly added: AuthoredHooks
   readonly first: AuthoredHooks
   readonly last: AuthoredHooks
-  /** How many entries at the head of the root's `onSend` are the framework's own, which `first` runs after. */
-  readonly leading: number
 }): StoreHooks {
   const { added, first, last } = input
 
@@ -121,10 +118,9 @@ export function composeRouteHooks(input: {
     push(hooks, point, (last[point] ?? []) as readonly ((...args: never[]) => unknown)[])
   }
 
-  // The root's entries come first in `onSend`: its framework entries stay ahead of what was placed first.
   const placedFirst = first.onSend ?? []
   if (placedFirst.length > 0) {
-    ;(hooks.onSend as unknown[]).splice(input.leading, 0, ...placedFirst)
+    ;(hooks.onSend as unknown[]).splice(0, 0, ...placedFirst)
   }
 
   return hooks
@@ -133,7 +129,7 @@ export function composeRouteHooks(input: {
 function ownsNoHooks(input: Parameters<typeof composeRouteHooks>[0]): boolean {
   const { added, first, last } = input
   return (
-    input.scopes.length === 0 &&
+    input.scopes.every(level => REQUEST_HOOK_NAMES.every(point => level[point].length === 0)) &&
     input.group.onRequest === undefined &&
     !input.guards?.length &&
     input.compiled === undefined &&

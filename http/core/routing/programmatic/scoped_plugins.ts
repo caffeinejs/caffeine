@@ -1,5 +1,8 @@
+import { errMessage } from '@caffeinejs/std/err'
+
 import type { HTTPSetupContext } from '../../../plugin.js'
 import { PluginSlot, type PluginTarget, type SlotIdentity } from '../../../plugin_slot.js'
+import { ErrConfiguration } from '../../error/common.js'
 import type { HookBatch } from '../../lifecycle/batch.js'
 import type { RouteGroupScope } from '../route.js'
 import { ScopeChains } from '../scope_chain.js'
@@ -30,6 +33,8 @@ export class ScopedPlugins {
   readonly #server: PluginSlot
   readonly #identity: SlotIdentity
   readonly #places = new ScopeChains<Registered>()
+  /** The chain each place's slot was made for. */
+  readonly #chains = new Map<PluginSlot, readonly RouteGroupScope[]>()
   /** Every place's batches in the order they run, a place that failed partway included. */
   readonly #batches: HookBatch[] = []
   #routersMounted = false
@@ -57,6 +62,16 @@ export class ScopedPlugins {
    */
   batchesOf(scopes: readonly RouteGroupScope[], at: number): readonly HookBatch[] {
     return this.#places.get(scopes, at)?.batches ?? NONE
+  }
+
+  /** The mount chain `slot` was made for: none for the server's own. */
+  chainOf(slot: PluginSlot): readonly RouteGroupScope[] {
+    return this.#chains.get(slot) ?? NONE
+  }
+
+  /** The slot of the place `scopes`: the server's own for none. */
+  serverOf(scopes: readonly RouteGroupScope[]): PluginSlot {
+    return scopes.length === 0 ? this.#server : this.#places.get(scopes)!.slot
   }
 
   /**
@@ -138,6 +153,61 @@ export class ScopedPlugins {
     }
   }
 
+  /**
+   * Places `routers`, and every router nested in them, under the place `chain`, as resolving them would, with no plugin
+   * to run: each gets its slot, so a hook's `server` and the hooks of its place exist for the routes that follow.
+   *
+   * @throws ErrConfiguration for a router that uses a plugin: it cannot run once the server registers its routes.
+   */
+  place(routers: readonly AnyRouter[], chain: readonly RouteGroupScope[]): void {
+    for (const router of routers) {
+      this.#placeOne(stateOf(router)!, chain, [])
+    }
+  }
+
+  #placeOne(state: RouterState, parentChain: readonly RouteGroupScope[], stack: RouterState[]): void {
+    assertNotNestedInItself(state, stack)
+    stack.push(state)
+
+    try {
+      if (state.uses.length > 0) {
+        throw new ErrConfiguration(
+          errMessage(
+            `Cannot mount router "${state.name ?? state.path}" from an onRoute hook: it uses a plugin, and a plugin cannot run once the server registers its routes`,
+          )
+            .solutions(
+              'Mount the router while the plugin runs, before it returns',
+              'Remove ".use(...)" from the router and add its hooks with "route.on…(...)" in the onRoute hook',
+            )
+            .reference('@caffeinejs/http', ErrConfiguration)
+            .build(),
+        )
+      }
+
+      const path = scopePathOf(parentChain.at(-1)?.path ?? '', state.builder.toRouteGroup().prefix, state)
+      const chain = [...parentChain, { key: state, path }]
+
+      if (this.#places.get(chain) === undefined) {
+        this.#place(chain, this.serverOf(parentChain))
+      }
+
+      for (const child of this.childrenOf(state, chain)) {
+        this.#placeOne(child, chain, stack)
+      }
+    } finally {
+      stack.pop()
+    }
+  }
+
+  // One place's slot, recorded first: a place is resolved once, whatever its plugins do.
+  #place(chain: readonly RouteGroupScope[], parent: PluginSlot): Registered {
+    const slot = new PluginSlot(chain.at(-1)!.path, parent)
+    slot.forServer(this.#identity)
+    this.#chains.set(slot, chain)
+
+    return this.#places.at(chain, () => ({ slot, batches: NONE, mounted: NONE }))
+  }
+
   /** Resolves one place's entries in its own slot, scoped to that place. */
   async #resolve(
     chain: readonly RouteGroupScope[],
@@ -146,11 +216,8 @@ export class ScopedPlugins {
     context: HTTPSetupContext,
     where: string,
   ): Promise<Registered> {
-    const slot = new PluginSlot(chain.at(-1)!.path, parent)
-    slot.forServer(this.#identity)
-
-    // Recorded first: a place is resolved once, whatever its plugins do.
-    const registered = this.#places.at(chain, () => ({ slot, batches: NONE, mounted: NONE }))
+    const registered = this.#place(chain, parent)
+    const { slot } = registered
 
     const batches: HookBatch[] = []
     await slot.resolve(entries, context, where, batch => {
