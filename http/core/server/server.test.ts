@@ -3001,6 +3001,32 @@ describe('HTTPServer', () => {
       expect(global).toHaveLength(1)
     })
 
+    it("waits for an async global handler after the answer of a route's error handler is refused", async () => {
+      const route: unknown[] = []
+      @Catch(TypeError)
+      class Removing implements ErrorHandler<TypeError> {
+        async handle(ctx: IContext): Promise<object> {
+          await Promise.resolve()
+          ctx.removeHeader('x-bad')
+          ctx.status(418)
+          return { by: 'global' }
+        }
+      }
+      const served = await serve(
+        new Router('/s')
+          .catchBy([handler('route', 422, false, route)])
+          .get('/')
+          .handler(refused),
+        a => a.errorHandling(e => e.globalHandlers(Removing)),
+      )
+
+      const res = await fetchOn(served, '/s')
+
+      expect(res.status).toBe(418)
+      expect(await res.json()).toEqual({ by: 'global' })
+      expect(route).toHaveLength(1)
+    })
+
     it("does not ask the global handlers twice when a route's error handler threw and their answer is refused", async () => {
       const global: unknown[] = []
       const failure = new Error('scoped')
