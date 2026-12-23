@@ -26,6 +26,9 @@ export type RequestHook<V = Record<never, never>, C = Record<never, never>> = (
  * Runs once the request is answered, before the answer goes out: may write the status and headers, and replace the
  * body. Returning `undefined` keeps the payload; returning `null` sends no body.
  *
+ * The header a route's constraint adds to `Vary`, such as `Accept-Version`, is written after these hooks: one that
+ * reads `Vary` does not see it.
+ *
  * A hook that replaces the body drops the `Content-Length` written so far. One that answers with a stream of a known
  * length sets it in the same call.
  *

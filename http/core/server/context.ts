@@ -99,7 +99,7 @@ export interface ServerShared extends Pick<
   /** `undefined` when the container has none: a request then has no scope to keep. */
   readonly storage: ContextStorage | undefined
   readonly responderKit: ResponderKit
-  /** What the routes declared so far: the `Vary` entry the server runs ahead of every `onSend` hook. */
+  /** What the routes declared so far: the `Vary` entry the server runs after every `onSend` hook. */
   readonly constraints: Pick<CompiledConstraints, 'vary'>
 }
 
