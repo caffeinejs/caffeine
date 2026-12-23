@@ -402,7 +402,7 @@ describe('instrumentKafka', () => {
     }
   })
 
-  it('gives a stream record written before instrumentation started no trace headers, whatever subscribes to the send channel', async ({
+  it('gives a stream record written without a write channel subscriber no trace headers, even with a send subscriber', async ({
     onTestFinished,
   }) => {
     const other = { start: () => undefined }
