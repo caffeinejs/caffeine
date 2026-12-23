@@ -309,8 +309,9 @@ function whileConnected(res: NodeResponse): Transform {
 }
 
 /**
- * Serves one Node request on `engine`. A failure that escapes the engine, which logged it, is answered 500 while the
- * head has not gone out; otherwise, and for a request a forced close cut, the response is destroyed.
+ * Serves one Node request on `engine`, which answers its own failures. One that escapes it, logged there, such as a
+ * request scope that cannot open, is answered an empty 500 while the head has not gone out; otherwise, and for a
+ * request a forced close cut, the response is destroyed.
  */
 export function serveNode(engine: HTTPServer, platform: NodePlatform, res: NodeResponse): void {
   const h2 = res instanceof Http2ServerResponse
@@ -366,8 +367,7 @@ export function serveNode(engine: HTTPServer, platform: NodePlatform, res: NodeR
   }
 }
 
-// Sending failed before the head went out, such as `writeHead` refusing a header value with a CR or LF: answered 500.
-// Once the head is out, the response can only be cut.
+// The engine has no answer left: an empty 500. Once the head is out, the response can only be cut.
 function fail(res: NodeResponse): void {
   if (res.headersSent) {
     destroy(res)
@@ -1089,6 +1089,10 @@ function stop(x: NodeExchange): void {
   }
 
   if (!res.headersSent) {
+    // An answer Node refused may have kept the connection already ({@link keepWhileRead}).
+    if (state !== undefined && state.read !== true) {
+      res.shouldKeepAlive = false
+    }
     return
   }
   // A head that closes the connection: Node closes it as the answer finishes, and it lingers then.
@@ -1300,12 +1304,50 @@ function watchClient(res: NodeResponse, onLeave: () => void): () => void {
   return () => (res as EventEmitter).off('close', onClose)
 }
 
-function writeHead(
-  res: { writeHead(status: number, headers: OutgoingHttpHeaders): void },
-  status: number,
-  headers: OutgoingHttpHeaders,
-): void {
-  res.writeHead(status, headers)
+/**
+ * Writes the head. One Node refuses, such as a header value holding a CR or LF, leaves nothing on `res`: Node keeps its
+ * status text, its length and the headers it had set, and would send them with the next one.
+ */
+function writeHead(res: NodeResponse, status: number, headers: OutgoingHttpHeaders): void {
+  // An HTTP/2 response has no status text, and warns when asked for one.
+  const http1 = res instanceof Http2ServerResponse ? undefined : res
+  const statusMessage = http1?.statusMessage
+
+  try {
+    if (http1 !== undefined && (status === 204 || status === 304)) {
+      // Refused here, before writeHead() takes the body away from every answer that follows on this response.
+      for (const name in headers) {
+        http1.setHeader(name, headers[name]!)
+      }
+      http1.writeHead(status)
+      return
+    }
+    // The two response classes have different writeHead() overloads.
+    ;(res as { writeHead(status: number, headers: OutgoingHttpHeaders): void }).writeHead(status, headers)
+  } catch (err) {
+    if (!res.headersSent) {
+      // Removing `date` stops Node from sending its own.
+      const { sendDate } = res
+      // Node sets the fields in order, up to the one it refuses: from there on, a value found is the response's own.
+      let reached = true
+      for (const name in headers) {
+        const set = res.getHeader(name)
+        reached &&= set === headers[name]
+        if (reached || set === undefined) {
+          res.removeHeader(name)
+        }
+        if (reached && name === 'date' && http1 === undefined) {
+          // An HTTP/2 response keeps the date it was given, whatever removes it.
+          res.setHeader('date', new Date().toUTCString())
+        }
+      }
+      res.sendDate = sendDate
+      if (http1 !== undefined) {
+        http1.statusMessage = statusMessage!
+      }
+    }
+    throw err
+  }
 }
 
 // The two response classes have different end() overloads, so the call branches by response type.

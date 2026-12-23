@@ -614,8 +614,8 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
    * Sets a cookie, written as the answer goes out, ahead of every `onSend` hook.
    *
    * @throws ErrCookiesDisabled when the server's cookies are off.
-   * @throws ErrCookieTooLate once the answer was handed over, or the error answer's own cookies failed to sign, and
-   * from the handler once the error handlers answer its timeout.
+   * @throws ErrCookieTooLate once the answer was handed over, or the cookies of an error's answer failed to sign and no
+   * error handler is left to ask, and from the handler once the error handlers answer its timeout.
    */
   cookie(name: string, value: string, opts?: CookieSerializeOptions): this {
     return this.#queueCookie('set', name, value, opts)
@@ -721,6 +721,18 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
 
   markResponded(): void {
     this.#responded = true
+  }
+
+  /** The platform refused the answer handed to it, and nothing has gone out: another may take its place. */
+  takeBack(): void {
+    this.#responded = false
+  }
+
+  /** Forgets every response header written so far. */
+  dropHeaders(): void {
+    for (const name of Object.keys(this.#headers)) {
+      delete this.#headers[name]
+    }
   }
 
   /** Whether this request's scope is over: a request scope opened later, from work it left running, serves another. */
@@ -846,9 +858,9 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   }
 
   #queueCookie(op: CookieOperation, name: string, value: string, opts: CookieSerializeOptions | undefined): this {
-    // Too late once handed to the platform, or once the error answer's own cookies failed to sign: the 500 that
-    // answers then gets no cookie pass. A first failure reopens the jar for the error chain's answer. Too late as well
-    // for a handler that timed out: the jar is the timeout's answer's.
+    // Too late once handed to the platform, or once the cookies of an error's answer failed to sign with no error handler
+    // left to ask: the 500 that answers then gets no cookie pass. Any other failure reopens the jar for the next error
+    // handler's answer. Too late as well for a handler that timed out: the jar is the timeout's answer's.
     const late = this.#responded || this[kCookieFlush] === 'failed' || this.#overtaken()
     const secure = this.req.protocol === 'https'
 

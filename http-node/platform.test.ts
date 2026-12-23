@@ -668,7 +668,7 @@ describe('the Node platform', () => {
     expect(seen).toEqual([true])
   })
 
-  it('answers 500 rather than resetting the connection when a header value cannot be sent', async () => {
+  it('answers the 500 problem rather than resetting the connection when a header value cannot be sent', async () => {
     const error = vi.fn()
     const routes = new Router('/a')
     routes.get('/bad-header').handler(ctx => {
@@ -679,9 +679,10 @@ describe('the Node platform', () => {
 
     const res = await fetch(`${origin}/a/bad-header`)
     expect(res.status).toBe(500)
-    expect(await res.text()).toBe('')
-    // Logged once, where the answer failed.
-    expect(error.mock.calls.map(call => call[1])).toEqual(['Cannot send the answer'])
+    expect(((await res.json()) as { code: string }).code).toBe('ERR_INTERNAL')
+    expect(res.headers.has('x-bad')).toBe(false)
+    // Once for the route's answer, once for the error's, which kept the header.
+    expect(error).toHaveBeenCalledTimes(2)
   })
 
   // The same failure once the request waited: it reaches the platform after the engine returned, or while it still serves
@@ -723,8 +724,221 @@ describe('the Node platform', () => {
     const res = await fetch(`${origin}/a/bad-header`)
 
     expect(res.status).toBe(500)
-    expect(await res.text()).toBe('')
-    expect(error).toHaveBeenCalledTimes(1)
+    expect(((await res.json()) as { code: string }).code).toBe('ERR_INTERNAL')
+    expect(res.headers.has('x-bad')).toBe(false)
+    expect(error).toHaveBeenCalledTimes(2)
+  })
+
+  // Node keeps the status text, the length and the headers of a head it refused: none may reach the next answer.
+  it("sends the error handler's answer with nothing left of the refused one", async () => {
+    @Catch(TypeError)
+    class Streaming implements ErrorHandler<TypeError> {
+      handle(ctx: IContext): ReadableStream<Uint8Array> {
+        ctx.removeHeader('x-bad')
+        ctx.status(500)
+        return new Blob(['abcdefghij']).stream()
+      }
+    }
+    const routes = new Router('/a')
+    routes
+      .get('/bad-header')
+      .catchBy([Streaming])
+      .handler(ctx => {
+        ctx.header('content-length', '5')
+        ctx.header('x-bad', 'a\r\nb')
+        return new Blob(['12345']).stream()
+      })
+    const { port } = await serve(routes)
+
+    const answer = await raw(port, 'GET /a/bad-header HTTP/1.1\r\nhost: a\r\nconnection: close\r\n\r\n')
+
+    expect(answer.split('\r\n')[0]).toBe('HTTP/1.1 500 Internal Server Error')
+    expect(answer).not.toMatch(/^content-length:/im)
+    expect(answer).toContain('abcdefghij')
+  })
+
+  it.each([
+    ['another value', 'SAMEORIGIN'],
+    ['the same value', 'DENY'],
+  ])(
+    "keeps a header set on the Node response, and Node's Date, when a head giving it %s is refused",
+    async (_name, value) => {
+      const routes = new Router('/a')
+      routes.get('/bad-header').handler(ctx => {
+        assert(ctx.platform.name === 'node')
+        ctx.platform.outgoing.setHeader('x-frame-options', 'DENY')
+        ctx.header('date', 'Thu, 01 Jan 1970 00:00:00 GMT')
+        ctx.header('x-ok', '1')
+        ctx.header('x-bad', 'a\r\nb')
+        // Node never got to this one: its own value stands.
+        ctx.header('x-frame-options', value)
+        return 'never'
+      })
+      const { origin } = await serve(routes)
+
+      const res = await fetch(`${origin}/a/bad-header`)
+
+      expect(res.status).toBe(500)
+      expect(res.headers.get('x-frame-options')).toBe('DENY')
+      expect(res.headers.has('x-ok')).toBe(false)
+      expect(Date.parse(res.headers.get('date')!)).toBeGreaterThan(0)
+    },
+  )
+
+  it('destroys the Node stream of an answer whose head is refused', async () => {
+    const source = new Readable({ read() {} })
+    const routes = new Router('/a')
+    routes.get('/bad-header').handler(ctx => {
+      ctx.header('x-bad', 'a\r\nb')
+      return source
+    })
+    const { origin } = await serve(routes)
+
+    const res = await fetch(`${origin}/a/bad-header`)
+
+    expect(res.status).toBe(500)
+    expect(source.destroyed).toBe(true)
+  })
+
+  // HTTP/2 drops a bad value in silence, but refuses a name that is no field name.
+  it('answers the 500 problem over HTTP/2 when a header name cannot be sent', async () => {
+    const routes = new Router('/a')
+    routes.get('/bad-header').handler(ctx => {
+      ctx.header('date', 'Thu, 01 Jan 1970 00:00:00 GMT')
+      ctx.header('x-ok', '1')
+      ctx.header('bad name', '1')
+      return 'never'
+    })
+    const { origin } = await serve(routes, { settings: { http2: true } })
+
+    const session = http2Connect(origin)
+    try {
+      const stream = session.request({ ':path': '/a/bad-header' })
+      const [headers] = (await once(stream, 'response')) as [Record<string, unknown>]
+      let body = ''
+      for await (const chunk of stream) {
+        body += String(chunk)
+      }
+
+      expect(headers[':status']).toBe(500)
+      expect(headers['x-ok']).toBeUndefined()
+      expect(Date.parse(headers.date as string)).toBeGreaterThan(0)
+      expect((JSON.parse(body) as { code: string }).code).toBe('ERR_INTERNAL')
+    } finally {
+      session.close()
+    }
+  })
+
+  it('keeps a Date set on the Node response over HTTP/2 when Node refused the head before it got to another', async () => {
+    const own = 'Fri, 02 Jan 1970 00:00:00 GMT'
+    const routes = new Router('/a')
+    routes.get('/bad-header').handler(ctx => {
+      assert(ctx.platform.name === 'node')
+      ctx.platform.outgoing.setHeader('date', own)
+      ctx.header('bad name', '1')
+      ctx.header('date', 'Thu, 01 Jan 1970 00:00:00 GMT')
+      return 'never'
+    })
+    const { origin } = await serve(routes, { settings: { http2: true } })
+
+    const session = http2Connect(origin)
+    try {
+      const stream = session.request({ ':path': '/a/bad-header' })
+      const [headers] = (await once(stream, 'response')) as [Record<string, unknown>]
+      stream.resume()
+
+      expect(headers[':status']).toBe(500)
+      expect(headers.date).toBe(own)
+    } finally {
+      session.close()
+    }
+  })
+
+  it('reports the late answer of a handler that wrote the head itself, cuts it, and goes on serving', async () => {
+    const told: string[] = []
+    @Catch(Error)
+    class Late implements ErrorHandler<Error> {
+      handle(): string {
+        told.push('handler')
+        return 'late too'
+      }
+    }
+    const routes = new Router('/a')
+    routes
+      .get('/own-head')
+      .onError(() => void told.push('onError'))
+      .catchBy([Late])
+      .handler(ctx => {
+        assert(ctx.platform.name === 'node')
+        const outgoing = ctx.platform.outgoing as ServerResponse
+        outgoing.writeHead(200)
+        outgoing.write('part')
+        return 'late'
+      })
+    routes.get('/next').handler(() => 'next')
+    const { origin } = await serve(routes)
+
+    await expect(fetch(`${origin}/a/own-head`).then(res => res.text())).rejects.toBeInstanceOf(TypeError)
+    expect(told).toEqual(['onError', 'handler'])
+    expect(await (await fetch(`${origin}/a/next`)).text()).toBe('next')
+  })
+
+  // Node takes the body away from every answer that follows a 204 or a 304 it began: the client would wait for the bytes
+  // the error's answer declares.
+  for (const status of [204, 304]) {
+    it(`sends the whole body of the error's answer when the refused one was a ${status}`, async () => {
+      const routes = new Router('/a')
+      routes.get('/bad-header').handler(ctx => {
+        ctx.header('x-bad', 'a\r\nb')
+        ctx.status(status).body()
+      })
+      const { port } = await serve(routes)
+
+      const answer = await raw(port, 'GET /a/bad-header HTTP/1.1\r\nhost: a\r\nconnection: close\r\n\r\n')
+      const [head, body] = answer.split('\r\n\r\n') as [string, string]
+
+      expect(head.split('\r\n')[0]).toBe('HTTP/1.1 500 Internal Server Error')
+      expect((JSON.parse(body) as { code: string }).code).toBe('ERR_INTERNAL')
+    })
+  }
+
+  // The refused answer read the request body, so its connection could be kept; with that body cancelled, nothing reads
+  // the rest of the upload, and a kept connection would stall on it.
+  it('closes the connection of a refused answer that streamed the request body, once the upload is over', async () => {
+    @Catch(TypeError)
+    class Later implements ErrorHandler<TypeError> {
+      async handle(ctx: IContext): Promise<object> {
+        // Past the cancel of the refused stream, which reaches the request in microtasks.
+        await new Promise(resolve => setImmediate(resolve))
+        ctx.removeHeader('x-bad')
+        ctx.status(422)
+        return { handled: true }
+      }
+    }
+    const size = 4 * MiB
+    const routes = new Router('/a').catchBy([Later])
+    routes
+      .post('/echo')
+      .body('stream')
+      .bodyLimit(size)
+      .handler(ctx => {
+        ctx.header('x-bad', 'a\r\nb')
+        return ctx.req.raw.body!
+      })
+    const { port } = await serve(routes)
+
+    const socket = await connected(port)
+    onTestFinished(() => void socket.destroy())
+    const closed = once(socket, 'close')
+    const answered = receive(socket, /"handled":true\}/)
+    socket.write(`POST /a/echo HTTP/1.1\r\nhost: a\r\ncontent-length: ${size}\r\n\r\nhello`)
+    const answer = await answered
+    socket.write(Buffer.alloc(size - 5))
+
+    expect(answer.split('\r\n')[0]).toBe('HTTP/1.1 422 Unprocessable Entity')
+    expect(answer).toMatch(/^connection: close/im)
+    const [hadError] = (await closed) as [boolean]
+    expect(hadError).toBe(false)
   })
 
   // The request never reached its handler, so nothing else tells the operator why it was answered 500.

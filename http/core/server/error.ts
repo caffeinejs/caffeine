@@ -24,8 +24,15 @@ import type { RouteStore } from './server.js'
  * Answers `err` on `ctx` in the order the handlers resolve it: the route's `@CatchWith`, the group's
  * `@CatchWith`, the group's own handler, the global handlers, then the default problem. A throw from a scoped stage
  * goes on to the global handlers; a throw from those is logged and answered with the default problem for it.
+ *
+ * `true` when the route's or the group's own handling answered: the global handlers were not asked.
  */
-export function answerError(shared: ServerShared, ctx: Context, store: RouteStore, err: Error): void | Promise<void> {
+export function answerError(
+  shared: ServerShared,
+  ctx: Context,
+  store: RouteStore,
+  err: Error,
+): void | true | Promise<void | true> {
   if (ctx.sent) {
     // Answered, then failed: the answer stands, and only the log says what went wrong after it.
     shared.logger.error({ reqId: ctx.req.id, err }, 'Handler failed after its answer was sent')
@@ -41,12 +48,12 @@ export function answerError(shared: ServerShared, ctx: Context, store: RouteStor
 
   if (isThenable(handled)) {
     return Promise.resolve(handled).then(
-      done => (done ? undefined : globalStage(shared, ctx, err)),
+      done => (done ? true : globalStage(shared, ctx, err)),
       (failure: unknown) => scopedFailed(shared, ctx, failure),
     )
   }
 
-  return handled ? undefined : globalStage(shared, ctx, err)
+  return handled ? true : globalStage(shared, ctx, err)
 }
 
 /** The route's and the group's own handling; `false` when neither took the error. */
@@ -183,8 +190,8 @@ function scopedFailed(shared: ServerShared, ctx: Context, failure: unknown): voi
   return globalStage(shared, ctx, err)
 }
 
-// The global handlers, with the default problem for whatever they throw.
-function globalStage(shared: ServerShared, ctx: Context, err: Error): void | Promise<void> {
+/** Answers `err` with the global handlers, and with the default problem for whatever they throw. */
+export function globalStage(shared: ServerShared, ctx: Context, err: Error): void | Promise<void> {
   const fallBack = (failure: unknown): void => {
     const thrown = asError(failure)
     shared.logger.error(

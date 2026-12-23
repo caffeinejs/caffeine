@@ -2741,26 +2741,23 @@ describe('HTTPServer', () => {
     app = undefined
   })
 
-  it('rejects when an async route sets a header Headers refuses, logs it, and close() still resolves', async () => {
-    const logger = capturing()
+  it('answers 500 when an async route sets a header Headers refuses, and close() still resolves', async () => {
     const served = await serve(
       new Router('/s').get('/').handler(async ctx => {
         await Promise.resolve()
         ctx.header('x-a', 'a\r\nb')
         return 'x'
       }),
-      a => a.logger(b => b.use(logger)),
     )
 
-    await expect(fetchOn(served, '/s')).rejects.toBeInstanceOf(TypeError)
-    expect(logger.error).toHaveBeenCalledWith(expect.anything(), 'Cannot send the answer')
+    expect((await fetchOn(served, '/s')).status).toBe(500)
     await served.close()
     app = undefined
   })
 
-  // The answer never left: a hook that reports a delivered response must not run for it.
+  // The refused answer never left, but the error's did: a hook that reports a delivered response runs for that one.
   for (const kind of ['sync', 'async'] as const) {
-    it(`runs onRequestAborted, not onResponse, when a ${kind} answer cannot be sent`, async () => {
+    it(`runs onResponse, not onRequestAborted, for the answer sent in place of a ${kind} one the runtime refused`, async () => {
       const trace: string[] = []
       const served = await serve(
         new Router('/s').get('/').handler(ctx => {
@@ -2774,14 +2771,349 @@ describe('HTTPServer', () => {
             .onRequestEnd(() => void trace.push('onRequestEnd')),
       )
 
-      // A synchronous answer throws from the call itself.
-      await expect((async () => fetchOn(served, '/s'))()).rejects.toBeInstanceOf(TypeError)
+      await fetchOn(served, '/s')
       await served.close()
       app = undefined
 
-      expect(trace).toEqual(['onRequestAborted', 'onRequestEnd'])
+      expect(trace).toEqual(['onResponse', 'onRequestEnd'])
     })
   }
+
+  describe('when the runtime refuses the head of an answer', () => {
+    const BAD = 'a\r\nb'
+
+    const refused = (ctx: IContext): string => {
+      ctx.header('x-ok', '1')
+      ctx.header('x-bad', BAD)
+      return 'never'
+    }
+
+    // Answers with its own name and status. `clean` removes the header the runtime refuses.
+    function handler(by: string, status: number, clean: boolean, seen: unknown[] = []) {
+      @Catch(Error)
+      class Answering implements ErrorHandler<Error> {
+        handle(ctx: IContext, err: Error): object {
+          seen.push(err)
+          if (clean) {
+            ctx.removeHeader('x-bad')
+          }
+          ctx.status(status)
+          return { by }
+        }
+      }
+      return Answering
+    }
+
+    async function expectPlain500(res: Response): Promise<void> {
+      const text = await res.text()
+      expect(res.status).toBe(500)
+      expect((JSON.parse(text) as { code: string }).code).toBe('ERR_INTERNAL')
+      expect(res.headers.has('x-bad')).toBe(false)
+      expect(res.headers.has('x-ok')).toBe(false)
+    }
+
+    for (const kind of ['sync', 'async'] as const) {
+      it(`hands the runtime's error to the error handler, which sees the headers of the ${kind} answer and answers`, async () => {
+        const seen: Array<{ err: Error; bad: unknown }> = []
+        const observed: Error[] = []
+        const onSend = vi.fn()
+
+        @Catch(TypeError)
+        class Removing implements ErrorHandler<TypeError> {
+          handle(ctx: IContext, err: TypeError): object {
+            seen.push({ err, bad: ctx.getHeader('x-bad') })
+            ctx.removeHeader('x-bad')
+            ctx.status(422)
+            return { handled: true }
+          }
+        }
+
+        const served = await serve(
+          new Router('/s')
+            .catchBy([Removing])
+            .get('/')
+            .handler(ctx => (kind === 'async' ? Promise.resolve().then(() => refused(ctx)) : refused(ctx))),
+          a => a.onError((_ctx, err) => void observed.push(err)).onSend(() => onSend()),
+        )
+
+        const res = await fetchOn(served, '/s')
+
+        expect(res.status).toBe(422)
+        expect(await res.json()).toEqual({ handled: true })
+        expect(res.headers.get('x-ok')).toBe('1')
+        expect(seen).toHaveLength(1)
+        expect(seen[0]!.bad).toBe(BAD)
+        expect(observed).toHaveLength(1)
+        expect(observed[0]).toBe(seen[0]!.err)
+        expect(onSend).toHaveBeenCalledTimes(2)
+      })
+    }
+
+    it('hands onError and the error handler the very error the platform threw', async () => {
+      const failure = new TypeError('refused')
+      const seen: unknown[] = []
+      const engine = await serveEngine(
+        new Router('/s')
+          .catchBy([handler('route', 422, true, seen)])
+          .get('/')
+          .handler(() => 'never'),
+        { configure: a => a.onError((_ctx, err) => void seen.push(err)) },
+      )
+      let calls = 0
+      const platform: typeof fetchPlatform = {
+        ...fetchPlatform,
+        respond: (...args) => {
+          if (++calls === 1) {
+            throw failure
+          }
+          return fetchPlatform.respond(...args)
+        },
+      }
+
+      const res = await engine.serve(platform, new Request('http://localhost/s'), [])
+
+      expect(res.status).toBe(422)
+      expect(seen).toHaveLength(2)
+      expect(seen[0]).toBe(failure)
+      expect(seen[1]).toBe(failure)
+    })
+
+    // The runtime's message can quote the header's value: the client gets neither.
+    it('answers the plain 500 with none of the headers of the application when nothing handles it', async () => {
+      const served = await serve(
+        new Router('/s').get('/').handler(ctx => {
+          ctx.header('x-ok', '1')
+          ctx.header('x-bad', 'secret\r\nvalue')
+          return 'never'
+        }),
+      )
+
+      const res = await fetchOn(served, '/s')
+
+      expect(await res.clone().text()).not.toContain('secret')
+      await expectPlain500(res)
+    })
+
+    it("asks the global handlers when a route's error handler leaves the refused header in place", async () => {
+      const scoped: unknown[] = []
+      const global: unknown[] = []
+      const onError = vi.fn()
+      const served = await serve(
+        new Router('/s')
+          .catchBy([handler('route', 422, false, scoped)])
+          .get('/')
+          .handler(refused),
+        a => a.errorHandling(e => e.globalHandlers(handler('global', 418, true, global))).onError(onError),
+      )
+
+      const res = await fetchOn(served, '/s')
+
+      expect(res.status).toBe(418)
+      expect(await res.json()).toEqual({ by: 'global' })
+      expect(scoped).toHaveLength(1)
+      expect(global).toHaveLength(1)
+      expect(onError).toHaveBeenCalledTimes(1)
+    })
+
+    it('answers the plain 500 once every error handler left the refused header in place', async () => {
+      const scoped: unknown[] = []
+      const global: unknown[] = []
+      const served = await serve(
+        new Router('/s')
+          .catchBy([handler('route', 422, false, scoped)])
+          .get('/')
+          .handler(refused),
+        a => a.errorHandling(e => e.globalHandlers(handler('global', 418, false, global))),
+      )
+
+      await expectPlain500(await fetchOn(served, '/s'))
+
+      expect(scoped).toHaveLength(1)
+      expect(global).toHaveLength(1)
+    })
+
+    it('answers the plain 500 when an onSend hook sets the refused header and always throws', async () => {
+      const served = await serve(
+        new Router('/s').get('/').handler(() => 'never'),
+        a =>
+          a.onSend(ctx => {
+            ctx.header('x-bad', BAD)
+            throw new Error('send')
+          }),
+      )
+
+      await expectPlain500(await fetchOn(served, '/s'))
+    })
+
+    it('cancels the stream of the refused answer, so its source stops', async () => {
+      const cancel = vi.fn()
+      const served = await serve(
+        new Router('/s').get('/').handler(ctx => {
+          refused(ctx)
+          return new ReadableStream<Uint8Array>({ cancel })
+        }),
+      )
+
+      const res = await fetchOn(served, '/s')
+      await tick()
+
+      expect(res.status).toBe(500)
+      expect(cancel).toHaveBeenCalledTimes(1)
+    })
+
+    it('sends the cookies of a refused answer once, with the answer of the error handler', async () => {
+      const served = await serve(
+        new Router('/s')
+          .catchBy([handler('route', 422, true)])
+          .get('/')
+          .handler(ctx => {
+            ctx.cookie('a', '1')
+            return refused(ctx)
+          }),
+      )
+
+      const res = await fetchOn(served, '/s')
+
+      expect(res.status).toBe(422)
+      expect(res.headers.getSetCookie()).toHaveLength(1)
+    })
+
+    it("asks the global handlers when the answer of a route's async error handler is refused", async () => {
+      const route: unknown[] = []
+      const global: unknown[] = []
+      @Catch(TypeError)
+      class Leaving implements ErrorHandler<TypeError> {
+        async handle(_ctx: IContext, err: TypeError): Promise<object> {
+          route.push(err)
+          await Promise.resolve()
+          return { by: 'route' }
+        }
+      }
+      const served = await serve(new Router('/s').catchBy([Leaving]).get('/').handler(refused), a =>
+        a.errorHandling(e => e.globalHandlers(handler('global', 418, true, global))),
+      )
+
+      const res = await fetchOn(served, '/s')
+
+      expect(res.status).toBe(418)
+      expect(await res.json()).toEqual({ by: 'global' })
+      expect(route).toHaveLength(1)
+      expect(global).toHaveLength(1)
+    })
+
+    it("does not ask the global handlers twice when a route's error handler threw and their answer is refused", async () => {
+      const global: unknown[] = []
+      const failure = new Error('scoped')
+      @Catch(TypeError)
+      class Throwing implements ErrorHandler<TypeError> {
+        handle(): never {
+          throw failure
+        }
+      }
+      const served = await serve(new Router('/s').catchBy([Throwing]).get('/').handler(refused), a =>
+        a.errorHandling(e => e.globalHandlers(handler('global', 418, false, global))),
+      )
+
+      await expectPlain500(await fetchOn(served, '/s'))
+      expect(global).toHaveLength(1)
+      expect(global[0]).toBe(failure)
+    })
+
+    it('leaves the answer of a handler that answered and then threw to the plain 500, asking no error handler', async () => {
+      const asked: unknown[] = []
+      const served = await serve(
+        new Router('/s')
+          .catchBy([handler('route', 422, true, asked)])
+          .get('/')
+          .handler(ctx => {
+            refused(ctx)
+            ctx.body('answered')
+            throw new Error('late')
+          }),
+        a => a.errorHandling(e => e.globalHandlers(handler('global', 418, true, asked))),
+      )
+
+      await expectPlain500(await fetchOn(served, '/s'))
+      expect(asked).toEqual([])
+    })
+
+    it('fails the request when the platform refuses the plain 500 too', async () => {
+      const failure = new Error('refused')
+      const trace: string[] = []
+      const engine = await serveEngine(
+        new Router('/s').get('/').handler(() => 'never'),
+        {
+          configure: a =>
+            a
+              .onResponse(() => void trace.push('onResponse'))
+              .onRequestAborted(() => void trace.push('onRequestAborted'))
+              .onRequestEnd(() => void trace.push('onRequestEnd')),
+        },
+      )
+      const platform = {
+        ...fetchPlatform,
+        respond: (): Response => {
+          throw failure
+        },
+      }
+
+      let thrown: unknown
+      try {
+        await engine.serve(platform, new Request('http://localhost/s'), [])
+      } catch (err) {
+        thrown = err
+      }
+      await tick()
+
+      expect(thrown).toBe(failure)
+      expect(trace).toEqual(['onRequestAborted', 'onRequestEnd'])
+    })
+  })
+
+  // One rule for every failure over an error's answer: the handlers not asked yet answer it.
+  it("asks the global handlers when onSend fails over the answer of a route's error handler", async () => {
+    const handled: string[] = []
+    let sends = 0
+
+    @Catch(Error)
+    class Scoped implements ErrorHandler<Error> {
+      handle(): object {
+        handled.push('route')
+        return { by: 'route' }
+      }
+    }
+
+    @Catch(Error)
+    class Global implements ErrorHandler<Error> {
+      handle(ctx: IContext): object {
+        handled.push('global')
+        ctx.status(418)
+        return { by: 'global' }
+      }
+    }
+
+    const served = await serve(
+      new Router('/s')
+        .catchBy([Scoped])
+        .get('/')
+        .handler(() => 'ok'),
+      a =>
+        a
+          .errorHandling(e => e.globalHandlers(Global))
+          .onSend(() => {
+            if (++sends <= 2) {
+              throw new Error('send')
+            }
+          }),
+    )
+
+    const res = await fetchOn(served, '/s')
+
+    expect(res.status).toBe(418)
+    expect(await res.json()).toEqual({ by: 'global' })
+    expect(handled).toEqual(['route', 'global'])
+    expect(sends).toBe(3)
+  })
 
   it('runs onRequestAborted at once, not onResponse, for a request whose signal aborted before it was served', async () => {
     const trace: string[] = []

@@ -264,7 +264,7 @@ export class HelmetBuilder {
  * The headers are written as an answer goes out, a refusal or an error included, from a send hook at position `'last'`:
  * after the route's own hooks and a response cache's, and before the `'last'` hooks of plugins registered after it, so
  * register it after any plugin whose `'last'` hook changes the status or renders the body. A header the answer
- * already carries is left as it is. The plain 500 the server falls back to when a send hook fails twice carries none.
+ * already carries is left as it is. The plain 500 the server falls back to once no error handler is left carries none.
  * On a server it covers every answer, a 404 included; on a router or a controller, the answers of its routes. With
  * `global(false)` it writes only on routes whose `helmet` option is `true` or an object, and leaves the others to any
  * other `helmet()` over them. A route's `helmet` option or `@Helmet(...)` overrides the plugin's members one by one,

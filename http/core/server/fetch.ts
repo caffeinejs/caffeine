@@ -73,10 +73,17 @@ export const fetchPlatform: ServerPlatform<Request, FetchContextPlatform, Respon
     const hooks = linkedTo(request.signal, given)
     const tracked = payload instanceof ReadableStream ? trackEnd(payload) : undefined
     // A `Blob` goes to the `Response` as it is: a runtime sends it under its length, where it sends a stream chunked.
-    const answer = new Response(tracked?.stream ?? (payload as Exclude<SendPayload | Blob, ReadableStream>), {
-      status: head.status,
-      headers: headersOf(head),
-    })
+    let answer: Response
+    try {
+      answer = new Response(tracked?.stream ?? (payload as Exclude<SendPayload | Blob, ReadableStream>), {
+        status: head.status,
+        headers: headersOf(head),
+      })
+    } catch (err) {
+      // Locked by now, so only this reader can cancel it.
+      tracked?.abort(asError(err))
+      throw err
+    }
 
     // Registered once the `Response` exists, so one that refuses its head leaves nothing to cut.
     if (tracked === undefined) {
