@@ -7,6 +7,7 @@ import { createWebApplication } from '../../application.js'
 import type { ContextVars, IContext, ServerContext } from '../../context.js'
 import { Catch } from '../../decorators/index.js'
 import { Responder, type ActionResult } from '../../response.js'
+import { version } from '../constraints/route.js'
 import { CookieSigner, type CookieUnsignResult } from '../cookie/signer.js'
 import { ErrConfiguration } from '../error/common.js'
 import type { ErrorHandler } from '../error/handler.js'
@@ -781,15 +782,22 @@ describe('cookies', () => {
 
     it("answers a plain 500 when the error answer's own cookies cannot be signed either", async () => {
       const onError = vi.fn()
-      const served = await serve(new Router('/k').catchBy([SigningAgain]).get('/').handler(signing), app =>
-        app.cookie(k => k.signer(new Failing())).onError(onError),
-      )
+      const router = new Router('/k')
+        .catchBy([SigningAgain])
+        .get('/')
+        .handler(signing)
+        .get('/versioned')
+        .config(version('1.0.0'))
+        .handler(() => 'v1')
+      const served = await serve(router, app => app.cookie(k => k.signer(new Failing())).onError(onError))
 
       const res = await served.request('/k')
 
       expect(res.status).toBe(500)
       expect(await problemCode(res)).toBe('ERR_INTERNAL')
       expect(res.headers.getSetCookie()).toEqual([])
+      // Another route is versioned: this answer, which no send hook ran over, tells caches too.
+      expect(res.headers.get('vary')?.split(', ').sort()).toEqual(['Accept', 'Accept-Version'])
       expect(onError).toHaveBeenCalledTimes(1)
       expect(cookieLogged).toHaveBeenCalledWith(
         expect.objectContaining({ err: expect.objectContaining({ message: 'boom' }) }),

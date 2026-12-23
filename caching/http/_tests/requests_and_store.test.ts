@@ -574,7 +574,7 @@ describe('a response left out of the store', () => {
         new Router('/page')
           .get('/')
           .config({ cache: { ttl: 60 * Second } })
-          .handler(ctx => new Response(new Blob([page('Cookie')(ctx)]).stream(), { headers: { vary: 'Cookie' } })),
+          .handler(ctx => new Response(new Blob([page()(ctx)]).stream(), { headers: { vary: 'Cookie' } })),
       )
 
       const own = await (await app.request('/page', alice)).text()
