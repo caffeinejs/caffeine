@@ -1,8 +1,8 @@
 # @caffeinejs/distlock
 
 Distributed locks for CaffeineJS applications. The backends are their own imports:
-`@caffeinejs/distlock/backend/memory` for a single process, and `@caffeinejs/distlock/backend/redis` or
-`@caffeinejs/distlock/backend/redisbun` for several.
+`@caffeinejs/distlock/backend/memory` for a single process, and `@caffeinejs/distlock/backend/redis`,
+`@caffeinejs/distlock/backend/redisbun` or `@caffeinejs/distlock/backend/postgres` for several.
 OpenTelemetry instruments are under `@caffeinejs/distlock/observability/otel`.
 `@caffeinejs/distlock/testing` holds a clock tests drive by hand and the contract a backend proves itself with.
 
@@ -93,6 +93,96 @@ A new prefix starts its counter at 1, and a lock held under the old prefix does 
 Stop every instance that uses the old prefix and wait for their locks to be released, then copy the counter,
 `SET <new prefix>f <value of the old one>`, and start the instances on the new prefix. Never set a counter that is
 already in use to a lower value.
+
+## PostgreSQL
+
+`PostgresLockBackend` keeps one row per key in a table. It imports no driver: it takes a `pg` pool, or the client of
+any library wrapped as a `PostgresLockClient`, and never connects or closes it.
+
+```ts
+import { PostgresLockBackend } from '@caffeinejs/distlock/backend/postgres'
+import pg from 'pg'
+
+const pool = new pg.Pool({
+  connectionString: process.env.DATABASE_URL,
+  connectionTimeoutMillis: 2_000,
+  statement_timeout: 2_000,
+  query_timeout: 8_000,
+})
+pool.on('error', () => {})
+
+const backend = new PostgresLockBackend(pool)
+```
+
+Listen for `error`: the pool emits it when an idle connection fails, and Node.js ends the process on an `error` event
+nobody listens for.
+
+Create the table in a migration that runs once, before any replica takes a lock:
+
+```ts
+for (const statement of PostgresLockBackend.schema()) {
+  await pool.query(statement)
+}
+```
+
+The table is `distlock_locks` by default. Another name, optionally schema-qualified, goes to both:
+`PostgresLockBackend.schema('billing.locks')` and `new PostgresLockBackend(pool, { table: 'billing.locks' })`. A name
+that is not an identifier of at most 63 characters is refused with `ErrDistLockConfiguration`.
+
+What the backend needs:
+
+- A pool of its own. A lock renews in the background, and a renewal that finds every connection busy with the work under
+  the locks loses the lock.
+- Three timeouts. `backendTimeout` (5 seconds by default) ends the wait for a statement, not the statement. Keep
+  `connectionTimeoutMillis` and `statement_timeout` together below it, and `query_timeout` above it and well below the
+  lease: a lock sends no other renewal until the one on the wire is answered.
+- A client outside any transaction, under `READ COMMITTED`, PostgreSQL's default. Other replicas see a lock only once its
+  statement commits.
+- When a role other than the table's owner takes the locks: `SELECT`, `INSERT` and `UPDATE` on the table, `USAGE` on its
+  sequence, `distlock_locks_fencing_token_seq`, and `USAGE` on the schema when it is not `public`.
+
+Build keys from valid text without NUL characters, and keep them short: PostgreSQL refuses a key that holds a NUL or is
+too large for the index, a few kilobytes, and two keys that differ only in a malformed character can be one key.
+
+An attempt on a held key still writes to the database: it locks the row and draws a number from the sequence. Raise
+`retryDelay` for a key many callers wait for.
+
+### Another library
+
+Wrap its client in an object whose `query(text, values)` resolves to `{ rows }`. For postgres.js:
+
+```ts
+import { PostgresLockBackend, type PostgresLockClient } from '@caffeinejs/distlock/backend/postgres'
+import postgres from 'postgres'
+
+const sql = postgres(process.env.DATABASE_URL!)
+const client: PostgresLockClient = {
+  query: async (text, values = []) => ({ rows: await sql.unsafe(text, values as string[]) }),
+}
+
+const backend = new PostgresLockBackend(client)
+```
+
+### Old rows
+
+A key keeps its row after its release, so a later holder never gets a lower fencing token. `once` with a key per item,
+such as `webhook:<id>`, therefore adds a row per item. Schedule a statement that deletes the rows that expired a day ago
+or more:
+
+```sql
+DELETE FROM distlock_locks WHERE expires_at < now() - interval '1 day'
+```
+
+It never touches a key that is held. The role that runs it needs `SELECT` and `DELETE` on the table.
+
+### Fencing tokens
+
+Every key draws its `fencingToken` from the table's one sequence, so the numbers have gaps. What can hand one out again:
+
+- A failover to an asynchronous replica that missed the last commits. It can also give a held key to a second holder.
+- A restore or a copy, such as logical replication, that brings the rows along and leaves the sequence behind. Before any
+  replica takes a lock on the new database, set its sequence to at least the last value of the old one:
+  `SELECT setval('distlock_locks_fencing_token_seq', <last value>)`.
 
 ## License
 

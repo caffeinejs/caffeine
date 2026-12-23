@@ -1,6 +1,6 @@
 # Reference
 
-Defaults, configuration, error codes, event and metric names, the Redis key layout and the backend contract. A
+Defaults, configuration, error codes, event and metric names, the Redis key layout, the PostgreSQL table and the backend contract. A
 signature is one line here, and its contract is in the TSDoc that shows on hover. The [guide](./distributed-locks.md)
 explains how the pieces fit, and the [production checklist](./production-checklist.md) lists what to set.
 
@@ -172,11 +172,12 @@ has no prefix, `DISTLOCK__TTL=30s` sets the lease, and an underscore inside a se
 
 ## Backends
 
-| Backend                                                                            | Entry point                             | Keys live in                                         |
-| ---------------------------------------------------------------------------------- | --------------------------------------- | ---------------------------------------------------- |
-| `new MemoryLockBackend(options?: { clock?: LockClock })`                           | `@caffeinejs/distlock/backend/memory`   | One process, one instance                            |
-| `new RedisLockBackend(client: RedisLockClient, options?: RedisLockBackendOptions)` | `@caffeinejs/distlock/backend/redis`    | One Redis or Valkey server                           |
-| `new BunRedisLockBackend(client: RedisClient, options?: RedisLockBackendOptions)`  | `@caffeinejs/distlock/backend/redisbun` | One Redis or Valkey server, through Bun's own client |
+| Backend                                                                                     | Entry point                             | Keys live in                                         |
+| ------------------------------------------------------------------------------------------- | --------------------------------------- | ---------------------------------------------------- |
+| `new MemoryLockBackend(options?: { clock?: LockClock })`                                    | `@caffeinejs/distlock/backend/memory`   | One process, one instance                            |
+| `new RedisLockBackend(client: RedisLockClient, options?: RedisLockBackendOptions)`          | `@caffeinejs/distlock/backend/redis`    | One Redis or Valkey server                           |
+| `new BunRedisLockBackend(client: RedisClient, options?: RedisLockBackendOptions)`           | `@caffeinejs/distlock/backend/redisbun` | One Redis or Valkey server, through Bun's own client |
+| `new PostgresLockBackend(client: PostgresLockClient, options?: PostgresLockBackendOptions)` | `@caffeinejs/distlock/backend/postgres` | One table of a PostgreSQL database                   |
 
 `MemoryLockBackend` draws its fencing tokens from one counter per instance, which starts again at 1 in a new one. A
 store that kept the last token of an earlier process refuses the writes of the next while its numbers are lower. Its
@@ -200,6 +201,24 @@ It defaults to `'locks:'`, and `''` puts nothing in front. Both Redis entry poin
 Backends with different prefixes share neither locks nor fencing tokens, unless one prefix begins with the other, as
 `locks:` and `locks:k:` do. A new prefix starts its counter at 1. On a Redis Cluster the prefix needs a hash tag, such as
 `{locks}:`: the counter and every lock are then in one slot, which one shard serves.
+
+`PostgresLockClient` is any object with `query(text: string, values?: unknown[]): Promise<{ rows: unknown[] }>`: a `pg`
+`Pool` and a PGlite instance satisfy it. The client is the caller's, never connected or closed by the backend. Close it
+after the application.
+
+`PostgresLockBackendOptions` has one member, `table`, an identifier of at most 63 characters, optionally schema-qualified. It defaults to
+`'distlock_locks'`. `PostgresLockBackend.schema(table?: string): readonly string[]` returns the statements that create
+the table, each of which can run again. The constructor and `schema` throw `ErrDistLockConfiguration` for a name that is
+not an identifier.
+
+| Column          | Type          | Holds                                                              |
+| --------------- | ------------- | ------------------------------------------------------------------ |
+| `key`           | `text`        | The lock's key. Primary key                                        |
+| `holder_id`     | `text`        | The holder ID, `NULL` once released                                |
+| `fencing_token` | `bigint`      | The last fencing token of the key, from one sequence for the table |
+| `expires_at`    | `timestamptz` | When the lease runs out, on the database's clock                   |
+
+A row stays after its key is released. [Old rows](../README.md#old-rows) has the statement that deletes them.
 
 ### The store contract
 
@@ -270,7 +289,7 @@ Every class extends `ErrDistLock`, which carries `code: string`.
 
 | Class                      | `code`                        | Fields                                                            | Thrown when                                                                                                                                                                                                                                                     |
 | -------------------------- | ----------------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ErrDistLockConfiguration` | `ERR_DIST_LOCK_CONFIGURATION` | None                                                              | The feature is installed without a backend or with a setting out of range; a call passes an empty key or a `retryDelay` longer than a timer can wait.                                                                                                           |
+| `ErrDistLockConfiguration` | `ERR_DIST_LOCK_CONFIGURATION` | None                                                              | The feature is installed without a backend or with a setting out of range; a call passes an empty key or a `retryDelay` longer than a timer can wait; `PostgresLockBackend` is given a table name that is not an identifier.                                    |
 | `ErrLockNotAcquired`       | `ERR_LOCK_NOT_ACQUIRED`       | `key`, `wait`, `reason: 'taken' \| 'shutdown'`                    | `taken`: `acquire` or `withLock` spent its whole `wait` budget without taking the key. `shutdown`: the lock service is disposed and grants no more locks. `wait` is the budget the call had, not the time it spent, and `0` from `once`.                        |
 | `ErrLockFencingToken`      | `ERR_LOCK_FENCING_TOKEN`      | `cause`                                                           | A backend grants a key with a fencing token that is not a positive safe integer. `cause` is the failure of handing the key back, when there was one.                                                                                                            |
 | `ErrLockLost`              | `ERR_LOCK_LOST`               | `key`, `fencingToken`, `reason: 'taken' \| 'lapsed'`              | Not thrown by the service's own calls: it is what `Lock.signal` aborts with when the lease is lost, and reaches a caller when the work rethrows the signal's reason. `taken`: the backend refused to extend it. `lapsed`: it ran out with no renewal confirmed. |

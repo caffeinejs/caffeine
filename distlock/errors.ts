@@ -15,8 +15,9 @@ export class ErrDistLock extends Error {
 }
 
 /**
- * Thrown when the feature is installed without a backend or with a setting out of range,
- * and when a call passes an empty lock key or a `retryDelay` longer than a timer can wait.
+ * Thrown when the feature is installed without a backend or with a setting out of range, when a call passes an empty lock
+ * key or a `retryDelay` longer than a timer can wait, and when the PostgreSQL backend is given a table name that is not an
+ * identifier.
  */
 export class ErrDistLockConfiguration extends ErrDistLock {
   constructor(message: string) {

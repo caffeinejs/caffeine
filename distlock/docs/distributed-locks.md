@@ -54,7 +54,8 @@ await app.close()
 await client.close()
 ```
 
-For the Bun client, `BunRedisLockBackend`, see [Redis in the package README](../README.md#redis).
+For the Bun client, `BunRedisLockBackend`, see [Redis in the package README](../README.md#redis). For replicas that share
+a PostgreSQL database, `PostgresLockBackend`, see [PostgreSQL](../README.md#postgresql).
 
 ## Inject the service
 
@@ -92,7 +93,7 @@ class Exports {
 }
 ```
 
-Two lock services share locks and fencing tokens when they share a backend, or the same Redis store and prefix. The unnamed one
+Two lock services share locks and fencing tokens when they share a backend, the same Redis store and prefix, or the same PostgreSQL table. The unnamed one
 stays under `DistLock`, which is also `IDistLock()`.
 
 ## Take a lock
@@ -282,9 +283,10 @@ landed: a write that lands before it is accepted.
 
 A fencing token is only as good as the counter it comes from. The Redis counter can hand a number out again when the
 server that comes back lacks an increment it acknowledged, after a failover to a replica that missed it or a crash
-before it reached disk. `MemoryLockBackend` starts its counter again at 1 in every new instance. The holder computes the
+before it reached disk. The PostgreSQL sequence can after a failover to an asynchronous replica, or a copy of the table
+that left the sequence behind. `MemoryLockBackend` starts its counter again at 1 in every new instance. The holder computes the
 deadline from its own clock when it sends the call and checks it against `Date.now()`, so a jump of its wall clock moves
-the deadline. One Redis server is not a quorum: a failover to a replica that had not received a key can give the key to
+the deadline. One Redis or PostgreSQL server is not a quorum: a failover to a replica that had not received a key can give the key to
 a second holder while the first still believes it holds it.
 
 ## Test code that takes a lock
