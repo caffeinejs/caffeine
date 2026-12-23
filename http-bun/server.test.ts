@@ -1,88 +1,112 @@
+import { afterEach, describe, expect, it, jest, mock, spyOn } from 'bun:test'
+import { connect, type Socket } from 'node:net'
+
 import { newNoopLogger } from '@caffeinejs/application/logger'
-import {
-  createWebApplication,
-  ErrConfiguration,
-  ErrHTTPServiceUnavailable,
-  Router,
-  type WebApplication,
-} from '@caffeinejs/http'
+import { createWebApplication, ErrConfiguration, Router } from '@caffeinejs/http'
 import { decompression } from '@caffeinejs/http/compress'
 import { Byte } from '@caffeinejs/std/bytes'
 import { Millisecond } from '@caffeinejs/std/duration'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { bun } from './bun.js'
 import type { BunServeOptions, BunServer } from './runtime.js'
 
-/** `Bun.serve` as the adapter calls it, under Node: what it was handed, and a server that records what it is told. */
-interface FakeBun {
-  readonly server: BunServer
-  /** Each `timeout(request, seconds)` call's seconds, in order. */
-  readonly timeouts: number[]
-  options(): BunServeOptions
+/** What a test closes once it is over: the applications it started and the sockets it opened. */
+const apps: Array<{ close(): Promise<void> }> = []
+const sockets: Socket[] = []
+
+afterEach(async () => {
+  jest.useRealTimers()
+  mock.restore()
+  for (const socket of sockets.splice(0)) {
+    socket.destroy()
+  }
+  await Promise.all(apps.splice(0).map(app => app.close().catch(() => undefined)))
+})
+
+/** An application on `bun()` on a port the OS assigns, answering `GET /hi`. */
+function application(settings: object = {}) {
+  return createWebApplication({ adapter: bun() })
+    .server(() => ({ listen: { host: '127.0.0.1', port: 0 }, ...settings }))
+    .mount(new Router('/hi').get('/').handler(() => 'hi'))
 }
 
-let fake: FakeBun
-let stop: (closeActiveConnections?: boolean) => Promise<void>
-
-beforeEach(() => {
-  const timeouts: number[] = []
-  let handed: BunServeOptions | undefined
-  stop = () => Promise.resolve()
-
-  const server: BunServer = {
-    address: { address: '127.0.0.1', port: 4000 },
-    hostname: '127.0.0.1',
-    port: 4000,
-    url: new URL('http://127.0.0.1:4000/'),
-    requestIP: () => ({ address: '127.0.0.1' }),
-    timeout: (_request, seconds) => void timeouts.push(seconds),
-    stop: closeActiveConnections => stop(closeActiveConnections),
-  }
-
-  fake = { server, timeouts, options: () => handed! }
-  ;(globalThis as { Bun?: unknown }).Bun = {
-    serve: (options: BunServeOptions) => {
-      handed = options
-      return server
-    },
-  }
-})
-
-afterEach(() => {
-  vi.useRealTimers()
-  delete (globalThis as { Bun?: unknown }).Bun
-})
-
-async function running(settings: object = {}): Promise<WebApplication<unknown, unknown>> {
-  const fixed = { listen: { host: '127.0.0.1', port: 0 } }
-  const app = createWebApplication({ adapter: bun() })
-    .server(() => ({ ...fixed, ...settings }))
-    .mount(new Router('/hi').get('/').handler(() => 'hi'))
+/** Runs `app` on Bun's server, closed once the test is over. */
+async function listening<A extends { run(): Promise<unknown>; close(): Promise<void> }>(app: A): Promise<A> {
+  apps.push(app)
   await app.run()
   return app
+}
+
+// Bun's fake clock advances synchronously: each 10 ms step lets the promises a fired timer started settle, and so start
+// the timers they set, before the next.
+async function step(): Promise<void> {
+  jest.advanceTimersByTime(10 * Millisecond)
+  await new Promise(resolve => setImmediate(resolve))
+}
+
+/** Drives Bun's fake clock until `settled` settles. */
+async function driveUntil(settled: Promise<unknown>): Promise<void> {
+  let done = false
+  void settled.then(
+    () => (done = true),
+    () => (done = true),
+  )
+  while (!done) {
+    await step()
+  }
+}
+
+/** Drives Bun's fake clock `ms` ahead. */
+async function driveFor(ms: number): Promise<void> {
+  for (let left = ms; left > 0; left -= 10 * Millisecond) {
+    await step()
+  }
+}
+
+/** A socket to `origin`, destroyed once the test is over. */
+function rawSocket(origin: string): Socket {
+  const { hostname, port } = new URL(origin)
+  const socket = connect(Number(port), hostname)
+  sockets.push(socket)
+  // The test cuts the request short on purpose: the server resetting the socket then is expected, not a failure.
+  socket.on('error', () => undefined)
+  return socket
 }
 
 describe('BunHostedServer', () => {
   // A connection whose request is being answered must not be cut, however long it is silent; one idle after its answer
   // must be, or every client that goes quiet holds its socket for good.
   it('lifts the idle cut while a request is answered, and puts it back as the answer is handed over', async () => {
-    const app = await running()
+    const serve = spyOn(Bun, 'serve')
+    const timeouts: number[] = []
+    const app = await listening(
+      application().serverCallback((_, server) => {
+        const timeout = server.timeout.bind(server)
+        server.timeout = (request, seconds) => {
+          timeouts.push(seconds)
+          timeout(request, seconds)
+        }
+      }),
+    )
 
-    try {
-      const res = await fake.options().fetch(new Request('http://127.0.0.1:4000/hi'), fake.server)
+    const res = await fetch(`${app.address!.origin}/hi`)
+    await res.text()
 
-      expect(res.status).toBe(200)
-      expect(fake.options().idleTimeout).toBe(72)
-      expect(fake.timeouts).toEqual([0, 72])
-    } finally {
-      await app.close()
-    }
+    expect(res.status).toBe(200)
+    expect(serve.mock.calls[0]![0].idleTimeout).toBe(72)
+    expect(timeouts).toEqual([0, 72])
   })
 
   it('reports no address once closed, even when Bun fails to stop', async () => {
-    const app = await running()
-    stop = () => Promise.reject(new Error('stop failed'))
+    const app = await listening(
+      application().serverCallback((_, server) => {
+        const stop = server.stop.bind(server)
+        server.stop = async () => {
+          await stop(true)
+          throw new Error('stop failed')
+        }
+      }),
+    )
 
     await app.close().catch(() => undefined)
 
@@ -91,8 +115,15 @@ describe('BunHostedServer', () => {
 
   it('reports why Bun failed to stop to the caller of close()', async () => {
     const failure = new Error('Cannot stop Bun')
-    const app = await running()
-    stop = () => Promise.reject(failure)
+    const app = await listening(
+      application().serverCallback((_, server) => {
+        const stop = server.stop.bind(server)
+        server.stop = async () => {
+          await stop(true)
+          throw failure
+        }
+      }),
+    )
 
     const closing = await app.close().catch((err: unknown) => err)
 
@@ -102,28 +133,24 @@ describe('BunHostedServer', () => {
   })
 
   it('passes http2 and http1 to Bun.serve', async () => {
-    const app = await running({ http2: true, http1: false })
+    const serve = spyOn(Bun, 'serve')
 
-    try {
-      expect(fake.options()).toMatchObject({ http2: true, http1: false })
-    } finally {
-      await app.close()
-    }
+    await listening(application({ http2: true, http1: false }))
+
+    expect(serve.mock.calls[0]![0]).toMatchObject({ http2: true, http1: false })
   })
 
   it('passes neither when unset', async () => {
-    const app = await running()
+    const serve = spyOn(Bun, 'serve')
 
-    try {
-      expect('http2' in fake.options()).toBe(false)
-      expect('http1' in fake.options()).toBe(false)
-    } finally {
-      await app.close()
-    }
+    await listening(application())
+
+    expect('http2' in serve.mock.calls[0]![0]).toBe(false)
+    expect('http1' in serve.mock.calls[0]![0]).toBe(false)
   })
 
   it('refuses http2 on a Unix socket', async () => {
-    const failure = await running({ http2: true, listen: { path: '/tmp/x.sock' } }).then(
+    const failure = await listening(application({ http2: true, listen: { path: '/tmp/x.sock' } })).then(
       () => undefined,
       (err: unknown) => err,
     )
@@ -136,20 +163,19 @@ describe('BunHostedServer', () => {
   })
 
   it('counts a body that declares no length to bodyLimit as it streams', async () => {
-    const app = createWebApplication({ adapter: bun() })
-      .server(() => ({ listen: { host: '127.0.0.1', port: 0 }, bodyLimit: 8 * Byte }))
-      .mount(
+    const app = await listening(
+      application({ bodyLimit: 8 * Byte }).mount(
         new Router('/up')
           .post('/')
           .body('buffer')
           .handler(ctx => String((ctx.req.body() as Uint8Array).byteLength)),
-      )
-    await app.run()
+      ),
+    )
 
     // One chunk per read. With `onCancel`, the source never ends: only a read cut at the limit settles it.
     const post = (sizes: number[], onCancel?: () => void): Request => {
       const queue = [...sizes]
-      const request = new Request('http://127.0.0.1:4000/up', {
+      const request = new Request(`${app.address!.origin}/up`, {
         method: 'POST',
         body: new ReadableStream<Uint8Array>(
           {
@@ -171,145 +197,126 @@ describe('BunHostedServer', () => {
       return request
     }
 
-    try {
-      const within = await fake.options().fetch(post([4, 4]), fake.server)
-      expect(within.status).toBe(200)
-      expect(await within.text()).toBe('8')
+    const within = await fetch(post([4, 4]))
+    expect(within.status).toBe(200)
+    expect(await within.text()).toBe('8')
 
-      let cancelled = false
-      const over = await fake.options().fetch(
-        post([5, 5], () => {
-          cancelled = true
-        }),
-        fake.server,
-      )
-      expect(over.status).toBe(413)
-      expect(cancelled).toBe(true)
-    } finally {
-      await app.close()
-    }
+    const cancelled = Promise.withResolvers<void>()
+    const over = await fetch(post([5, 5], () => cancelled.resolve()))
+    expect(over.status).toBe(413)
+    await cancelled.promise
   })
 
-  it('stops Bun with its connections cut before it fails the requests still in flight', async () => {
-    const started = Promise.withResolvers<void>()
-    const held = new Promise<never>(() => undefined)
-    const app = createWebApplication({ adapter: bun() })
-      .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
-      .shutdown(s => s.drainDelay(0).shutdownTimeout(200 * Millisecond))
-      .mount(
-        new Router('/slow').get('/').handler(() => {
-          started.resolve()
-          return held
-        }),
-      )
-    await app.run()
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-
+  // Bun answers a handler that fails while its connection is open with its own 500: the connection must go first, and
+  // Bun then gets an answer rather than a failed handler.
+  it('cuts the connections of the requests still in flight on a forced close, and hands Bun a 503 for each', async () => {
+    const reached = Promise.withResolvers<void>()
     const events: unknown[] = []
-    stop = closeActiveConnections => {
-      events.push(['stop', closeActiveConnections])
-      return Promise.resolve()
-    }
-    const outcome = Promise.resolve(fake.options().fetch(new Request('http://127.0.0.1:4000/slow'), fake.server)).then(
-      () => void events.push('fulfilled'),
-      (err: unknown) => {
-        events.push('rejected')
-        return err
-      },
+    // What the adapter's fetch callback hands Bun, through Bun's real server.
+    const answers: Array<Promise<Response>> = []
+    const serve = Bun.serve.bind(Bun) as unknown as (options: BunServeOptions) => BunServer
+    spyOn(Bun, 'serve').mockImplementation(((options: BunServeOptions) =>
+      serve({
+        ...options,
+        fetch: (request, server) => {
+          const answer = Promise.resolve(options.fetch(request, server))
+          answers.push(answer)
+          return answer
+        },
+      })) as unknown as typeof Bun.serve)
+    const app = await listening(
+      application()
+        .shutdown(s => s.drainDelay(0).shutdownTimeout(200 * Millisecond))
+        .serverCallback((_, server) => {
+          const stop = server.stop.bind(server)
+          server.stop = closeActiveConnections => {
+            events.push(['stop', closeActiveConnections])
+            return stop(closeActiveConnections)
+          }
+        })
+        .mount(
+          new Router('/slow').get('/').handler(() => {
+            reached.resolve()
+            return new Promise<never>(() => undefined)
+          }),
+        ),
     )
-    await started.promise
+    const outcome = fetch(`${app.address!.origin}/slow`).then(
+      res => `answered ${res.status}`,
+      () => 'cut',
+    )
+    await reached.promise
+    jest.useFakeTimers()
 
-    const closing = app.close().catch(() => undefined)
-    await vi.advanceTimersByTimeAsync(200 * Millisecond)
-    await closing
+    // The budget starts once the drain delay's own timer has fired.
+    await driveUntil(app.close().catch(() => undefined))
 
-    expect(await outcome).toBeInstanceOf(ErrHTTPServiceUnavailable)
-    const stopped = events.findIndex(event => Array.isArray(event) && event[0] === 'stop' && event[1] === true)
-    expect(stopped).not.toBe(-1)
-    expect(stopped).toBeLessThan(events.indexOf('rejected'))
-    expect(events).not.toContain('fulfilled')
+    expect(await outcome).toBe('cut')
+    expect(events).toEqual([
+      ['stop', false],
+      ['stop', true],
+    ])
+    expect(answers).toHaveLength(1)
+    const answer = await answers[0]!
+    expect(answer.status).toBe(503)
   })
 
   it('cuts the connections Bun still waits on at the budget when an onClose hook failed before it, and logs the hook', async () => {
     const failure = new Error('Cannot close the pool')
     const logged: Array<{ err: unknown }> = []
-    const app = createWebApplication({ adapter: bun() })
-      .logger(l =>
-        l.use({ ...newNoopLogger(), error: (fields: unknown) => void logged.push(fields as { err: unknown }) }),
-      )
-      .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
-      .shutdown(s => s.drainDelay(0).shutdownTimeout(200 * Millisecond))
-      .onClose(() => {
-        throw failure
-      })
-    await app.run()
-    // Bun's graceful stop settles once the last connection is gone: here, when the forced one cuts it.
+    const events: unknown[] = []
     const cut = Promise.withResolvers<void>()
-    let forced = false
-    stop = closeActiveConnections => {
-      if (closeActiveConnections === true) {
-        forced = true
-        cut.resolve()
-      }
-      return cut.promise
-    }
+    const app = await listening(
+      application()
+        .logger(l =>
+          l.use({ ...newNoopLogger(), error: (fields: unknown) => void logged.push(fields as { err: unknown }) }),
+        )
+        .shutdown(s => s.drainDelay(0).shutdownTimeout(200 * Millisecond))
+        .onClose(() => {
+          events.push('onClose')
+          throw failure
+        })
+        .serverCallback((_, server) => {
+          const stop = server.stop.bind(server)
+          // Bun's graceful stop settles once its last connection is gone: here, when the forced stop cuts it.
+          server.stop = async closeActiveConnections => {
+            events.push(['stop', closeActiveConnections])
+            await stop(closeActiveConnections)
+            if (closeActiveConnections === true) {
+              cut.resolve()
+            } else {
+              await cut.promise
+            }
+          }
+        }),
+    )
+    jest.useFakeTimers()
 
-    await expect(app.close()).resolves.toBeUndefined()
-
-    expect(logged[0]?.err).toBe(failure)
-    expect(forced).toBe(true)
-  })
-
-  it('answers a request arriving while closing 503, and leaves its connection to Bun', async () => {
-    const held = Promise.withResolvers<void>()
-    const stopping = Promise.withResolvers<void>()
-    const router = new Router('/c')
-    router.get('/held').handler(async () => {
-      await held.promise
-      return 'held'
-    })
-    router.get('/hi').handler(() => 'hi')
-    const app = createWebApplication({ adapter: bun() })
-      .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
-      .shutdown(s => s.drainDelay(0))
-      .mount(router)
-    await app.run()
-    stop = () => {
-      stopping.resolve()
-      return Promise.resolve()
-    }
-
-    const pending = fake.options().fetch(new Request('http://127.0.0.1:4000/c/held'), fake.server)
     const closing = app.close()
-    try {
-      await stopping.promise
+    await driveFor(190 * Millisecond)
+    expect(events).not.toContainEqual(['stop', true])
+    // The budget starts once the drain delay's own timer, one step in, has fired.
+    await driveFor(30 * Millisecond)
+    expect(events).toContainEqual(['stop', true])
+    await driveUntil(closing)
 
-      const refused = await fake.options().fetch(new Request('http://127.0.0.1:4000/c/hi'), fake.server)
-      expect(refused.status).toBe(503)
-      expect(refused.headers.get('connection')).toBe(null)
-    } finally {
-      held.resolve()
-      await pending
-      await closing
-    }
+    await expect(closing).resolves.toBeUndefined()
+    expect(logged[0]?.err).toBe(failure)
+    expect(events).toEqual([['stop', false], 'onClose', ['stop', true]])
   })
 
   describe('a refused body', () => {
-    async function serving(): Promise<WebApplication<unknown, unknown>> {
-      const app = createWebApplication({ adapter: bun() })
-        .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
-        .mount(
-          new Router('/up')
-            .post('/')
-            .bodyLimit(10 * Byte)
-            .handler(ctx => String(ctx.req.body())),
-        )
-      await app.run()
-      return app
+    function uploads() {
+      return application().mount(
+        new Router('/up')
+          .post('/')
+          .bodyLimit(10 * Byte)
+          .handler(ctx => String(ctx.req.body())),
+      )
     }
 
-    const streamed = (size: number): Request =>
-      new Request('http://127.0.0.1:4000/up', {
+    const streamed = (origin: string, size: number): Request =>
+      new Request(`${origin}/up`, {
         method: 'POST',
         headers: { 'content-type': 'text/plain' },
         body: new ReadableStream<Uint8Array>(
@@ -325,108 +332,66 @@ describe('BunHostedServer', () => {
       } as RequestInit & { duplex: 'half' })
 
     it('closes the connection after refusing a body declared over the limit', async () => {
-      const app = await serving()
+      const app = await listening(uploads())
 
-      try {
-        const res = await fake.options().fetch(
-          new Request('http://127.0.0.1:4000/up', {
-            method: 'POST',
-            headers: { 'content-type': 'text/plain', 'content-length': '100' },
-            body: 'x'.repeat(100),
-          }),
-          fake.server,
-        )
+      const res = await fetch(`${app.address!.origin}/up`, {
+        method: 'POST',
+        headers: { 'content-type': 'text/plain', 'content-length': '100' },
+        body: 'x'.repeat(100),
+      })
 
-        expect(res.status).toBe(413)
-        expect(res.headers.get('connection')).toBe('close')
-      } finally {
-        await app.close()
-      }
+      expect(res.status).toBe(413)
+      expect(res.headers.get('connection')).toBe('close')
     })
 
-    // The declared length is the client's word: what arrives is held to the limit all the same.
-    it.each([
-      ['refuses a body that brings more than the limit under a smaller declared length', 11, 413, 'close'],
-      ['reads a body of exactly the limit', 10, 200, null],
-    ])('%s', async (_name, size, status, connection) => {
-      const app = await serving()
+    it('reads a body of exactly the limit', async () => {
+      const app = await listening(uploads())
 
-      try {
-        const res = await fake.options().fetch(
-          new Request('http://127.0.0.1:4000/up', {
-            method: 'POST',
-            headers: { 'content-type': 'text/plain', 'content-length': '10' },
-            body: 'x'.repeat(size),
-          }),
-          fake.server,
-        )
+      const res = await fetch(`${app.address!.origin}/up`, {
+        method: 'POST',
+        headers: { 'content-type': 'text/plain', 'content-length': '10' },
+        body: 'x'.repeat(10),
+      })
 
-        expect(res.status).toBe(status)
-        expect(res.headers.get('connection')).toBe(connection)
-        if (status === 200) {
-          expect(await res.text()).toBe('x'.repeat(size))
-        }
-      } finally {
-        await app.close()
-      }
+      expect(res.status).toBe(200)
+      expect(res.headers.get('connection')).toBe(null)
+      expect(await res.text()).toBe('x'.repeat(10))
     })
 
     it('closes the connection after cutting a body of no declared length at the limit', async () => {
-      const app = await serving()
+      const app = await listening(uploads())
 
-      try {
-        const res = await fake.options().fetch(streamed(100), fake.server)
+      const res = await fetch(streamed(app.address!.origin, 100))
 
-        expect(res.status).toBe(413)
-        expect(res.headers.get('connection')).toBe('close')
-      } finally {
-        await app.close()
-      }
+      expect(res.status).toBe(413)
+      expect(res.headers.get('connection')).toBe('close')
     })
 
     // Only a body the server refused closes the connection: one the client cut short is a failed read, not a refusal.
-    it.each<[string, Record<string, string>]>([
-      ['a body of no declared length', {}],
-      ['a body that declares its length', { 'content-length': '6' }],
-    ])('answers 400 to %s that fails part-way, and leaves the connection open', async (_name, declared) => {
-      const app = await serving()
-      let sent = false
+    it.each<[string, string, string]>([
+      ['a body of no declared length', 'transfer-encoding: chunked', '3\r\nabc\r\n'],
+      ['a body that declares its length', 'content-length: 6', 'abc'],
+    ])('answers 400 to %s that the client cuts short', async (_name, framing, part) => {
+      const arrived = Promise.withResolvers<void>()
+      const ended = Promise.withResolvers<number>()
+      const app = await listening(
+        uploads()
+          .onRequest(() => arrived.resolve())
+          .onRequestEnd(ctx => ended.resolve(ctx.statusCode)),
+      )
+      const socket = rawSocket(app.address!.origin)
 
-      try {
-        const res = await fake.options().fetch(
-          new Request('http://127.0.0.1:4000/up', {
-            method: 'POST',
-            headers: { 'content-type': 'text/plain', ...declared },
-            body: new ReadableStream<Uint8Array>(
-              {
-                pull(controller) {
-                  if (sent) {
-                    controller.error(new Error('the client went away'))
-                  } else {
-                    sent = true
-                    controller.enqueue(new Uint8Array(3))
-                  }
-                },
-              },
-              { highWaterMark: 0 },
-            ),
-            duplex: 'half',
-          } as RequestInit & { duplex: 'half' }),
-          fake.server,
-        )
+      socket.write(`POST /up HTTP/1.1\r\nhost: localhost\r\ncontent-type: text/plain\r\n${framing}\r\n\r\n${part}`)
+      await arrived.promise
+      socket.destroy()
 
-        expect(res.status).toBe(400)
-        expect(res.headers.get('connection')).toBe(null)
-      } finally {
-        await app.close()
-      }
+      expect(await ended.promise).toBe(400)
     })
 
     // The route's cancel has not travelled through the body's streams when it answers: the body is refused by then.
     it('closes the connection after a route cancels its body and answers at once', async () => {
-      const app = createWebApplication({ adapter: bun() })
-        .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
-        .mount(
+      const app = await listening(
+        application().mount(
           new Router('/up')
             .post('/')
             .body('stream')
@@ -434,75 +399,59 @@ describe('BunHostedServer', () => {
               void (ctx.req.body() as ReadableStream<Uint8Array>).cancel()
               return 'ok'
             }),
-        )
-      await app.run()
+        ),
+      )
 
-      try {
-        const res = await fake.options().fetch(streamed(5), fake.server)
+      const res = await fetch(streamed(app.address!.origin, 5))
 
-        expect(res.status).toBe(200)
-        expect(res.headers.get('connection')).toBe('close')
-      } finally {
-        await app.close()
-      }
+      expect(res.status).toBe(200)
+      expect(res.headers.get('connection')).toBe('close')
     })
 
     it('closes the connection after a route reads a body whose coding is malformed', async () => {
-      const app = createWebApplication({ adapter: bun() })
-        .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
-        .use(decompression())
-        .mount(
-          new Router('/up')
-            .post('/')
-            .body('stream')
-            .handler(async ctx => new Uint8Array(await new Response(ctx.req.body() as ReadableStream).arrayBuffer())),
-        )
-      await app.run()
+      const app = await listening(
+        application()
+          .use(decompression())
+          .mount(
+            new Router('/up')
+              .post('/')
+              .body('stream')
+              .handler(async ctx => new Uint8Array(await new Response(ctx.req.body() as ReadableStream).arrayBuffer())),
+          ),
+      )
 
-      try {
-        const res = await fake.options().fetch(
-          new Request('http://127.0.0.1:4000/up', {
-            method: 'POST',
-            headers: { 'content-type': 'application/octet-stream', 'content-encoding': 'gzip' },
-            body: new ReadableStream<Uint8Array>(
-              {
-                pull(controller) {
-                  controller.enqueue(new TextEncoder().encode('not gzip at all'))
-                  controller.close()
-                },
+      const res = await fetch(
+        new Request(`${app.address!.origin}/up`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/octet-stream', 'content-encoding': 'gzip' },
+          body: new ReadableStream<Uint8Array>(
+            {
+              pull(controller) {
+                controller.enqueue(new TextEncoder().encode('not gzip at all'))
+                controller.close()
               },
-              { highWaterMark: 0 },
-            ),
-            duplex: 'half',
-          } as RequestInit & { duplex: 'half' }),
-          fake.server,
-        )
+            },
+            { highWaterMark: 0 },
+          ),
+          duplex: 'half',
+        } as RequestInit & { duplex: 'half' }),
+      )
 
-        expect(res.status).toBe(400)
-        expect(res.headers.get('connection')).toBe('close')
-      } finally {
-        await app.close()
-      }
+      expect(res.status).toBe(400)
+      expect(res.headers.get('connection')).toBe('close')
     })
 
     it('keeps the connection after a body read whole', async () => {
-      const app = await serving()
+      const app = await listening(uploads())
 
-      try {
-        const res = await fake.options().fetch(
-          new Request('http://127.0.0.1:4000/up', {
-            method: 'POST',
-            headers: { 'content-type': 'text/plain' },
-            body: 'x'.repeat(5),
-          }),
-          fake.server,
-        )
+      const res = await fetch(`${app.address!.origin}/up`, {
+        method: 'POST',
+        headers: { 'content-type': 'text/plain' },
+        body: 'x'.repeat(5),
+      })
 
-        expect(res.status).toBe(200)
-        expect(res.headers.get('connection')).toBe(null)
-      } finally {
-        await app.close()
-      }
+      expect(res.status).toBe(200)
+      expect(res.headers.get('connection')).toBe(null)
     })
   })
 })

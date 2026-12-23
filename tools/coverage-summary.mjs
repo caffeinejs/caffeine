@@ -50,6 +50,37 @@ function fmtPct(covered, total) {
   return `${((covered / total) * 100).toFixed(1)}%`
 }
 
+// Bun's coverage of http-bun arrives as lcov: `SF:` opens a record, `LF:` and `LH:` are its lines found and hit.
+function readLcov(path, prefixes, byPkg) {
+  const sums = { covered: 0, total: 0 }
+  let file
+  let found = 0
+  let hit = 0
+  for (const line of readFileSync(path, 'utf8').split('\n')) {
+    if (line.startsWith('SF:')) {
+      file = line.slice(3).trim()
+    } else if (line.startsWith('LF:')) {
+      found = Number(line.slice(3))
+    } else if (line.startsWith('LH:')) {
+      hit = Number(line.slice(3))
+    } else if (line.trim() === 'end_of_record') {
+      const pkg = file === undefined ? undefined : packageForFile(file, prefixes)
+      if (pkg) {
+        const entry = byPkg.get(pkg) ?? { covered: 0, total: 0 }
+        entry.covered += hit
+        entry.total += found
+        byPkg.set(pkg, entry)
+        sums.covered += hit
+        sums.total += found
+      }
+      file = undefined
+      found = 0
+      hit = 0
+    }
+  }
+  return sums
+}
+
 function emit(markdown) {
   process.stdout.write(markdown)
   const out = process.env.GITHUB_STEP_SUMMARY
@@ -90,6 +121,9 @@ function main() {
     byPkg.set(pkg, entry)
   }
 
+  const bunPath = join(root, 'coverage', 'http-bun', 'lcov.info')
+  const bun = existsSync(bunPath) ? readLcov(bunPath, prefixes, byPkg) : { covered: 0, total: 0 }
+
   const rows = [...byPkg.entries()].sort(([a], [b]) => a.localeCompare(b))
   const total = summary.total?.lines
   const lines = [
@@ -99,8 +133,8 @@ function main() {
     '| --- | ---: |',
     ...rows.map(([pkg, n]) => `| ${pkg} | ${fmtPct(n.covered, n.total)} |`),
   ]
-  if (total) {
-    lines.push(`| **total** | ${fmtPct(total.covered ?? 0, total.total ?? 0)} |`)
+  if (total || bun.total > 0) {
+    lines.push(`| **total** | ${fmtPct((total?.covered ?? 0) + bun.covered, (total?.total ?? 0) + bun.total)} |`)
   }
   lines.push('')
   emit(`${lines.join('\n')}\n`)

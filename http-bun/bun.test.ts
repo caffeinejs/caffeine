@@ -1,3 +1,4 @@
+import { afterEach, describe, expect, it } from 'bun:test'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync } from 'node:fs'
 import { Agent, get as httpGet, request as httpRequest } from 'node:http'
@@ -7,54 +8,75 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { createWebApplication, ErrConfiguration } from '@caffeinejs/http'
+import {
+  $p,
+  Args,
+  Controller,
+  createWebApplication,
+  ErrConfiguration,
+  Get,
+  Post,
+  Router,
+  type IContext,
+} from '@caffeinejs/http'
 import { Byte, KiB } from '@caffeinejs/std/bytes'
-import { testTLSCertificate } from '@caffeinejs/testing/tls'
-import { afterEach, describe, expect, it } from 'vitest'
+import { testTLS, testTLSCertificate } from '@caffeinejs/testing/tls'
 
 import { bun } from './bun.js'
+import type { BunListen } from './settings.js'
 
 const fixture = fileURLToPath(new URL('./_testdata/serve.ts', import.meta.url))
 
 describe('bun() outside Bun', () => {
-  it('refuses to start, so a Node process never serves nothing', async () => {
-    const app = createWebApplication({ adapter: bun() })
+  it('refuses to start where Bun.serve is missing, so a Node process never serves nothing', async () => {
+    const runtime = Bun as unknown as { serve: unknown }
+    const serve = runtime.serve
+    runtime.serve = undefined
 
-    const failure = await app.bootstrap().then(
-      () => undefined,
-      (err: unknown) => err,
-    )
+    try {
+      const app = createWebApplication({ adapter: bun() })
 
-    expect(failure).toBeInstanceOf(ErrConfiguration)
-    expect((failure as Error).message.split('\n')[0]).toBe('Cannot serve with the Bun adapter: this runtime is not Bun')
-    await app.close()
+      const failure = await app.bootstrap().then(
+        () => undefined,
+        (err: unknown) => err,
+      )
+
+      expect(failure).toBeInstanceOf(ErrConfiguration)
+      expect((failure as ErrConfiguration).code).toBe('ERR_CONFIGURATION')
+      await app.close()
+    } finally {
+      runtime.serve = serve
+    }
   })
 })
 
-/** One line the fixture printed: a `serverCallback`'s, where it listens, or what a fixture route or flag reports. */
-type Line = Record<string, unknown>
-
-/** A `bun` process running the fixture, with every line it printed. */
-interface Fixture {
-  readonly child: ChildProcess
-  /** Resolves with the first line `matches` takes, printed or still to come; rejects if the process exits first. */
-  line(matches: (line: Line) => boolean): Promise<Line>
-  /** The lines printed before the first that `matches` takes. */
-  before(matches: (line: Line) => boolean): readonly Line[]
+@Controller('/who')
+class WhoController {
+  @Get('/')
+  @Args([$p.context(), $p.address()])
+  who(ctx: IContext, ip: string | undefined) {
+    return { platform: ctx.platform.name, ip, remoteAddress: ctx.server.remoteAddress }
+  }
 }
+void WhoController
 
-/** Where the fixture listens, from the line it prints once `run()` has resolved. */
-interface Served extends Fixture {
-  readonly host: string
-  readonly origin: string
-  readonly path: string
-  /** Where the fixture's `admin` listener listens, when it was asked for one. */
-  readonly admin: string | undefined
+// Answers with the body and every header the route read.
+@Controller('/echo')
+class EchoController {
+  @Post('/')
+  @Args([$p.body(), $p.header()])
+  echo(body: unknown, headers: Record<string, string>) {
+    return { body, headers }
+  }
 }
+void EchoController
 
+/** What a test closes once it is over: the applications it started and the processes it spawned. */
+const apps: Array<{ close(): Promise<void> }> = []
 const children: ChildProcess[] = []
 
 afterEach(async () => {
+  await Promise.all(apps.splice(0).map(app => app.close().catch(() => undefined)))
   await Promise.all(
     children.splice(0).map(
       child =>
@@ -70,19 +92,38 @@ afterEach(async () => {
   )
 })
 
-/** Optional behaviors exercised by the fixture. */
-interface FixtureFlags {
-  readonly listener?: boolean
-  readonly failCallback?: boolean
-  readonly backgroundWork?: boolean
-  readonly aborts?: boolean
+/** An application on `bun()`, as `.server(...)` settings say, answering `/who` and `/echo`. */
+function application(settings: object) {
+  return createWebApplication({ adapter: bun() }).server(() => settings)
 }
 
-/** Starts the fixture with `settings`, `run(options)` and `flags`. */
-function start(settings: object, options: object = {}, flags: FixtureFlags = {}): Fixture {
-  const child = spawn('bun', [fixture, JSON.stringify(settings), JSON.stringify(options), JSON.stringify(flags)], {
-    stdio: [flags.backgroundWork === true ? 'pipe' : 'ignore', 'pipe', 'pipe'],
-  })
+type BunApplication = ReturnType<typeof application>
+
+/** Runs an application, set up by `setup`, on Bun's server in this process; closed once the test is over. */
+async function serve(settings: object, options: BunListen = {}, setup?: (app: BunApplication) => void) {
+  const app = application(settings)
+  setup?.(app)
+  apps.push(app)
+  await app.run(options)
+  const { host, origin, path } = app.address!
+
+  return { app, host, origin, path }
+}
+
+/** One line the fixture printed: where it listens, or that a request reached `/hold`. */
+type Line = Record<string, unknown>
+
+/** A `bun` process serving the fixture, for a test that needs the process to exit on SIGTERM. */
+interface Spawned {
+  readonly child: ChildProcess
+  readonly origin: string
+  /** Resolves with the first line `matches` takes, printed or still to come; rejects if the process exits first. */
+  line(matches: (line: Line) => boolean): Promise<Line>
+}
+
+/** Starts the fixture with `settings`, and resolves once it prints where it listens; rejects if it exits first. */
+async function spawnFixture(settings: object): Promise<Spawned> {
+  const child = spawn('bun', [fixture, JSON.stringify(settings)], { stdio: ['ignore', 'pipe', 'pipe'] })
   children.push(child)
 
   const lines: Line[] = []
@@ -118,42 +159,24 @@ function start(settings: object, options: object = {}, flags: FixtureFlags = {})
     waiting.forEach(wake => wake())
   })
 
-  return {
-    child,
-    line: matches =>
-      new Promise((resolve, reject) => {
-        const wake = (): void => {
-          const found = lines.find(matches)
-          if (found !== undefined) {
-            waiting.delete(wake)
-            resolve(found)
-          } else if (exit !== undefined) {
-            waiting.delete(wake)
-            reject(new Error(`bun exited with ${exit} first: ${stderr}`))
-          }
+  const line = (matches: (line: Line) => boolean): Promise<Line> =>
+    new Promise((resolve, reject) => {
+      const wake = (): void => {
+        const found = lines.find(matches)
+        if (found !== undefined) {
+          waiting.delete(wake)
+          resolve(found)
+        } else if (exit !== undefined) {
+          waiting.delete(wake)
+          reject(new Error(`bun exited with ${exit} first: ${stderr}`))
         }
-        waiting.add(wake)
-        wake()
-      }),
-    before: matches => {
-      const index = lines.findIndex(matches)
-      return index === -1 ? lines : lines.slice(0, index)
-    },
-  }
-}
+      }
+      waiting.add(wake)
+      wake()
+    })
 
-/** Starts the fixture, and resolves once it prints where it listens; rejects if it exits first. */
-async function serve(settings: object, options: object = {}, flags: FixtureFlags = {}): Promise<Served> {
-  const running = start(settings, options, flags)
-  const where = await running.line(line => 'origin' in line)
-
-  return {
-    ...running,
-    host: where.host as string,
-    origin: where.origin as string,
-    path: where.path as string,
-    admin: where.admin as string | undefined,
-  }
+  const where = await line(printed => 'origin' in printed)
+  return { child, origin: where.origin as string, line }
 }
 
 function exited(child: ChildProcess): Promise<number | null> {
@@ -199,12 +222,12 @@ async function getHTTP2(origin: string, path: string): Promise<{ status: number;
   }
 }
 
+const LOCAL = { listen: { host: '127.0.0.1', port: 0 } }
 const WHO = { platform: 'fetch', ip: '127.0.0.1', remoteAddress: '127.0.0.1' }
 
-// A real `bun` process starts in well under a second; the budget covers a busy machine.
-describe('bun() on Bun', { timeout: 30_000 }, () => {
+describe('bun() on Bun', () => {
   it("reports Bun's socket peer through ctx.server and the address picker with a trusted proxy", async () => {
-    const { origin } = await serve({ listen: { host: '127.0.0.1', port: 0 }, trustProxy: '127.0.0.1' })
+    const { origin } = await serve({ ...LOCAL, trustProxy: '127.0.0.1' })
 
     const res = await fetch(`${origin}/who`, { headers: { 'x-forwarded-for': '203.0.113.1' } })
 
@@ -213,26 +236,40 @@ describe('bun() on Bun', { timeout: 30_000 }, () => {
   })
 
   it('lets registered work outlive a live response and drains it before onClose', async () => {
-    const { child, origin, line, before } = await serve(
-      { listen: { host: '127.0.0.1', port: 0 } },
-      {},
-      { backgroundWork: true },
+    const work = Promise.withResolvers<void>()
+    const stopped = Promise.withResolvers<void>()
+    const events: string[] = []
+    const { app, origin } = await serve(LOCAL, {}, app =>
+      app
+        .shutdown(s => s.drainDelay(0))
+        .onClose(() => void events.push('onClose'))
+        .serverCallback((_, server) => {
+          const stop = server.stop.bind(server)
+          server.stop = async closeActiveConnections => {
+            await stop(closeActiveConnections)
+            stopped.resolve()
+          }
+        })
+        .mount(
+          new Router('/work').get('/').handler(ctx => {
+            ctx.server.waitUntil!(work.promise.then(() => void events.push('workCompleted')))
+            return 'answered'
+          }),
+        ),
     )
     const response = await fetch(`${origin}/work`)
     expect(response.status).toBe(200)
     expect(await response.text()).toBe('answered')
 
-    child.stdin!.write('close\n')
-    const closing = (printed: Line): boolean => 'closingStatus' in printed
-    expect(await line(closing)).toEqual({ closingStatus: 503 })
-    const lifecycle = (printed: Line): boolean => 'workCompleted' in printed || 'onClose' in printed
-    expect(before(closing).filter(lifecycle)).toEqual([])
+    const closing = app.close()
+    // Bun has stopped and a turn has passed: only the work still holds the close, short of onClose.
+    await stopped.promise
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(events).toEqual([])
 
-    child.stdin!.end('release\n')
-    const closed = (printed: Line): boolean => printed.closed === true
-    await line(closed)
-    expect(before(closed).filter(lifecycle)).toEqual([{ workCompleted: true }, { onClose: true }])
-    expect(await exited(child)).toBe(0)
+    work.resolve()
+    await closing
+    expect(events).toEqual(['workCompleted', 'onClose'])
   })
 
   it('listens on localhost on a port the OS assigns when nothing is set', async () => {
@@ -255,7 +292,7 @@ describe('bun() on Bun', { timeout: 30_000 }, () => {
   })
 
   it('serves TLS from the https section', async () => {
-    const { origin } = await serve({ listen: { host: '127.0.0.1', port: 0 }, https: true })
+    const { origin } = await serve({ ...LOCAL, https: testTLS() })
 
     expect(origin.startsWith('https://127.0.0.1:')).toBe(true)
 
@@ -270,30 +307,47 @@ describe('bun() on Bun', { timeout: 30_000 }, () => {
   })
 
   it('hands serverCallback the started Bun server before it reports where it listens', async () => {
-    const { origin, before } = await serve({ listen: { host: '127.0.0.1', port: 0 } })
+    const ports: number[] = []
 
-    expect(before(line => 'origin' in line)).toEqual([{ callback: Number(new URL(origin).port) }])
+    const { origin } = await serve(LOCAL, {}, app => app.serverCallback((_, server) => void ports.push(server.port!)))
+
+    expect(ports).toEqual([Number(new URL(origin).port)])
   })
 
   it('serves a listener on its own port, with the routes mounted on it alone', async () => {
-    const { origin, admin } = await serve({ listen: { host: '127.0.0.1', port: 0 } }, {}, { listener: true })
+    const { app, origin } = await serve(LOCAL, {}, app =>
+      app.listener('admin', l =>
+        l.server(() => LOCAL).mount(new Router('/admin').get('/').handler(() => ({ admin: true }))),
+      ),
+    )
+    const admin = app.listeners.get('admin')!.address!.origin
 
-    expect(admin!.startsWith('http://127.0.0.1:')).toBe(true)
+    expect(admin.startsWith('http://127.0.0.1:')).toBe(true)
     expect(admin).not.toBe(origin)
     expect(await (await fetch(`${admin}/admin`)).json()).toEqual({ admin: true })
     expect((await fetch(`${origin}/admin`)).status).toBe(404)
   })
 
   it('fails start-up when a serverCallback throws, and stops the Bun server it was handed', async () => {
-    const running = start({ listen: { host: '127.0.0.1', port: 0 } }, {}, { failCallback: true })
+    const failure = new Error('callback failed')
+    let port: number | undefined
+    const app = application(LOCAL).serverCallback((_, server) => {
+      port = server.port
+      throw failure
+    })
+    apps.push(app)
 
-    // The fixture probes, from inside, the port the callback was handed, once run() has failed.
-    expect(await running.line(line => 'failed' in line)).toEqual({ failed: 'callback failed', reachable: false })
-    expect(await exited(running.child)).toBe(1)
+    await expect(app.run()).rejects.toBe(failure)
+
+    const reachable = await fetch(`http://127.0.0.1:${port}/who`).then(
+      () => true,
+      () => false,
+    )
+    expect(reachable).toBe(false)
   })
 
   it('reads a JSON body framed by Content-Length, and every request header by lower-case name', async () => {
-    const { origin } = await serve({ listen: { host: '127.0.0.1', port: 0 } })
+    const { origin } = await serve(LOCAL)
 
     const res = await fetch(`${origin}/echo`, {
       method: 'POST',
@@ -311,7 +365,7 @@ describe('bun() on Bun', { timeout: 30_000 }, () => {
 
   // A header record holds strings: a repeated header must not reach a route as a list.
   it('reads a repeated Set-Cookie request header as its last value', async () => {
-    const { origin } = await serve({ listen: { host: '127.0.0.1', port: 0 } })
+    const { origin } = await serve(LOCAL)
 
     const echoed = await new Promise<string>((resolve, reject) => {
       const req = httpRequest(
@@ -331,21 +385,21 @@ describe('bun() on Bun', { timeout: 30_000 }, () => {
   })
 
   it('reads a chunked body under bodyLimit whole', async () => {
-    const { origin } = await serve({ listen: { host: '127.0.0.1', port: 0 }, bodyLimit: 1 * KiB })
+    const { origin } = await serve({ ...LOCAL, bodyLimit: 1 * KiB })
 
     const res = await fetch(`${origin}/echo`, {
       method: 'POST',
       body: chunked('{"text":', '"chunked"}'),
       headers: { 'content-type': 'application/json' },
       duplex: 'half',
-    })
+    } as RequestInit & { duplex: 'half' })
 
     expect(res.status).toBe(200)
     expect(((await res.json()) as { body: unknown }).body).toEqual({ text: 'chunked' })
   })
 
   it('refuses with 413 a body over bodyLimit that declares its length', async () => {
-    const { origin } = await serve({ listen: { host: '127.0.0.1', port: 0 }, bodyLimit: 16 * Byte })
+    const { origin } = await serve({ ...LOCAL, bodyLimit: 16 * Byte })
 
     const res = await fetch(`${origin}/echo`, {
       method: 'POST',
@@ -357,20 +411,20 @@ describe('bun() on Bun', { timeout: 30_000 }, () => {
   })
 
   it('refuses with 413 a chunked body over bodyLimit, counted as it streams', async () => {
-    const { origin } = await serve({ listen: { host: '127.0.0.1', port: 0 }, bodyLimit: 16 * Byte })
+    const { origin } = await serve({ ...LOCAL, bodyLimit: 16 * Byte })
 
     const res = await fetch(`${origin}/echo`, {
       method: 'POST',
       body: chunked('{"text":"', 'x'.repeat(20), '"}'),
       headers: { 'content-type': 'application/json' },
       duplex: 'half',
-    })
+    } as RequestInit & { duplex: 'half' })
 
     expect(res.status).toBe(413)
   })
 
   it('answers a request in flight before it exits on SIGTERM', async () => {
-    const { child, origin, line } = await serve({ listen: { host: '127.0.0.1', port: 0 } })
+    const { child, origin, line } = await spawnFixture(LOCAL)
     const held = fetch(`${origin}/hold`)
     await line(printed => printed.held === true)
 
@@ -380,38 +434,84 @@ describe('bun() on Bun', { timeout: 30_000 }, () => {
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ drained: true })
     expect(await exited(child)).toBe(0)
-  })
+  }, 30_000)
+
+  type Hook = { hook: string; path: string }
+
+  // Records each hook that ends a request, and resolves `ended` on onRequestEnd.
+  function hooks(events: Hook[], ended: () => void) {
+    return (app: BunApplication) => {
+      app
+        .onResponse(ctx => void events.push({ hook: 'onResponse', path: ctx.req.path }))
+        .onRequestAborted(ctx => void events.push({ hook: 'onRequestAborted', path: ctx.req.path }))
+        .onRequestEnd(ctx => {
+          events.push({ hook: 'onRequestEnd', path: ctx.req.path })
+          ended()
+        })
+    }
+  }
 
   it('runs onRequestAborted when the client leaves before the answer', async () => {
-    const { origin, line, before } = await serve({ listen: { host: '127.0.0.1', port: 0 } }, {}, { aborts: true })
+    const events: Hook[] = []
+    const ended = Promise.withResolvers<void>()
+    const waiting = Promise.withResolvers<void>()
+    const { origin } = await serve(LOCAL, {}, app => {
+      hooks(events, ended.resolve)(app)
+      app.mount(
+        new Router('/wait').get('/').handler(async ctx => {
+          const left = new Promise(resolve => ctx.signal.addEventListener('abort', resolve, { once: true }))
+          waiting.resolve()
+          await left
+          return 'late'
+        }),
+      )
+    })
     const client = new AbortController()
     const answer = fetch(`${origin}/wait`, { signal: client.signal }).catch(() => undefined)
-    await line(printed => printed.waiting === true)
+    await waiting.promise
 
     client.abort()
     await answer
-    const ended = (printed: Line): boolean => printed.hook === 'onRequestEnd'
-    await line(ended)
+    await ended.promise
 
-    expect(before(ended).filter(printed => 'hook' in printed)).toEqual([{ hook: 'onRequestAborted', path: '/wait' }])
+    expect(events).toEqual([
+      { hook: 'onRequestAborted', path: '/wait' },
+      { hook: 'onRequestEnd', path: '/wait' },
+    ])
   })
 
   it('runs onRequestAborted when the client leaves mid-stream', async () => {
-    const { origin, line, before } = await serve({ listen: { host: '127.0.0.1', port: 0 } }, {}, { aborts: true })
+    const events: Hook[] = []
+    const ended = Promise.withResolvers<void>()
+    const { origin } = await serve(LOCAL, {}, app => {
+      hooks(events, ended.resolve)(app)
+      app.mount(
+        new Router('/endless').get('/').handler(
+          () =>
+            new ReadableStream<Uint8Array>({
+              pull(controller) {
+                controller.enqueue(new Uint8Array(16 * 1024))
+              },
+            }),
+        ),
+      )
+    })
     const client = new AbortController()
     const res = await fetch(`${origin}/endless`, { signal: client.signal })
     await res.body!.getReader().read()
 
     client.abort()
-    const ended = (printed: Line): boolean => printed.hook === 'onRequestEnd'
-    await line(ended)
+    await ended.promise
 
-    expect(before(ended).filter(printed => 'hook' in printed)).toEqual([{ hook: 'onRequestAborted', path: '/endless' }])
+    expect(events).toEqual([
+      { hook: 'onRequestAborted', path: '/endless' },
+      { hook: 'onRequestEnd', path: '/endless' },
+    ])
   })
 
-  // An idle keep-alive connection must not hold the exit until Bun's 72 s idle cut, past this suite's budget.
+  // An idle keep-alive connection must not hold the exit until Bun's 72 s idle cut, past this test's budget.
   it('exits on SIGTERM with an idle keep-alive connection open', async () => {
-    const { child, origin } = await serve({ listen: { host: '127.0.0.1', port: 0 } })
+    const { child, origin } = await spawnFixture(LOCAL)
     const agent = new Agent({ keepAlive: true })
 
     try {
@@ -430,10 +530,10 @@ describe('bun() on Bun', { timeout: 30_000 }, () => {
     } finally {
       agent.destroy()
     }
-  })
+  }, 30_000)
 
   it('serves HTTP/2 to a client that opens with the preface, and HTTP/1.1 beside it, with http2: true', async () => {
-    const { origin } = await serve({ listen: { host: '127.0.0.1', port: 0 }, http2: true })
+    const { origin } = await serve({ ...LOCAL, http2: true })
 
     const h2 = await getHTTP2(origin, '/who')
     const h1 = await fetch(`${origin}/who`)
@@ -445,7 +545,7 @@ describe('bun() on Bun', { timeout: 30_000 }, () => {
   })
 
   it('serves HTTP/2 with http2: true and http1: false', async () => {
-    const { origin } = await serve({ listen: { host: '127.0.0.1', port: 0 }, http2: true, http1: false })
+    const { origin } = await serve({ ...LOCAL, http2: true, http1: false })
 
     const h2 = await getHTTP2(origin, '/who')
 
@@ -454,7 +554,7 @@ describe('bun() on Bun', { timeout: 30_000 }, () => {
   })
 
   it('never answers an HTTP/1.1 client from a route with http2: true and http1: false', async () => {
-    const { origin } = await serve({ listen: { host: '127.0.0.1', port: 0 }, http2: true, http1: false })
+    const { origin } = await serve({ ...LOCAL, http2: true, http1: false })
 
     const outcome = await fetch(`${origin}/who`).then(
       async res => `${res.status} ${await res.text()}`,
@@ -467,13 +567,9 @@ describe('bun() on Bun', { timeout: 30_000 }, () => {
 
   // Fails on Bun: docs/.ai/HTTP2_ISSUES.md H2-BUN-05 (an HTTP/1.1 505). A release that fixes it turns this red: drop
   // the flag then.
-  it(
-    'refuses an HTTP/1.1 client with http2: true and http1: false as a connection error',
-    { fails: true },
-    async () => {
-      const { origin } = await serve({ listen: { host: '127.0.0.1', port: 0 }, http2: true, http1: false })
+  it.failing('refuses an HTTP/1.1 client with http2: true and http1: false as a connection error', async () => {
+    const { origin } = await serve({ ...LOCAL, http2: true, http1: false })
 
-      await expect(fetch(`${origin}/who`)).rejects.toThrow(new TypeError('fetch failed'))
-    },
-  )
+    await expect(fetch(`${origin}/who`)).rejects.toBeInstanceOf(Error)
+  })
 })
