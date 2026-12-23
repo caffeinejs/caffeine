@@ -141,6 +141,9 @@ What the backend needs:
 - When a role other than the table's owner takes the locks: `SELECT`, `INSERT` and `UPDATE` on the table, `USAGE` on its
   sequence, `distlock_locks_fencing_token_seq`, and `USAGE` on the schema when it is not `public`.
 
+Build keys from valid text without NUL characters, and keep them short: PostgreSQL refuses a key that holds a NUL or is
+too large for the index, a few kilobytes, and two keys that differ only in a malformed character can be one key.
+
 An attempt on a held key still writes to the database: it locks the row and draws a number from the sequence. Raise
 `retryDelay` for a key many callers wait for.
 

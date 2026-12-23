@@ -122,11 +122,13 @@ ON CONFLICT (key) DO UPDATE
     expires_at = ${later}
   WHERE l.holder_id IS NULL OR l.expires_at <= clock_timestamp()
 RETURNING fencing_token`,
-    // The subquery takes the row's lock first, so the expiry is checked after the wait for it: a lease that ran out
-    // meanwhile stays gone.
-    extend: `UPDATE ${t} SET expires_at = greatest(expires_at, ${later})
-WHERE key = (SELECT key FROM ${t} WHERE key = $1 AND holder_id = $2 FOR UPDATE)
-  AND holder_id = $2 AND expires_at > clock_timestamp()
+    // `held` takes the row's lock first and reads the expiry the row has by then, so it is checked after the wait: a lease
+    // that ran out meanwhile stays gone, and one that another extension kept good is extended.
+    extend: `WITH held AS MATERIALIZED (
+  SELECT key, expires_at FROM ${t} WHERE key = $1 AND holder_id = $2 FOR UPDATE
+)
+UPDATE ${t} AS l SET expires_at = greatest(l.expires_at, ${later})
+FROM held WHERE l.key = held.key AND held.expires_at > clock_timestamp()
 RETURNING 1`,
     // The row stays: with it deleted, an insert that drew its token earlier could take the key with a lower one.
     release: `UPDATE ${t} SET holder_id = NULL WHERE key = $1 AND holder_id = $2`,

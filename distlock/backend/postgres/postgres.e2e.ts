@@ -38,20 +38,17 @@ describe.skipIf(!up)('PostgresLockBackend on PostgreSQL', { timeout: 60_000 }, (
     await pool.end()
   })
 
-  /** Runs `fn` on a client inside `BEGIN`, rolled back afterwards unless `fn` committed. */
-  async function inTransaction(fn: (client: pg.PoolClient, commit: () => Promise<void>) => Promise<void>) {
+  /** Runs `fn` on a client inside a transaction, committed once `fn` resolves and rolled back when it rejects. */
+  async function inTransaction(fn: (client: pg.PoolClient) => Promise<void>): Promise<void> {
     const client = await pool.connect()
-    let open = true
     try {
       await client.query('BEGIN')
-      await fn(client, async () => {
-        await client.query('COMMIT')
-        open = false
-      })
+      await fn(client)
+      await client.query('COMMIT')
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
     } finally {
-      if (open) {
-        await client.query('ROLLBACK')
-      }
       client.release()
     }
   }
@@ -90,7 +87,7 @@ describe.skipIf(!up)('PostgresLockBackend on PostgreSQL', { timeout: 60_000 }, (
     let waiting: ReturnType<PostgresLockBackend['tryAcquire']> | undefined
     let last = 0
 
-    await inTransaction(async (client, commit) => {
+    await inTransaction(async client => {
       const inside = new PostgresLockBackend(client, { table })
       const first = await inside.tryAcquire('waited', 1 * Minute)
       waiting = backend.tryAcquire('waited', 1 * Minute)
@@ -100,7 +97,6 @@ describe.skipIf(!up)('PostgresLockBackend on PostgreSQL', { timeout: 60_000 }, (
       const second = await inside.tryAcquire('waited', 1 * Minute)
       last = second!.fencingToken
       await inside.release(second!)
-      await commit()
     })
 
     const granted = (await waiting)!
@@ -117,15 +113,34 @@ describe.skipIf(!up)('PostgresLockBackend on PostgreSQL', { timeout: 60_000 }, (
     const lease = await backend.tryAcquire('stalled', 2 * Second)
     let extension: ReturnType<PostgresLockBackend['extend']> | undefined
 
-    await inTransaction(async (client, commit) => {
+    await inTransaction(async client => {
       await client.query(`SELECT 1 FROM ${table} WHERE key = 'stalled' FOR UPDATE`)
       extension = backend.extend(lease!, 1 * Minute)
       await blocked()
       await answered(`SELECT 1 FROM ${table} WHERE key = $1 AND expires_at <= clock_timestamp()`, ['stalled'])
-      await commit()
     })
 
     expect(await extension).toBeUndefined()
+  })
+
+  // The first extension keeps the lease good, however late its commit lands: told it was lost, the holder of the second
+  // would stop work it can go on with.
+  it('grants an extension that waited on another of the same lease past its old expiry, and shortens nothing', async () => {
+    const lease = await backend.tryAcquire('twice', 2 * Second)
+    let second: ReturnType<PostgresLockBackend['extend']> | undefined
+
+    await inTransaction(async client => {
+      await new PostgresLockBackend(client, { table }).extend(lease!, 1 * Hour)
+      second = backend.extend(lease!, 1 * Minute)
+      await blocked()
+      await answered(`SELECT 1 FROM ${table} WHERE key = $1 AND expires_at <= clock_timestamp()`, ['twice'])
+    })
+
+    expect(await second).toBeDefined()
+    const { rows } = await pool.query<{ kept: boolean }>(
+      `SELECT expires_at > clock_timestamp() + interval '30 minutes' AS kept FROM ${table} WHERE key = 'twice'`,
+    )
+    expect(rows).toEqual([{ kept: true }])
   })
 
   // Replicas whose clocks disagree must still agree on when a key is free.
