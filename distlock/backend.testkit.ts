@@ -1,7 +1,4 @@
-import { randomUUID } from 'node:crypto'
-
-import { Millisecond, Second, type Duration } from '@caffeinejs/std/duration'
-import { describe, expect, it } from 'vitest'
+import type { Duration } from '@caffeinejs/std/duration'
 
 import type { DistLockBackend, LockLease } from './backend.js'
 import { MemoryLockBackend } from './backend/memory/index.js'
@@ -165,89 +162,4 @@ export class StalledBackend implements DistLockBackend {
 
 function baseID(holderID: string): string {
   return holderID.split('#', 1)[0]
-}
-
-/**
- * What every {@link DistLockBackend} owes an extension: it never shortens a lease. Parameters as
- * {@link describeFencingTokenContract}.
- */
-export function describeExtendContract(
-  name: string,
-  factory: () => DistLockBackend,
-  elapse: (ms: number) => void | Promise<void>,
-): void {
-  describe(`${name}: extend contract`, () => {
-    it('does not shorten a lease it is asked to extend for less than it has left', async () => {
-      const backend = factory()
-      const key = `extend:${randomUUID()}`
-      const lease = (await backend.tryAcquire(key, 5 * Second))!
-
-      const extended = (await backend.extend(lease, 100 * Millisecond))!
-      await elapse(150)
-
-      expect(extended.expiresAt).toBeGreaterThanOrEqual(lease.expiresAt)
-      expect(await backend.tryAcquire(key, 5 * Second)).toBeUndefined()
-
-      await backend.release(extended)
-    })
-  })
-}
-
-/**
- * What every {@link DistLockBackend} owes a fencing token, stated once. `factory` hands back a backend; `elapse`
- * lets `ms` pass on the clock its leases run out by.
- */
-export function describeFencingTokenContract(
-  name: string,
-  factory: () => DistLockBackend,
-  elapse: (ms: number) => void | Promise<void>,
-): void {
-  describe(`${name}: fencing token contract`, () => {
-    it('grants a free key with a fencing token that is a positive safe integer', async () => {
-      const backend = factory()
-      const lease = (await backend.tryAcquire(`fencing:${randomUUID()}`, 5 * Second))!
-
-      expect(Number.isSafeInteger(lease.fencingToken)).toBe(true)
-      expect(lease.fencingToken).toBeGreaterThanOrEqual(1)
-
-      await backend.release(lease)
-    })
-
-    it('gives the next holder a greater fencing token after a release', async () => {
-      const backend = factory()
-      const key = `fencing:${randomUUID()}`
-      const first = (await backend.tryAcquire(key, 5 * Second))!
-      await backend.release(first)
-
-      const second = (await backend.tryAcquire(key, 5 * Second))!
-
-      expect(second.fencingToken).toBeGreaterThan(first.fencingToken)
-
-      await backend.release(second)
-    })
-
-    it('keeps the fencing token a lease was acquired with when it extends', async () => {
-      const backend = factory()
-      const lease = (await backend.tryAcquire(`fencing:${randomUUID()}`, 5 * Second))!
-
-      const extended = (await backend.extend(lease, 5 * Second))!
-
-      expect(extended.fencingToken).toBe(lease.fencingToken)
-
-      await backend.release(extended)
-    })
-
-    it('gives the holder that takes over a lapsed key a greater fencing token', async () => {
-      const backend = factory()
-      const key = `fencing:${randomUUID()}`
-      const first = (await backend.tryAcquire(key, 100 * Millisecond))!
-      await elapse(150)
-
-      const second = (await backend.tryAcquire(key, 5 * Second))!
-
-      expect(second.fencingToken).toBeGreaterThan(first.fencingToken)
-
-      await backend.release(second)
-    })
-  })
 }

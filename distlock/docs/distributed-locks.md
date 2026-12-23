@@ -287,6 +287,37 @@ deadline from its own clock when it sends the call and checks it against `Date.n
 the deadline. One Redis server is not a quorum: a failover to a replica that had not received a key can give the key to
 a second holder while the first still believes it holds it.
 
+## Test code that takes a lock
+
+A test that waits for a lease to run out is slow and flaky. `ManualClock` from `@caffeinejs/distlock/testing` moves only
+when the test calls `advance`. Pass the same one to the builder's `clock()` and to `MemoryLockBackend`: a lease stamped
+on one clock and judged on another runs out at the wrong time, and nothing reports it.
+
+```ts
+import { createApplication } from '@caffeinejs/application'
+import { CaffeineIoC } from '@caffeinejs/di'
+import { DistLock, DistributedLock, ErrLockLost } from '@caffeinejs/distlock'
+import { MemoryLockBackend } from '@caffeinejs/distlock/backend/memory'
+import { ManualClock } from '@caffeinejs/distlock/testing'
+import { Second } from '@caffeinejs/std/duration'
+
+const clock = new ManualClock()
+const app = createApplication({ container: new CaffeineIoC() }).install(
+  DistributedLock(d => d.backend(new MemoryLockBackend({ clock })).clock(clock)),
+)
+await app.bootstrap()
+const locks = app.container.get(DistLock)
+
+const lock = await locks.acquire('k', { ttl: 30 * Second, renew: false })
+await clock.advance(30 * Second)
+
+lock.signal.aborted // true
+lock.signal.reason instanceof ErrLockLost // true, with reason: 'lapsed'
+```
+
+A lock that renews stays held for as long as the clock moves. `ManualClock` drives only work that settles without
+I/O, such as the memory backend's. A backend that talks to a server keeps its own clock.
+
 ## Next
 
 1. [Production checklist](./production-checklist.md): what to set before the replicas share a real backend.

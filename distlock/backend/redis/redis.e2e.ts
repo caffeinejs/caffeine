@@ -19,7 +19,7 @@ import { createClient } from '@redis/client'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import type { DistLockBackend } from '../../backend.js'
-import { describeExtendContract, describeFencingTokenContract } from '../../backend.testkit.js'
+import { distLockBackendContract } from '../../testing/index.js'
 import { BunRedisLockBackend } from '../redisbun/index.js'
 import { RedisLockBackend, type RedisLockBackendOptions, type RedisLockClient } from './index.js'
 
@@ -86,7 +86,7 @@ async function connectedLockClient(url: string): Promise<Connection> {
 }
 
 describe.each(targets)('distlock backend over $name', ({ name, url, up }) => {
-  describe.skipIf(!up)('fencing tokens', () => {
+  describe.skipIf(!up)('backend', () => {
     let admin: ReturnType<typeof createClient>
     let client: Connection
 
@@ -100,17 +100,9 @@ describe.each(targets)('distlock backend over $name', ({ name, url, up }) => {
       await Promise.all([admin, client].map(async connection => connection?.close()))
     })
 
-    describeFencingTokenContract(
-      name,
-      () => backendOn(client),
-      ms => sleep(ms),
-    )
-
-    describeExtendContract(
-      name,
-      () => backendOn(client),
-      ms => sleep(ms),
-    )
+    for (const c of distLockBackendContract(() => ({ backend: backendOn(client), elapse: d => sleep(d) }))) {
+      it(c.name, () => c.run())
+    }
 
     it('draws the fencing token of every key from the one counter under the prefix', async () => {
       const prefix = `caffeine:distlock:e2e:${RUN}:${name}:`

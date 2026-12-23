@@ -7,6 +7,7 @@ import { backendCall } from './_backend_call.js'
 import { acquireChannel, onceChannel, publishContended, traced, withLockChannel, type Writable } from './_channels.js'
 import { HeldLock } from './_lock.js'
 import { type DistLockBackend, type LockLease } from './backend.js'
+import { systemClock, type LockClock } from './clock.js'
 import { ErrDistLockConfiguration, ErrLockFencingToken, ErrLockNotAcquired } from './errors.js'
 import type {
   AcquireContext,
@@ -271,10 +272,12 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
   // Aborts when disposal begins: nothing is granted from then on, and the callers waiting to try again wake.
   readonly #disposal = new AbortController()
   #events: LockEvents | undefined
+  readonly #clock: LockClock
 
   constructor(backend: DistLockBackend, options: DistLockOptions, log: Logger) {
     this.backend = backend
     this.options = options
+    this.#clock = options.clock ?? systemClock
     this.log = log
   }
 
@@ -401,7 +404,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
     signal: AbortSignal | undefined,
     ctx: Writable<AcquireContext> | undefined,
   ): Promise<HeldLock | NotAcquired> {
-    const started = Date.now()
+    const started = this.#clock.now()
 
     if (this.#disposed) {
       this.#settleAcquire(ctx, key, 'aborted', 0, started)
@@ -434,7 +437,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
     ctx: Writable<AcquireContext> | undefined,
   ): Promise<HeldLock> {
     const retryDelay = options.retryDelay ?? this.options.retryDelay
-    const started = Date.now()
+    const started = this.#clock.now()
     const deadline = started + wait
     const tally = { attempts: 0 }
 
@@ -479,7 +482,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
         return lock
       }
 
-      const now = Date.now()
+      const now = this.#clock.now()
       if (now >= deadline) {
         return 'taken'
       }
@@ -488,6 +491,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
       this.#pauses.set(key, pauses)
       try {
         await sleep(
+          this.#clock,
           Math.min(jittered(pause, this.options.retryJitter), deadline - now, MAX_TIMER_DELAY),
           pauses,
           this.#disposal.signal,
@@ -516,6 +520,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
     let lease: LockLease | undefined
     try {
       lease = await backendCall(
+        this.#clock,
         'acquire',
         key,
         this.options.backendTimeout,
@@ -544,7 +549,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
       return 'shutdown'
     }
 
-    if (lease !== undefined && Date.now() >= lease.expiresAt) {
+    if (lease !== undefined && this.#clock.now() >= lease.expiresAt) {
       // Granted after its lease ran out here: another holder may already have the key, so the caller must not start
       // on it. Handed back, and counted as an attempt that found the key held.
       this.log.warn({ key, ttlMs: ttl, operation: 'acquire' }, 'lock granted after its lease ran out')
@@ -559,7 +564,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
     }
 
     // Made here, with nothing awaited since the disposal check: a lock made any later could miss it.
-    return new HeldLock(this, lease, ttl, renew, live, () => this.#wake(key))
+    return new HeldLock(this, this.#clock, lease, ttl, renew, live, () => this.#wake(key))
   }
 
   // Ends the pauses of the callers waiting for `key`: a lock on it was released here, or its lease was lost.
@@ -587,7 +592,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
   // Gives back a key nobody will hold, bounded by `backendTimeout`. Resolves the failure as `{ cause }` after logging
   // it; never rejects.
   #handBack(key: string, lease: LockLease): Promise<ErrorOptions | undefined> {
-    const call = backendCall('release', key, this.options.backendTimeout, undefined, () =>
+    const call = backendCall(this.#clock, 'release', key, this.options.backendTimeout, undefined, () =>
       this.backend.release(lease),
     ).then(
       () => undefined,
@@ -617,7 +622,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
     try {
       return await fn(lock)
     } finally {
-      settleHold(ctx, lock)
+      settleHold(ctx, lock, this.#clock.now())
       // What the action did is what the caller asked about, its result or its failure. A release that fails was logged.
       await lock.release().catch(() => undefined)
     }
@@ -704,7 +709,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
     started: number,
     lock?: HeldLock,
   ): void {
-    const waited = Date.now() - started
+    const waited = this.#clock.now() - started
 
     if (ctx !== undefined) {
       ctx.outcome = outcome
@@ -768,9 +773,9 @@ function requireKey(key: string): void {
   }
 }
 
-function settleHold(ctx: Writable<WithLockContext> | undefined, lock: HeldLock): void {
+function settleHold(ctx: Writable<WithLockContext> | undefined, lock: HeldLock, now: number): void {
   if (ctx !== undefined) {
-    ctx.held = Date.now() - lock.acquiredAt
+    ctx.held = now - lock.acquiredAt
     ctx.lapsed = lock.lapsed
   }
 }
@@ -781,14 +786,19 @@ function jittered(delayMs: number, jitter: number): number {
 
 // Resolves after `ms`, as soon as one of `signals` aborts, or when the function it adds to `pauses` is called, which
 // leaves `pauses` once the pause is over. Never rejects: the caller looks at what ended it.
-function sleep(ms: Duration, pauses: Set<() => void>, ...signals: Array<AbortSignal | undefined>): Promise<void> {
+function sleep(
+  clock: LockClock,
+  ms: Duration,
+  pauses: Set<() => void>,
+  ...signals: Array<AbortSignal | undefined>
+): Promise<void> {
   if (ms <= 0 || signals.some(signal => signal?.aborted)) {
     return Promise.resolve()
   }
 
   return new Promise(resolve => {
     const wake = (): void => {
-      clearTimeout(timer)
+      clock.clearTimeout(timer)
       pauses.delete(wake)
       for (const signal of signals) {
         signal?.removeEventListener('abort', wake)
@@ -797,8 +807,7 @@ function sleep(ms: Duration, pauses: Set<() => void>, ...signals: Array<AbortSig
       resolve()
     }
 
-    const timer = setTimeout(wake, ms)
-    timer.unref?.()
+    const timer = clock.setTimeout(wake, ms)
     pauses.add(wake)
 
     for (const signal of signals) {

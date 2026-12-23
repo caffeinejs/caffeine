@@ -7,6 +7,7 @@ import { formatDuration, MAX_TIMER_DELAY, type Duration } from '@caffeinejs/std/
 import { errMessage } from '@caffeinejs/std/err'
 
 import type { DistLockBackend } from './backend.js'
+import type { LockClock } from './clock.js'
 import { CaffeineDistLock, DEFAULT_INSTANCE, DistLock, IDistLock } from './distlock.js'
 import { ErrDistLockConfiguration } from './errors.js'
 import type { LockEventMap } from './observability/channels.js'
@@ -36,6 +37,7 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
   #retryDelay: Duration | undefined
   #retryJitter: number | undefined
   #backendTimeout: Duration | undefined
+  #clock: LockClock | undefined
   #logger: Logger | false | undefined
   readonly #listeners: Array<[event: keyof LockEventMap, listener: Listener]> = []
 
@@ -85,6 +87,15 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
   /** The longest one backend call may take before it rejects with `ErrLockBackendTimeout`. Defaults to 5 seconds. */
   backendTimeout(timeout: Duration): this {
     this.#backendTimeout = timeout
+    return this
+  }
+
+  /**
+   * Where the lock service reads the time and schedules its timers. Defaults to the runtime's. In a test, pass a
+   * `ManualClock` from `@caffeinejs/distlock/testing`, and the same one to `MemoryLockBackend`.
+   */
+  clock(clock: LockClock): this {
+    this.#clock = clock
     return this
   }
 
@@ -148,6 +159,7 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
       retryDelay: this.#retryDelay ?? this.#config?.retryDelay ?? DEFAULT_DIST_LOCK_OPTIONS.retryDelay,
       retryJitter: this.#retryJitter ?? this.#config?.retryJitter ?? DEFAULT_DIST_LOCK_OPTIONS.retryJitter,
       backendTimeout: this.#backendTimeout ?? this.#config?.backendTimeout ?? DEFAULT_DIST_LOCK_OPTIONS.backendTimeout,
+      clock: this.#clock,
     }
 
     // The schema bounds what the tree may carry; the fluent setter has nothing in front of it.

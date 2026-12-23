@@ -17,8 +17,9 @@ import {
 } from './errors.js'
 import { RecordingLogger } from './log.testkit.js'
 import type { ExtendContext, LostMessage } from './observability/channels.js'
-import { DEFAULT_DIST_LOCK_OPTIONS } from './options.js'
+import { DEFAULT_DIST_LOCK_OPTIONS, type DistLockOptions } from './options.js'
 import { DistributedLock } from './plugin.js'
+import { ManualClock } from './testing/index.js'
 
 /** Records what reached the backend, so the caller's signal can be followed all the way down. */
 class RecordingBackend implements DistLockBackend {
@@ -2104,5 +2105,222 @@ describe('disposal', () => {
 
     expect(running.error).toBe(boom)
     expect(await replica(backend).tryAcquire('k')).toBeDefined()
+  })
+})
+
+describe('on a ManualClock', () => {
+  function manualService(backend?: DistLockBackend) {
+    const clock = new ManualClock(0)
+    const lockBackend = backend ?? new MemoryLockBackend({ clock })
+    const service = new CaffeineDistLock(lockBackend, { ...DEFAULT_DIST_LOCK_OPTIONS, clock }, new RecordingLogger())
+    close = () => service.onDestroy()
+
+    return { clock, backend: lockBackend, service }
+  }
+
+  it('times a release the backend does not answer out on the clock', async () => {
+    const clock = new ManualClock(0)
+    const backend = new StalledBackend()
+    answered.push(backend)
+    const log = new RecordingLogger()
+    const service = new CaffeineDistLock(backend, { ...DEFAULT_DIST_LOCK_OPTIONS, clock }, log)
+    close = () => service.onDestroy()
+    const lock = await service.acquire('k', { renew: false })
+    backend.stalled.add('release')
+
+    const reached = backend.nextCall('release')
+    const released = track(lock.release())
+    await reached
+
+    await clock.advance(DEFAULT_DIST_LOCK_OPTIONS.backendTimeout - 1 * Millisecond)
+    expect(released.settled).toBe(false)
+
+    await clock.advance(1 * Millisecond)
+
+    expect(released.settled).toBe(true)
+    expect(log.at('warn').map(record => record.fields.err)).toEqual([expect.any(ErrLockBackendTimeout)])
+  })
+
+  it('times the hand-back of a refused grant out on the clock', async () => {
+    const clock = new ManualClock(0)
+    const inner = new MemoryLockBackend({ clock })
+    const gate = Promise.withResolvers<void>()
+    const backend: DistLockBackend = {
+      tryAcquire: async (key, ttl) => {
+        const lease = await inner.tryAcquire(key, ttl)
+        return lease === undefined ? undefined : { ...lease, fencingToken: 0 }
+      },
+      extend: (lease, ttl) => inner.extend(lease, ttl),
+      release: async lease => {
+        await gate.promise
+        return inner.release(lease)
+      },
+    }
+    const service = new CaffeineDistLock(backend, { ...DEFAULT_DIST_LOCK_OPTIONS, clock }, new RecordingLogger())
+    close = async () => {
+      gate.resolve()
+      await service.onDestroy()
+    }
+
+    const got = track(service.tryAcquire('k'))
+
+    await clock.advance(DEFAULT_DIST_LOCK_OPTIONS.backendTimeout - 1 * Millisecond)
+    expect(got.settled).toBe(false)
+
+    await clock.advance(1 * Millisecond)
+
+    expect(got.error).toBeInstanceOf(ErrLockFencingToken)
+    expect((got.error as ErrLockFencingToken).cause).toBeInstanceOf(ErrLockBackendTimeout)
+  })
+
+  it('keeps the options object it is given, getters included', async () => {
+    const clock = new ManualClock(0)
+    class Settings implements DistLockOptions {
+      readonly wait = DEFAULT_DIST_LOCK_OPTIONS.wait
+      readonly retryDelay = DEFAULT_DIST_LOCK_OPTIONS.retryDelay
+      readonly retryJitter = DEFAULT_DIST_LOCK_OPTIONS.retryJitter
+      readonly backendTimeout = DEFAULT_DIST_LOCK_OPTIONS.backendTimeout
+      readonly clock = clock
+
+      get ttl(): Duration {
+        return 1 * Second
+      }
+    }
+    const settings = new Settings()
+    const service = new CaffeineDistLock(new MemoryLockBackend({ clock }), settings, new RecordingLogger())
+    close = () => service.onDestroy()
+
+    const lock = await service.acquire('k', { renew: false })
+    await clock.advance(1 * Second)
+
+    expect(service.options).toBe(settings)
+    expect(lock.expiresAt).toBe(1000)
+    expect(lock.lost).toBe(true)
+  })
+
+  it('aborts the signal of a lease that runs out on the clock, with no real time passing', async () => {
+    const { clock, service } = manualService()
+    const lock = await service.acquire('k', { ttl: 30 * Second, renew: false })
+
+    await clock.advance(30 * Second - 1 * Millisecond)
+    expect(lock.signal.aborted).toBe(false)
+
+    await clock.advance(1 * Millisecond)
+
+    expect(lock.signal.aborted).toBe(true)
+    expect(lock.signal.reason).toBeInstanceOf(ErrLockLost)
+    expect((lock.signal.reason as ErrLockLost).reason).toBe('lapsed')
+  })
+
+  it('keeps a renewing lease alive for as long as the clock moves', async () => {
+    const { clock, backend, service } = manualService()
+    const lock = await service.acquire('k', { ttl: 30 * Second })
+
+    for (let i = 0; i < 9; i++) {
+      await clock.advance(10 * Second)
+    }
+
+    expect(lock.lost).toBe(false)
+
+    const replica = new CaffeineDistLock(backend, { ...DEFAULT_DIST_LOCK_OPTIONS, clock }, new RecordingLogger())
+    expect(await replica.tryAcquire('k')).toBeUndefined()
+    await replica.onDestroy()
+  })
+
+  it('gives up waiting for a held key once the wait passes on the clock', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0)
+    const { clock, service } = manualService()
+    await service.tryAcquire('k', { ttl: 1 * Minute })
+
+    const waiting = track(service.acquire('k', { wait: 5 * Second }))
+
+    await clock.advance(5 * Second - 1 * Millisecond)
+    expect(waiting.settled).toBe(false)
+
+    await clock.advance(1 * Millisecond)
+
+    expect(waiting.error).toBeInstanceOf(ErrLockNotAcquired)
+  })
+
+  it('expires a contended acquisition in one advance of its wait budget', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0)
+    const { clock, service } = manualService()
+    await service.tryAcquire('k', { ttl: 1 * Minute })
+
+    const waiting = track(service.acquire('k', { wait: 5 * Second }))
+    await clock.advance(5 * Second)
+
+    expect(waiting.error).toBeInstanceOf(ErrLockNotAcquired)
+    expect(waiting.error).not.toBeInstanceOf(ErrLockBackendTimeout)
+  })
+
+  it('lets an acquisition the backend already answered settle before its backend timeout', async () => {
+    const { clock, service } = manualService()
+
+    const got = track(service.tryAcquire('k'))
+    await clock.advance(DEFAULT_DIST_LOCK_OPTIONS.backendTimeout)
+
+    expect(got.error).toBeUndefined()
+    expect(got.value?.key).toBe('k')
+  })
+
+  it('times a backend call out on the clock', async () => {
+    const backend = new StalledBackend()
+    backend.stalled.add('acquire')
+    answered.push(backend)
+    const { clock, service } = manualService(backend)
+
+    const reached = backend.nextCall('acquire')
+    const got = track(service.tryAcquire('k'))
+    await reached
+
+    await clock.advance(DEFAULT_DIST_LOCK_OPTIONS.backendTimeout - 1 * Millisecond)
+    expect(got.settled).toBe(false)
+
+    await clock.advance(1 * Millisecond)
+
+    expect(got.error).toBeInstanceOf(ErrLockBackendTimeout)
+    expect(backend.signals[0]?.aborted).toBe(true)
+  })
+
+  it('times a renewal the backend does not answer out on the clock, and reports the lease lapsed at its deadline', async () => {
+    const clock = new ManualClock(0)
+    const inner = new MemoryLockBackend({ clock })
+    const gate = Promise.withResolvers<void>()
+    let extensions = 0
+    const backend: DistLockBackend = {
+      tryAcquire: (key, ttl) => inner.tryAcquire(key, ttl),
+      extend: async (lease, ttl) => {
+        extensions += 1
+        await gate.promise
+        return inner.extend(lease, ttl)
+      },
+      release: lease => inner.release(lease),
+    }
+    const log = new RecordingLogger()
+    const service = new CaffeineDistLock(backend, { ...DEFAULT_DIST_LOCK_OPTIONS, clock }, log)
+    close = async () => {
+      gate.resolve()
+      await service.onDestroy()
+    }
+    const timeouts = () => log.at('warn').filter(record => record.fields.err instanceof ErrLockBackendTimeout).length
+    const timedOutAt = 10 * Second + DEFAULT_DIST_LOCK_OPTIONS.backendTimeout
+
+    const lock = await service.acquire('k', { ttl: 30 * Second })
+
+    await clock.advance(timedOutAt - 1 * Millisecond)
+    expect(extensions).toBe(1)
+    expect(timeouts()).toBe(0)
+
+    await clock.advance(1 * Millisecond)
+    expect(timeouts()).toBe(1)
+
+    await clock.advance(30 * Second - timedOutAt - 1 * Millisecond)
+    expect(lock.signal.aborted).toBe(false)
+
+    await clock.advance(1 * Millisecond)
+
+    expect(lock.signal.aborted).toBe(true)
+    expect((lock.signal.reason as ErrLockLost).reason).toBe('lapsed')
   })
 })

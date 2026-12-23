@@ -1,0 +1,278 @@
+import { AssertionError } from 'node:assert'
+
+import { Millisecond, Second, type Duration } from '@caffeinejs/std/duration'
+import { describe, expect, it } from 'vitest'
+
+import type { DistLockBackend, LockLease } from '../backend.js'
+import { MemoryLockBackend } from '../backend/memory/index.js'
+import { distLockBackendContract, ManualClock } from './index.js'
+
+describe('ManualClock', () => {
+  it('starts at the time it is given and stays there until advanced', async () => {
+    const clock = new ManualClock(0)
+
+    expect(clock.now()).toBe(0)
+
+    await Promise.resolve()
+
+    expect(clock.now()).toBe(0)
+  })
+
+  it('fires a timer once the clock reaches its time, and not before', async () => {
+    const clock = new ManualClock(0)
+    let count = 0
+    clock.setTimeout(() => {
+      count += 1
+    }, 100 * Millisecond)
+
+    await clock.advance(99 * Millisecond)
+    expect(count).toBe(0)
+
+    await clock.advance(1 * Millisecond)
+    expect(count).toBe(1)
+    expect(clock.now()).toBe(100)
+  })
+
+  it('fires due timers in the order they fall due, each at its own time', async () => {
+    const clock = new ManualClock(0)
+    const seen: Array<[string, number]> = []
+    clock.setTimeout(() => seen.push(['b', clock.now()]), 30 * Millisecond)
+    clock.setTimeout(() => seen.push(['a', clock.now()]), 10 * Millisecond)
+
+    await clock.advance(50 * Millisecond)
+
+    expect(seen).toEqual([
+      ['a', 10],
+      ['b', 30],
+    ])
+  })
+
+  it('fires timers due at the same time in the order they were set', async () => {
+    const clock = new ManualClock(0)
+    const seen: string[] = []
+    clock.setTimeout(() => seen.push('a'), 10 * Millisecond)
+    clock.setTimeout(() => seen.push('b'), 10 * Millisecond)
+
+    await clock.advance(10 * Millisecond)
+
+    expect(seen).toEqual(['a', 'b'])
+  })
+
+  it('fires a timer set during the advance when it falls due within it', async () => {
+    const clock = new ManualClock(0)
+    const seen: number[] = []
+    clock.setTimeout(() => {
+      clock.setTimeout(() => seen.push(clock.now()), 10 * Millisecond)
+    }, 10 * Millisecond)
+
+    await clock.advance(25 * Millisecond)
+
+    expect(seen).toEqual([20])
+  })
+
+  it('fires a timer set by a promise an earlier timer started', async () => {
+    const clock = new ManualClock(0)
+    const seen: number[] = []
+    const second = (): void => {
+      seen.push(clock.now())
+    }
+    clock.setTimeout(() => {
+      void Promise.resolve().then(() => clock.setTimeout(second, 10 * Millisecond))
+    }, 10 * Millisecond)
+
+    await clock.advance(25 * Millisecond)
+
+    expect(seen).toEqual([20])
+  })
+
+  it('lets the promises already started settle before the first timer fires', async () => {
+    const clock = new ManualClock(0)
+    const seen: boolean[] = []
+    let done = false
+    void Promise.resolve()
+      .then(() => Promise.resolve())
+      .then(() => {
+        done = true
+      })
+    clock.setTimeout(() => seen.push(done), 10 * Millisecond)
+
+    await clock.advance(10 * Millisecond)
+
+    expect(seen).toEqual([true])
+  })
+
+  it('does not fire a cleared timer', async () => {
+    const clock = new ManualClock(0)
+    let count = 0
+    const handle = clock.setTimeout(() => {
+      count += 1
+    }, 10 * Millisecond)
+
+    clock.clearTimeout(handle)
+    await clock.advance(100 * Millisecond)
+
+    expect(count).toBe(0)
+  })
+
+  it('moves to the end of the advance even when no timer falls due', async () => {
+    const clock = new ManualClock(0)
+
+    await clock.advance(1 * Second)
+
+    expect(clock.now()).toBe(1000)
+  })
+})
+
+describe('distLockBackendContract', () => {
+  it('fails a backend that grants a held key', async () => {
+    const clock = new ManualClock(0)
+    const inner = new MemoryLockBackend({ clock })
+    const backend: DistLockBackend = {
+      tryAcquire: (key: string, ttl: Duration) => new MemoryLockBackend({ clock }).tryAcquire(key, ttl),
+      extend: (lease: LockLease, ttl: Duration) => inner.extend(lease, ttl),
+      release: (lease: LockLease) => inner.release(lease),
+    }
+    const cases = distLockBackendContract(() => ({ backend, elapse: d => clock.advance(d) }))
+
+    const held = cases.find(c => c.name === 'refuses a key while its lease is good')!
+
+    await expect(held.run()).rejects.toBeInstanceOf(AssertionError)
+  })
+
+  it('fails an extension whose reported deadline lapses before the extended lease', async () => {
+    const clock = new ManualClock(0)
+    const inner = new MemoryLockBackend({ clock })
+    const backend: DistLockBackend = {
+      tryAcquire: (key: string, ttl: Duration) => inner.tryAcquire(key, ttl),
+      extend: async (lease: LockLease, ttl: Duration) => {
+        const extended = await inner.extend(lease, ttl)
+
+        return extended === undefined ? undefined : { ...extended, expiresAt: lease.expiresAt + 1 * Millisecond }
+      },
+      release: (lease: LockLease) => inner.release(lease),
+    }
+    const cases = distLockBackendContract(() => ({ backend, elapse: d => clock.advance(d) }))
+
+    const extension = cases.find(
+      c => c.name === 'keeps a lease its holder extends past its first deadline, under the same key and fencing token',
+    )!
+
+    await expect(extension.run()).rejects.toBeInstanceOf(AssertionError)
+  })
+
+  it('passes an extension whose reported deadline keeps back a clock-drift budget', async () => {
+    const clock = new ManualClock(0)
+    const inner = new MemoryLockBackend({ clock })
+    // Reports 1% less validity than it grants, as a backend that subtracts its drift budget does.
+    const kept = (lease: LockLease, ttl: Duration): LockLease => ({ ...lease, expiresAt: lease.expiresAt - ttl / 100 })
+    const backend: DistLockBackend = {
+      tryAcquire: async (key: string, ttl: Duration) => {
+        const lease = await inner.tryAcquire(key, ttl)
+        return lease === undefined ? undefined : kept(lease, ttl)
+      },
+      extend: async (lease: LockLease, ttl: Duration) => {
+        const extended = await inner.extend(lease, ttl)
+        return extended === undefined ? undefined : kept(extended, ttl)
+      },
+      release: (lease: LockLease) => inner.release(lease),
+    }
+    const cases = distLockBackendContract(() => ({ backend, elapse: d => clock.advance(d) }))
+
+    const extension = cases.find(
+      c => c.name === 'keeps a lease its holder extends past its first deadline, under the same key and fencing token',
+    )!
+
+    await extension.run()
+  })
+
+  it('fails a backend that grants a raced key under another key', async () => {
+    const clock = new ManualClock(0)
+    const inner = new MemoryLockBackend({ clock })
+    const backend: DistLockBackend = {
+      tryAcquire: async (key: string, ttl: Duration) => {
+        const lease = await inner.tryAcquire(key, ttl)
+        return lease === undefined ? undefined : { ...lease, key: `${key}:other` }
+      },
+      extend: (lease: LockLease, ttl: Duration) => inner.extend(lease, ttl),
+      release: (lease: LockLease) => inner.release({ ...lease, key: lease.key.slice(0, -':other'.length) }),
+    }
+    const cases = distLockBackendContract(() => ({ backend, elapse: d => clock.advance(d) }))
+
+    const keys = cases.find(c => c.name === 'grants each of many keys raced at once to exactly one caller')!
+
+    await expect(keys.run()).rejects.toBeInstanceOf(AssertionError)
+  })
+})
+
+describe('distLockBackendContract against backends it must pass and fail', () => {
+  it('passes a correct backend that keeps every lease for at least a second, given that ttl', async () => {
+    for (const c of distLockBackendContract(
+      () => {
+        const clock = new ManualClock(0)
+        const inner = new MemoryLockBackend({ clock })
+        const backend: DistLockBackend = {
+          tryAcquire: (key: string, ttl: Duration) => inner.tryAcquire(key, Math.max(ttl, 1 * Second)),
+          extend: (lease: LockLease, ttl: Duration) => inner.extend(lease, Math.max(ttl, 1 * Second)),
+          release: (lease: LockLease) => inner.release(lease),
+        }
+
+        return { backend, elapse: d => clock.advance(d) }
+      },
+      { ttl: 1 * Second },
+    )) {
+      await c.run()
+    }
+  })
+
+  it('fails a backend that checks a key and takes it in two steps, when callers race', async () => {
+    const clock = new ManualClock(0)
+    const held = new Map<string, number>()
+    let token = 0
+    const backend: DistLockBackend = {
+      tryAcquire: async (key: string, ttl: Duration) => {
+        const free = (held.get(key) ?? -Infinity) <= clock.now()
+        await Promise.resolve()
+        if (!free) {
+          return undefined
+        }
+        held.set(key, clock.now() + ttl)
+
+        return { key, holderID: String(++token), fencingToken: token, expiresAt: clock.now() + ttl }
+      },
+      extend: () => Promise.resolve(undefined),
+      release: (lease: LockLease) => {
+        held.delete(lease.key)
+        return Promise.resolve()
+      },
+    }
+    const cases = distLockBackendContract(() => ({ backend, elapse: d => clock.advance(d) }))
+
+    const race = cases.find(c => c.name === 'grants a free key to exactly one of many callers at once')!
+
+    await expect(race.run()).rejects.toBeInstanceOf(AssertionError)
+  })
+
+  it('starts as many callers at once as concurrency says', async () => {
+    const clock = new ManualClock(0)
+    const inner = new MemoryLockBackend({ clock })
+    let inFlight = 0
+    let most = 0
+    const backend: DistLockBackend = {
+      tryAcquire: async (key: string, ttl: Duration) => {
+        inFlight += 1
+        most = Math.max(most, inFlight)
+        await Promise.resolve()
+        inFlight -= 1
+
+        return inner.tryAcquire(key, ttl)
+      },
+      extend: (lease: LockLease, ttl: Duration) => inner.extend(lease, ttl),
+      release: (lease: LockLease) => inner.release(lease),
+    }
+    const cases = distLockBackendContract(() => ({ backend, elapse: d => clock.advance(d) }), { concurrency: 40 })
+
+    await cases.find(c => c.name === 'grants a free key to exactly one of many callers at once')!.run()
+
+    expect(most).toBe(40)
+  })
+})

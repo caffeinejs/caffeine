@@ -4,6 +4,7 @@ Distributed locks for CaffeineJS applications. The backends are their own import
 `@caffeinejs/distlock/backend/memory` for a single process, and `@caffeinejs/distlock/backend/redis` or
 `@caffeinejs/distlock/backend/redisbun` for several.
 OpenTelemetry instruments are under `@caffeinejs/distlock/observability/otel`.
+`@caffeinejs/distlock/testing` holds a clock tests drive by hand and the contract a backend proves itself with.
 
 ```sh
 npm install -E @caffeinejs/distlock

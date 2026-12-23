@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { backendCall } from './_backend_call.js'
 import { track } from './backend.testkit.js'
+import { systemClock } from './clock.js'
 import { ErrLockBackendTimeout } from './errors.js'
 
 const T = 60 * Millisecond
@@ -17,7 +18,7 @@ afterEach(() => {
 
 describe('backendCall', () => {
   it('resolves with the call answer and clears its timer', async () => {
-    const result = await backendCall('acquire', 'k', T, undefined, () => Promise.resolve('answer'))
+    const result = await backendCall(systemClock, 'acquire', 'k', T, undefined, () => Promise.resolve('answer'))
 
     expect(result).toBe('answer')
     expect(vi.getTimerCount()).toBe(0)
@@ -26,7 +27,7 @@ describe('backendCall', () => {
   it('rejects with ErrLockBackendTimeout at the timeout and aborts the call signal with it', async () => {
     let callSignal: AbortSignal | undefined
     const result = track(
-      backendCall('extend', 'k', T, undefined, signal => {
+      backendCall(systemClock, 'extend', 'k', T, undefined, signal => {
         callSignal = signal
         return Promise.withResolvers<string>().promise
       }),
@@ -46,7 +47,7 @@ describe('backendCall', () => {
     const reason = new Error('gone')
     const call = vi.fn(() => Promise.resolve('answer'))
 
-    await expect(backendCall('acquire', 'k', T, AbortSignal.abort(reason), call)).rejects.toBe(reason)
+    await expect(backendCall(systemClock, 'acquire', 'k', T, AbortSignal.abort(reason), call)).rejects.toBe(reason)
 
     expect(call).not.toHaveBeenCalled()
   })
@@ -56,7 +57,7 @@ describe('backendCall', () => {
     const caller = new AbortController()
     let callSignal: AbortSignal | undefined
     const result = track(
-      backendCall('acquire', 'k', T, caller.signal, signal => {
+      backendCall(systemClock, 'acquire', 'k', T, caller.signal, signal => {
         callSignal = signal
         return Promise.withResolvers<string>().promise
       }),
@@ -73,7 +74,7 @@ describe('backendCall', () => {
   it('hands a value that answers after the timeout to onLate', async () => {
     const answer = Promise.withResolvers<string>()
     const onLate = vi.fn()
-    const result = track(backendCall('acquire', 'k', T, undefined, () => answer.promise, onLate))
+    const result = track(backendCall(systemClock, 'acquire', 'k', T, undefined, () => answer.promise, onLate))
 
     await vi.advanceTimersByTimeAsync(T)
     expect(result.error).toBeInstanceOf(ErrLockBackendTimeout)
@@ -88,7 +89,7 @@ describe('backendCall', () => {
   it('drops a rejection that comes after the timeout', async () => {
     const answer = Promise.withResolvers<string>()
     const onLate = vi.fn()
-    const result = track(backendCall('acquire', 'k', T, undefined, () => answer.promise, onLate))
+    const result = track(backendCall(systemClock, 'acquire', 'k', T, undefined, () => answer.promise, onLate))
 
     await vi.advanceTimersByTimeAsync(T)
     answer.reject(new Error('backend down'))
@@ -102,7 +103,7 @@ describe('backendCall', () => {
     const error = new Error('client closed')
 
     await expect(
-      backendCall('release', 'k', T, undefined, () => {
+      backendCall(systemClock, 'release', 'k', T, undefined, () => {
         throw error
       }),
     ).rejects.toBe(error)

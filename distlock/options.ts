@@ -1,5 +1,7 @@
 import { type Duration, Millisecond, Second } from '@caffeinejs/std/duration'
 
+import type { LockClock } from './clock.js'
+
 /** The settings a lock service runs on, resolved. */
 export interface DistLockOptions {
   /** How long a lease is good for when a call does not say. */
@@ -29,6 +31,9 @@ export interface DistLockOptions {
    * Keep it below a third of `ttl`, so a renewal that times out leaves room for another before the lease runs out.
    */
   backendTimeout: Duration
+
+  /** Where the service reads the time and schedules its timers. Defaults to the runtime's. */
+  clock?: LockClock
 }
 
 export const DEFAULT_DIST_LOCK_OPTIONS: DistLockOptions = {
