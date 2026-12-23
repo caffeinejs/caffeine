@@ -402,7 +402,12 @@ describe('instrumentKafka', () => {
     }
   })
 
-  it('gives a stream record written before instrumentation started no trace headers', async () => {
+  it('gives a stream record written before instrumentation started no trace headers, whatever subscribes to the send channel', async ({
+    onTestFinished,
+  }) => {
+    const other = { start: () => undefined }
+    tracingChannel<KafkaSendContext>(KAFKA_CHANNELS.send).subscribe(other)
+    onTestFinished(() => tracingChannel<KafkaSendContext>(KAFKA_CHANNELS.send).unsubscribe(other))
     const { broker, kafkaProducer } = await boot('ot-basic')
     const writer = trace.getTracer('ot-writers').startSpan('writer')
     const stream = kafkaProducer.asStream({ batchSize: 2, batchTime: -1 })
@@ -418,6 +423,71 @@ describe('instrumentKafka', () => {
     expect(String(late!.get('traceparent'))).toBe(
       `00-${writer.spanContext().traceId}-${writer.spanContext().spanId}-01`,
     )
+  })
+
+  it("starts a new trace for a stream batch's send span when the write that closed the batch was not traced", async () => {
+    const stop = instrument()
+    const { kafkaProducer } = await boot('ot-basic')
+    const tracer = trace.getTracer('ot-writers')
+    const [first, last] = [tracer.startSpan('writer first'), tracer.startSpan('writer last')]
+    const stream = kafkaProducer.asStream({ batchSize: 10, batchTime: -1 })
+
+    context.with(trace.setSpan(context.active(), first!), () => stream.write({ topic: 'ot-stream', value: 0 }))
+    stop()
+    context.with(trace.setSpan(context.active(), last!), () => stream.write({ topic: 'ot-stream', value: 1 }))
+    instrument()
+    await stream.close()
+    first!.end()
+    last!.end()
+    const done = await spans(3)
+
+    const send = one(done, 'send ot-stream')
+    expect(parentOf(send)).toBe(undefined)
+    expect(send.spanContext().traceId).not.toBe(first!.spanContext().traceId)
+  })
+
+  it('keeps no write context once stopped, while a send it traced is still open', async () => {
+    const gate = deferred<void>()
+    const stop = instrument()
+    const { broker, kafkaProducer } = await boot('ot-basic', k => k, { sendGate: gate.promise })
+    const writer = trace.getTracer('ot-writers').startSpan('writer')
+    const stream = kafkaProducer.asStream({ batchSize: 10, batchTime: -1 })
+
+    const sending = kafkaProducer.send('ot-t', 'v')
+    stop()
+    context.with(trace.setSpan(context.active(), writer), () => stream.write({ topic: 'ot-stream', value: 0 }))
+    instrument()
+    gate.resolve()
+    await sending
+    await stream.close()
+    writer.end()
+
+    const streamed = broker.sent.find(record => record.topic === 'ot-stream')!
+    expect((streamed.headers as Map<string, unknown>).has('traceparent')).toBe(false)
+  })
+
+  it("makes each stream batch's send span the child of the writer whose record closed the batch", async () => {
+    instrument()
+    const { kafkaProducer } = await boot('ot-basic')
+    const tracer = trace.getTracer('ot-writers')
+    const writers = ['a', 'b', 'c', 'd'].map(name => tracer.startSpan(`writer ${name}`))
+    const stream = kafkaProducer.asStream({ batchSize: 2, batchTime: -1 })
+
+    for (const [index, writer] of writers.entries()) {
+      context.with(trace.setSpan(context.active(), writer), () => stream.write({ topic: 'ot-stream', value: index }))
+    }
+    await stream.close()
+    for (const writer of writers) {
+      writer.end()
+    }
+    const done = await spans(6)
+
+    const sends = named(done, 'send ot-stream')
+    expect(sends.map(parentOf)).toEqual([writers[1]!.spanContext().spanId, writers[3]!.spanContext().spanId])
+    expect(sends.map(send => send.links.map(link => link.context.spanId))).toEqual([
+      [writers[0]!.spanContext().spanId, writers[1]!.spanContext().spanId],
+      [writers[2]!.spanContext().spanId, writers[3]!.spanContext().spanId],
+    ])
   })
 
   it('names a send of several topics send, with the record count', async () => {

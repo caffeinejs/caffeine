@@ -41,9 +41,10 @@ function message(value: unknown): KafkaMessage {
 }
 
 describe('KAFKA_CHANNELS', () => {
-  it('names the four channels under caffeinejs:kafka', () => {
+  it('names the five channels under caffeinejs:kafka', () => {
     expect(KAFKA_CHANNELS).toStrictEqual({
       send: 'caffeinejs:kafka:send',
+      write: 'caffeinejs:kafka:write',
       handle: 'caffeinejs:kafka:handle',
       failure: 'caffeinejs:kafka:failure',
       lag: 'caffeinejs:kafka:lag',

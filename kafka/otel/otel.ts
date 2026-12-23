@@ -119,10 +119,13 @@ const headerSetter: TextMapSetter<KafkaSendRecord> = {
  *
  * Spans: `send <topic>` (PRODUCER) around each send, its context injected into every record's headers, and
  * `process <topic>` (CONSUMER) around each record's, or each batch's, delivery, the child of the send span its headers
- * carry. The send of an `asStream()` batch links to the span of each write that gave it a record, and each record
- * carries its write's context instead, or none when it was written before anything traced. A batch's span is instead a child of the active context and links to the send span of every record that
- * carries one. Every failure of a record adds a `kafka.failure` event to the active process span. Both spans carry
- * `kafka.cluster.id` once a client of their instance has read it from the broker: a span that ends before has none.
+ * carry. A batch listener's process span is instead a child of the active context and links to the send span of every
+ * record that carries one. The send span of an `asStream()` batch is the child of the write that closed the batch and
+ * links to the span of each write that gave it a record, and each record carries its write's context instead. A write
+ * made while nothing subscribed to `KAFKA_CHANNELS.write`, such as before `instrumentKafka()` started, carries none,
+ * and a batch it closed starts a new trace. Every failure of a record adds a `kafka.failure` event to the active
+ * process span. Both spans carry `kafka.cluster.id` once a client of their instance has read it from the broker: a
+ * span that ends before has none.
  *
  * Metrics: `messaging.client.operation.duration` for each send, and for each commit and fetch of a consumer
  * (`messaging.operation.name` `commit` and `fetch`); `messaging.client.sent.messages`;
@@ -256,6 +259,9 @@ export function instrumentKafka(options: KafkaInstrumentationOptions = {}): () =
 
   // --- send ---------------------------------------------------------------------------------------------------
 
+  // While subscribed, a stream keeps the context of each write, which the send span below links and propagates.
+  on(KAFKA_CHANNELS.write, () => undefined)
+
   on<KafkaSendContext>(`tracing:${KAFKA_CHANNELS.send}:start`, ctx => {
     const topics = new Set(ctx.records.map(record => record.topic))
     const [topic] = topics
@@ -281,10 +287,14 @@ export function instrumentKafka(options: KafkaInstrumentationOptions = {}): () =
         links.push({ context: writer })
       }
     }
+    // A stream batch's span is the child of the write that closed the batch, not of whatever sent it, and starts a
+    // trace of its own when that write was not traced.
+    const closing = written.at(-1)
+    const parent = closing === undefined ? context.active() : (closing ?? ROOT_CONTEXT)
     const span = tracer.startSpan(
       topics.size === 1 ? `send ${topic}` : 'send',
       { kind: SpanKind.PRODUCER, attributes: hooked(attributes, options.sendAttributes, ctx), links },
-      context.active(),
+      parent,
     )
     open.set(ctx, { span, t0: performance.now() })
     inFlight++

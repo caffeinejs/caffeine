@@ -11,11 +11,14 @@ import { ErrKafkaNackExhausted, ErrKafkaSend, ErrKafkaStreamEnded } from '../err
  * `send` wraps each send of `KafkaProducer` (so also `KafkaContext.send`, retry-topic forwards and dead letters) and
  * each batch of `asStream()`; `handle` wraps the delivery of one record, or of one batch of a batch listener, to its
  * listeners. `failure` publishes a {@link KafkaFailure} and `lag` a {@link KafkaLagMessage}, both on plain channels.
+ * Nothing is published on `write`: while it has a subscriber, an `asStream()` stream keeps the async context of each
+ * write, for {@link KafkaSendRecord.written}. `instrumentKafka()` subscribes to it while it runs.
  *
  * Channels are process-wide, so every payload names the instance that published it in `instance`.
  */
 export const KAFKA_CHANNELS = {
   send: 'caffeinejs:kafka:send',
+  write: 'caffeinejs:kafka:write',
   handle: 'caffeinejs:kafka:handle',
   failure: 'caffeinejs:kafka:failure',
   lag: 'caffeinejs:kafka:lag',
@@ -96,7 +99,7 @@ export interface KafkaSendRecord {
   /**
    * For a record an `asStream()` stream batched, runs `fn` in the async context of the `write` or `end` that gave the
    * record, which the other records of its batch may not share; `null` when the record was written while nothing
-   * subscribed to the `send` channel. Absent for a record of a send, which shares the send's own context.
+   * subscribed to the `write` channel. Absent for a record of a send, which shares the send's own context.
    */
   readonly written?: (<T>(fn: () => T) => T) | null
 }
@@ -162,6 +165,7 @@ export interface KafkaLagMessage {
 }
 
 export const sendChannel = tracingChannel<KafkaSendContext>(KAFKA_CHANNELS.send)
+export const writeChannel = channel(KAFKA_CHANNELS.write)
 export const handleChannel = tracingChannel<KafkaHandleContext>(KAFKA_CHANNELS.handle)
 export const failureChannel = channel(KAFKA_CHANNELS.failure)
 export const lagChannel = channel(KAFKA_CHANNELS.lag)

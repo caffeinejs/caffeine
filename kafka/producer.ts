@@ -1,4 +1,4 @@
-import { AsyncLocalStorage } from 'node:async_hooks'
+import { AsyncResource } from 'node:async_hooks'
 import { finished } from 'node:stream/promises'
 
 import {
@@ -24,7 +24,13 @@ import {
   withoutUnset,
 } from './config.js'
 import { ErrKafkaSend } from './errors.js'
-import { type KafkaSendContext, type KafkaSendRecord, sendChannel, traced } from './observability/observability.js'
+import {
+  type KafkaSendContext,
+  type KafkaSendRecord,
+  sendChannel,
+  traced,
+  writeChannel,
+} from './observability/observability.js'
 import type { KafkaRuntime } from './runtime.js'
 import { kSend, kSendBytes } from './symbols.js'
 
@@ -39,8 +45,8 @@ type BatchSend = (
   callback: CallbackWithPromise<ProduceResult>,
 ) => void
 
-// Runs a function in the async context of the write that gave a stream record; `null` when it was not captured.
-type Written = (<T>(fn: () => T) => T) | null
+// The async context of the write that gave a stream record; `null` when it was not captured.
+type Written = AsyncResource | null
 
 // The library's stream, sending each batch through `send` while `producer` is the KafkaProducer's library producer.
 // Each record it takes leaves its writer's context in `written`, in write order: the library buffers and sends the
@@ -72,7 +78,7 @@ class BatchStream extends ProducerStream<string, unknown, string, KafkaHeaderVal
   // Only for a record the stream takes, before it can start a batch: a write after the end, or of nothing, is not.
   #remember(chunk: unknown): void {
     if (chunk !== undefined && chunk !== null && !this.writableEnded && !this.destroyed) {
-      this.#written.push(sendChannel.hasSubscribers ? AsyncLocalStorage.snapshot() : null)
+      this.#written.push(writeChannel.hasSubscribers ? new AsyncResource('KafkaProducerWrite') : null)
     }
   }
 
@@ -243,7 +249,9 @@ export class KafkaProducer {
         },
       }
       if (written !== undefined) {
-        Object.defineProperty(view, 'written', { value: written[index] ?? null, enumerable: true })
+        const resource = written[index] ?? null
+        const run = resource === null ? null : <T>(fn: () => T): T => resource.runInAsyncScope(fn)
+        Object.defineProperty(view, 'written', { value: run, enumerable: true })
       }
       Object.defineProperty(view, 'message', { value: records[index], enumerable: false })
       return Object.freeze(view) as KafkaSendRecord

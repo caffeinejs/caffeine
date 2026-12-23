@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { tracingChannel } from 'node:diagnostics_channel'
+import { subscribe, tracingChannel, unsubscribe } from 'node:diagnostics_channel'
 import { once } from 'node:events'
 
 import { newNoopLogger } from '@caffeinejs/application/logger'
@@ -157,6 +157,13 @@ async function sendError(sending: Promise<unknown>): Promise<ErrKafkaSend> {
 }
 
 const channel = tracingChannel<KafkaSendContext>(KAFKA_CHANNELS.send)
+
+// Subscribes the `write` channel for this test only, so that a stream keeps the context of each write.
+function traceWrites(onTestFinished: (fn: () => void) => void): void {
+  const onWrite = (): void => undefined
+  subscribe(KAFKA_CHANNELS.write, onWrite)
+  onTestFinished(() => unsubscribe(KAFKA_CHANNELS.write, onWrite))
+}
 
 // Subscribes `start` and `asyncEnd` for this test only, collecting each context they see.
 function observe(
@@ -1026,11 +1033,7 @@ describe('KafkaProducer', () => {
     }) => {
       const writers = new AsyncLocalStorage<string>()
       const given: Array<string | null | undefined> = []
-      observe(onTestFinished, ctx => {
-        for (const record of ctx.records) {
-          given.push(record.written === null ? null : record.written?.(() => writers.getStore()))
-        }
-      })
+      traceWrites(onTestFinished)
       const { runtime } = fakeRuntime({ producer: instance })
       const stream = new KafkaProducer(runtime).asStream({ batchSize: 4, batchTime: -1 })
       const shared = { topic: 't', value: 1 }
@@ -1039,26 +1042,33 @@ describe('KafkaProducer', () => {
       writers.run('a', () => stream.write(shared))
       writers.run('b', () => stream.write(shared))
       writers.run('c', () => stream.write({ topic: 't', value: 2 }))
+      // The send channel is subscribed only now: the writes above were kept for the write channel alone.
+      observe(onTestFinished, ctx => {
+        for (const record of ctx.records) {
+          given.push(record.written === null ? null : record.written?.(() => writers.getStore()))
+        }
+      })
       writers.run('d', () => stream.end({ topic: 't', value: 3 }))
       await finishing
 
       expect(given).toEqual(['a', 'b', 'c', 'd'])
     })
 
-    it('gives a stream record written while nothing subscribed to the send channel no context', async ({
+    it('gives a stream record written while nothing subscribed to the write channel no context', async ({
       onTestFinished,
     }) => {
       const writers = new AsyncLocalStorage<string>()
-      const { runtime } = fakeRuntime({ producer: instance })
-      const stream = new KafkaProducer(runtime).asStream({ batchSize: 2, batchTime: -1 })
-      writers.run('a', () => stream.write({ topic: 't', value: 1 }))
       const given: Array<string | null | undefined> = []
       observe(onTestFinished, ctx => {
         for (const record of ctx.records) {
           given.push(record.written === null ? null : record.written?.(() => writers.getStore()))
         }
       })
+      const { runtime } = fakeRuntime({ producer: instance })
+      const stream = new KafkaProducer(runtime).asStream({ batchSize: 2, batchTime: -1 })
+      writers.run('a', () => stream.write({ topic: 't', value: 1 }))
 
+      traceWrites(onTestFinished)
       writers.run('b', () => stream.write({ topic: 't', value: 2 }))
       await stream.close()
 

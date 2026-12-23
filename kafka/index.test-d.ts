@@ -167,6 +167,7 @@ expectTypeOf<NonNullable<SchemaProducer['compression']>>().toEqualTypeOf<kafka.K
 // The observability names are published with the entry, and none of the channels the package publishes on.
 expectTypeOf(kafka.KAFKA_CHANNELS).toEqualTypeOf<{
   readonly send: 'caffeinejs:kafka:send'
+  readonly write: 'caffeinejs:kafka:write'
   readonly handle: 'caffeinejs:kafka:handle'
   readonly failure: 'caffeinejs:kafka:failure'
   readonly lag: 'caffeinejs:kafka:lag'
