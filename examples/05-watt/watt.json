@@ -1,5 +1,5 @@
 {
-  "$schema": "https://schemas.platformatic.dev/wattpm/3.70.0.json",
+  "$schema": "https://schemas.platformatic.dev/wattpm/3.81.0.json",
   "entrypoint": "web",
   "applications": [
     { "id": "web", "path": "./web" },

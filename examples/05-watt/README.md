@@ -1,8 +1,7 @@
 # Caffeine under Watt
 
 Three Caffeine applications in one [Platformatic Watt](https://docs.platformatic.dev) runtime. Each is started
-the way that suits it, and all of them answer Watt's health probes from their `ApplicationHealth`. The
-walkthrough is [`docs/watt.md`](../../docs/watt.md).
+the way that suits it, and all of them answer Watt's health probes from their `ApplicationHealth`.
 
 | Application | Kind            | Start mode                                                                                         |
 | ----------- | --------------- | -------------------------------------------------------------------------------------------------- |
@@ -38,5 +37,45 @@ Then:
 - `http://127.0.0.1:3042/shop/livez` is `web`'s own liveness, which ignores readiness.
 
 `wattpm` runs the runtime and `@platformatic/node` each application. `@platformatic/globals` is Watt's typed API
-for the rest: `watt.ts` registers the checks through it, as
-[`docs/watt.md`](../../docs/watt.md#answering-watts-checks) explains, and `web` reads its base path with it.
+for the rest: `watt.ts` registers the checks through it, and `web` reads its base path with it.
+
+## Writing your own
+
+### Choosing how it starts
+
+- **Script mode for the entrypoint.** The entry calls `run()`, so the same file starts under Watt and under plain Node.
+- **Factory mode for an internal application.** The entry exports `create()`, which calls `runHosted()`. It gets no
+  port: Watt hands it requests in process. `runHosted()` opens no `.listener(...)` either, so an application that needs
+  one uses script mode.
+- **Script mode with `hasServer: false` for a worker** that has no HTTP server.
+
+Give the entry module no default export. Watt looks for `build`, `create` and `close` on it when there is one, and
+misses the named exports.
+
+### Health probes
+
+Watt starts its probe server only when the root `watt.json` has a `healthProbes` object or a `metrics` block.
+
+- **Readiness:** point it at Watt's `/ready`, which passes once every application is ready.
+- **Liveness:** Watt's `/status` also fails whenever `/ready` does, so one dependency that is down can restart the pod.
+  Point it at the entrypoint's `/livez` instead, or mark the indicators of shared dependencies `critical: false`.
+- **Startup:** Watt has no such probe. Use the entrypoint's `/startupz`, or `/ready` with a generous `failureThreshold`.
+
+Watt waits 5 seconds for a check (`metrics.healthChecksTimeouts`). Keep the application's `probeDeadline`, 3 seconds by
+default, below it.
+
+### Shutting down
+
+- **Export `close()` from every entry.** Watt sends a worker no signal. Without `close()`, nothing drains, no feature
+  stops and no `OnDestroy` hook runs.
+- **Fit in Watt's limit.** Watt gives each application 10 seconds to stop (`gracefulShutdown.application`), which
+  Caffeine cannot see. Tell it with `.shutdown(s => s.terminationGracePeriod(10 * Second))`, and the shutdown timeout is
+  derived from that. `Second` comes from `@caffeinejs/std/duration`.
+- **Drain only the entrypoint.** Under Kubernetes the drain delay is 5 seconds by default. Nothing outside routes to an
+  internal application or a worker, so set `.shutdown(s => s.drainDelay(0))` on those.
+
+### Logging
+
+Watt records Caffeine's console output as `info`, or as `error` when it goes to stderr, so a warning shows up as an
+error. To keep the levels, pass Watt's logger, `getLogger()` from `@platformatic/globals`, as
+`createWebApplication({ logger })`. Outside Watt, `getLogger()` throws unless it is given `{ throwOnMissing: false }`.
