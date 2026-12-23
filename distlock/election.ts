@@ -112,7 +112,7 @@ export class LeaseElection implements Election {
         await this.#released
       }
 
-      await sleep(this.#clock, pause, new Set(), this.#stopping.signal, this.#withdrawal)
+      await sleep(this.#clock, pause, undefined, this.#stopping.signal, this.#withdrawal)
     }
   }
 
