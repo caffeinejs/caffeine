@@ -92,13 +92,6 @@ updates:
           - '@types/supertest'
           - 'globby'
           - 'eslint'
-      typescript:
-        patterns:
-          - 'typescript'
-          - 'tsx'
-          - 'typescript-eslint'
-          - '@types/node'
-          - '@types/bun'
       dependencies:
         patterns:
           - '*'
