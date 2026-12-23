@@ -1,7 +1,7 @@
 # Run work on one replica at a time
 
 This guide starts from the duplicate-run problem and goes through taking a lock, running work once per window,
-renewal, stopping when a lease is lost, fencing a write, and what a lease does not promise. The
+leader election, renewal, stopping when a lease is lost, fencing a write, and what a lease does not promise. The
 [production checklist](./production-checklist.md) and the [reference](./reference.md) follow it.
 
 ## The problem
@@ -181,9 +181,114 @@ the last renewal rather than after the acquisition. The `Lock` the function rece
 function returns: `lock.signal` aborts, and `release()` and `extend()` do nothing from then on. Calling
 `lock.release()` inside the function gives the window up.
 
+## Lead for as long as the replica runs
+
+Some work belongs to one replica for as long as that replica lives, such as the one connection a supplier's feed allows.
+`lead` takes part in an election for a key: one replica leads, and the others keep trying to take over. The leader holds
+the key and renews it:
+
+```ts
+import { Injectable, type OnBootstrap, type OnDestroy } from '@caffeinejs/di'
+import { DistLock, type Election } from '@caffeinejs/distlock'
+
+@Injectable([DistLock])
+class StockFeed implements OnBootstrap, OnDestroy {
+  #election: Election | undefined
+  #socket: WebSocket | undefined
+
+  constructor(private readonly locks: DistLock) {}
+
+  onBootstrap(): void {
+    this.#election = this.locks.lead('stock:feed', {
+      onAcquired: () => {
+        this.#socket = new WebSocket('wss://stock.example.com/feed')
+      },
+      onLost: () => this.#socket?.close(),
+    })
+  }
+
+  async onDestroy(): Promise<void> {
+    await this.#election?.stop()
+  }
+}
+```
+
+`lead` returns at once. `onAcquired` runs when this replica becomes the leader, and `onLost` when it stops leading, each
+with the lock it leads under. Neither is awaited. When `onAcquired` fails, the failure is logged and the key released, so
+another replica can lead, and this one tries again.
+
+`stop()` leaves the election and releases the key, so another replica takes over at its next attempt. Without it, the key
+is released when the lock service is disposed. A replica that does not lead stops trying by itself before a running
+application destroys its components.
+
+A leader that crashes keeps the key until its lease runs out, and the others try for it about every third of `ttl`. With
+the same `ttl` on every replica and a backend that answers quickly, nobody leads for up to about `ttl` plus a third of
+it, which is 40 seconds with the default. The time the backend takes to answer an attempt comes on top.
+
+Call `lead` once for each key and share the election: two calls in one process compete like two replicas. Name the key
+after the role, not after an item such as an order, because it is held or tried for until the election ends.
+
+### Run a recurring job on the leader
+
+`election.lock` is the lock this replica leads under, or `undefined` while it does not lead. A timer that reads it runs a
+job on one replica:
+
+```ts
+import { Injectable, type OnBootstrap, type OnDestroy } from '@caffeinejs/di'
+import { DistLock, type Election, type Lock } from '@caffeinejs/distlock'
+import { Hour } from '@caffeinejs/std/duration'
+
+@Injectable([DistLock])
+class HourlyReport implements OnBootstrap, OnDestroy {
+  #election: Election | undefined
+  #timer: NodeJS.Timeout | undefined
+  #run: Promise<void> | undefined
+
+  constructor(private readonly locks: DistLock) {}
+
+  onBootstrap(): void {
+    this.#election = this.locks.lead('reports:hourly')
+    this.#timer = setInterval(() => this.#tick(), 1 * Hour)
+  }
+
+  async onDestroy(): Promise<void> {
+    clearInterval(this.#timer)
+    await this.#run
+    await this.#election?.stop()
+  }
+
+  #tick(): void {
+    const lock = this.#election?.lock
+    if (lock === undefined || this.#run !== undefined) {
+      return
+    }
+
+    this.#run = this.#build(lock)
+      .catch(error => console.error('hourly report', error))
+      .finally(() => {
+        this.#run = undefined
+      })
+  }
+
+  async #build(lock: Lock): Promise<void> {
+    await fetch('https://reports.example.com/hourly', { method: 'POST', signal: lock.signal })
+  }
+}
+```
+
+1. A tick is skipped while another replica leads, before the first attempt is answered, and while the last run goes on.
+   A skipped tick is not made up for, so write a job that does everything that is due.
+2. The lease is still renewed while `onDestroy` waits for the run, for as long as the application's shutdown budget
+   allows. To stop the run instead, leave `await this.#run` out: `stop()` then aborts `lock.signal`.
+3. A run that ignores `lock.signal` can overlap the next leader's run after a lost lease. Pass the signal on, and
+   [fence the writes](#fence-a-write).
+4. `lock.signal` lasts as long as the leadership. Remove a listener that a run adds to it when the run ends.
+
+Use [`once`](#run-at-most-once-per-window) instead when each window must run at most once, whichever replica runs it.
+
 ## Renewal
 
-`acquire`, `tryAcquire` and `withLock` renew the lease in the background for as long as the lock is held, nominally
+`acquire`, `tryAcquire`, `withLock` and `lead` renew the lease in the background for as long as the lock is held, nominally
 every third of `ttl`. A holder that is working keeps the key however long the work takes, and a holder that crashes
 stops renewing, so `ttl` is how soon another replica takes the key over after a crash. It is not a limit on how long
 the work may run.
