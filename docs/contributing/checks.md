@@ -43,7 +43,7 @@ One non-md file means the task is not docs-only: TSDoc inside `.ts`, YAML, JSON,
 ```
 
 - A test helper under `_tests/` is not `*.test.ts`; without `**/_tests/**` it is compiled into the published `dist/`. The check project still sees it, because `X/tsconfig.json` keeps `include: ["**/*.ts"]`.
-- The same patterns are excluded from coverage in root [`vitest.config.ts`](../../vitest.config.ts) and [`codecov.yml`](../../codecov.yml), and from analysis in [`sonar-project.properties`](../../sonar-project.properties). Change them together.
+- The same patterns are excluded from coverage in root [`vitest.config.ts`](../../vitest.config.ts), [`codecov.yml`](../../codecov.yml) and the `bunfig.toml` of each package that collects coverage with `bun test`, and from analysis in [`sonar-project.properties`](../../sonar-project.properties). Change them together.
 - A generated `*.gen.ts` file is compiled like any source, so no `tsconfig.build.json` excludes it, but coverage and analysis leave it out: its source is measured where it lives.
 - `npm run build` is `tsc --build tsconfig.build.json`; `npm run test:typecheck` is `tsc --build tsconfig.check.json`. Both are incremental. Never edit `dist/` by hand.
 - A green `npm run build` says nothing about tests: only a check project reads a test file. Vitest type-checks only where a config turns it on (`brewer/` and `testing/`, through their own `tsconfig.vitest.json`); `npm test` elsewhere runs tests it never type-checked.

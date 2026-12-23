@@ -37,7 +37,8 @@
   "scripts": {
     "build": "tsc --build tsconfig.build.json",
     "clean:dist": "rm -rf dist",
-    "test": "vitest run"
+    "test": "bun test",
+    "test:coverage": "cd .. && bun --config=http-bun/bunfig.toml test ./http-bun --coverage --coverage-reporter=text --coverage-reporter=lcov --coverage-dir=coverage/http-bun"
   },
   "peerDependencies": {
     "@caffeinejs/application": "0.0.0",

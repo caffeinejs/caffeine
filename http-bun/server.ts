@@ -9,7 +9,6 @@ import {
   addressOf,
   type BodyDone,
   configurationError,
-  contentTooLarge,
   fetchPlatform,
   FetchServer,
   type HostedServer,
@@ -135,7 +134,17 @@ export class BunHostedServer implements HostedServer<BunServer | undefined, BunL
       fetch: (request, bun) => {
         // Never cut while the request is answered, however long the handler is silent.
         bun.timeout(request, 0)
-        return engine.serve(platform, request, runtime)
+        const answer = engine.serve(platform, request, runtime)
+        // A forced close fails what is still in flight once Bun has cut its connection: nothing is left to answer, and
+        // Bun gets an empty 503 rather than a failed handler.
+        return answer instanceof Promise
+          ? answer.catch((err: unknown) => {
+              if (this.#stopped) {
+                return new Response(null, { status: 503 })
+              }
+              throw err
+            })
+          : answer
       },
     })
     runtime = Object.freeze([server])
@@ -179,8 +188,8 @@ export class BunHostedServer implements HostedServer<BunServer | undefined, BunL
   }
 }
 
-// A body that declares its length is read whole, and refused with a 413 when it brings more than the limit; a chunked
-// one is counted as it streams, cut at the limit.
+// A body that declares its length is read whole: the engine has refused one declared over the limit, and Bun reads
+// exactly the declared length. A chunked one is counted as it streams, cut at the limit.
 function readBody(request: Request, limit: ByteSize, declared: number | undefined, done: BodyDone): void {
   if (request.headers.get('content-length') === null) {
     fetchPlatform.readBody(request, limit, declared, done)
@@ -188,13 +197,7 @@ function readBody(request: Request, limit: ByteSize, declared: number | undefine
   }
 
   request.bytes().then(
-    bytes => {
-      if (bytes.byteLength > limit) {
-        done(contentTooLarge(limit), undefined)
-      } else {
-        done(undefined, bytes)
-      }
-    },
+    bytes => done(undefined, bytes),
     () => done(new ErrHTTPBadRequest('The request body was cut short'), undefined),
   )
 }

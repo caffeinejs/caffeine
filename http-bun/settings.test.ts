@@ -1,5 +1,6 @@
+import { describe, expect, it } from 'bun:test'
+
 import { ErrConfiguration } from '@caffeinejs/http'
-import { describe, expect, it } from 'vitest'
 
 import { bunListenOptions, resolveBunServerSettings } from './settings.js'
 

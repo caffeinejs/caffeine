@@ -1,0 +1,3 @@
+# Read by `bun test`: the same coverage exclusions as the root Vitest config, codecov.yml and sonar-project.properties.
+[test]
+coveragePathIgnorePatterns = ["**/_tests/**", "**/_testdata/**", "**/*.testkit.ts", "**/*.gen.ts", "**/dist/**"]
