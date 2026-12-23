@@ -38,11 +38,8 @@ export const kClientLeft = Symbol('caffeine.http.client.left')
  */
 export const kOnClientLeave = Symbol('caffeine.http.client.on-leave')
 
-/**
- * On `Context`, once it is answered with a chunked body: what a Node stream that body is reading has failed with, for the
- * payload that body goes out as; `undefined` for another payload.
- */
-export const kChunkFailure = Symbol('caffeine.http.answer.chunk-failure')
+/** On `Context`, once it is answered with a chunked body: that body, asked what a stream it reads has failed with. */
+export const kChunkBody = Symbol('caffeine.http.answer.chunk-body')
 
 /**
  * On `Context`: a server close cut the request before it was answered: what waits for its client to leave is called
@@ -1134,8 +1131,10 @@ class ChunkCursor {
  * What an iterable answer goes out as: the source read as the response is written, from the first chunk `answer()` read
  * ahead, when it did.
  */
-class ChunkBody {
+export class ChunkBody {
   #cursor: ChunkCursor | undefined
+  /** What the body goes out as, once {@link stream} built it. */
+  #bytes: ReadableStream<Uint8Array> | undefined
   readonly #source: ChunkSource | undefined
   #first: Uint8Array | undefined
   #ended: boolean
@@ -1179,14 +1178,21 @@ class ChunkBody {
   stream(ctx: Context, status: number): ReadableStream<Uint8Array> {
     const write = this.#write === undefined ? ctx.serializerFor(status) : this.#write.write
     const enter = ctx.requestFrame()
-    const body = ReadableStream.from<Uint8Array>({
+    const bytes = ReadableStream.from<Uint8Array>({
       [Symbol.asyncIterator]: () => ({
         next: () => this.#next(ctx, write, enter),
         return: (reason?: unknown) => this.#release(reason, enter),
       }),
     })
-    ctx[kChunkFailure] = payload => (payload === body ? this.#cursor?.failure : undefined)
-    return body
+    this.#bytes = bytes
+    // The body itself: a closure made for each answer costs a measurable share of a short one.
+    ctx[kChunkBody] = this
+    return bytes
+  }
+
+  /** What a Node stream this body is reading has failed with, when `payload` is what the body goes out as. */
+  failureOf(payload: unknown): Error | undefined {
+    return payload === this.#bytes ? this.#cursor?.failure : undefined
   }
 
   async #next(ctx: Context, write: CompiledSerializer | undefined, enter: Enter): Promise<IteratorResult<Uint8Array>> {

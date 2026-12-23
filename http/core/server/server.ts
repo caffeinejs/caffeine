@@ -41,7 +41,7 @@ import {
   compileSerializers,
   connectionFields,
   HeldStream,
-  kChunkFailure,
+  kChunkBody,
   kAbandon,
   kClientLeft,
   kOnClientLeave,
@@ -1506,7 +1506,7 @@ class Pipeline<N, R> {
     // A Node stream that failed while it was held, or while a chunked body was, is answered as an error: nothing has gone
     // out yet.
     const heldFailure = payload === null ? undefined : ctx.heldStream?.failure
-    const failure = heldFailure ?? ctx[kChunkFailure]?.(payload)
+    const failure = heldFailure ?? ctx[kChunkBody]?.failureOf(payload)
     if (failure !== undefined) {
       if (this.#answeringError) {
         this.#logSend(failure, 'Cannot send the answer')

@@ -34,11 +34,12 @@ import type { AuthenticationState } from '../security/auth/authentication_state.
 import type { Principal } from '../security/identity.js'
 import type { CompiledSerializer } from '../validation/validation.js'
 import {
+  type ChunkBody,
   HeldStream,
   isHopByHop,
   kAbandon,
   kAnswer,
-  kChunkFailure,
+  kChunkBody,
   kClientLeft,
   kOnClientLeave,
   kResponderKit,
@@ -237,7 +238,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   /** Why `ctx.signal` aborts, before it was first read: the first reason given. */
   #abortReason?: { readonly reason: unknown };
 
-  [kChunkFailure]?: (payload: unknown) => Error | undefined
+  [kChunkBody]?: ChunkBody
 
   constructor(
     shared: ServerShared,
