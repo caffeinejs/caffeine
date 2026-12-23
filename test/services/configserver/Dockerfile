@@ -1,4 +1,4 @@
-FROM maven:3-eclipse-temurin-27-alpine@sha256:af1e7c1108416220d1b6cdd97b9e415671954608ebbf6d4a324a5a63bd938f15 AS builder
+FROM maven:3-eclipse-temurin-27-alpine@sha256:448f6f65f8eace79e131e98e33d314f3bb2417e3d63c5aa8a4ff2b8db5778d87 AS builder
 WORKDIR /build
 COPY pom.xml .
 RUN mvn dependency:go-offline -B -q

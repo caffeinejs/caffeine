@@ -1,13 +1,13 @@
 # Build from the repo root: docker build -f devtools-ui/Dockerfile .
 
 # Manifests alone, so the install layer is cached until a dependency changes.
-FROM --platform=$BUILDPLATFORM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS manifests
+FROM --platform=$BUILDPLATFORM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS manifests
 WORKDIR /src
 COPY . .
 RUN mkdir /manifests \
   && find . -name package.json -o -name package-lock.json | tar -cf - -T - | tar -xf - -C /manifests
 
-FROM --platform=$BUILDPLATFORM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS build
+FROM --platform=$BUILDPLATFORM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS build
 WORKDIR /src
 COPY --from=manifests /manifests ./
 RUN --mount=type=cache,target=/root/.npm \
