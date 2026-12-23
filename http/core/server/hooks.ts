@@ -13,6 +13,7 @@ import {
   type ValueEntry,
 } from '../lifecycle/lifecycle.js'
 import type { AuthoredHooks } from '../lifecycle/route_definition.js'
+import type { VarsEntry } from '../routing/programmatic/vars.js'
 import type { CompiledHooks, IRouteGroup } from '../routing/route.js'
 import type { Context } from './context.js'
 
@@ -50,14 +51,15 @@ export function compileLevel(batches: readonly HookBatch[]): StoreHooks {
 
 /**
  * A route's hooks in the program's fixed order: the server's root level, each scope outermost first, the group's own
- * `onRequest`, the route's compiled hooks, then what `onRoute` added, then what it added at position `'last'`. The guards
- * sit at `onBeforeValidation`, between the scopes and the compiled hooks. What `onRoute` added at `'first'` runs ahead of
- * every other `onSend` entry.
+ * `onRequest`, the route's compiled hooks, then what `onRoute` added, then what it added at position `'last'`. What fills
+ * `ctx.vars`, then the guards, sit at `onBeforeValidation`, between the scopes and the compiled hooks. What `onRoute`
+ * added at `'first'` runs ahead of every other `onSend` entry.
  */
 export function composeRouteHooks(input: {
   readonly root: StoreHooks
   readonly scopes: readonly StoreHooks[]
   readonly group: IRouteGroup<Context>
+  readonly vars: readonly VarsEntry[] | undefined
   readonly guards: readonly CompiledGuard<Guard>[] | undefined
   readonly target: GuardTarget
   readonly compiled: CompiledHooks<Context> | undefined
@@ -84,6 +86,8 @@ export function composeRouteHooks(input: {
   if (groupHook !== undefined) {
     hooks.onRequest.push(callbackEntry<Context>((ctx, done) => groupHook(ctx, ctx, done)))
   }
+
+  hooks.onBeforeValidation.push(...(input.vars ?? []))
 
   const guards = input.guards
   if (guards !== undefined && guards.length > 0) {
@@ -126,6 +130,7 @@ function ownsNoHooks(input: Parameters<typeof composeRouteHooks>[0]): boolean {
   return (
     input.scopes.every(level => REQUEST_HOOK_NAMES.every(point => level[point].length === 0)) &&
     input.group.onRequest === undefined &&
+    !input.vars?.length &&
     !input.guards?.length &&
     input.compiled === undefined &&
     REQUEST_HOOK_NAMES.every(point => !added[point]?.length && !first[point]?.length && !last[point]?.length)

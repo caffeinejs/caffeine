@@ -1,5 +1,5 @@
 import type { BaseGuard, GuardDenial, GuardOutcome } from '@caffeinejs/application/framework'
-import { Ctor } from '@caffeinejs/di'
+import { Ctor, type InjectionToken, type ObjectInjectionSpec } from '@caffeinejs/di'
 
 import type { IContext } from '../../context.js'
 import { ErrHTTPForbidden, ErrHTTPUnauthorized } from '../error/http.js'
@@ -58,6 +58,58 @@ export interface GuardInput {
  */
 export interface Guard extends BaseGuard<GuardInput> {
   guard(input: GuardInput): GuardReturn
+}
+
+/**
+ * A guard written as a function: handed the request's context, then the dependencies its router or route injects,
+ * `undefined` when none does. It runs where a {@link Guard} does and answers as one.
+ *
+ * ```ts
+ * pets.guards([(ctx, deps) => deps.members.has(ctx.vars.tenant)])
+ * ```
+ */
+export type GuardFunction<V = Record<never, never>, C = Record<never, never>, D = undefined> = (
+  ctx: IContext<V, C>,
+  deps: D,
+) => GuardReturn
+
+/** What a list of guards holds: the container key of a {@link Guard}, or a {@link GuardFunction}. */
+export type GuardRef<V = Record<never, never>, C = Record<never, never>, D = undefined> =
+  | InjectionToken<Guard>
+  | GuardFunction<V, C, D>
+
+/** A guard function as a route carries it, with the dependencies it is called with. */
+export class FunctionGuard implements Guard {
+  /**
+   * @param injection - What its router or route had injected when the function was added.
+   * @param deps - The dependencies themselves, once the router is flattened.
+   */
+  constructor(
+    readonly fn: GuardFunction<any, any, any>,
+    readonly injection?: ObjectInjectionSpec,
+    readonly deps?: unknown,
+  ) {}
+
+  guard({ context }: GuardInput): GuardReturn {
+    return this.fn(context, this.deps)
+  }
+}
+
+/** What a route spec holds for each guard. */
+export type RouteGuard = InjectionToken<Guard> | FunctionGuard
+
+/** Each guard as a route spec holds it: a function wrapped with `injection`, anything else as it is. */
+export function toRouteGuards(
+  refs: readonly (GuardRef<any, any, any> | FunctionGuard)[],
+  injection?: ObjectInjectionSpec,
+): RouteGuard[] {
+  return refs.map(ref => (isGuardFunction(ref) ? new FunctionGuard(ref, injection) : ref))
+}
+
+// A class is a container key. Its `prototype` is the one that cannot be written: a function's can, and an arrow function
+// has none.
+function isGuardFunction(ref: GuardRef<any, any, any> | FunctionGuard): ref is GuardFunction<any, any, any> {
+  return typeof ref === 'function' && Object.getOwnPropertyDescriptor(ref, 'prototype')?.writable !== false
 }
 
 const RESOURCE_FORBIDDEN = 'Resource forbidden'

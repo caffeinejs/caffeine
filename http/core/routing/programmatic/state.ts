@@ -3,6 +3,7 @@ import type { ObjectInjectionSpec } from '@caffeinejs/di'
 import type { PluginTarget } from '../../../plugin_slot.js'
 import type { RouteBuilder, RouteGroupBuilder } from '../builder.js'
 import type { RouteInvoker } from '../spec.js'
+import type { VarsStep } from './vars.js'
 
 /**
  * The authored state of one route, as the fluent chain accumulates it.
@@ -14,7 +15,10 @@ export interface RouteState {
   readonly builder: RouteBuilder
   readonly method: string[]
   readonly path: string
+  /** What it is given: what its router had injected when it was opened, then its own. */
   injection?: ObjectInjectionSpec
+  /** Its `vars(...)` functions, in the order they were written. */
+  readonly vars: VarsStep[]
   handle?: RouteInvoker
   named: boolean
 }
@@ -27,9 +31,14 @@ export interface RouterState {
   /** The path given to `mount(path, ...)`: where it is mounted under its parent, ahead of its group prefix. */
   readonly at?: string
   name?: string
+  /** What it is given: what the group it is written in had injected when it was opened, then its own. */
   injection?: ObjectInjectionSpec
+  /** Its `vars(...)` functions, in the order they were written. */
+  readonly vars: VarsStep[]
   readonly routes: RouteState[]
   readonly children: RouterState[]
+  /** The children written in it with `group(...)`: each holds what it was opened with, a mounted one does not. */
+  readonly groups: RouterState[]
   /** Its `use(...)` entries, in the order they were written. */
   readonly uses: PluginTarget[]
 }

@@ -1,15 +1,9 @@
-import {
-  $i,
-  type InjectedOf,
-  type InjectionHelpers,
-  type InjectionToken,
-  type ObjectInjectionSpec,
-} from '@caffeinejs/di'
+import { $i, type InjectedOf, type InjectionHelpers, type ObjectInjectionSpec } from '@caffeinejs/di'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { Duration } from '@caffeinejs/std/duration'
 
 import type { ErrorHandlerRef } from '../../error/handler.js'
-import type { Guard } from '../../guards/guard.js'
+import { toRouteGuards, type GuardRef } from '../../guards/guard.js'
 import { kAddHook, RequestHookAdder, type RequestHookName, type RequestHooks } from '../../lifecycle/lifecycle.js'
 import type { RouteExtension } from '../extension.js'
 import type { RouteOptionsInput } from '../options.js'
@@ -17,6 +11,7 @@ import type { BodyMode, RouteAuthzOptions, RouteDetail, RouteValidationSchema } 
 import type { Router } from './programmatic.js'
 import type { RouteState } from './state.js'
 import type { DeclaredRoute, JoinPath, MergeDeps, RouteHandler } from './types.js'
+import { varsSteps, type AddedVars, type MergeVars, type VarsArgs, type VarsFunction, type VarsResult } from './vars.js'
 
 /**
  * One route, mid-declaration.
@@ -37,11 +32,14 @@ export class RouteChain<
   GP extends string,
   M extends string,
   R,
-> extends RequestHookAdder<V, C> {
-  readonly #owner: Router<V, C, GD, GP, R>
+  H = V,
+  GV = V,
+  GH = H,
+> extends RequestHookAdder<V, C, H> {
+  readonly #owner: Router<GV, C, GD, GP, R, GH>
   readonly #state: RouteState
 
-  constructor(owner: Router<V, C, GD, GP, R>, state: RouteState) {
+  constructor(owner: Router<GV, C, GD, GP, R, GH>, state: RouteState) {
     super()
     this.#owner = owner
     this.#state = state
@@ -53,9 +51,9 @@ export class RouteChain<
    * Same contract as `@Schema`: each slot is compiled once, at registration, and the server's schema
    * compiler does the request-time work.
    */
-  schema<S2 extends RouteValidationSchema>(schema: S2): RouteChain<S2, P, D, V, C, GD, GP, M, R> {
+  schema<S2 extends RouteValidationSchema>(schema: S2): RouteChain<S2, P, D, V, C, GD, GP, M, R, H, GV, GH> {
     this.#state.builder.schema(schema)
-    return this as unknown as RouteChain<S2, P, D, V, C, GD, GP, M, R>
+    return this as unknown as RouteChain<S2, P, D, V, C, GD, GP, M, R, H, GV, GH>
   }
 
   /**
@@ -76,15 +74,34 @@ export class RouteChain<
    */
   inject<const SPEC extends ObjectInjectionSpec>(
     spec: SPEC,
-  ): RouteChain<S, P, MergeDeps<D, InjectedOf<SPEC>>, V, C, GD, GP, M, R>
+  ): RouteChain<S, P, MergeDeps<D, InjectedOf<SPEC>>, V, C, GD, GP, M, R, H, GV, GH>
   inject<const SPEC extends ObjectInjectionSpec>(
     build: (i: InjectionHelpers<C>) => SPEC,
-  ): RouteChain<S, P, MergeDeps<D, InjectedOf<SPEC>>, V, C, GD, GP, M, R>
+  ): RouteChain<S, P, MergeDeps<D, InjectedOf<SPEC>>, V, C, GD, GP, M, R, H, GV, GH>
   inject(specOrBuild: ObjectInjectionSpec | ((i: InjectionHelpers) => ObjectInjectionSpec)): any {
     const spec = typeof specOrBuild === 'function' ? specOrBuild($i) : specOrBuild
 
     this.#state.injection = { ...this.#state.injection, ...spec }
 
+    return this
+  }
+
+  /**
+   * Adds to `ctx.vars` what `fn` returns, for this route alone, after what its routers add. See {@link Router.vars}.
+   *
+   * ```ts
+   * pets.get('/:id').vars(ctx => ({ locale: ctx.req.header('accept-language') ?? 'en' })).handler(ctx => ctx.vars.locale)
+   * ```
+   */
+  vars<O extends VarsResult>(
+    fn: VarsFunction<V, C, D, O>,
+  ): RouteChain<S, P, D, MergeVars<V, AddedVars<O>>, C, GD, GP, M, R, MergeVars<H, Partial<AddedVars<O>>>, GV, GH>
+  vars<const SPEC extends ObjectInjectionSpec, O extends VarsResult>(
+    services: SPEC,
+    fn: VarsFunction<V, C, InjectedOf<SPEC>, O>,
+  ): RouteChain<S, P, D, MergeVars<V, AddedVars<O>>, C, GD, GP, M, R, MergeVars<H, Partial<AddedVars<O>>>, GV, GH>
+  vars(...args: VarsArgs): any {
+    this.#state.vars.push(...varsSteps(args, this.#state.injection))
     return this
   }
 
@@ -104,8 +121,12 @@ export class RouteChain<
     return this
   }
 
-  guards(guards: InjectionToken<Guard>[]): this {
-    this.#state.builder.guards(guards)
+  /**
+   * Adds guards to this route: container keys of a `Guard`, or functions handed the context and what `inject(...)`
+   * declared before them. They run after its routers' guards.
+   */
+  guards(guards: readonly GuardRef<V, C, D>[]): this {
+    this.#state.builder.guards(toRouteGuards(guards, this.#state.injection))
     return this
   }
 
@@ -179,7 +200,7 @@ export class RouteChain<
     return this
   }
 
-  protected override [kAddHook](name: RequestHookName, fn: RequestHooks<V, C>[RequestHookName]): void {
+  protected override [kAddHook](name: RequestHookName, fn: RequestHooks<V, C, H>[RequestHookName]): void {
     this.#state.builder[name](fn as never)
   }
 
@@ -216,8 +237,8 @@ export class RouteChain<
    */
   handler<O>(
     fn: RouteHandler<S, JoinPath<GP, P>, V, C, D, O>,
-  ): Router<V, C, GD, GP, R | DeclaredRoute<M, JoinPath<GP, P>, S, O>> {
+  ): Router<GV, C, GD, GP, R | DeclaredRoute<M, JoinPath<GP, P>, S, O>, GH> {
     this.#state.handle = fn as (...args: unknown[]) => unknown
-    return this.#owner as Router<V, C, GD, GP, R | DeclaredRoute<M, JoinPath<GP, P>, S, O>>
+    return this.#owner as Router<GV, C, GD, GP, R | DeclaredRoute<M, JoinPath<GP, P>, S, O>, GH>
   }
 }

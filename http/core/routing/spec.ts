@@ -1,6 +1,6 @@
 import type { ParameterPickOptions } from '@caffeinejs/application/framework'
 import { isStandardSchema, isTypeBoxSchema, type AnySchema } from '@caffeinejs/application/schema'
-import type { Ctor, InjectionToken } from '@caffeinejs/di'
+import type { Ctor } from '@caffeinejs/di'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
@@ -9,11 +9,12 @@ import type { PluginTarget } from '../../plugin_slot.js'
 import { ErrConfiguration } from '../error/common.js'
 import type { ErrorHandlerRef } from '../error/handler.js'
 import { mediaTypeEssence } from '../error/serializer.js'
-import type { Guard } from '../guards/guard.js'
+import type { RouteGuard } from '../guards/guard.js'
 import type { RequestHookName } from '../lifecycle/lifecycle.js'
 import type { AuthoredHooks } from '../lifecycle/route_definition.js'
 import { isPlainObject } from './_merge.js'
 import type { RouteOptionsInput, RouteOptionsLevel } from './options.js'
+import type { VarsEntry } from './programmatic/vars.js'
 
 /**
  * A group of routes, as authored. Inert: it describes routes, it does not know how any of them is called.
@@ -38,7 +39,7 @@ export interface RouteGroupSpec<R> {
   detail?: RouteGroupDetail
   errorHandlers?: Array<[Ctor<Error>, string | symbol]>
   catchBy?: ErrorHandlerRef[]
-  guards?: InjectionToken<Guard>[]
+  guards?: RouteGuard[]
   /** A controller's `@Use(...)` entries, in the order written. */
   uses?: PluginTarget[]
   /** Hooks covering every route of the group, in the order written. */
@@ -73,7 +74,9 @@ export interface RouteSpec<R> {
   options?: RouteOptionsInput[]
   detail?: RouteDetail
   catchBy?: ErrorHandlerRef[]
-  guards?: InjectionToken<Guard>[]
+  guards?: RouteGuard[]
+  /** What its routers and the route itself add to `ctx.vars`, in the order they run. */
+  vars?: readonly VarsEntry[]
   /** Hooks for this route alone, in the order written. */
   hooks?: AuthoredHooks
 }

@@ -547,6 +547,7 @@ export class HTTPServer {
             root: this.#root,
             scopes: levels.map(level => level.hooks),
             group,
+            vars: route.vars,
             guards: route.guards,
             target,
             compiled: route.hooks,

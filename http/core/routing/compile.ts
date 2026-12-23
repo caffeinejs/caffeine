@@ -5,7 +5,7 @@ import { errMessage } from '@caffeinejs/std/err'
 import { boundTo } from '../../binding.js'
 import type { HTTPSetupContext } from '../../plugin.js'
 import { buildCatchByMap, ErrConfiguration } from '../error/index.js'
-import type { Guard } from '../guards/index.js'
+import { FunctionGuard, type Guard, type RouteGuard } from '../guards/guard.js'
 import { kGlobalGuards } from '../guards/keys.js'
 import { REQUEST_HOOK_NAMES } from '../lifecycle/lifecycle.js'
 import type { AuthoredHooks } from '../lifecycle/route_definition.js'
@@ -85,8 +85,9 @@ export function createRouteGroupCompiler(context: Omit<HTTPSetupContext, 'server
 
   const compiledGuards = new Map<InjectionToken<Guard>, CompiledGuard<Guard>>()
   // Absent when the application never installed `Guards(...)` — no global guards, same as an empty list.
-  const globalGuardKeys = container.getOptional(kGlobalGuards) ?? []
-  const globalGuards = dedupe(compileGuardKeys(container, globalGuardKeys, 'application', compiledGuards))
+  const globalGuards = dedupe(
+    compileGuards(container, container.getOptional(kGlobalGuards) ?? [], 'application', compiledGuards),
+  )
 
   // Absent when the application configured no authentication, which leaves every route naming no scheme of
   // its own with none.
@@ -148,6 +149,7 @@ export function createRouteGroupCompiler(context: Omit<HTTPSetupContext, 'server
         // write back into the spec the route was authored from.
         detail: route.detail === undefined ? undefined : { ...route.detail },
         catchBy: buildCatchByMap(container, route.catchBy, { owner, declaredBy: '"@CatchWith"' }),
+        vars: route.vars,
         guards: compileRouteGuardChain(container, compiledGuards, globalGuards, spec.guards, route.guards, owner),
         hooks: compileHooks(spec.hooks, meta.hooks, route.hooks),
         authorization: (() => {
@@ -231,13 +233,11 @@ function compileRouteGuardChain(
   container: Container,
   compiledGuards: Map<InjectionToken<Guard>, CompiledGuard<Guard>>,
   globalGuards: readonly CompiledGuard<Guard>[],
-  routerGuards: InjectionToken<Guard>[] | undefined,
-  routeGuards: InjectionToken<Guard>[] | undefined,
+  routerGuards: RouteGuard[] | undefined,
+  routeGuards: RouteGuard[] | undefined,
   owner: string,
 ): readonly CompiledGuard<Guard>[] | undefined {
-  const routerKeys = routerGuards ?? []
-  const routeKeys = routeGuards ?? []
-  const local = compileGuardKeys(container, [...routerKeys, ...routeKeys], owner, compiledGuards)
+  const local = compileGuards(container, [...(routerGuards ?? []), ...(routeGuards ?? [])], owner, compiledGuards)
 
   if (globalGuards.length === 0 && local.length === 0) {
     return undefined
@@ -250,9 +250,34 @@ function compileRouteGuardChain(
   return dedupe([...globalGuards, ...local])
 }
 
-// One compiled entry per token, so a guard listed twice for a route runs once, where it first appears.
-function dedupe(chain: CompiledGuard<Guard>[]): CompiledGuard<Guard>[] {
-  return [...new Set(chain)]
+function compileGuards(
+  container: Container,
+  guards: readonly RouteGuard[],
+  owner: string,
+  compiledGuards: Map<InjectionToken<Guard>, CompiledGuard<Guard>>,
+): CompiledGuard<Guard>[] {
+  return guards.flatMap(guard =>
+    guard instanceof FunctionGuard
+      ? { kind: 'instance' as const, name: guard.fn.name || 'anonymous', instance: guard }
+      : compileGuardKeys(container, [guard], owner, compiledGuards),
+  )
+}
+
+// A guard listed twice for a route runs once, where it first appears.
+function dedupe(chain: readonly CompiledGuard<Guard>[]): CompiledGuard<Guard>[] {
+  const seen = new Set<unknown>()
+
+  return chain.filter(entry => {
+    const identity = identityOf(entry)
+    return seen.has(identity) ? false : seen.add(identity)
+  })
+}
+
+// One compiled entry per token. A function is itself, unless it is handed dependencies: another level may bind another
+// service under the same name, and skipping its check would let a request through.
+function identityOf(entry: CompiledGuard<Guard>): unknown {
+  const guard = entry.kind === 'instance' ? entry.instance : undefined
+  return guard instanceof FunctionGuard && guard.deps === undefined ? guard.fn : entry
 }
 
 /**

@@ -1,12 +1,12 @@
 import type { ParameterPickOptions } from '@caffeinejs/application/framework'
-import type { Ctor, InjectionToken, NamedToken } from '@caffeinejs/di'
+import type { Ctor, NamedToken } from '@caffeinejs/di'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { Duration } from '@caffeinejs/std/duration'
 
 import type { HTTPPlugin } from '../../plugin.js'
 import type { PluginTarget } from '../../plugin_slot.js'
 import type { ErrorHandlerRef } from '../error/handler.js'
-import type { Guard } from '../guards/guard.js'
+import { toRouteGuards, type FunctionGuard, type GuardRef, type RouteGuard } from '../guards/guard.js'
 import {
   assertHookName,
   REQUEST_HOOK_NAMES,
@@ -51,7 +51,7 @@ export class RouteGroupBuilder extends RequestHookAdder {
   #detail?: RouteGroupDetail
   #errorHandlers?: Array<[Ctor<Error>, string | symbol]>
   #catchBy?: ErrorHandlerRef[]
-  #guards?: InjectionToken<Guard>[]
+  #guards?: RouteGuard[]
   #uses?: PluginTarget[]
   #labels?: Map<symbol, unknown>
   #hooks?: Hooks
@@ -117,9 +117,9 @@ export class RouteGroupBuilder extends RequestHookAdder {
     return this
   }
 
-  guards(guards: InjectionToken<Guard>[]) {
+  guards(guards: readonly (GuardRef<any, any> | FunctionGuard)[]): this {
     this.#guards ??= []
-    this.#guards.push(...guards)
+    this.#guards.push(...toRouteGuards(guards))
     return this
   }
 
@@ -223,7 +223,7 @@ export class RouteBuilder extends RequestHookAdder {
   #options?: RouteOptionsInput[]
   #detail?: RouteDetail
   #catchBy?: ErrorHandlerRef[]
-  #guards?: InjectionToken<Guard>[]
+  #guards?: RouteGuard[]
   #hooks?: Hooks
 
   header(name: string, value: string | string[]) {
@@ -308,9 +308,9 @@ export class RouteBuilder extends RequestHookAdder {
     return this
   }
 
-  guards(guards: InjectionToken<Guard>[]): this {
+  guards(guards: readonly (GuardRef<any, any> | FunctionGuard)[]): this {
     this.#guards ??= []
-    this.#guards.push(...guards)
+    this.#guards.push(...toRouteGuards(guards))
     return this
   }
 

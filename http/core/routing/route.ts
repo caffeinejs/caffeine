@@ -9,6 +9,7 @@ import type { Guard } from '../guards/guard.js'
 import type { SendPayload } from '../lifecycle/lifecycle.js'
 import { AuthzRouteService } from '../security/authz/index.js'
 import type { RouteOptions } from './options.js'
+import type { VarsEntry } from './programmatic/vars.js'
 import type {
   BodyMode,
   RouteAuthz,
@@ -121,6 +122,8 @@ export interface IRoute<R = unknown> {
    */
   detail?: RouteDetail
   catchBy?: CatchByMap
+  /** What its routers and the route itself add to `ctx.vars`, in the order they run: ahead of its guards. */
+  vars?: readonly VarsEntry[]
   guards?: readonly CompiledGuard<Guard>[]
   authorization: RouteAuthorization
   /**

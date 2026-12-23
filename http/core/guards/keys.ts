@@ -1,5 +1,5 @@
-import { token, type InjectionToken } from '@caffeinejs/di'
+import { token } from '@caffeinejs/di'
 
-import type { Guard } from './guard.js'
+import type { RouteGuard } from './guard.js'
 
-export const kGlobalGuards = token<InjectionToken<Guard>[]>(Symbol('caffeine:http:global-guards'))
+export const kGlobalGuards = token<RouteGuard[]>(Symbol('caffeine:http:global-guards'))

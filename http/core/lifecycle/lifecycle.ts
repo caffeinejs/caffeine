@@ -94,23 +94,27 @@ export type OnAfterHandlerHook<V = Record<never, never>, C = Record<never, never
  * handler has returned, `onSend` before the answer goes out, and `onResponse` once it has left. `onError` runs when the
  * request fails at any point up to `onSend`, or an `onSend` hook fails over an answer that is not an error's.
  *
- * The guards run at `onBeforeValidation`: after the hooks the server and its plugins added there, and before those of the
- * router, the controller and the route. Every `onRequest` hook runs before them, so one that answers a request answers it
+ * The `.vars(...)` functions, then the guards, run at `onBeforeValidation`: after the hooks the server and its plugins
+ * added there, and before those of the router, the controller and the route. Every `onRequest` hook runs before them, so one that answers a request answers it
  * for a caller no guard has checked.
  *
  * Exactly one of `onResponse` and `onRequestAborted` runs, the second when the request ends before its answer has left
  * whole. `onRequestEnd` runs last, after either.
+ *
+ * `V` is what `ctx.vars` holds once the route's `.vars(...)` functions have run. `H` is what it holds at the points that
+ * also run for a request they did not run for: `onRequest`, `onSend`, `onResponse`, `onError`, `onRequestAborted` and
+ * `onRequestEnd`.
  */
-export interface RequestHooks<V = Record<never, never>, C = Record<never, never>> {
-  onRequest: RequestHook<V, C>
+export interface RequestHooks<V = Record<never, never>, C = Record<never, never>, H = V> {
+  onRequest: RequestHook<H, C>
   onBeforeValidation: OnBeforeValidationHook<V, C>
   onBeforeHandler: RequestHook<V, C>
   onAfterHandler: OnAfterHandlerHook<V, C>
-  onSend: OnSendHook<V, C>
-  onResponse: RequestHook<V, C>
-  onError: OnErrorHook<V, C>
-  onRequestAborted: RequestHook<V, C>
-  onRequestEnd: RequestHook<V, C>
+  onSend: OnSendHook<H, C>
+  onResponse: RequestHook<H, C>
+  onError: OnErrorHook<H, C>
+  onRequestAborted: RequestHook<H, C>
+  onRequestEnd: RequestHook<H, C>
 }
 
 /** The server lifecycle, handed the context of the plugin or application that added the hook. */
@@ -176,12 +180,12 @@ export type HookName = RequestHookName | keyof ServerHooks
 export type HookFn<K extends HookName, C = unknown> = (RequestHooks<Record<never, never>, C> & ServerHooks<C>)[K]
 
 /** One method per request hook point: each adds `fn` at the point it is named after, after the hooks already there. */
-export interface RequestHookMethods<V = Record<never, never>, C = Record<never, never>> {
+export interface RequestHookMethods<V = Record<never, never>, C = Record<never, never>, H = V> {
   /**
    * Adds a hook that runs once the request is routed. A hook added to a server runs for a request no route matched too,
    * with `ctx.route` undefined.
    */
-  onRequest(fn: RequestHook<V, C>): this
+  onRequest(fn: RequestHook<H, C>): this
   /**
    * Adds a hook that runs once the body is read, before the request is validated, and may replace the body: see
    * {@link OnBeforeValidationHook}.
@@ -195,21 +199,21 @@ export interface RequestHookMethods<V = Record<never, never>, C = Record<never, 
    */
   onAfterHandler(fn: OnAfterHandlerHook<V, C>): this
   /** Adds a hook that runs before the answer goes out, and may replace its body: see {@link OnSendHook}. */
-  onSend(fn: OnSendHook<V, C>): this
+  onSend(fn: OnSendHook<H, C>): this
   /** Adds a hook that runs once the answer has left. It does not run for an aborted request. */
-  onResponse(fn: RequestHook<V, C>): this
+  onResponse(fn: RequestHook<H, C>): this
   /** Adds a hook that observes a failure, and cannot handle it: see {@link OnErrorHook}. */
-  onError(fn: OnErrorHook<V, C>): this
+  onError(fn: OnErrorHook<H, C>): this
   /**
    * Adds a hook that runs when a request ends before its answer has left whole, in place of `onResponse`. It runs at
    * once, while the handler or an `onRequest` hook may still run: release what a request holds in `onRequestEnd`.
    */
-  onRequestAborted(fn: RequestHook<V, C>): this
+  onRequestAborted(fn: RequestHook<H, C>): this
   /**
    * Adds a hook that runs last for every request, after `onResponse` or `onRequestAborted`. A handler that timed out,
    * answered early or was cut may still be running.
    */
-  onRequestEnd(fn: RequestHook<V, C>): this
+  onRequestEnd(fn: RequestHook<H, C>): this
 }
 
 /** One method per server hook point. */
@@ -240,8 +244,9 @@ export const kAddBodyParser = Symbol('@caffeinejs/http:addBodyParser')
 export abstract class RequestHookAdder<
   V = Record<never, never>,
   C = Record<never, never>,
-> implements RequestHookMethods<V, C> {
-  onRequest(fn: RequestHook<V, C>): this {
+  H = V,
+> implements RequestHookMethods<V, C, H> {
+  onRequest(fn: RequestHook<H, C>): this {
     this[kAddHook]('onRequest', fn)
     return this
   }
@@ -261,33 +266,33 @@ export abstract class RequestHookAdder<
     return this
   }
 
-  onSend(fn: OnSendHook<V, C>): this {
+  onSend(fn: OnSendHook<H, C>): this {
     this[kAddHook]('onSend', fn)
     return this
   }
 
-  onResponse(fn: RequestHook<V, C>): this {
+  onResponse(fn: RequestHook<H, C>): this {
     this[kAddHook]('onResponse', fn)
     return this
   }
 
-  onError(fn: OnErrorHook<V, C>): this {
+  onError(fn: OnErrorHook<H, C>): this {
     this[kAddHook]('onError', fn)
     return this
   }
 
-  onRequestAborted(fn: RequestHook<V, C>): this {
+  onRequestAborted(fn: RequestHook<H, C>): this {
     this[kAddHook]('onRequestAborted', fn)
     return this
   }
 
-  onRequestEnd(fn: RequestHook<V, C>): this {
+  onRequestEnd(fn: RequestHook<H, C>): this {
     this[kAddHook]('onRequestEnd', fn)
     return this
   }
 
   /** Adds `fn` at `name`. */
-  protected abstract [kAddHook](name: RequestHookName, fn: RequestHooks<V, C>[RequestHookName]): void
+  protected abstract [kAddHook](name: RequestHookName, fn: RequestHooks<V, C, H>[RequestHookName]): void
 }
 
 export abstract class HookAdder<C = unknown>
