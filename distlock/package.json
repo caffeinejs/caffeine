@@ -24,6 +24,10 @@
       "types": "./dist/backend/memory/index.d.ts",
       "default": "./dist/backend/memory/index.js"
     },
+    "./backend/postgres": {
+      "types": "./dist/backend/postgres/index.d.ts",
+      "default": "./dist/backend/postgres/index.js"
+    },
     "./backend/redis": {
       "types": "./dist/backend/redis/index.d.ts",
       "default": "./dist/backend/redis/index.js"
@@ -83,9 +87,12 @@
     }
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.4.3",
     "@opentelemetry/api": "^1.10.0",
     "@opentelemetry/context-async-hooks": "^3.1.2",
     "@opentelemetry/sdk-metrics": "^3.1.2",
-    "@opentelemetry/sdk-trace": "^3.1.2"
+    "@opentelemetry/sdk-trace": "^3.1.2",
+    "@types/pg": "^8.23.1",
+    "pg": "^8.23.0"
   }
 }
