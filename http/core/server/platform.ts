@@ -126,11 +126,15 @@ export interface ServerPlatform<N, P extends ContextPlatform, R> {
    * Sends the answer; a list-valued header goes out as one field line per value. Calls `hooks.sent` once it is over,
    * and, for a stream, registers with `hooks.cancelWith` how to cut it: a reader of its body then fails with the reason.
    * A `Blob` is the one a handler returned, which no `onSend` hook read.
+   *
+   * Throws when the runtime refuses the head, such as a header value holding a CR or LF, with nothing of it left on
+   * `native`: the engine then calls it again, with the answer to that error.
    */
   respond(native: N, head: ResponseHead, payload: SendPayload | Blob, hooks: SendHooks): R
   /**
    * Sends an answer whose body is the Node stream a handler returned, piped as it is, as {@link respond} sends a web
    * stream. Absent on a platform that cannot: the engine then hands `respond` the stream as web bytes.
+   * Throws as {@link respond} does.
    */
   respondStream?(native: N, head: ResponseHead, stream: object, hooks: SendHooks): R
 }

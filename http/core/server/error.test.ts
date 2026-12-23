@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../../application.js'
 import type { IContext } from '../../context.js'
-import { Catch } from '../../decorators/index.js'
+import { Catch, Controller, Get } from '../../decorators/index.js'
 import { adapter, type NodeAdapter } from '../../platform/adapter.testkit.js'
 import type { ActionResult } from '../../response.js'
 import type { ErrorHandler } from '../error/handler.js'
@@ -12,6 +12,7 @@ import { ErrHTTP, ErrHTTPConflict, ErrHTTPForbidden, ErrHTTPNotFound } from '../
 import type { Problem } from '../error/problem.js'
 import { ErrRequestValidation } from '../error/validation.js'
 import { type AnyRouter, Router } from '../routing/programmatic/programmatic.js'
+import { kErrorUnhandled } from '../routing/route.js'
 
 class ErrRouteLevel extends Error {}
 class ErrGroupLevel extends Error {}
@@ -45,6 +46,20 @@ class Rethrowing implements ErrorHandler<ErrRouteLevel> {
     throw new ErrRethrown('from the handler')
   }
 }
+
+@Controller('/declining')
+class Declining {
+  @Get('/')
+  boom(): never {
+    throw new ErrGlobalLevel()
+  }
+
+  @Catch(ErrGlobalLevel)
+  async decline(): Promise<unknown> {
+    return kErrorUnhandled
+  }
+}
+void [Declining]
 
 const throwing = (err: Error) => () => {
   throw err
@@ -99,6 +114,10 @@ describe('answerError', () => {
 
   it('answers with the global handlers when no scoped handler takes the error', async () => {
     expect((await json('/e/global')).body).toEqual({ by: 'global', name: 'ErrGlobalLevel' })
+  })
+
+  it('answers with the global handlers when the handling of a group declines the error asynchronously', async () => {
+    expect((await json('/declining')).body).toEqual({ by: 'global', name: 'ErrGlobalLevel' })
   })
 
   // What a group's handler threw goes on to the global handlers.

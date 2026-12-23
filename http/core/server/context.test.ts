@@ -780,6 +780,26 @@ describe('cookies', () => {
       expect(cookieLogged).not.toHaveBeenCalledWith(expect.anything(), 'Cannot write the response cookies')
     })
 
+    it("asks the global handlers when the cookies of a route's error answer cannot be signed either", async () => {
+      @Catch(ErrSigning)
+      class Unsigned implements ErrorHandler<ErrSigning> {
+        handle(ctx: IContext): ActionResult {
+          ctx.cookie('recovered', '1')
+          ctx.status(418)
+          return { by: 'global' }
+        }
+      }
+      const served = await serve(new Router('/k').catchBy([SigningAgain]).get('/').handler(signing), app =>
+        app.cookie(k => k.signer(new Failing())).errorHandling(e => e.globalHandlers(Unsigned)),
+      )
+
+      const res = await served.request('/k')
+
+      expect(res.status).toBe(418)
+      expect(await res.json()).toEqual({ by: 'global' })
+      expect(res.headers.getSetCookie()).toEqual(['recovered=1; Path=/; SameSite=Lax'])
+    })
+
     it("answers a plain 500 when the error answer's own cookies cannot be signed either", async () => {
       const onError = vi.fn()
       const router = new Router('/k')
