@@ -111,6 +111,9 @@ describe.each(TRANSPORTS)('RFC 9110 §15.3.5, §15.4.5 and §15.3.6 responses wi
       routes.get('/no-content').handler(ctx => {
         ctx.status(204)
       })
+      routes.get('/no-content-with-length').handler(ctx => {
+        ctx.status(204).headers({ 'content-length': '5', 'content-type': 'text/plain' })
+      })
       routes.get('/no-content-with-body').handler(ctx => ctx.status(204).body('not allowed'))
       routes.get('/reset-content').handler(ctx => {
         ctx.status(205)
@@ -141,6 +144,19 @@ describe.each(TRANSPORTS)('RFC 9110 §15.3.5, §15.4.5 and §15.3.6 responses wi
     expect(answer.status).toBe(204)
     expect(answer.headers['content-length']).toBe(undefined)
   })
+
+  // Skipped on Bun: docs/.ai/HTTP2_ISSUES.md H2-BUN-01: Bun's node:http2 client reports a content-length the server did not send
+  it.skipIf(on('bun'))(
+    'ends a 204 whose handler set a content-length, and sends neither it nor a content-type',
+    async () => {
+      const answer = await get('/no-content-with-length')
+
+      expect(answer.end).toEqual({ kind: 'end' })
+      expect(answer.status).toBe(204)
+      expect(answer.headers['content-length']).toBe(undefined)
+      expect(answer.headers['content-type']).toBe(undefined)
+    },
+  )
 
   it('sends no DATA frame for a 204 whose handler gave a body', async () => {
     const answer = await get('/no-content-with-body')

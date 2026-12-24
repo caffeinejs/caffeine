@@ -37,10 +37,11 @@ export interface ResponseHead {
 export interface SendHooks {
   /**
    * The answer is over: called once, at once for a whole body, when a streamed one ends. `whole` is `false` when the
-   * platform can tell it did not all leave: the client left, the server cut it, or its source failed. Safe to pass
-   * detached.
+   * platform can tell it did not all leave: the client left, the server cut it, or its source failed. `failure` is what
+   * that source failed with, when {@link ServerPlatform.watch} does not tell it: `ctx.signal` aborts with it. Safe to
+   * pass detached.
    */
-  readonly sent: (whole: boolean) => void
+  readonly sent: (whole: boolean, failure?: unknown) => void
   /** Registers how to cut a streamed answer still being sent, for a forced close. */
   cancelWith(cancel: (reason: Error) => void): void
   /** The caller holds the streamed answer: the server's close no longer waits for it. */
@@ -116,7 +117,7 @@ export interface ServerPlatform<N, P extends ContextPlatform, R> {
   closeConnection?(native: N): void
   /**
    * Calls `onLeave` once when the client leaves, at once if it already has, with the runtime's reason where it gives
-   * one. Returns what stops watching.
+   * one, or what its streamed answer failed with. Returns what stops watching.
    */
   watch(native: N, onLeave: (reason?: unknown) => void): () => void
   remoteAddress(native: N): string | undefined

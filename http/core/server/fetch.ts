@@ -13,9 +13,15 @@ export interface FetchContextPlatform {
   readonly runtime: readonly unknown[]
 }
 
-/** A streamed body being sent: settles when it is over, with whether it was read to its end, and can be cut. */
+/** How a streamed body ended: whether it was read to its end, and what its source failed with if it did. */
+interface Ended {
+  readonly whole: boolean
+  readonly failure?: unknown
+}
+
+/** A streamed body being sent: settles when it is over, and can be cut. */
 interface Tracked {
-  readonly ended: Promise<boolean>
+  readonly ended: Promise<Ended>
   abort(reason: Error): void
 }
 
@@ -90,7 +96,7 @@ export const fetchPlatform: ServerPlatform<Request, FetchContextPlatform, Respon
       hooks.sent(!request.signal.aborted)
     } else {
       hooks.cancelWith(reason => tracked.abort(reason))
-      void tracked.ended.then(whole => hooks.sent(whole && !request.signal.aborted))
+      void tracked.ended.then(({ whole, failure }) => hooks.sent(whole && !request.signal.aborted, failure))
     }
 
     return answer
@@ -123,11 +129,11 @@ function linkedTo(signal: AbortSignal, hooks: SendHooks): SendHooks {
   let onAbort: (() => void) | undefined
 
   return {
-    sent: whole => {
+    sent: (whole, failure) => {
       if (onAbort !== undefined) {
         signal.removeEventListener('abort', onAbort)
       }
-      hooks.sent(whole)
+      hooks.sent(whole, failure)
     },
     cancelWith(cancel) {
       hooks.cancelWith(cancel)
@@ -175,14 +181,14 @@ function pairsOf(fields: ResponseHead['headers']): [string, string][] {
 }
 
 /**
- * `source` as a stream whose end is known: `ended` settles once it has been read to the end, with `true`, or failed or
- * been cancelled by its reader, with `false`. `abort` errors it, so a pending read on a locked stream fails too, which
+ * `source` as a stream whose end is known: `ended` settles once it has been read to the end, or failed or been cancelled
+ * by its reader. `abort` errors it, so a pending read on a locked stream fails too, which
  * `cancel()` on the stream could not do.
  */
 function trackEnd(source: ReadableStream<Uint8Array>): { stream: ReadableStream<Uint8Array> } & Tracked {
   const reader = source.getReader()
-  let end!: (whole: boolean) => void
-  const ended = new Promise<boolean>(resolve => {
+  let end!: (how: Ended) => void
+  const ended = new Promise<Ended>(resolve => {
     end = resolve
   })
   let controller!: ReadableStreamDefaultController<Uint8Array>
@@ -197,17 +203,17 @@ function trackEnd(source: ReadableStream<Uint8Array>): { stream: ReadableStream<
 
         if (done) {
           c.close()
-          end(true)
+          end({ whole: true })
         } else {
           c.enqueue(value)
         }
       } catch (err) {
         c.error(err)
-        end(false)
+        end({ whole: false, failure: err })
       }
     },
     cancel(reason) {
-      end(false)
+      end({ whole: false })
       return reader.cancel(reason)
     },
   })
@@ -222,7 +228,7 @@ function trackEnd(source: ReadableStream<Uint8Array>): { stream: ReadableStream<
         // Already closed or errored: nothing is being sent.
       }
       void reader.cancel(reason).catch(() => undefined)
-      end(false)
+      end({ whole: false })
     },
   }
 }

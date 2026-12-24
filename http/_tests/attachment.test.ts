@@ -4,6 +4,7 @@ import { gunzipSync, gzipSync } from 'node:zlib'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication } from '../application.js'
+import { failing, lost, uncaughtDuring } from '../core/server/failing_stream.testkit.js'
 import {
   Attachment,
   Catch,
@@ -1118,5 +1119,54 @@ describe('Attachment() serves the clients that ask for parts of a download', () 
     const fresh = await app.request('/files/documents/sync')
     expect(fresh.headers.get('etag')).toBe('"sync-v2"')
     await expectPatternedBody(fresh, 3 * SIZE, SIZE)
+  })
+})
+
+// A file that cannot open fails after it was destroyed, or while a hook the answer waits on runs.
+describe('Attachment() over a Node stream that fails', () => {
+  async function get(source: Readable, headers: Record<string, string>, hook?: () => Promise<void>) {
+    const seen: Error[] = []
+    const served = createWebApplication({ adapter: adapter() })
+      .onError((_ctx, err) => void seen.push(err))
+      .mount(new Router('/f').get('/').handler(() => Attachment(source, { etag: ETAG })))
+    if (hook !== undefined) {
+      served.onAfterHandler(hook)
+    }
+    await served.bootstrap()
+    let status: number | undefined
+    try {
+      const uncaught = await uncaughtDuring(async () => {
+        status = (await served.request('/f', { headers })).status
+        await lost(source)
+      })
+      return { status, seen, uncaught }
+    } finally {
+      await served.close()
+    }
+  }
+
+  it.each([
+    [304, 'if-none-match', ETAG],
+    [412, 'if-match', '"another"'],
+  ])('answers %i though the stream it leaves unread fails as it closes', async (expected, name, value) => {
+    const { status, uncaught } = await get(failing(new Error('the file is not there')), { [name]: value })
+
+    expect(uncaught).toEqual([])
+    expect(status).toBe(expected)
+  })
+
+  it('answers 500 through onError when it failed while an async onAfterHandler hook ran', async () => {
+    const failure = new Error('the file is not there')
+    const source = failing(failure)
+
+    const { status, seen, uncaught } = await get(source, {}, async () => {
+      source.destroy()
+      await lost(source)
+    })
+
+    expect(uncaught).toEqual([])
+    expect(status).toBe(500)
+    expect(seen.length).toBe(1)
+    expect(seen[0]).toBe(failure)
   })
 })
