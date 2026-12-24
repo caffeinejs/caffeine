@@ -609,7 +609,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
 
   // Checks if the request is cacheable and returns the cached response if it is. After the guards, which run at the start
   // of this point: a hit never reaches a caller one of them refuses.
-  async function lookup(ctx: IContext): Promise<void> {
+  async function onBeforeValidation(ctx: IContext): Promise<void> {
     if (!methods.includes(ctx.req.method)) {
       // No status header here, but the observer still hears of it: leaving it out would drop these requests from
       // every hit ratio computed off the events.
@@ -1268,7 +1268,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
     return copy
   }
 
-  route.onBeforeValidation(lookup)
+  route.onBeforeValidation(onBeforeValidation)
   route.onSend(onSend)
 
   // A lease the store hook did not give back: a send hook before it failed twice, or a forced close cut the request.
