@@ -59,7 +59,7 @@ export interface RouteGroupDetail {
   description?: string
   /** Every route of the group is deprecated, unless it says otherwise. */
   deprecated?: boolean
-  externalDocs?: RouteDetail['externalDocs']
+  externalDocs?: NonNullable<RouteDetail['externalDocs']>
   /** No route of the group is part of the application's API. See {@link RouteDetail.internal}. */
   internal?: boolean
 }
