@@ -80,6 +80,73 @@ describe('route constraints on the engine', () => {
     expect(res.headers.get('vary')).toBe('Accept, Accept-Version')
   })
 
+  // A cache's hook reads `Vary` to decide what it may store: it must tell what the application said from what the server adds.
+  it('hands onSend hooks the Vary the application wrote, and adds the declared header after them', async () => {
+    const seen: (string | undefined)[] = []
+    const spoken = new Router('/spoken').get('/').handler(ctx => {
+      ctx.header('vary', 'Accept-Language')
+      return 'hello'
+    })
+    const built = createWebApplication()
+      .onSend(ctx => void seen.push(ctx.getHeader('vary')))
+      .mount(pets(), spoken)
+    app = built
+    await built.bootstrap()
+
+    const res = await built.request('/spoken')
+
+    expect(seen).toEqual(['Accept-Language'])
+    expect(res.headers.get('vary')).toBe('Accept-Language, Accept-Version')
+  })
+
+  it('keeps the declared header on an answer whose send hook removed Vary', async () => {
+    const built = createWebApplication()
+      .onSend(ctx => void ctx.removeHeader('vary'))
+      .mount(pets(), plain())
+    app = built
+    await built.bootstrap()
+
+    expect((await built.request('/plain')).headers.get('vary')).toBe('Accept-Version')
+  })
+
+  it('varies the plain 500 of a send hook that keeps failing', async () => {
+    const built = createWebApplication()
+      .onSend(() => {
+        throw new Error('the hook is broken')
+      })
+      .mount(pets(), plain())
+    app = built
+    await built.bootstrap()
+
+    const res = await built.request('/plain')
+
+    expect(res.status).toBe(500)
+    expect(res.headers.get('vary')?.split(', ').sort()).toEqual(['Accept', 'Accept-Version'])
+  })
+
+  it('keeps the declared header on an answer an async send hook held, and on its failure', async () => {
+    let failing = false
+    const built = createWebApplication()
+      .onSend(async ctx => {
+        await Promise.resolve()
+        ctx.removeHeader('vary')
+        if (failing) {
+          failing = false
+          throw new Error('the hook failed once')
+        }
+      })
+      .mount(pets(), plain())
+    app = built
+    await built.bootstrap()
+
+    const held = await built.request('/plain')
+    failing = true
+    const failed = await built.request('/plain')
+
+    expect([held.status, held.headers.get('vary')]).toEqual([200, 'Accept-Version'])
+    expect([failed.status, failed.headers.get('vary')]).toEqual([500, 'Accept-Version'])
+  })
+
   it('answers HEAD on a versioned GET only for its version', async () => {
     const built = createWebApplication().mount(pets())
     app = built

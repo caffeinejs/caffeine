@@ -89,6 +89,8 @@ interface NodeExchange {
   readonly res: NodeResponse
   /** Set for a request that declares a body, or an HTTP/2 stream whose HEADERS frame did not end it. */
   body: BodyState | undefined
+  /** What the streamed answer failed with, when that is why its response closed. */
+  failure?: Error
 }
 
 /** How long a connection closed under a client still sending is read on for before it is closed ({@link linger}). */
@@ -131,7 +133,7 @@ export function createNodePlatform(logger: Logger): NodePlatform {
         x.body.limit = limit
       }
     },
-    watch: (x, onLeave) => watchClient(x.res, onLeave),
+    watch: watchClient,
     remoteAddress: x => socketField(x.res, 'remoteAddress'),
     context: x => ({ name: 'node', incoming: x.res.req, outgoing: x.res }),
     respond: (x, head, answer, hooks) => {
@@ -141,11 +143,16 @@ export function createNodePlatform(logger: Logger): NodePlatform {
       // Read before the head is written: `end()` is taken from a response whose client has left, too.
       const gone = clientGone(res)
       keepWhileRead(x)
+      if (head.status === 204) {
+        // One set on the response itself, which the engine does not see (RFC 9110 §8.6).
+        res.removeHeader('content-length')
+        res.removeHeader('content-type')
+      }
       const trailers = trailersOf(res, head)
       if (trailers !== undefined) {
         writeHead(res, head.status, trailerHead(res, head, trailers))
         sendTrailing(
-          res,
+          x,
           payload instanceof ReadableStream
             ? Readable.fromWeb(payload as WebReadableStream<Uint8Array>)
             : Readable.from(payload === null || payload === undefined ? [] : [payload]),
@@ -160,7 +167,7 @@ export function createNodePlatform(logger: Logger): NodePlatform {
       if (payload instanceof ReadableStream) {
         // Through a Node stream, not the web stream itself: `pipeline` reads what a `drain` event carries as a
         // failure when it pumps a web stream, and an in-process response hands `drain` the size it wants.
-        pipeTo(res, Readable.fromWeb(payload as WebReadableStream<Uint8Array>), hooks, logger)
+        pipeTo(x, Readable.fromWeb(payload as WebReadableStream<Uint8Array>), hooks, logger)
       } else {
         end(res, payload ?? undefined)
         // A body already whole needs nothing of its request once Node holds it, as on the fetch platform: released at
@@ -173,11 +180,11 @@ export function createNodePlatform(logger: Logger): NodePlatform {
       const trailers = trailersOf(x.res, head)
       if (trailers !== undefined) {
         writeHead(x.res, head.status, trailerHead(x.res, head, trailers))
-        sendTrailing(x.res, stream as NodeJS.ReadableStream, trailers, hooks, logger)
+        sendTrailing(x, stream as NodeJS.ReadableStream, trailers, hooks, logger)
         return
       }
       writeHead(x.res, head.status, head.headers as OutgoingHttpHeaders)
-      pipeTo(x.res, stream as NodeJS.ReadableStream, hooks, logger)
+      pipeTo(x, stream as NodeJS.ReadableStream, hooks, logger)
     },
   }
 
@@ -196,7 +203,8 @@ function reportFailure(res: NodeResponse, logger: Logger): (err: Error | null | 
 }
 
 /** Pipes a streamed answer to `res`, logging a failure that is not the client leaving. */
-function pipeTo(res: NodeResponse, source: NodeJS.ReadableStream, hooks: SendHooks, logger: Logger): void {
+function pipeTo(x: NodeExchange, source: NodeJS.ReadableStream, hooks: SendHooks, logger: Logger): void {
+  const res = x.res
   const failed = reportFailure(res, logger)
 
   // `pipeline` throws on a response already destroyed: the source is dropped and the answer ends cut.
@@ -209,10 +217,26 @@ function pipeTo(res: NodeResponse, source: NodeJS.ReadableStream, hooks: SendHoo
 
   hooks.cancelWith(() => destroy(res))
 
-  pipeline(source, whileConnected(res), res as NodeJS.WritableStream, failed)
+  const passing = whileConnected(res)
+  keepFailure(x, source, passing)
+  pipeline(source, passing, res as NodeJS.WritableStream, failed)
 
   // A stream may still read from the scope until it ends.
   onceClose(res, () => hooks.sent(!cutShort(res)))
+}
+
+/**
+ * Keeps what a stream of the pipe failed with, for {@link watchClient}, unless the client had left: the pipe then fails for
+ * that. Called ahead of the pipeline, so before it destroys the response.
+ */
+function keepFailure(x: NodeExchange, ...streams: EventEmitter[]): void {
+  for (const stream of streams) {
+    stream.once('error', (err: Error) => {
+      if (!clientGone(x.res)) {
+        x.failure ??= err
+      }
+    })
+  }
 }
 
 /**
@@ -241,12 +265,13 @@ function trailerHead(res: NodeResponse, head: ResponseHead, trailers: ResponseTr
  * written to it. The answer has left when the response finishes; one that closes first was cut.
  */
 function sendTrailing(
-  res: NodeResponse,
+  x: NodeExchange,
   source: NodeJS.ReadableStream,
   trailers: ResponseTrailers,
   hooks: SendHooks,
   logger: Logger,
 ): void {
+  const res = x.res
   const failed = reportFailure(res, logger)
   if (destroyed(res)) {
     source.once('error', failed)
@@ -268,7 +293,9 @@ function sendTrailing(
   answerOf(res).once('finish', () => sent(ended))
   onceClose(res, () => sent(!cutShort(res)))
 
-  pipelineTo(source, whileConnected(res), res as NodeJS.WritableStream, { end: false })
+  const passing = whileConnected(res)
+  keepFailure(x, source, passing)
+  pipelineTo(source, passing, res as NodeJS.WritableStream, { end: false })
     .then(() => trailers.values())
     .then(values => {
       // A response the client left takes nothing more.
@@ -309,8 +336,9 @@ function whileConnected(res: NodeResponse): Transform {
 }
 
 /**
- * Serves one Node request on `engine`. A failure that escapes the engine, which logged it, is answered 500 while the
- * head has not gone out; otherwise, and for a request a forced close cut, the response is destroyed.
+ * Serves one Node request on `engine`, which answers its own failures. One that escapes it, logged there, such as a
+ * request scope that cannot open, is answered an empty 500 while the head has not gone out; otherwise, and for a
+ * request a forced close cut, the response is destroyed.
  */
 export function serveNode(engine: HTTPServer, platform: NodePlatform, res: NodeResponse): void {
   const h2 = res instanceof Http2ServerResponse
@@ -366,8 +394,7 @@ export function serveNode(engine: HTTPServer, platform: NodePlatform, res: NodeR
   }
 }
 
-// Sending failed before the head went out, such as `writeHead` refusing a header value with a CR or LF: answered 500.
-// Once the head is out, the response can only be cut.
+// The engine has no answer left: an empty 500. Once the head is out, the response can only be cut.
 function fail(res: NodeResponse): void {
   if (res.headersSent) {
     destroy(res)
@@ -1089,6 +1116,10 @@ function stop(x: NodeExchange): void {
   }
 
   if (!res.headersSent) {
+    // An answer Node refused may have kept the connection already ({@link keepWhileRead}).
+    if (state !== undefined && state.read !== true) {
+      res.shouldKeepAlive = false
+    }
     return
   }
   // A head that closes the connection: Node closes it as the answer finishes, and it lingers then.
@@ -1281,13 +1312,14 @@ function cutShort(res: NodeResponse): boolean {
 }
 
 /**
- * Calls `onLeave` once the client has left: the response closed before it was sent whole, or its connection failed.
- * Returns what stops watching.
+ * Calls `onLeave` once the client has left: the response closed before it was sent whole, or its connection failed. It is
+ * given what the streamed answer failed with, when that closed it. Returns what stops watching.
  */
-function watchClient(res: NodeResponse, onLeave: () => void): () => void {
+function watchClient(x: NodeExchange, onLeave: (reason?: unknown) => void): () => void {
+  const res = x.res
   const onClose = (): void => {
     if (cutShort(res)) {
-      onLeave()
+      onLeave(x.failure)
     }
   }
 
@@ -1300,12 +1332,50 @@ function watchClient(res: NodeResponse, onLeave: () => void): () => void {
   return () => (res as EventEmitter).off('close', onClose)
 }
 
-function writeHead(
-  res: { writeHead(status: number, headers: OutgoingHttpHeaders): void },
-  status: number,
-  headers: OutgoingHttpHeaders,
-): void {
-  res.writeHead(status, headers)
+/**
+ * Writes the head. One Node refuses, such as a header value holding a CR or LF, leaves nothing on `res`: Node keeps its
+ * status text, its length and the headers it had set, and would send them with the next one.
+ */
+function writeHead(res: NodeResponse, status: number, headers: OutgoingHttpHeaders): void {
+  // An HTTP/2 response has no status text, and warns when asked for one.
+  const http1 = res instanceof Http2ServerResponse ? undefined : res
+  const statusMessage = http1?.statusMessage
+
+  try {
+    if (http1 !== undefined && (status === 204 || status === 304)) {
+      // Refused here, before writeHead() takes the body away from every answer that follows on this response.
+      for (const name in headers) {
+        http1.setHeader(name, headers[name]!)
+      }
+      http1.writeHead(status)
+      return
+    }
+    // The two response classes have different writeHead() overloads.
+    ;(res as { writeHead(status: number, headers: OutgoingHttpHeaders): void }).writeHead(status, headers)
+  } catch (err) {
+    if (!res.headersSent) {
+      // Removing `date` stops Node from sending its own.
+      const { sendDate } = res
+      // Node sets the fields in order, up to the one it refuses: from there on, a value found is the response's own.
+      let reached = true
+      for (const name in headers) {
+        const set = res.getHeader(name)
+        reached &&= set === headers[name]
+        if (reached || set === undefined) {
+          res.removeHeader(name)
+        }
+        if (reached && name === 'date' && http1 === undefined) {
+          // An HTTP/2 response keeps the date it was given, whatever removes it.
+          res.setHeader('date', new Date().toUTCString())
+        }
+      }
+      res.sendDate = sendDate
+      if (http1 !== undefined) {
+        http1.statusMessage = statusMessage!
+      }
+    }
+    throw err
+  }
 }
 
 // The two response classes have different end() overloads, so the call branches by response type.

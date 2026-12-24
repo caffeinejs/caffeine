@@ -124,6 +124,10 @@ export class BunHostedServer implements HostedServer<BunServer | undefined, BunL
       },
     }
     const engine = this.#engine
+    // A forced close fails what is still in flight once Bun has cut its connection: nothing is left to answer, and
+    // Bun gets an empty 503 rather than a failed handler. Any other failure is one the engine logged and has no
+    // answer left for: an empty 500, not Bun's page, which shows the error outside production.
+    const unanswered = (): Response => new Response(null, { status: this.#stopped ? 503 : 500 })
 
     const server = this.#serve({
       ...listen,
@@ -134,17 +138,12 @@ export class BunHostedServer implements HostedServer<BunServer | undefined, BunL
       fetch: (request, bun) => {
         // Never cut while the request is answered, however long the handler is silent.
         bun.timeout(request, 0)
-        const answer = engine.serve(platform, request, runtime)
-        // A forced close fails what is still in flight once Bun has cut its connection: nothing is left to answer, and
-        // Bun gets an empty 503 rather than a failed handler.
-        return answer instanceof Promise
-          ? answer.catch((err: unknown) => {
-              if (this.#stopped) {
-                return new Response(null, { status: 503 })
-              }
-              throw err
-            })
-          : answer
+        try {
+          const answer = engine.serve(platform, request, runtime)
+          return answer instanceof Promise ? answer.catch(unanswered) : answer
+        } catch {
+          return unanswered()
+        }
       },
     })
     runtime = Object.freeze([server])

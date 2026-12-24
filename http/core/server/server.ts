@@ -41,6 +41,7 @@ import {
   compileSerializers,
   connectionFields,
   HeldStream,
+  kChunkBody,
   kAbandon,
   kClientLeft,
   kOnClientLeave,
@@ -53,7 +54,7 @@ import { BODY_METHODS } from './body.js'
 import { BodyParserTable, compileBodyParser } from './body_parser.js'
 import { Context, decodedPath, kAppendCookies, pathEnd, type ServerShared, type WorkKeeper } from './context.js'
 import { Drain, type Drainable } from './drain.js'
-import { answerError, configurationError, defaultProblem, sendProblem } from './error.js'
+import { answerError, configurationError, defaultProblem, globalStage, sendProblem } from './error.js'
 import { compileLevel, composeRouteHooks, type StoreHooks } from './hooks.js'
 import { compileRouteInput, readBody, runBeforeValidation, validate, type RouteInput } from './input.js'
 import { engineCompilers } from './parameters.js'
@@ -708,7 +709,7 @@ class InFlight implements SendHooks, WorkKeeper, Drainable {
    * Runs `onResponse` or `onRequestAborted`, then `onRequestEnd`, then releases the request scope and the drain,
    * once. An arrow: a platform may call it detached.
    */
-  readonly sent = (whole: boolean): void => {
+  readonly sent = (whole: boolean, failure?: unknown): void => {
     if (this.#finished) {
       return
     }
@@ -719,7 +720,7 @@ class InFlight implements SendHooks, WorkKeeper, Drainable {
     this.ctx?.markResponded()
 
     const gone = !whole || this.#leaving !== undefined || this.#cutReason !== undefined
-    const first = gone ? this.#leave(this.#cutReason) : this.#run('onResponse')
+    const first = gone ? this.#leave(this.#cutReason ?? failure) : this.#run('onResponse')
     const ran = isThenable(first) ? first.then(() => this.#run('onRequestEnd')) : this.#run('onRequestEnd')
     if (isThenable(ran)) {
       const release = (): void => this.#release()
@@ -891,6 +892,10 @@ class Pipeline<N, R> {
   readonly #hooks: InFlight
   readonly #head: boolean
   #answeringError = false
+  /** The error's answer came from the route's or the group's own handling: the global handlers were not asked yet. */
+  #scoped = false
+  /** The plain 500 is going out with none of the application's headers: nothing is left to answer with after it. */
+  #bare = false
   /** A last-resort answer carries no trailers, whatever sets one before it goes out. */
   #trailerFree = false
   /** What ends the request was decided: its answer, its failure or its timeout. What comes after is logged or dropped. */
@@ -1212,17 +1217,26 @@ class Pipeline<N, R> {
     )
   }
 
-  #resolveError(err: Error): void | Promise<void> {
+  // `global` once the route's or the group's answer failed: only the global handlers are left to ask.
+  #resolveError(err: Error, global = false): void | Promise<void> {
     // A forced close cut the request while its `onError` hooks ran: the container may be gone.
     if (this.#ctx.responded) {
       return
     }
 
     try {
-      const handled = answerError(this.#shared, this.#ctx, this.#store, err)
-      return isThenable(handled)
-        ? Promise.resolve(handled).then(undefined, failure => this.#lastResort(failure))
-        : handled
+      const handled = global
+        ? globalStage(this.#shared, this.#ctx, err)
+        : answerError(this.#shared, this.#ctx, this.#store, err)
+      if (isThenable(handled)) {
+        return Promise.resolve(handled).then(
+          by => {
+            this.#scoped = by === true
+          },
+          failure => this.#lastResort(failure),
+        )
+      }
+      this.#scoped = handled === true
     } catch (failure) {
       this.#lastResort(failure)
     }
@@ -1308,7 +1322,6 @@ class Pipeline<N, R> {
     const origin = ctx.payload ?? null
     let sent: SendPayload | Promise<SendPayload>
     try {
-      vary?.(ctx)
       sent = runSendHooks(onSend, ctx, origin, afterSend)
     } catch (err) {
       return this.#sendFailed(err)
@@ -1324,8 +1337,10 @@ class Pipeline<N, R> {
     return this.#sendWith(sent, origin)
   }
 
-  #sendWith(payload: SendPayload, origin: SendPayload): R {
+  #sendWith(payload: SendPayload, origin: SendPayload): R | Promise<R> {
     const ctx = this.#ctx
+    // After the hooks, so that one reading `Vary`, such as a cache's, reads what the application and its plugins wrote.
+    this.#shared.constraints.vary?.(ctx)
     ctx.closeSending()
 
     // The stream the first hook was handed, answered in place of with a value that cannot read it: cancelled, so its
@@ -1355,7 +1370,8 @@ class Pipeline<N, R> {
   }
 
   // The answer is taken back, and the failure answered as a handler's throw is: `onError`, then the error chain, whose
-  // answer gets a cookie pass and an `onSend` pass of its own. A failure over that answer gets a plain 500.
+  // answer gets a cookie pass and an `onSend` pass of its own. A failure over the answer of the route's or the group's
+  // handling goes on to the global handlers, and one over any other error's answer gets a plain 500.
   #answerAgain(failure: unknown): R | Promise<R> {
     const ctx = this.#ctx
 
@@ -1371,15 +1387,45 @@ class Pipeline<N, R> {
     ctx.expire()
     ctx.startError(asError(failure))
 
-    if (this.#answeringError) {
+    if (this.#answeringError && !this.#scoped) {
       this.#trailerFree = true
+      this.#shared.constraints.vary?.(ctx)
       sendProblem(this.#shared, ctx, newProblem({ status: 500, code: 'ERR_INTERNAL' }))
       return this.#send()
     }
 
     // Cookies already written stay on the head; those the error chain sets go out in a pass of their own.
     ctx[kCookieFlush] = 'open'
-    return this.#errorThenRespond(failure)
+    if (!this.#answeringError) {
+      return this.#errorThenRespond(failure)
+    }
+
+    this.#scoped = false
+    const handled = this.#resolveError(asError(failure), true)
+    return isThenable(handled) ? Promise.resolve(handled).then(() => this.#respond()) : this.#respond()
+  }
+
+  // The platform refused the head, such as a header value holding a CR or LF, and nothing has gone out. The headers of
+  // the application stay for its error handlers, which may remove the one refused, but for those of the refused body,
+  // gone as they are for any error. The plain 500 after them has none.
+  #refused(err: unknown): R | Promise<R> {
+    if (this.#answeringError) {
+      this.#logSend(err, 'Cannot send the answer')
+    }
+
+    if (this.#bare) {
+      // Nothing left: `onRequestAborted` runs, not `onResponse`.
+      this.#hooks.sent(false)
+      throw err
+    }
+
+    if (this.#answeringError && !this.#scoped) {
+      this.#bare = true
+      this.#ctx.dropHeaders()
+    }
+
+    this.#ctx.takeBack()
+    return this.#answerAgain(err)
   }
 
   // What goes out: a `Blob` nothing has read goes to the platform as it is, and so does a Node stream, to a platform
@@ -1397,7 +1443,7 @@ class Pipeline<N, R> {
   }
 
   // Sends what the context holds, under the `content-length` rules of a send and of a HEAD route.
-  #send(): R {
+  #send(): R | Promise<R> {
     const ctx = this.#ctx
     const hooks = this.#hooks
 
@@ -1422,7 +1468,7 @@ class Pipeline<N, R> {
     const head = this.#head
     let payload = this.#outgoing()
 
-    if (payload !== null && status === 204) {
+    if (status === 204) {
       payload = dropped(payload)
       delete headers['content-length']
       delete headers['content-type']
@@ -1439,7 +1485,7 @@ class Pipeline<N, R> {
       payload = dropped(payload)
       headers['content-length'] = '0'
     } else if (payload === null) {
-      if (status !== 204 && status !== 304 && (!head || this.#store.twin)) {
+      if (status !== 304 && (!head || this.#store.twin)) {
         headers['content-length'] = '0'
       }
     } else {
@@ -1450,8 +1496,27 @@ class Pipeline<N, R> {
       }
 
       if (head) {
-        payload = dropped(payload)
+        // The answer says 200 where the GET fails: only the log tells.
+        const held = ctx.heldStream
+        held?.onFailure(err => this.#logLate({ reqId: ctx.req.id, err }, 'The body of a HEAD answer failed'))
+        // The source itself: cancelled as web bytes, one that works fails with an `AbortError`.
+        payload = dropped(held ?? payload)
       }
+    }
+
+    // A Node stream that failed while it was held, or while a chunked body was, is answered as an error: nothing has gone
+    // out yet.
+    const heldFailure = payload === null ? undefined : ctx.heldStream?.failure
+    const failure = heldFailure ?? ctx[kChunkBody]?.failureOf(payload)
+    if (failure !== undefined) {
+      if (this.#answeringError) {
+        this.#logSend(failure, 'Cannot send the answer')
+      }
+      if (heldFailure !== undefined) {
+        // Its failure ended it: nothing is left to drop. A chunked body may hold other sources open.
+        ctx.replacePayload(null)
+      }
+      return this.#answerAgain(failure)
     }
 
     // No trailer follows an answer that cannot carry one (RFC 9110 §15.3.5, §15.4.5; RFC 9112 §6.3).
@@ -1471,20 +1536,13 @@ class Pipeline<N, R> {
     this.#platform.holdBodyTo?.(this.#native, ctx.bodyLimit)
 
     const answerHead: ResponseHead = trailers === undefined ? { status, headers } : { status, headers, trailers }
-    let sent: R
     try {
-      sent =
-        payload instanceof HeldStream
-          ? this.#platform.respondStream!(this.#native, answerHead, payload.source, hooks)
-          : this.#platform.respond(this.#native, answerHead, payload, hooks)
+      return payload instanceof HeldStream
+        ? this.#platform.respondStream!(this.#native, answerHead, payload.source, hooks)
+        : this.#platform.respond(this.#native, answerHead, payload, hooks)
     } catch (err) {
-      this.#shared.logger.error({ reqId: ctx.req.id, err }, 'Cannot send the answer')
-      // Nothing left: `onRequestAborted` runs, not `onResponse`.
-      hooks.sent(false)
-      throw err
+      return this.#refused(err)
     }
-
-    return sent
   }
 }
 

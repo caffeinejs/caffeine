@@ -26,14 +26,19 @@ export type RequestHook<V = Record<never, never>, C = Record<never, never>> = (
  * Runs once the request is answered, before the answer goes out: may write the status and headers, and replace the
  * body. Returning `undefined` keeps the payload; returning `null` sends no body.
  *
+ * The header a route's constraint adds to `Vary`, such as `Accept-Version`, is written after these hooks: one that
+ * reads `Vary` does not see it.
+ *
  * A hook that replaces the body drops the `Content-Length` written so far. One that answers with a stream of a known
  * length sets it in the same call.
  *
  * When the hooks answer with a value that is not a stream, the stream the first hook was handed is cancelled, unless a
  * hook locked it by piping it or taking a reader. Any other stream a hook is handed and answers in place of, and one it
  * locked, is the hook's to cancel or read.
- * A throw over the route's own answer is answered by the error handlers, and the hooks run once more over theirs. A
- * throw over an error's answer, the first time or the second, is answered with a plain 500.
+ * A throw over the route's own answer is answered by the error handlers, and the hooks run again over theirs. A throw
+ * over the answer of a route's or a controller's error handler goes on to the global ones; over any other answer to an
+ * error, it is answered with a plain 500. An answer whose headers the runtime refuses to send is answered the same way,
+ * and that plain 500 carries none of them.
  */
 export type OnSendHook<V = Record<never, never>, C = Record<never, never>> = (
   ctx: IContext<V, C>,
@@ -92,14 +97,16 @@ export type OnAfterHandlerHook<V = Record<never, never>, C = Record<never, never
  * The request lifecycle, in the order a request meets it: `onRequest` once the request is routed,
  * `onBeforeValidation` once its body is read, `onBeforeHandler` right before the handler, `onAfterHandler` once the
  * handler has returned, `onSend` before the answer goes out, and `onResponse` once it has left. `onError` runs when the
- * request fails at any point up to `onSend`, or an `onSend` hook fails over an answer that is not an error's.
+ * request fails at any point up to `onSend`, or when an `onSend` hook fails over an answer that is not an error's or
+ * the runtime refuses to send its headers.
  *
  * The `.vars(...)` functions, then the guards, run at `onBeforeValidation`: after the hooks the server and its plugins
- * added there, and before those of the router, the controller and the route. Every `onRequest` hook runs before them, so one that answers a request answers it
- * for a caller no guard has checked.
+ * added there, and before those of the router, the controller and the route. Every `onRequest` hook runs before them, so
+ * one that answers a request answers it for a caller no guard has checked.
  *
  * Exactly one of `onResponse` and `onRequestAborted` runs, the second when the request ends before its answer has left
- * whole. `onRequestEnd` runs last, after either.
+ * whole: `ctx.signal.reason` tells a streamed answer that failed from a client that left. `onRequestEnd` runs last, after
+ * either.
  *
  * `V` is what `ctx.vars` holds once the route's `.vars(...)` functions have run. `H` is what it holds at the points that
  * also run for a request they did not run for: `onRequest`, `onSend`, `onResponse`, `onError`, `onRequestAborted` and

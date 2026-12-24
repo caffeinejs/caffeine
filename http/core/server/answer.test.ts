@@ -12,7 +12,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { createWebApplication, type WebApplication } from '../../application.js'
 import { IContext } from '../../context.js'
 import { Catch } from '../../decorators/index.js'
-import { ErrResponseBodyConsumed } from '../../index.js'
+import { Attachment, ErrResponseBodyConsumed, NDJSON } from '../../index.js'
 import { adapter } from '../../platform/adapter.testkit.js'
 import { type ActionResult, Responder } from '../../response.js'
 import { ErrConfiguration } from '../error/common.js'
@@ -2839,5 +2839,240 @@ describe('an iterable answer over a socket', () => {
 
     // The loop never ends by itself: only the cancel's `return()` runs the `finally`.
     await closed.promise
+  })
+})
+
+// The promise of a cancel belongs to the reader the engine holds: the application cannot see it fail.
+describe('a returned web stream whose cancel fails', () => {
+  const failure = new Error('the cursor would not close')
+  let served: WebApplication<any, any, any> | undefined
+
+  afterEach(async () => {
+    vi.useRealTimers()
+    await served?.close()
+    served = undefined
+  })
+
+  async function serve(router: AnyRouter, error: (...args: any[]) => void) {
+    const application = createWebApplication()
+      .logger(b => b.use({ ...newNoopLogger(), error }))
+      .mount(router)
+    await application.bootstrap()
+    served = application
+    return (path: string, init?: RequestInit) => application.fetch(new Request(`http://localhost${path}`, init))
+  }
+
+  /** One row, then open until cancelled; `cancel` is what cancelling it does. */
+  const rows = (cancel: (reason: unknown) => void): ReadableStream =>
+    new ReadableStream({ start: controller => controller.enqueue('row'), cancel })
+  const fails = (): never => {
+    throw failure
+  }
+
+  /** A logger's `error`, and what settles once it hears of `failure`. */
+  function hearing() {
+    const logged = Promise.withResolvers<void>()
+    const error = vi.fn((fields: { err?: unknown }) => {
+      if (fields.err === failure) {
+        logged.resolve()
+      }
+    })
+    const failures = (): number => error.mock.calls.filter(([fields]) => fields.err === failure).length
+    return { error, logged: logged.promise, failures }
+  }
+
+  /** Reads one chunk of the body, then cancels it, as a client that leaves does. */
+  async function leave(res: Response): Promise<void> {
+    const reader = res.body!.getReader()
+    await reader.read()
+    await reader.cancel()
+  }
+
+  it.each<[string, string, () => ActionResult]>([
+    ['the client leaves', 'GET', () => rows(fails)],
+    ['the client leaves its NDJSON rows', 'GET', () => NDJSON(rows(fails))],
+    ['it answers a HEAD', 'HEAD', () => rows(fails)],
+  ])('logs that failure when %s', async (_case, method, handler) => {
+    const { error, logged, failures } = hearing()
+    const request = await serve(new Router('/w').get('/').handler(handler), error)
+
+    const res = await request('/w', { method })
+    if (method === 'GET') {
+      await leave(res)
+    }
+    await logged
+
+    expect(res.status).toBe(200)
+    expect(failures()).toBe(1)
+  })
+
+  it.each<[string, () => ActionResult, RequestInit, number]>([
+    [
+      'a download answers 304',
+      () => Attachment(rows(fails), { etag: '"a"' }),
+      { headers: { 'if-none-match': '"a"' } },
+      304,
+    ],
+    ['a download answers 412', () => Attachment(rows(fails), { etag: '"a"' }), { headers: { 'if-match': '"b"' } }, 412],
+    [
+      'it is the body of a Response yielded as a chunk',
+      function* () {
+        yield new Response(rows(fails))
+      },
+      {},
+      500,
+    ],
+  ])('logs that failure when %s', async (_case, handler, init, status) => {
+    const { error, logged, failures } = hearing()
+    const request = await serve(new Router('/w').get('/').handler(handler), error)
+
+    expect((await request('/w', init)).status).toBe(status)
+    await logged
+
+    expect(failures()).toBe(1)
+  })
+
+  it('logs that failure when the onAfterHandler hook handed it throws', async () => {
+    const { error, logged, failures } = hearing()
+    const router = new Router('/w')
+    router
+      .get('/')
+      .onAfterHandler(() => {
+        throw new Error('the hook failed')
+      })
+      .handler(() => rows(fails))
+    const request = await serve(router, error)
+
+    expect((await request('/w')).status).toBe(500)
+    await logged
+
+    expect(failures()).toBe(1)
+  })
+
+  it('logs that failure when a generator yields it after the client left', async () => {
+    const { error, logged, failures } = hearing()
+    const waiting = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    const request = await serve(
+      new Router('/w').get('/').handler(async function* () {
+        yield 'first'
+        waiting.resolve()
+        await held.promise
+        yield rows(fails)
+      }),
+      error,
+    )
+
+    const reader = (await request('/w')).body!.getReader()
+    await reader.read()
+    const pending = reader.read()
+    await waiting.promise
+    await reader.cancel()
+    await pending
+    held.resolve()
+    await logged
+
+    expect(failures()).toBe(1)
+  })
+
+  // Closing it then fails with the same error, which says nothing new.
+  it('logs once a yielded web stream that fails on its own', async () => {
+    const { error, failures } = hearing()
+    let pulled = false
+    const request = await serve(
+      new Router('/w').get('/').handler(function* () {
+        yield new ReadableStream({
+          pull(controller) {
+            if (pulled) {
+              throw failure
+            }
+            pulled = true
+            controller.enqueue('row')
+          },
+        })
+      }),
+      error,
+    )
+
+    await expect((await request('/w')).text()).rejects.toBe(failure)
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(failures()).toBe(1)
+  })
+
+  it('logs that failure when it comes after the route timed out', async () => {
+    const { error, logged, failures } = hearing()
+    const held = Promise.withResolvers<void>()
+    const router = new Router('/w')
+    router
+      .get('/')
+      .timeout(1 * Second)
+      .handler(async () => {
+        await held.promise
+        return rows(fails)
+      })
+    const request = await serve(router, error)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const pending = request('/w')
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    expect((await pending).status).toBe(503)
+    held.resolve()
+    await logged
+
+    expect(failures()).toBe(1)
+  })
+
+  it('raises nothing when the logger throws', async () => {
+    const heard: unknown[] = []
+    const hear = (reason: unknown): void => void heard.push(reason)
+    const called = Promise.withResolvers<void>()
+    const request = await serve(
+      new Router('/w').get('/').handler(() => rows(fails)),
+      () => {
+        called.resolve()
+        throw new Error('the log transport is down')
+      },
+    )
+
+    process.on('unhandledRejection', hear)
+    try {
+      await leave(await request('/w'))
+      await called.promise
+      await new Promise(resolve => setImmediate(resolve))
+    } finally {
+      process.off('unhandledRejection', hear)
+    }
+
+    expect(heard).toEqual([])
+  })
+
+  it('logs nothing when the client leaves a stream whose cancel works', async () => {
+    const { error } = hearing()
+    const cancelled = Promise.withResolvers<void>()
+    const request = await serve(
+      new Router('/w').get('/').handler(() => rows(() => cancelled.resolve())),
+      error,
+    )
+
+    await leave(await request('/w'))
+    await cancelled.promise
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(error).toHaveBeenCalledTimes(0)
+  })
+
+  it('answers 500 for a web stream something else is reading', async () => {
+    const { error } = hearing()
+    const request = await serve(
+      new Router('/w').get('/').handler(() => {
+        const stream = rows(() => undefined)
+        stream.getReader()
+        return stream
+      }),
+      error,
+    )
+
+    expect((await request('/w')).status).toBe(500)
   })
 })

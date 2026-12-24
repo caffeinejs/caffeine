@@ -70,6 +70,10 @@ const REPRESENTATION_HEADERS: readonly string[] = [
   'content-md5',
 ]
 
+// Names in a response's `Vary` that keep nothing out of the store: `Access-Control-*` is never stored, and the coding of
+// an entry is checked against each request.
+const UNCOUNTED_VARY: readonly string[] = ['origin', 'accept-encoding']
+
 // RFC 9110 §5.5 — what a field value may hold; the server refuses to write anything else.
 const FIELD_VALUE = /^[\t\x20-\x7e\x80-\xff]*$/
 
@@ -166,7 +170,11 @@ export interface CacheControlOptions {
   immutable?: boolean
   /**
    * The request headers the response depends on. Added to the response's `Vary`, and their values become part of
-   * the store key. `*` means the response is never stored.
+   * the default store key. `*` means the response is never stored.
+   *
+   * A response that names another header in its own `Vary`, written by the handler or a hook that runs before the
+   * cache's, is not stored, and `observer.onSkip` is told `uncovered-vary`. `Origin` and `Accept-Encoding` do not
+   * count. `*` always does.
    *
    * A route selected by a constraint — a version, a host — shares its URL with the routes selected otherwise, so
    * it must list the constraint's header here, or have its own `key`; it is refused at start-up otherwise.
@@ -225,7 +233,9 @@ export interface CacheControlOptions {
    * Derives the store key instead of the default. Eviction is by tag, so the key is the cache's own concern.
    *
    * It answers for every header the response varies on: a response carrying a `Content-Encoding` is stored whatever
-   * the key reads, and served only to a request whose `Accept-Encoding` accepts that coding.
+   * the key reads, and served only to a request whose `Accept-Encoding` accepts that coding. A header the response names
+   * in its own `Vary`, other than `Origin` and `Accept-Encoding`, must be in `vary` too, or the response is not stored.
+   * Listing it there does not put it in the key: the function reads it.
    *
    * It also answers for the method. A key that does not read `req.method` gives a `GET` and a `HEAD` one entry, and a
    * route with its own `HEAD` handler then answers a `GET` with it.
@@ -325,7 +335,8 @@ interface CacheRequestState {
  * and the response is not stored. `noStore` and `@CacheControl(false)` are the exceptions, and overwrite it.
  *
  * Not stored either, and reported to `observer.onSkip`: a response larger than `maxEntrySize`, one that sets a cookie
- * unless the route is `public`, a stream cut before its end or whose length is not its `Content-Length`, a stream that
+ * unless the route is `public`, one whose own `Vary` names a header the route does not list, `Origin` and
+ * `Accept-Encoding` aside, a stream cut before its end or whose length is not its `Content-Length`, a stream that
  * answers a `HEAD` or a request that waited on another's run, one with no body at all unless it answers a `HEAD`, and one
  * on a route with tags whose versions the store did not answer before the handler ran.
  *
@@ -443,6 +454,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
   const varyAny = vary?.includes('*') === true
   // Whether the default key tells one content coding of a response from another.
   const keyedOnCoding = read.key === undefined && vary?.some(name => name.toLowerCase() === 'accept-encoding') === true
+  const coveredVary = new Set([...UNCOUNTED_VARY, ...(vary ?? []).map(name => name.toLowerCase())])
   const statusHeaderName = statusHeader.toLowerCase()
 
   // One request's state, from its read hook to its store hook. Created on the first write: a request the read hook
@@ -524,6 +536,17 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
     const user = ctx.user as Principal | null
 
     return user?.authenticated === true ? 'authenticated' : undefined
+  }
+
+  // RFC 9111 §4.1 — whether the response names in `Vary` a request header the route does not: stored, it would answer a
+  // request it was not made for. `*` is never covered.
+  function variesUncovered(ctx: IContext): boolean {
+    const names =
+      ctx
+        .getHeader('vary')
+        ?.split(',')
+        .map(name => name.trim().toLowerCase()) ?? []
+    return names.some(name => name !== '' && !coveredVary.has(name))
   }
 
   // Names the request's tags to a CDN. The header is the cache's: one the handler wrote goes. A value the server would
@@ -1128,6 +1151,8 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
       } else if (read.key === undefined && !keyedOnCoding && coded(ctx.getHeader('content-encoding'))) {
         // RFC 9111 §4.1: coded bytes, such as a compressor wrote, answer only the requests that accept that coding,
         // which a key without Accept-Encoding cannot tell apart.
+        skip('uncovered-vary')
+      } else if (variesUncovered(ctx)) {
         skip('uncovered-vary')
       } else if ((size ?? Number(declared ?? 0)) > maxEntrySize) {
         skip('entry-too-large')

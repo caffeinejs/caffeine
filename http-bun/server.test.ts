@@ -2,7 +2,14 @@ import { afterEach, describe, expect, it, jest, mock, spyOn } from 'bun:test'
 import { connect, type Socket } from 'node:net'
 
 import { newNoopLogger } from '@caffeinejs/application/logger'
-import { createWebApplication, ErrConfiguration, Router } from '@caffeinejs/http'
+import {
+  Catch,
+  createWebApplication,
+  ErrConfiguration,
+  type ErrorHandler,
+  type IContext,
+  Router,
+} from '@caffeinejs/http'
 import { decompression } from '@caffeinejs/http/compress'
 import { Byte } from '@caffeinejs/std/bytes'
 import { Millisecond } from '@caffeinejs/std/duration'
@@ -131,6 +138,77 @@ describe('BunHostedServer', () => {
     expect((closing as AggregateError).errors).toHaveLength(1)
     expect((closing as AggregateError).errors[0]).toBe(failure)
   })
+
+  // Bun answers a failed handler with a page of its own, which outside production shows the error to the client.
+  it("answers the 500 problem, not Bun's error page, when a header value cannot be sent", async () => {
+    const app = await listening(
+      application().mount(
+        new Router('/bad-header').get('/').handler(ctx => {
+          ctx.header('x-bad', 'a\r\nb')
+          return 'never'
+        }),
+      ),
+    )
+
+    const res = await fetch(`${app.address!.origin}/bad-header`)
+
+    expect(res.status).toBe(500)
+    expect(((await res.json()) as { code: string }).code).toBe('ERR_INTERNAL')
+    expect(res.headers.has('x-bad')).toBe(false)
+  })
+
+  it('sends what an error handler answers when a header value cannot be sent', async () => {
+    @Catch(TypeError)
+    class Removing implements ErrorHandler<TypeError> {
+      handle(ctx: IContext): object {
+        ctx.removeHeader('x-bad')
+        ctx.status(422)
+        return { handled: true }
+      }
+    }
+    const app = await listening(
+      application().mount(
+        new Router('/bad-header')
+          .catchBy([Removing])
+          .get('/')
+          .handler(async ctx => {
+            ctx.header('x-bad', 'a\r\nb')
+            return 'never'
+          }),
+      ),
+    )
+
+    const res = await fetch(`${app.address!.origin}/bad-header`)
+
+    expect(res.status).toBe(422)
+    expect(await res.json()).toEqual({ handled: true })
+  })
+
+  for (const kind of ['sync', 'async'] as const) {
+    it(`answers an empty 500, not Bun's error page, when the engine has no answer left for a ${kind} route`, async () => {
+      // A log transport that fails takes the engine's last answer with it.
+      const failing = (): never => {
+        throw new Error('log transport')
+      }
+      const app = await listening(
+        application()
+          .logger(b => b.use({ ...newNoopLogger(), error: failing }))
+          .mount(
+            new Router('/boom').get('/').handler(ctx => {
+              const boom = (): never => {
+                throw new Error('secret')
+              }
+              return kind === 'async' ? Promise.resolve().then(boom) : boom()
+            }),
+          ),
+      )
+
+      const res = await fetch(`${app.address!.origin}/boom`)
+
+      expect(res.status).toBe(500)
+      expect(await res.text()).toBe('')
+    })
+  }
 
   it('passes http2 and http1 to Bun.serve', async () => {
     const serve = spyOn(Bun, 'serve')

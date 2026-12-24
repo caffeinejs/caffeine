@@ -1,12 +1,12 @@
 # Reference
 
-Defaults, configuration, error codes, event and metric names, the Redis key layout and the backend contract. A
+Defaults, configuration, error codes, event and metric names, the Redis key layout, the PostgreSQL table and the backend contract. A
 signature is one line here, and its contract is in the TSDoc that shows on hover. The [guide](./distributed-locks.md)
 explains how the pieces fit, and the [production checklist](./production-checklist.md) lists what to set.
 
 ## Lock service
 
-`DistLock` is the injection key and the type of the service the `distlock` feature publishes. A lock service installed under a name is injected with `IDistLock(name)`; `IDistLock()` is `DistLock`. Every call below rejects
+`DistLock` is the injection key and the type of the service the `distlock` feature publishes. A lock service installed under a name is injected with `IDistLock(name)`; `IDistLock()` is `DistLock`. `lead` returns at once and throws on an empty key. Every other call below rejects
 with a backend's own error as it came, and with the reason of the caller's `signal` when it aborts while the key is
 being taken. `withLock` and `once` also reject with the error their function throws, and a failed release after the
 function is logged, not thrown. The `signal` option cancels only the acquisition: once the function runs, it stops only
@@ -18,6 +18,7 @@ if it takes a signal of its own or `lock.signal`.
 | `acquire(key: string, options?: AcquireOptions): Promise<Lock>`                           | The `Lock`, once the key is taken                                                   | `ErrDistLockConfiguration` (empty key, or `retryDelay` longer than a timer can wait), `ErrLockNotAcquired`, `ErrLockFencingToken`, `ErrLockBackendTimeout` |
 | `withLock<T>(key: string, fn: (lock: Lock) => T \| Promise<T>, options?: AcquireOptions)` | What `fn` returns, after the key is released                                        | The same as `acquire`                                                                                                                                      |
 | `once<T>(key: string, fn: (lock: Lock) => T \| Promise<T>, options?: OnceOptions)`        | `OnceResult<T>`: `{ executed: true, result }` or `{ executed: false }`              | `ErrDistLockConfiguration` (empty key), `ErrLockNotAcquired` (only `reason: 'shutdown'`, `wait` of `0`), `ErrLockFencingToken`, `ErrLockBackendTimeout`    |
+| `lead(key: string, options?: LeadOptions): Election`                                      | Returns an `Election` at once                                                       | Throws `ErrDistLockConfiguration` (empty key)                                                                                                              |
 | `events: LockEvents`                                                                      | A typed `EventEmitter` of what the service did, see [Observability](#observability) | Not a call                                                                                                                                                 |
 
 Details that the table does not carry:
@@ -31,6 +32,16 @@ Details that the table does not carry:
    that times out or fails is not retried. A lock on the same key that the service releases,
    or whose lease it loses, ends the pause of a waiting caller at once.
 3. `once` does not wait. When the function throws, it releases the key unless `releaseOnError` is `false`, then rethrows.
+4. `lead` makes one attempt at once and then one about every third of its `ttl`, for as long as this replica does not
+   lead. A failed attempt is logged and tried again. In an application started with `run()`, a replica that does not lead
+   stops trying before the components are destroyed, and in any other once the service is disposed.
+
+`Election` is one replica's part in a leader election:
+
+| Member                    | Meaning                                                                                                                                                                                |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lock: Lock \| undefined` | The lock this replica leads under, or `undefined` while it does not lead.                                                                                                              |
+| `stop(): Promise<void>`   | Leaves the election, and releases the key when this replica leads. Waits for the attempt or the release the election has under way, for at most twice `backendTimeout`. Never rejects. |
 
 `Lock` is a lease this process currently holds:
 
@@ -65,8 +76,8 @@ Its constructor is `(backend: DistLockBackend, options: DistLockOptions, log: Lo
 are read-only members.
 
 `onDestroy()` is what the container calls when it is disposed. It grants nothing from then on, wakes the callers still
-waiting for a key, and releases the locks held from `tryAcquire`, `acquire` and `withLock`, whose signals abort. It does
-not wait for a `withLock` function still running. A `once` window stays standing: it is no longer renewed, and a
+waiting for a key, and releases the locks held from `tryAcquire`, `acquire`, `withLock` and `lead`, whose signals abort.
+It does not wait for work still running under one. A `once` window stays standing: it is no longer renewed, and a
 function still running under it is told when its lease runs out. It waits for the releases it sends, and for the
 extensions and the hand-backs on the wire, for at most twice `backendTimeout`. It does not wait for a release a holder
 had already sent, nor for an extension of a `once` window that does not renew. A release that fails is logged, and its
@@ -93,6 +104,14 @@ was configured with.
 | `renew`          | `false`                          | Renews the lease while the function runs. The window then ends one `ttl` after the last renewal rather than after the acquisition. |
 | `releaseOnError` | `true`                           | Whether a throwing function gives the key back, letting another caller retry inside the window.                                    |
 | `signal`         | None                             | Aborts taking the key: the call rejects with whatever the signal aborted with. It does not stop the function once it runs.         |
+
+`LeadOptions` is what `lead` takes:
+
+| Member       | Default                          | Meaning                                                                                                                                                                    |
+| ------------ | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ttl`        | The configured `ttl`, 30 seconds | How long the lease is good without a renewal: how soon another replica can lead after this one stops renewing. A replica that does not lead tries about every third of it. |
+| `onAcquired` | None                             | Called with the lock when this replica becomes the leader. Not awaited. A failure is logged and releases the lock.                                                         |
+| `onLost`     | None                             | Called with the lock when this replica stops leading. Not awaited. A failure is logged.                                                                                    |
 
 ## Configuration
 
@@ -123,7 +142,8 @@ in a test the same clock goes to `MemoryLockBackend`.
 
 The logger writes one record per lock operation. Routine records are at `debug`, and `trace` for an attempt that found
 the key held. A `warn` is written for each timed-out acquisition, each backend failure, each key granted after its lease
-ran out, each lost lease, each release after the lease lapsed and each `once` function that outlived its lease.
+ran out, each lost lease, each release after the lease lapsed, each `once` function that outlived its lease and each
+election callback that fails.
 
 ### Configuration tree
 
@@ -172,11 +192,12 @@ has no prefix, `DISTLOCK__TTL=30s` sets the lease, and an underscore inside a se
 
 ## Backends
 
-| Backend                                                                            | Entry point                             | Keys live in                                         |
-| ---------------------------------------------------------------------------------- | --------------------------------------- | ---------------------------------------------------- |
-| `new MemoryLockBackend(options?: { clock?: LockClock })`                           | `@caffeinejs/distlock/backend/memory`   | One process, one instance                            |
-| `new RedisLockBackend(client: RedisLockClient, options?: RedisLockBackendOptions)` | `@caffeinejs/distlock/backend/redis`    | One Redis or Valkey server                           |
-| `new BunRedisLockBackend(client: RedisClient, options?: RedisLockBackendOptions)`  | `@caffeinejs/distlock/backend/redisbun` | One Redis or Valkey server, through Bun's own client |
+| Backend                                                                                     | Entry point                             | Keys live in                                         |
+| ------------------------------------------------------------------------------------------- | --------------------------------------- | ---------------------------------------------------- |
+| `new MemoryLockBackend(options?: { clock?: LockClock })`                                    | `@caffeinejs/distlock/backend/memory`   | One process, one instance                            |
+| `new RedisLockBackend(client: RedisLockClient, options?: RedisLockBackendOptions)`          | `@caffeinejs/distlock/backend/redis`    | One Redis or Valkey server                           |
+| `new BunRedisLockBackend(client: RedisClient, options?: RedisLockBackendOptions)`           | `@caffeinejs/distlock/backend/redisbun` | One Redis or Valkey server, through Bun's own client |
+| `new PostgresLockBackend(client: PostgresLockClient, options?: PostgresLockBackendOptions)` | `@caffeinejs/distlock/backend/postgres` | One table of a PostgreSQL database                   |
 
 `MemoryLockBackend` draws its fencing tokens from one counter per instance, which starts again at 1 in a new one. A
 store that kept the last token of an earlier process refuses the writes of the next while its numbers are lower. Its
@@ -200,6 +221,24 @@ It defaults to `'locks:'`, and `''` puts nothing in front. Both Redis entry poin
 Backends with different prefixes share neither locks nor fencing tokens, unless one prefix begins with the other, as
 `locks:` and `locks:k:` do. A new prefix starts its counter at 1. On a Redis Cluster the prefix needs a hash tag, such as
 `{locks}:`: the counter and every lock are then in one slot, which one shard serves.
+
+`PostgresLockClient` is any object with `query(text: string, values?: unknown[]): Promise<{ rows: unknown[] }>`: a `pg`
+`Pool` and a PGlite instance satisfy it. The client is the caller's, never connected or closed by the backend. Close it
+after the application.
+
+`PostgresLockBackendOptions` has one member, `table`, an identifier of at most 63 characters, optionally schema-qualified. It defaults to
+`'distlock_locks'`. `PostgresLockBackend.schema(table?: string): readonly string[]` returns the statements that create
+the table, each of which can run again. The constructor and `schema` throw `ErrDistLockConfiguration` for a name that is
+not an identifier.
+
+| Column          | Type          | Holds                                                              |
+| --------------- | ------------- | ------------------------------------------------------------------ |
+| `key`           | `text`        | The lock's key. Primary key                                        |
+| `holder_id`     | `text`        | The holder ID, `NULL` once released                                |
+| `fencing_token` | `bigint`      | The last fencing token of the key, from one sequence for the table |
+| `expires_at`    | `timestamptz` | When the lease runs out, on the database's clock                   |
+
+A row stays after its key is released. [Old rows](../README.md#old-rows) has the statement that deletes them.
 
 ### The store contract
 
@@ -270,7 +309,7 @@ Every class extends `ErrDistLock`, which carries `code: string`.
 
 | Class                      | `code`                        | Fields                                                            | Thrown when                                                                                                                                                                                                                                                     |
 | -------------------------- | ----------------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ErrDistLockConfiguration` | `ERR_DIST_LOCK_CONFIGURATION` | None                                                              | The feature is installed without a backend or with a setting out of range; a call passes an empty key or a `retryDelay` longer than a timer can wait.                                                                                                           |
+| `ErrDistLockConfiguration` | `ERR_DIST_LOCK_CONFIGURATION` | None                                                              | The feature is installed without a backend or with a setting out of range; a call passes an empty key or a `retryDelay` longer than a timer can wait; `PostgresLockBackend` is given a table name that is not an identifier.                                    |
 | `ErrLockNotAcquired`       | `ERR_LOCK_NOT_ACQUIRED`       | `key`, `wait`, `reason: 'taken' \| 'shutdown'`                    | `taken`: `acquire` or `withLock` spent its whole `wait` budget without taking the key. `shutdown`: the lock service is disposed and grants no more locks. `wait` is the budget the call had, not the time it spent, and `0` from `once`.                        |
 | `ErrLockFencingToken`      | `ERR_LOCK_FENCING_TOKEN`      | `cause`                                                           | A backend grants a key with a fencing token that is not a positive safe integer. `cause` is the failure of handing the key back, when there was one.                                                                                                            |
 | `ErrLockLost`              | `ERR_LOCK_LOST`               | `key`, `fencingToken`, `reason: 'taken' \| 'lapsed'`              | Not thrown by the service's own calls: it is what `Lock.signal` aborts with when the lease is lost, and reaches a caller when the work rethrows the signal's reason. `taken`: the backend refused to extend it. `lapsed`: it ran out with no renewal confirmed. |
@@ -306,7 +345,7 @@ sub-event every call reaches, and by then the context carries its outcome.
 
 | Union            | Values                                                      | Meaning                                                                                                                                                                 |
 | ---------------- | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `AcquireMode`    | `'try'`, `'wait'`, `'once'`                                 | Which call the acquisition came from: `tryAcquire`, `acquire`, or the one inside `once`.                                                                                |
+| `AcquireMode`    | `'try'`, `'wait'`, `'once'`                                 | Which call the acquisition came from. `try` is `tryAcquire` or one attempt of `lead`, `wait` is `acquire` or `withLock`, and `once` is the one inside `once`.           |
 | `AcquireOutcome` | `'acquired'`, `'held'`, `'timeout'`, `'aborted'`, `'error'` | `held` is a single attempt that found the key taken. `timeout` is `acquire` spending its whole `wait`. `aborted` is the caller's signal, or the service being disposed. |
 | `ExtendOutcome`  | `'extended'`, `'lost'`, `'error'`                           | `lost` means the backend no longer holds the key under this lease's holder ID.                                                                                          |
 | `LostReason`     | `'taken'`, `'lapsed'`                                       | `taken`: the backend refused to extend the lease. `lapsed`: it ran out with no renewal confirmed.                                                                       |
@@ -357,5 +396,10 @@ aborted acquisition does not.
 | `distlock.once`             | Counter   | `{call}`    | `distlock.outcome`, `distlock.lapsed` |
 
 Every metric also carries `distlock.key.label` when `keyLabel` returns one. `distlock.acquire.attempts` and
-`distlock.contended` count attempts, whose pause grows the longer a key stays held, so fewer of them are made per second
-the longer a caller waits. `distlock.acquire.duration` measures the wait itself: alert on it.
+`distlock.contended` count attempts. For `acquire` and `withLock` their pause grows the longer a key stays held, so fewer
+of them are made per second the longer a caller waits. `distlock.acquire.duration` measures the wait itself: alert on it
+for the mode `wait`.
+
+A replica that takes part in an election with `lead` and does not lead makes an attempt about every third of its `ttl`,
+for as long as it follows. Each is an acquisition of its own with the mode `try`, and one that finds the key held counts
+in `distlock.contended`, which carries no mode.

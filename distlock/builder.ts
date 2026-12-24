@@ -9,6 +9,7 @@ import { errMessage } from '@caffeinejs/std/err'
 import type { DistLockBackend } from './backend.js'
 import type { LockClock } from './clock.js'
 import { CaffeineDistLock, DEFAULT_INSTANCE, DistLock, IDistLock } from './distlock.js'
+import { kWithdraw } from './election.js'
 import { ErrDistLockConfiguration } from './errors.js'
 import type { LockEventMap } from './observability/channels.js'
 import { DEFAULT_DIST_LOCK_OPTIONS, type DistLockConfig, type DistLockOptions } from './options.js'
@@ -39,6 +40,8 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
   #backendTimeout: Duration | undefined
   #clock: LockClock | undefined
   #logger: Logger | false | undefined
+  // The service this feature binds, once it is created: what post-processors put in its place does not reach here.
+  #service: CaffeineDistLock | undefined
   readonly #listeners: Array<[event: keyof LockEventMap, listener: Listener]> = []
 
   constructor(name: string = DEFAULT_INSTANCE, configure?: FeatureConfigurer<never, C>) {
@@ -104,7 +107,8 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
    *
    * Left unset, it is the application logger's child named `distlock`. The records are one per lock operation:
    * routine ones at `debug` (`trace` for an attempt that found the key held), and a `warn` for each timed-out
-   * acquisition, each backend failure, each key granted after its lease ran out and each lost lease.
+   * acquisition, each backend failure, each key granted after its lease ran out, each lost lease and each election callback
+   * that fails.
    */
   logger(logger: Logger | false): this {
     this.#logger = logger
@@ -216,6 +220,10 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
 
     // Before post-processors see the service, so none receives it without its listeners.
     const attach = <T extends DistLock>(_ctx: unknown, service: T): T => {
+      if (service instanceof CaffeineDistLock) {
+        this.#service = service
+      }
+
       for (const [event, listener] of listeners) {
         ;(service.events as EventEmitter).on(event, listener)
       }
@@ -236,6 +244,11 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
         t.toClass(CaffeineDistLock, injections).lifetime(Scopes.SINGLETON).intercept(attach),
       )
     }
+  }
+
+  // Before any component is destroyed: a follower must not become the leader for a component that is already gone.
+  protected override onStop(): void {
+    this.#service?.[kWithdraw]()
   }
 }
 

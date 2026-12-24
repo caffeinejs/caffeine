@@ -4,6 +4,7 @@ import { CaffeineIoC } from '@caffeinejs/di'
 import {
   Controller,
   ErrConfiguration,
+  ErrHTTPNotFound,
   Get,
   Header,
   Post,
@@ -11,6 +12,8 @@ import {
   Status,
   cors,
   createWebApplication,
+  version,
+  type IContext,
 } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
 import { MiB } from '@caffeinejs/std/bytes'
@@ -24,6 +27,7 @@ import {
   CacheInvalidate,
   ErrCacheStoreTimeout,
   HTTPCaching,
+  type CacheControlOptions,
   type CacheErrorEvent,
   type CacheMissEvent,
   type CacheObserver,
@@ -415,6 +419,252 @@ describe('a response left out of the store', () => {
     expect(hit.headers.get('vary')).toBe('Origin')
     expect(hit.headers.get('access-control-allow-origin')).toBe('https://b.example')
     expect(skips).toEqual([])
+  })
+
+  describe('names a request header in its own Vary', () => {
+    const alice = { headers: { cookie: 'user=alice' } }
+    const bob = { headers: { cookie: 'user=bob' } }
+
+    /** Answers with the cookie it was asked with, under the `Vary` given, if any. */
+    const page = (vary?: string) => (ctx: IContext) => {
+      if (vary !== undefined) {
+        ctx.header('Vary', vary)
+      }
+      return `for ${ctx.req.header('cookie')}`
+    }
+
+    async function start(...routers: Router<any, any, any, any, any>[]) {
+      const skips: CacheSkipEvent[] = []
+      const app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
+        .use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).observer({ onSkip: e => skips.push(e) })))
+        .mount(...routers)
+      close = () => app.close()
+      await app.bootstrap()
+
+      return { app, skips }
+    }
+
+    function cached(path: string, vary: string | undefined, options: CacheControlOptions = {}) {
+      return new Router(path)
+        .get('/')
+        .config({ cache: { ttl: 60 * Second, ...options } })
+        .handler(page(vary))
+    }
+
+    // RFC 9111 §4.1: a stored answer is only for a request whose headers named by `Vary` match.
+    it.each(['Cookie', 'Origin, cookie', 'Accept-Encoding, Cookie', 'Accept-Language', 'Accept-Version', '*'])(
+      '%s, which the route does not list: it is not stored, and no other client gets it',
+      async vary => {
+        const { app, skips } = await start(cached('/page', vary))
+
+        await app.request('/page', alice)
+        const other = await app.request('/page', bob)
+
+        expect(await other.text()).toBe('for user=bob')
+        expect(other.headers.get('x-cache')).toBe('MISS')
+        expect(skips.map(skip => skip.reason)).toEqual(['uncovered-vary', 'uncovered-vary'])
+      },
+    )
+
+    it('which the route lists, in any case: each value has its own entry', async () => {
+      const { app, skips } = await start(cached('/page', 'Cookie', { vary: ['cookie'] }))
+
+      await app.request('/page', alice)
+      const other = await app.request('/page', bob)
+      const again = await app.request('/page', alice)
+
+      expect(other.headers.get('x-cache')).toBe('MISS')
+      expect(await other.text()).toBe('for user=bob')
+      expect(again.headers.get('x-cache')).toBe('HIT')
+      expect(await again.text()).toBe('for user=alice')
+      expect(skips).toEqual([])
+    })
+
+    it('two of them, one of which the route lists: it is not stored', async () => {
+      const { app, skips } = await start(cached('/page', 'Accept-Language, Cookie', { vary: ['Accept-Language'] }))
+
+      await app.request('/page', alice)
+      const other = await app.request('/page', bob)
+
+      expect(await other.text()).toBe('for user=bob')
+      expect(other.headers.get('x-cache')).toBe('MISS')
+      expect(skips.map(skip => skip.reason)).toEqual(['uncovered-vary', 'uncovered-vary'])
+    })
+
+    it('on a route with a key function: it is stored once the route lists the header', async () => {
+      const key: CacheControlOptions['key'] = req => `${req.path}:${req.header('cookie')}`
+      const { app, skips } = await start(
+        cached('/unlisted', 'Cookie', { key }),
+        cached('/listed', 'Cookie', { key, vary: ['Cookie'] }),
+      )
+
+      await app.request('/unlisted', alice)
+      const unlisted = await app.request('/unlisted', alice)
+      await app.request('/listed', alice)
+      const listed = await app.request('/listed', alice)
+      const other = await app.request('/listed', bob)
+
+      expect(unlisted.headers.get('x-cache')).toBe('MISS')
+      expect(listed.headers.get('x-cache')).toBe('HIT')
+      expect(other.headers.get('x-cache')).toBe('MISS')
+      expect(await other.text()).toBe('for user=bob')
+      expect(skips.map(skip => [skip.route.url, skip.reason])).toEqual([
+        ['/unlisted', 'uncovered-vary'],
+        ['/unlisted', 'uncovered-vary'],
+      ])
+    })
+
+    // What `compression()` leaves of an answer for a client that takes no coding.
+    it('Accept-Encoding, and is sent in no coding: it is stored', async () => {
+      const { app, skips } = await start(cached('/page', 'Accept-Encoding'))
+
+      const miss = await app.request('/page', alice)
+      const hit = await app.request('/page', alice)
+
+      expect(miss.headers.get('x-cache')).toBe('MISS')
+      expect(hit.headers.get('x-cache')).toBe('HIT')
+      expect(hit.headers.get('vary')).toBe('Accept-Encoding')
+      expect(skips).toEqual([])
+    })
+
+    it('on a line of its own after another: it is not stored', async () => {
+      const { app, skips } = await start(
+        new Router('/page')
+          .get('/')
+          .config({ cache: { ttl: 60 * Second } })
+          .handler(ctx => {
+            ctx.header('Vary', 'Origin').header('Vary', 'Cookie', { append: true })
+            return `for ${ctx.req.header('cookie')}`
+          }),
+      )
+
+      await app.request('/page', alice)
+      const other = await app.request('/page', bob)
+
+      expect(await other.text()).toBe('for user=bob')
+      expect(skips.map(skip => skip.reason)).toEqual(['uncovered-vary', 'uncovered-vary'])
+    })
+
+    it.each(['before', 'after'])(
+      "from an application's onSend hook added %s the cache: it is not stored",
+      async order => {
+        const skips: CacheSkipEvent[] = []
+        const caching = HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).observer({ onSkip: e => skips.push(e) }))
+        const speak = (ctx: IContext) => void ctx.header('Vary', 'Cookie')
+        const app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
+        if (order === 'before') {
+          app.onSend(speak).use(caching)
+        } else {
+          app.use(caching).onSend(speak)
+        }
+        app.mount(cached('/page', undefined))
+        close = () => app.close()
+        await app.bootstrap()
+
+        await app.request('/page', alice)
+        const other = await app.request('/page', bob)
+
+        expect(await other.text()).toBe('for user=bob')
+        expect(skips.map(skip => skip.reason)).toEqual(['uncovered-vary', 'uncovered-vary'])
+      },
+    )
+
+    it('on a streamed answer: it goes out whole and is not stored', async () => {
+      const { app, skips } = await start(
+        new Router('/page')
+          .get('/')
+          .config({ cache: { ttl: 60 * Second } })
+          .handler(ctx => new Response(new Blob([page()(ctx)]).stream(), { headers: { vary: 'Cookie' } })),
+      )
+
+      const own = await (await app.request('/page', alice)).text()
+      const other = await (await app.request('/page', bob)).text()
+
+      expect([own, other]).toEqual(['for user=alice', 'for user=bob'])
+      expect(skips.map(skip => skip.reason)).toEqual(['uncovered-vary', 'uncovered-vary'])
+    })
+
+    it('on a public route asked with credentials: it is not stored', async () => {
+      const { app, skips } = await start(
+        new Router('/page')
+          .get('/')
+          .config({ cache: { ttl: 60 * Second, privacy: 'public' } })
+          .handler(ctx => {
+            ctx.header('Vary', 'Authorization')
+            return `for ${ctx.req.header('authorization')}`
+          }),
+      )
+
+      await app.request('/page', { headers: { authorization: 'Bearer alice' } })
+      const other = await app.request('/page', { headers: { authorization: 'Bearer bob' } })
+
+      expect(await other.text()).toBe('for Bearer bob')
+      expect(skips.map(skip => skip.reason)).toEqual(['uncovered-vary', 'uncovered-vary'])
+    })
+
+    it('on an answer that revalidates the client: a 304 with its Vary, not stored', async () => {
+      const { app, skips } = await start(
+        new Router('/page')
+          .get('/')
+          .config({ cache: { ttl: 60 * Second } })
+          .handler(ctx => {
+            ctx.header('Vary', 'Cookie').header('ETag', '"1"')
+            return 'x'
+          }),
+      )
+
+      const res = await app.request('/page', { headers: { 'if-none-match': '"1"' } })
+      const next = await app.request('/page')
+
+      expect(res.status).toBe(304)
+      expect(res.headers.get('vary')).toBe('Cookie')
+      expect(next.headers.get('x-cache')).toBe('MISS')
+      expect(skips.map(skip => skip.reason)).toEqual(['uncovered-vary', 'uncovered-vary'])
+    })
+
+    // The body of a thrown error is negotiated on Accept.
+    it('on a thrown 404 the route stores: only a route that lists Accept keeps it', async () => {
+      const missing = (path: string, options: CacheControlOptions) =>
+        new Router(path)
+          .get('/')
+          .config({ cache: { ttl: 60 * Second, statusCodes: [200, 404], ...options } })
+          .handler(() => {
+            throw new ErrHTTPNotFound()
+          })
+      const { app, skips } = await start(missing('/unlisted', {}), missing('/listed', { vary: ['Accept'] }))
+      const json = { headers: { accept: 'application/json' } }
+
+      await app.request('/unlisted', json)
+      const unlisted = await app.request('/unlisted', json)
+      await app.request('/listed', json)
+      const listed = await app.request('/listed', json)
+
+      expect([unlisted.status, unlisted.headers.get('x-cache')]).toEqual([404, 'MISS'])
+      expect([listed.status, listed.headers.get('x-cache')]).toEqual([404, 'HIT'])
+      expect(skips.map(skip => [skip.route.url, skip.reason])).toEqual([
+        ['/unlisted', 'uncovered-vary'],
+        ['/unlisted', 'uncovered-vary'],
+      ])
+    })
+
+    // The server tells every client of the version, on every route: no handler varied on it.
+    it('only because another route is versioned: it is stored, and still tells clients of the version', async () => {
+      const { app, skips } = await start(
+        cached('/plain', undefined),
+        new Router('/versioned')
+          .config(version('1.0.0'))
+          .get('/')
+          .handler(() => 'v1'),
+      )
+
+      const miss = await app.request('/plain')
+      const hit = await app.request('/plain')
+
+      expect(miss.headers.get('vary')).toBe('Accept-Version')
+      expect(hit.headers.get('x-cache')).toBe('HIT')
+      expect(hit.headers.get('vary')).toBe('Accept-Version')
+      expect(skips).toEqual([])
+    })
   })
 
   // A handler that returned nothing: the server sends an empty body, and there is nothing to hash or replay.

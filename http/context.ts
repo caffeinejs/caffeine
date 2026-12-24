@@ -154,7 +154,8 @@ export interface IContext<
 
   /**
    * Aborts when the client leaves before the answer is out, or the answer could not leave whole, and on a timed route
-   * when its handler timeout fires. An answer sent in full never aborts it, so work a handler started may outlive the
+   * when its handler timeout fires. Its `reason` is the stream's own error when a streamed answer that failed part-way is
+   * what aborts it. An answer sent in full never aborts it, so work a handler started may outlive the
    * answer under it.
    */
   get signal(): AbortSignal

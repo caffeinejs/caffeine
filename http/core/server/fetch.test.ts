@@ -264,6 +264,56 @@ describe('fetchPlatform', () => {
     expect(trace).toEqual(['onRequestAborted', 'onRequestEnd'])
   })
 
+  it.each([true, false])(
+    'aborts ctx.signal with the failure of a body whose source fails (onRequestAborted: %s)',
+    async watching => {
+      const failure = new Error('the source failed')
+      let pulled = false
+      const { served, ended } = await ending(
+        [],
+        () =>
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (pulled) {
+                throw failure
+              }
+              pulled = true
+              controller.enqueue(new TextEncoder().encode('first'))
+            },
+          }),
+        watching,
+      )
+
+      await expect((await served.fetch(new Request('http://x/s'))).text()).rejects.toBe(failure)
+
+      expect((await ended).signal.reason).toBe(failure)
+    },
+  )
+
+  it('tells an onRequestAborted hook the failure of the body, not only the hooks after it', async () => {
+    const failure = new Error('the source failed')
+    const reasons: unknown[] = []
+    app = createWebApplication()
+      .onRequestAborted(ctx => void reasons.push(ctx.signal.reason))
+      .mount(
+        new Router('/s').get('/').handler(
+          () =>
+            new ReadableStream<Uint8Array>({
+              pull() {
+                throw failure
+              },
+            }),
+        ),
+      )
+    await app.bootstrap()
+
+    await expect((await app.fetch(new Request('http://x/s'))).text()).rejects.toBe(failure)
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(reasons.length).toBe(1)
+    expect(reasons[0]).toBe(failure)
+  })
+
   it("runs onRequestAborted for an aborted request and fails its body with the caller's reason", async () => {
     const trace: string[] = []
     const { served, ended } = await ending(trace, twoChunks)

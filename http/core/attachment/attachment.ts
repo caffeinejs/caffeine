@@ -10,6 +10,8 @@ import { notModified, preconditionFailed, rangeHolds, type Validators } from '..
 import { ErrConfiguration } from '../error/common.js'
 import { ErrHTTPPreconditionFailed } from '../error/http.js'
 import { byteRanges, multipartByteRanges } from '../range/range.js'
+import { discardChunk, dropReporter, noop, onStreamError } from '../server/answer.js'
+import type { Context } from '../server/context.js'
 import { contentDisposition } from './_disposition.js'
 
 // The largest end offset Node's `Blob.slice` takes: it asserts a 32-bit one, aborting the process past it.
@@ -132,6 +134,8 @@ class AttachmentResult extends Responder {
     readonly options: AttachmentOptions,
   ) {
     super()
+    // It may fail before it is answered with, while an async `onAfterHandler` hook runs.
+    onStreamError(body, noop)
   }
 
   respond(ctx: IContext): ActionResult {
@@ -191,7 +195,7 @@ class AttachmentResult extends Responder {
  */
 function preconditions(ctx: IContext, body: AttachmentBody, options: AttachmentOptions): boolean {
   if (preconditionFailed(ctx.req.header('if-match'), ctx.req.header('if-unmodified-since'), options)) {
-    discard(body)
+    discard(ctx, body)
     throw new ErrHTTPPreconditionFailed(undefined, {
       headers: {
         ...(options.etag === undefined ? {} : { etag: options.etag }),
@@ -201,7 +205,7 @@ function preconditions(ctx: IContext, body: AttachmentBody, options: AttachmentO
   }
 
   if (notModified(ctx.req.header('if-none-match'), ctx.req.header('if-modified-since'), options)) {
-    discard(body)
+    discard(ctx, body)
     ctx.status(304)
     return true
   }
@@ -273,13 +277,8 @@ function partType(ctx: IContext, sized: NodeBlob | Uint8Array<ArrayBuffer>): str
 }
 
 /** Closes a stream a 304 or a 412 leaves unread, so a file behind it is closed too. */
-function discard(body: AttachmentBody): void {
-  if (body instanceof ReadableStream) {
-    // A stream that fails as it closes has nobody left to tell.
-    body.cancel().catch(() => undefined)
-  } else if ('destroy' in body) {
-    body.destroy()
-  }
+function discard(ctx: IContext, body: AttachmentBody): void {
+  discardChunk(body, dropReporter(ctx as unknown as Context))
 }
 
 /**
