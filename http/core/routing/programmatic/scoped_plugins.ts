@@ -134,7 +134,7 @@ export class ScopedPlugins {
     stack.push(state)
 
     try {
-      const path = scopePathOf(parentPath, state.builder.toRouteGroup().prefix, state)
+      const path = scopePathOf(parentPath, state)
       const chain = [...parentChain, { key: state, path }]
 
       let registered = this.#places.get(chain)
@@ -184,7 +184,7 @@ export class ScopedPlugins {
         )
       }
 
-      const path = scopePathOf(parentChain.at(-1)?.path ?? '', state.builder.toRouteGroup().prefix, state)
+      const path = scopePathOf(parentChain.at(-1)?.path ?? '', state)
       const chain = [...parentChain, { key: state, path }]
 
       if (this.#places.get(chain) === undefined) {

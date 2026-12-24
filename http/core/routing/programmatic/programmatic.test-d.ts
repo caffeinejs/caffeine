@@ -137,14 +137,6 @@ declare const oneOfTwo: '/users' | '/teams/:team'
 new Router(oneOfTwo)
 declare const literalUnion: '/users' | '/teams'
 new Router(literalUnion)
-// A plugin's group prefix is a router path too.
-new Router().extend(group => {
-  group.prefix('/tenants')
-  // @ts-expect-error A group prefix holds no parameter
-  group.prefix('/tenants/:id')
-  // @ts-expect-error A group path holds no parameter
-  group.path('/tenants/:id')
-})
 
 // What a `.vars(...)` function returns is read as it is where the function has run, and as possibly `undefined` at the
 // points that may run without it.

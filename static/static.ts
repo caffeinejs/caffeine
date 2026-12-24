@@ -677,7 +677,7 @@ function serveFiles(mounts: readonly PreparedMount[], log: StaticLog): HTTPPlugi
         .schema({ response: responses })
 
       if (documented) {
-        chain.detail('http', { head: true })
+        chain.detail({ head: true })
       }
 
       chain.handler(handler)
@@ -1138,7 +1138,7 @@ function routeOf(
 function staticRouter(mine: symbol, documented: boolean): Router {
   const router = new Router().name('Static')
 
-  return (documented ? router : router.detail('http', { internal: true })).config({ staticRoute: mine })
+  return (documented ? router : router.detail({ internal: true })).config({ staticRoute: mine })
 }
 
 /** The parameters of the route `matcher` hands `url` to, or `undefined` for none or a spelling it cannot decode. */

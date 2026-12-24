@@ -3,8 +3,11 @@ import {
   RouteBuilder,
   routeURL,
   type Route,
+  type RouteDetail,
   type RouteGroup,
   type RouteGroupBuilder,
+  type RouteGroupDetail,
+  type RouteOptions,
 } from '@caffeinejs/http'
 import { getRouteGroup, registerRouteGroup } from '@caffeinejs/http/decorators/registrar'
 
@@ -35,7 +38,13 @@ export function fixtureRouter(
 
   const spec = getRouteGroup(key)!.toRouteGroup<unknown>()
 
-  const group: RouteGroup = { path: spec.path, name, target: key, detail: spec.detail }
+  const level = spec.levels?.[0]
+  const group: RouteGroup = {
+    path: spec.path,
+    name,
+    target: key,
+    detail: level?.detail && fold<RouteGroupDetail>(level.detail),
+  }
 
   return spec.routes.map((route): Route<unknown> => {
     // Mirrors buildRouting: anything declared at either level is protection unless the result is public.
@@ -60,10 +69,11 @@ export function fixtureRouter(
       name: route.name,
       schema: route.schema,
       statusCode: route.statusCode,
-      // Empty, as on a compiled route that declares none: no response headers, no constraints.
+      // Empty, as on a compiled route that declares none.
       header: new Map(),
-      options: {},
-      detail: route.detail,
+      // A route's key replaces its group's, as the levels are laid over each other while routes compile.
+      options: fold<Partial<RouteOptions>>([...(level?.options ?? []), ...(route.options ?? [])]),
+      detail: route.detail && fold<RouteDetail>(route.detail),
       authorization: {
         hasProtection: authz !== undefined && !authz.allowAnonymous,
         options: authz,
@@ -71,6 +81,11 @@ export function fixtureRouter(
       },
     }
   })
+}
+
+/** One level's inputs laid over each other. A fixture writes plain objects, never a function. */
+function fold<T>(inputs: ReadonlyArray<T | ((...args: never[]) => unknown)>): T {
+  return Object.assign({}, ...inputs)
 }
 
 /** A route builder with the method, path and name already set. */

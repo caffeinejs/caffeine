@@ -28,7 +28,7 @@ export interface RouterState {
   readonly builder: RouteGroupBuilder
   /** Its path as mounted: the path given to `mount(path, ...)`, then its own. */
   readonly path: string
-  /** The path given to `mount(path, ...)`: where it is mounted under its parent, ahead of its group prefix. */
+  /** The path given to `mount(path, ...)`: where it is mounted under its parent, ahead of its own path. */
   readonly at?: string
   name?: string
   /** What it is given: what the group it is written in had injected when it was opened, then its own. */

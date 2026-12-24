@@ -1,7 +1,6 @@
 import { REQUEST_HOOK_NAMES } from '../lifecycle/lifecycle.js'
 import type { AuthoredHooks } from '../lifecycle/route_definition.js'
-import { mergeInto } from './_merge.js'
-import type { RouteAuthz, RouteAuthzOptions, RouteGroupDetail, RouteGroupSpec } from './spec.js'
+import type { RouteAuthz, RouteAuthzOptions, RouteGroupSpec } from './spec.js'
 
 /**
  * Adds one declaration to what a group or a route has declared so far.
@@ -90,36 +89,12 @@ export function inheritGroupSpec<R>(outer: RouteGroupSpec<R>, inner: RouteGroupS
     bodyLimit: inner.bodyLimit ?? outer.bodyLimit,
     timeout: inner.timeout ?? outer.timeout,
     authz: mergeAuthz(outer.authz, inner.authz),
-    options: concat(outer.options, inner.options),
-    detail: mergeDetail(outer.detail, inner.detail),
+    levels: concat(outer.levels, inner.levels),
     guards: concat(outer.guards, inner.guards),
     hooks: concatHooks(outer.hooks, inner.hooks),
     catchBy: inner.catchBy?.length ? inner.catchBy : outer.catchBy,
     labels: mergeMap(inner.labels, outer.labels),
   }
-}
-
-/**
- * Combines two groups' detail, one namespace at a time, with the inner group's value merged over the outer's.
- *
- * Per namespace rather than a flat overwrite: two groups annotating different packages both keep theirs, and a
- * namespace both declare folds through the same `mergeValue` every other spec field uses.
- */
-function mergeDetail(
-  outer: RouteGroupDetail | undefined,
-  inner: RouteGroupDetail | undefined,
-): RouteGroupDetail | undefined {
-  if (outer === undefined) {
-    return inner
-  }
-  if (inner === undefined) {
-    return outer
-  }
-
-  const merged: Record<string, unknown> = { ...outer }
-  mergeInto(merged, inner)
-
-  return merged as RouteGroupDetail
 }
 
 function mergeMap<K, V>(outer: Map<K, V> | undefined, inner: Map<K, V> | undefined): Map<K, V> | undefined {

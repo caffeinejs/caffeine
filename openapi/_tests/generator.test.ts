@@ -87,12 +87,12 @@ describe('generateDocument', () => {
   it('throws on a duplicate operationId, naming both sites', () => {
     const a = fixtureRouter(
       '/a',
-      r => r.routes([fixtureRoute('GET', '/', 'list').detail('openapi', { operationId: 'listThings' })]),
+      r => r.routes([fixtureRoute('GET', '/', 'list').detail({ operationId: 'listThings' })]),
       { name: 'AController' },
     )
     const b = fixtureRouter(
       '/b',
-      r => r.routes([fixtureRoute('GET', '/', 'index').detail('openapi', { operationId: 'listThings' })]),
+      r => r.routes([fixtureRoute('GET', '/', 'index').detail({ operationId: 'listThings' })]),
       { name: 'BController' },
     )
 
@@ -605,7 +605,7 @@ describe('decorator detail', () => {
   it('lets @Operation override the derived values', () => {
     const router = fixtureRouter('/pets', r =>
       r.routes([
-        fixtureRoute('GET', '/:id', 'get').detail('openapi', {
+        fixtureRoute('GET', '/:id', 'get').detail({
           summary: 'Get a pet',
           operationId: 'getPet',
           tags: ['Animals'],
@@ -627,7 +627,7 @@ describe('decorator detail', () => {
     const router = fixtureRouter('/pets', r =>
       r.routes([
         fixtureRoute('GET', '/', 'list'),
-        fixtureRoute('GET', '/secret', 'secret').detail('openapi', { hidden: true }),
+        fixtureRoute('GET', '/secret', 'secret').options({ openapi: false }),
       ]),
     )
 
@@ -653,11 +653,11 @@ describe('decorator detail', () => {
   // A caller generating a document by hand must get the same selection the plugin serves.
   it('describes only the routes include selects, with no tag for a controller it leaves empty', () => {
     const pets = fixtureRouter('/pets', r => {
-      r.detail('openapi', { name: 'Pets' })
+      r.detail({ name: 'Pets' })
       r.routes([fixtureRoute('GET', '/', 'list'), fixtureRoute('POST', '/', 'create').schema({ body: petSchema })])
     })
     const admin = fixtureRouter('/admin', r => {
-      r.detail('openapi', { name: 'Admin' })
+      r.detail({ name: 'Admin' })
       r.routes([fixtureRoute('GET', '/', 'orders')])
     })
 
@@ -674,7 +674,7 @@ describe('decorator detail', () => {
 
   it('omits a whole controller marked hidden', () => {
     const router = fixtureRouter('/internal', r => {
-      r.detail('openapi', { hidden: true })
+      r.detail({ internal: true })
       r.routes([fixtureRoute('GET', '/', 'list')])
     })
 
@@ -685,7 +685,7 @@ describe('decorator detail', () => {
 
   it('emits a top-level tag from @APIGroup', () => {
     const router = fixtureRouter('/pets', r => {
-      r.detail('openapi', { name: 'Pets', description: 'Browse and manage pets' })
+      r.detail({ name: 'Pets', description: 'Browse and manage pets' })
       r.routes([fixtureRoute('GET', '/', 'list')])
     })
 
@@ -695,15 +695,66 @@ describe('decorator detail', () => {
     expect(operationAt(document, '/pets')?.tags).toEqual(['Pets'])
   })
 
-  it('merges @APIGroup responses into every route', () => {
+  // A summary describes the route and sets no OpenAPI option, so the first route still takes the group's.
+  it('gives a route its group’s responses unless it sets its own', () => {
     const router = fixtureRouter('/pets', r => {
-      r.detail('openapi', { name: 'Pets', responses: { 500: { description: 'Something broke' } } })
-      r.routes([fixtureRoute('GET', '/', 'list')])
+      r.detail({ name: 'Pets' }).options({ openapi: { responses: { 500: { description: 'Something broke' } } } })
+      r.routes([
+        fixtureRoute('GET', '/', 'list').detail({ summary: 'List pets' }),
+        fixtureRoute('DELETE', '/', 'clear').options({ openapi: { responses: { 409: { description: 'In use' } } } }),
+      ])
     })
 
     const document = generateDocument({ routes: router, options: fixtureOptions() })
 
     expect(operationAt(document, '/pets')?.responses?.['500'].description).toBe('Something broke')
+    expect(Object.keys(operationAt(document, '/pets', 'delete')?.responses ?? {})).toEqual(['200', '409'])
+  })
+
+  it('lets a group’s explicit security replace what authorization implies', () => {
+    const router = fixtureRouter('/pets', r => {
+      r.options({ openapi: { security: [{ Key: [] }] } })
+      r.routes([fixtureRoute('GET', '/', 'list').authorize({ schemes: ['Bearer'] })])
+    })
+
+    const document = generateDocument({
+      routes: router,
+      options: fixtureOptions(),
+      schemes: new Map([['Bearer', { kind: 'http' as const, scheme: 'bearer' }]]),
+    })
+
+    expect(operationAt(document, '/pets')?.security).toEqual([{ Key: [] }])
+  })
+
+  it('lists no tag for a group whose routes are all hidden', () => {
+    const router = fixtureRouter('/pets', r => {
+      r.detail({ name: 'Pets' })
+      r.routes([
+        fixtureRoute('GET', '/', 'list').options({ openapi: false }),
+        fixtureRoute('POST', '/', 'create').detail({ internal: true }),
+        fixtureRoute('PUT', '/', 'replace').schema({ hide: true }),
+      ])
+    })
+
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
+
+    expect(document.paths).toEqual({})
+    expect(document.tags).toBe(undefined)
+  })
+
+  // A route's option replaces its router's, `false` included. `internal` on the router is what hides them all.
+  it('documents a route with its own openapi option under a group with openapi: false', () => {
+    const router = fixtureRouter('/pets', r => {
+      r.options({ openapi: false })
+      r.routes([
+        fixtureRoute('GET', '/', 'list').options({ openapi: { responses: { 404: {} } } }),
+        fixtureRoute('POST', '/', 'create').detail({ summary: 'Add a pet' }),
+      ])
+    })
+
+    const document = generateDocument({ routes: router, options: fixtureOptions() })
+
+    expect(Object.keys(document.paths?.['/pets'] ?? {})).toEqual(['get'])
   })
 
   it('merges an authored parameter description over the derived parameter', () => {
@@ -711,7 +762,7 @@ describe('decorator detail', () => {
       r.routes([
         fixtureRoute('GET', '/:id', 'get')
           .schema({ params: petIdParams })
-          .detail('openapi', { parameters: [{ name: 'id', in: 'path', description: 'The pet ID' }] }),
+          .options({ openapi: { parameters: [{ name: 'id', in: 'path', description: 'The pet ID' }] } }),
       ]),
     )
 
@@ -760,7 +811,7 @@ describe('document-level facts', () => {
 
   it('emits the declared security, external docs and tags, keeping a declared tag over the derived one', () => {
     const router = fixtureRouter('/pets', r => {
-      r.detail('openapi', { name: 'Pets', description: 'Derived' })
+      r.detail({ name: 'Pets', description: 'Derived' })
       r.routes([fixtureRoute('GET', '/', 'list')])
     })
 
@@ -783,7 +834,7 @@ describe('document-level facts', () => {
     const router = (version: '3.1.1' | '3.2.0') =>
       generateDocument({
         routes: fixtureRouter('/pets', r => {
-          r.detail('openapi', { name: 'Pets', summary: 'Pets', externalDocs: { url: 'https://pets.example' } })
+          r.detail({ name: 'Pets', summary: 'Pets', externalDocs: { url: 'https://pets.example' } })
           r.routes([fixtureRoute('GET', '/', 'list')])
         }),
         options: fixtureOptions({ version }),
@@ -817,12 +868,11 @@ describe('document-level facts', () => {
 describe('operation detail', () => {
   it('carries external docs and servers from @Operation, else servers from @APIGroup', () => {
     const router = fixtureRouter('/pets', r => {
-      r.detail('openapi', { name: 'Pets', servers: [{ url: 'https://group.example' }] })
+      r.detail({ name: 'Pets' }).options({ openapi: { servers: [{ url: 'https://group.example' }] } })
       r.routes([
-        fixtureRoute('GET', '/', 'list').detail('openapi', {
-          externalDocs: { url: 'https://list.example' },
-          servers: [{ url: 'https://route.example' }],
-        }),
+        fixtureRoute('GET', '/', 'list')
+          .detail({ externalDocs: { url: 'https://list.example' } })
+          .options({ openapi: { servers: [{ url: 'https://route.example' }] } }),
         fixtureRoute('GET', '/:id', 'get').parameters([$p.param('id')]),
       ])
     })
@@ -839,10 +889,12 @@ describe('operation detail', () => {
       r.routes([
         fixtureRoute('POST', '/', 'create')
           .schema({ body: petSchema })
-          .detail('openapi', {
-            requestBody: {
-              description: 'The pet to add',
-              content: { 'application/xml': { schema: { type: 'string' } } },
+          .options({
+            openapi: {
+              requestBody: {
+                description: 'The pet to add',
+                content: { 'application/xml': { schema: { type: 'string' } } },
+              },
             },
           }),
       ]),
@@ -867,8 +919,8 @@ describe('operation detail', () => {
         fixtureRoute('DELETE', '/:id', 'remove')
           .parameters([$p.param('id')])
           .authorize({ roles: ['admin'] })
-          .detail('openapi', { description: 'Removes a pet.' }),
-        fixtureRoute('POST', '/', 'create').detail('openapi', { description: 'Adds a pet.' }),
+          .detail({ description: 'Removes a pet.' }),
+        fixtureRoute('POST', '/', 'create').detail({ description: 'Adds a pet.' }),
       ]),
     )
 
@@ -1175,7 +1227,7 @@ describe('responses', () => {
 
   it('adds an authored status that nothing derived, with no content of its own', () => {
     const responses = responsesOf(
-      fixtureRoute('GET', '/', 'list').detail('openapi', { responses: { 599: {}, 404: { description: 'Gone' } } }),
+      fixtureRoute('GET', '/', 'list').options({ openapi: { responses: { 599: {}, 404: { description: 'Gone' } } } }),
     )
 
     expect(responses['599']).toEqual({ description: 'Response' })
@@ -1187,8 +1239,8 @@ describe('responses', () => {
     const responses = responsesOf(
       fixtureRoute('GET', '/', 'list')
         .schema({ response: { 200: petSchema } })
-        .detail('openapi', {
-          responses: { 200: { description: 'The pet' }, 400: { content: { 'text/plain': {} } } },
+        .options({
+          openapi: { responses: { 200: { description: 'The pet' }, 400: { content: { 'text/plain': {} } } } },
         }),
     )
 
@@ -1202,8 +1254,10 @@ describe('responses', () => {
   // The order a reader scans: numeric statuses, then ranges, then the catch-all.
   it('orders numeric statuses before ranges, and default last', () => {
     const responses = responsesOf(
-      fixtureRoute('GET', '/', 'list').detail('openapi', {
-        responses: { default: { description: 'Anything else' }, '4XX': { description: 'Client error' }, 404: {} },
+      fixtureRoute('GET', '/', 'list').options({
+        openapi: {
+          responses: { default: { description: 'Anything else' }, '4XX': { description: 'Client error' }, 404: {} },
+        },
       }),
     )
 
@@ -1416,7 +1470,7 @@ describe('responses', () => {
     const responses = responsesOf(
       fixtureRoute('GET', '/', 'list')
         .schema({ response: { 200: { content: { 'text/plain': {} } } } })
-        .detail('openapi', { responses: { 200: { description: 'The file' } } }),
+        .options({ openapi: { responses: { 200: { description: 'The file' } } } }),
     )
 
     expect(responses['200']).toEqual({ description: 'The file', content: { 'text/plain': {} } })
@@ -1431,7 +1485,7 @@ describe('HEAD beside a GET route', () => {
     412: { content: { 'application/problem+json': {} } },
     416: {},
   }
-  const flagged = () => fixtureRoute('GET', '/', 'file').schema({ response }).detail('http', { head: true })
+  const flagged = () => fixtureRoute('GET', '/', 'file').schema({ response }).detail({ head: true })
   const probe = () => fixtureRoute('HEAD', '/', 'probe')
 
   function documentOf(routes: Array<ReturnType<typeof fixtureRoute>>, options = fixtureOptions()) {
@@ -1470,7 +1524,7 @@ describe('HEAD beside a GET route', () => {
   })
 
   it('documents no HEAD where a hidden or excluded explicit HEAD answers', () => {
-    const hidden = () => probe().detail('openapi', { hidden: true })
+    const hidden = () => probe().options({ openapi: false })
     const excluded = fixtureOptions({ include: route => route.name !== 'probe' })
 
     for (const [routes, options] of [
@@ -1484,12 +1538,12 @@ describe('HEAD beside a GET route', () => {
   })
 
   it('keeps the generated HEAD beside a hidden explicit HEAD for one host', () => {
-    const router = fixtureRouter('/file', r => r.routes([flagged(), probe().detail('openapi', { hidden: true })]), {
+    const router = fixtureRouter('/file', r => r.routes([flagged(), probe().options({ openapi: false })]), {
       name: 'Files',
     })
     const routes = router.map(route =>
       route.name === 'probe'
-        ? { ...route, options: { constraints: new Map([['host', { value: 'example.com' }]]) } }
+        ? { ...route, options: { ...route.options, constraints: new Map([['host', { value: 'example.com' }]]) } }
         : route,
     )
 
@@ -1499,7 +1553,7 @@ describe('HEAD beside a GET route', () => {
   })
 
   it('counts an empty constraints map on a hidden explicit HEAD as unconstrained', () => {
-    const router = fixtureRouter('/file', r => r.routes([flagged(), probe().detail('openapi', { hidden: true })]), {
+    const router = fixtureRouter('/file', r => r.routes([flagged(), probe().options({ openapi: false })]), {
       name: 'Files',
     })
     const routes = router.map(route =>

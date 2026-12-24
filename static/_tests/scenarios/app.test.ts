@@ -79,7 +79,7 @@ const clientRoute = (ctx: IContext) => (isDocumentRequest(ctx) ? shellDocument(c
 
 const publicPages = () =>
   new Router()
-    .detail('http', { internal: true })
+    .detail({ internal: true })
     .authorize({ allowAnonymous: true })
     .get('/', shellDocument)
     .get('/index.html', shellDocument)
@@ -89,7 +89,7 @@ const publicPages = () =>
 
 const memberPages = () =>
   new Router()
-    .detail('http', { internal: true })
+    .detail({ internal: true })
     .authorize()
     .get('/dashboard', shellDocument)
     .get('/dashboard/*', clientRoute)
@@ -100,7 +100,7 @@ const memberPages = () =>
 
 const adminPages = () =>
   new Router()
-    .detail('http', { internal: true })
+    .detail({ internal: true })
     .authorize({ roles: ['admin'] })
     .get('/admin', shellDocument)
     .get('/admin/*', clientRoute)

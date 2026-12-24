@@ -5,6 +5,7 @@ import type { HTTPSetupContext } from '../../plugin.js'
 import { ErrConfiguration } from '../error/common.js'
 import { asError, isThenable } from '../lifecycle/lifecycle.js'
 import { mergeInto, mergeValue, ownKeys, ReplacingMap } from './_merge.js'
+import type { RouteGroupLevel } from './spec.js'
 
 /**
  * What a route carries for the plugins that serve it: read with `ctx.options`, or `route.options` in an `onRoute` hook,
@@ -105,30 +106,7 @@ export function applyRouteOptions(
     const cleared = target.constraints === null || target.constraints instanceof ReplacingMap
 
     if (typeof input === 'function') {
-      let result: unknown
-      try {
-        result = input(target as Partial<RouteOptions>, context)
-      } catch (err) {
-        const failure = new ErrConfiguration(
-          errMessage(`Cannot apply the route options of "${owner}": ${reasonOf(err)}`)
-            .reference('@caffeinejs/http', ErrConfiguration)
-            .build(),
-        )
-        failure.cause = err
-        throw failure
-      }
-
-      if (isThenable(result)) {
-        // Observed, so the rejection it may still make is not reported as unhandled over this refusal.
-        Promise.resolve(result).catch(() => undefined)
-
-        throw new ErrConfiguration(
-          errMessage(`Cannot apply the route options of "${owner}": a configurer returned a promise`)
-            .solutions('Make the configurer synchronous: route options resolve while routes compile')
-            .reference('@caffeinejs/http', ErrConfiguration)
-            .build(),
-        )
-      }
+      runConfigurer(input, target as Partial<RouteOptions>, context, `the route options of "${owner}"`)
     } else {
       mergeInto(target, input)
     }
@@ -142,11 +120,42 @@ export function applyRouteOptions(
   return target as Partial<RouteOptions>
 }
 
-/** One router's or controller's route options, as a group carries them: its inputs, and whose they are. */
-export interface RouteOptionsLevel {
-  readonly inputs: readonly RouteOptionsInput[]
-  /** The router or controller that set them, named in a failure; the compiled group's name when unset. */
-  readonly owner?: string
+/**
+ * Runs a function that writes `target` from what the application resolved at start-up, `what` naming the target in a
+ * failure.
+ *
+ * @throws ErrConfiguration when it throws or returns a promise.
+ */
+export function runConfigurer<T>(
+  configure: (target: T, context: Omit<HTTPSetupContext, 'server'>) => unknown,
+  target: T,
+  context: Omit<HTTPSetupContext, 'server'>,
+  what: string,
+): void {
+  let result: unknown
+  try {
+    result = configure(target, context)
+  } catch (err) {
+    const failure = new ErrConfiguration(
+      errMessage(`Cannot apply ${what}: ${reasonOf(err)}`)
+        .reference('@caffeinejs/http', ErrConfiguration)
+        .build(),
+    )
+    failure.cause = err
+    throw failure
+  }
+
+  if (isThenable(result)) {
+    // Observed, so the rejection it may still make is not reported as unhandled over this refusal.
+    Promise.resolve(result).catch(() => undefined)
+
+    throw new ErrConfiguration(
+      errMessage(`Cannot apply ${what}: a configurer returned a promise`)
+        .solutions('Make the configurer synchronous: it runs while routes compile')
+        .reference('@caffeinejs/http', ErrConfiguration)
+        .build(),
+    )
+  }
 }
 
 /**
@@ -155,16 +164,16 @@ export interface RouteOptionsLevel {
  * under it.
  */
 export function resolveRouteOptionLevels(
-  levels: readonly RouteOptionsLevel[],
+  levels: readonly RouteGroupLevel[],
   context: Omit<HTTPSetupContext, 'server'>,
   owner: string,
-  resolved: WeakMap<RouteOptionsLevel, Partial<RouteOptions>>,
+  resolved: WeakMap<RouteGroupLevel, Partial<RouteOptions>>,
 ): Partial<RouteOptions> {
   let layered: Partial<RouteOptions> = {}
   for (const level of levels) {
     let own = resolved.get(level)
     if (own === undefined) {
-      own = applyRouteOptions(level.inputs, context, level.owner ?? owner)
+      own = applyRouteOptions(level.options, context, level.owner ?? owner)
       resolved.set(level, own)
     }
 

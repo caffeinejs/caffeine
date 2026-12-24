@@ -1,6 +1,6 @@
 export * from './builder.js'
 export * from './compile.js'
-export type * from './extension.js'
+export type { RouteDetail, RouteDetailConfigurer, RouteDetailInput, RouteGroupDetail } from './detail.js'
 export * from './inherit.js'
 export {
   literalPrefix,
@@ -12,7 +12,7 @@ export {
   type LiteralPrefix,
   type RoutePatternPart,
 } from './paths.js'
-export { RouteOptions, type RouteOptionsConfigurer, type RouteOptionsInput, type RouteOptionsLevel } from './options.js'
+export { RouteOptions, type RouteOptionsConfigurer, type RouteOptionsInput } from './options.js'
 export * from './picker.js'
 export * from './programmatic/index.js'
 export { RouteRegistry, type ServerRoutes } from './registry.js'

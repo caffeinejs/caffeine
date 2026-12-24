@@ -234,9 +234,9 @@ The OpenAPI document is generated from the routes themselves and served by the r
 There is no endpoint table to maintain here, because there is nothing to maintain it _from_: the paths,
 parameters, request bodies, response schemas and security requirements are all read out of what the routes
 already declare — `@Schema`, `@Status`, `@Authorize`/`@Roles`/`@AllowAnonymous` and the `$p` pickers on a
-controller, `.schema()` and `.authorize()` on a router. `@APIGroup`/`@Operation` (and the `apiGroup()` /
-`operation()` extensions the routers use, which are the same implementations) add only what none of those can
-express: tag descriptions, summaries and `operationId`s.
+controller, `.schema()` and `.authorize()` on a router. `@APIGroup`/`@Operation` (`.detail()` and
+`.config({ openapi })` on the routers) add only what none of those can express: tag descriptions, summaries and
+`operationId`s.
 
 One consequence worth noticing:
 

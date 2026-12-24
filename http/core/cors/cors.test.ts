@@ -739,15 +739,13 @@ describe('cors() on a router', () => {
     expect([under.status, outside.status, await outside.text()]).toEqual([404, 200, 'app'])
   })
 
-  // A trailing slash never makes another route: the policy's `OPTIONS` answers a prefixed router's root at both forms.
-  it.each(['/tenants/r', '/tenants/r/'])("answers a preflight to a prefixed router's root at %s", async url => {
+  // A trailing slash never makes another route: the policy's `OPTIONS` answers a mounted router's root at both forms.
+  it.each(['/tenants/r', '/tenants/r/'])("answers a preflight to a mounted router's root at %s", async url => {
     const built = createWebApplication().mount(
-      new Router()
-        .extend((group: { prefix(prefix: string): unknown }) => {
-          group.prefix('/tenants/r')
-        })
-        .use(cors(c => c.origins(A)))
-        .get('/', () => 'root'),
+      new Router().mount(
+        '/tenants/r',
+        new Router().use(cors(c => c.origins(A))).get('/', () => 'root'),
+      ),
     )
     app = built
     await built.bootstrap()

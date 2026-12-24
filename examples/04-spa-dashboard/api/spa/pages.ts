@@ -26,7 +26,7 @@ const clientRoute = (ctx: IContext) => (isDocumentRequest(ctx) ? shellDocument(c
  */
 export const publicPages = new Router()
   // `@caffeinejs/openapi` does not describe client routes — they are documents, not operations.
-  .detail('http', { internal: true })
+  .detail({ internal: true })
   .authorize({ allowAnonymous: true })
   .get('/', shellDocument)
   .get('/index.html', shellDocument)
@@ -43,7 +43,7 @@ export const publicPages = new Router()
  * `/dashboard/*` answers what follows `/dashboard`; `/dashboard` itself is declared and serves the shell.
  */
 export const memberPages = new Router()
-  .detail('http', { internal: true })
+  .detail({ internal: true })
   .authorize()
   .get('/dashboard', shellDocument)
   .get('/dashboard/*', clientRoute)
@@ -52,7 +52,7 @@ export const memberPages = new Router()
 
 /** Pages that need a role. A signed-in member navigating here lands on `/forbidden`; a fetch gets 403. */
 export const adminPages = new Router()
-  .detail('http', { internal: true })
+  .detail({ internal: true })
   .authorize({ roles: ['admin'] })
   .get('/admin', shellDocument)
   .get('/admin/*', clientRoute)

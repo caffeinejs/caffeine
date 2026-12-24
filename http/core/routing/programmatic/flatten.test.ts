@@ -157,18 +157,13 @@ describe('route names', () => {
     expect(flatten(pets).map(group => group.name)).toEqual(['Pets', 'PetsArchived'])
   })
 
-  // A default name follows the whole path the group serves at: two prefixed routers nested under different parents
-  // serve at different paths, and get different names.
-  it('names a prefixed nested group after its parent path, prefix and path', () => {
-    const items = () =>
-      new Router('/items')
-        .extend((group: { prefix(prefix: string): unknown }) => {
-          group.prefix('/v1')
-        })
-        .get('/', () => undefined)
+  // A default name follows the whole path the group serves at: two routers mounted under different parents serve at
+  // different paths, and get different names.
+  it('names a nested group after its parent path, mount path and path', () => {
+    const items = () => new Router('/items').get('/', () => undefined)
 
-    const names = [new Router('/east').mount(items()), new Router('/west').mount(items())].flatMap(router =>
-      flatten(router).map(group => group.name),
+    const names = [new Router('/east').mount('/v1', items()), new Router('/west').mount('/v1', items())].flatMap(
+      router => flatten(router).map(group => group.name),
     )
 
     expect(names).toEqual(['EastV1Items', 'WestV1Items'])
@@ -179,7 +174,7 @@ describe('group paths', () => {
   const flatten = (router: object) => flattenRouter(stateOf(router)!, new CaffeineIoC())
 
   // Each layer is normalized on its own and joined by concatenation: no slash is doubled or lost between them.
-  it('composes a mount path and a router path without a prefix', () => {
+  it('composes a mount path and a router path', () => {
     const groups = flatten(
       new Router().mount(
         '/api/',

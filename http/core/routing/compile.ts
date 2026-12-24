@@ -20,6 +20,7 @@ import {
   kAuthzOpts,
   PolicyEvaluator,
 } from '../security/authz/index.js'
+import { applyDetail, resolveGroupDetail, type RouteGroupDetail } from './detail.js'
 import { mergeAuthz } from './inherit.js'
 import {
   applyRouteOptions,
@@ -27,7 +28,6 @@ import {
   layerRouteOptions,
   resolveRouteOptionLevels,
   type RouteOptions,
-  type RouteOptionsLevel,
 } from './options.js'
 import {
   IRoute,
@@ -38,7 +38,7 @@ import {
   type RouteGroupHook,
   type RouteGroupScope,
 } from './route.js'
-import type { RouteAuthz, RouteSpec, RouteGroupSpec } from './spec.js'
+import type { RouteAuthz, RouteGroupLevel, RouteGroupSpec, RouteSpec } from './spec.js'
 
 /** What a route source contributes on top of the spec: identity, and how the routes are invoked. */
 export interface RouteGroupMeta<R> {
@@ -94,7 +94,8 @@ export function createRouteGroupCompiler(context: Omit<HTTPSetupContext, 'server
   const defaultScheme = container.getOptional(AuthenticationSchemeProvider)?.defaultAuthenticateScheme
 
   // A router's level is one array in every group nested under it: resolved once, its configurers run once.
-  const resolvedLevels = new WeakMap<RouteOptionsLevel, Partial<RouteOptions>>()
+  const resolvedOptions = new WeakMap<RouteGroupLevel, Partial<RouteOptions>>()
+  const resolvedDetail = new WeakMap<RouteGroupLevel, RouteGroupDetail>()
 
   return function compileRouteGroup<R>(
     spec: RouteGroupSpec<R>,
@@ -103,9 +104,9 @@ export function createRouteGroupCompiler(context: Omit<HTTPSetupContext, 'server
   ): IRouteGroup<R> {
     // Once for the group, shared by every route that sets none of its own; a route's own keys replace the group's.
     const groupOptions =
-      spec.options === undefined
+      spec.levels === undefined
         ? kNoRouteOptions
-        : Object.freeze(resolveRouteOptionLevels(spec.options, context, meta.name, resolvedLevels))
+        : Object.freeze(resolveRouteOptionLevels(spec.levels, context, meta.name, resolvedOptions))
 
     const compileRoute = (route: RouteSpec<R>): IRoute<R> => {
       const owner = `${meta.name}.${String(route.name)}`
@@ -145,9 +146,7 @@ export function createRouteGroupCompiler(context: Omit<HTTPSetupContext, 'server
         statusCode: route.statusCode,
         bodyAs: route.bodyAs,
         options,
-        // Copied, not shared: a plugin enriching the compiled route's detail from an `onRoute` hook must not
-        // write back into the spec the route was authored from.
-        detail: route.detail === undefined ? undefined : { ...route.detail },
+        detail: route.detail === undefined ? undefined : applyDetail(route.detail, context, owner),
         catchBy: buildCatchByMap(container, route.catchBy, { owner, declaredBy: '"@CatchWith"' }),
         vars: route.vars,
         guards: compileRouteGuardChain(container, compiledGuards, globalGuards, spec.guards, route.guards, owner),
@@ -189,7 +188,7 @@ export function createRouteGroupCompiler(context: Omit<HTTPSetupContext, 'server
       catchBy: buildCatchByMap(container, spec.catchBy, { owner: meta.name, declaredBy: '"@CatchWith"' }),
       // Kept on the router rather than merged down: group-level metadata describes the group, and a reader
       // that wants both levels reads them separately rather than receiving one flattened bag.
-      detail: spec.detail,
+      detail: spec.levels && resolveGroupDetail(spec.levels, context, meta.name, resolvedDetail),
       boundTo: boundTo(spec.labels),
       routes: spec.routes.map(compileRoute),
       scopes,

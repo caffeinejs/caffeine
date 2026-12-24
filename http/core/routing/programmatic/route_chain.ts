@@ -5,9 +5,9 @@ import type { Duration } from '@caffeinejs/std/duration'
 import type { ErrorHandlerRef } from '../../error/handler.js'
 import { toRouteGuards, type GuardRef } from '../../guards/guard.js'
 import { kAddHook, RequestHookAdder, type RequestHookName, type RequestHooks } from '../../lifecycle/lifecycle.js'
-import type { RouteExtension } from '../extension.js'
+import type { RouteDetail, RouteDetailInput } from '../detail.js'
 import type { RouteOptionsInput } from '../options.js'
-import type { BodyMode, RouteAuthzOptions, RouteDetail, RouteValidationSchema } from '../spec.js'
+import type { BodyMode, RouteAuthzOptions, RouteValidationSchema } from '../spec.js'
 import type { Router } from './programmatic.js'
 import type { RouteState } from './state.js'
 import type { DeclaredRoute, JoinPath, MergeDeps, RouteHandler } from './types.js'
@@ -194,35 +194,24 @@ export class RouteChain<
     return this
   }
 
-  /** Where a package attaches its own per-route metadata, under the namespace it owns. */
-  detail<K extends keyof RouteDetail>(key: K, value: RouteDetail[K]): this {
-    this.#state.builder.detail(key, value)
+  /**
+   * Describes the route to a reader of the application's routes, such as a generated document. A later call replaces
+   * the fields it sets and keeps the others. Settings a plugin acts on go through {@link config} instead.
+   *
+   * A function runs once at start-up, handed what this route's earlier calls set and the start-up configuration. It
+   * clears a field by assigning `undefined`, which a plain object does not.
+   *
+   * ```ts
+   * pets.get('/:id').detail({ summary: 'Get a pet', operationId: 'getPet' })
+   * ```
+   */
+  detail(input: RouteDetailInput<RouteDetail, C>): this {
+    this.#state.builder.detail(input)
     return this
   }
 
   protected override [kAddHook](name: RequestHookName, fn: RequestHooks<V, C, H>[RequestHookName]): void {
     this.#state.builder[name](fn as never)
-  }
-
-  /**
-   * Applies extensions to the route, in the order given.
-   *
-   * How a package describes a route it does not own: `@caffeinejs/openapi` documenting an operation. An extension is
-   * the same function a decorator passes to `configureRoute`, so a feature reads the same whichever way the route was
-   * declared. A setting a plugin reads goes through {@link config} instead.
-   *
-   * ```ts
-   * pets.get('/:id').extend(operation({ summary: 'Get a pet' }))
-   * ```
-   */
-  extend(extension: RouteExtension, ...rest: RouteExtension[]): this {
-    extension(this.#state.builder)
-
-    for (const ext of rest) {
-      ext(this.#state.builder)
-    }
-
-    return this
   }
 
   /**

@@ -16,17 +16,16 @@ import {
   type RequestHooks,
 } from '../lifecycle/lifecycle.js'
 import type { AuthoredHooks } from '../lifecycle/route_definition.js'
-import { mergeValue } from './_merge.js'
+import type { RouteDetail, RouteDetailInput, RouteGroupDetail } from './detail.js'
 import { foldAuthz } from './inherit.js'
-import type { RouteOptionsInput, RouteOptionsLevel } from './options.js'
+import type { RouteOptionsInput } from './options.js'
 import { normalizeGroupPath, normalizeRoutePath } from './paths.js'
 import type { LiteralGroupPath } from './programmatic/types.js'
 import type {
   BodyMode,
   RouteAuthz,
   RouteAuthzOptions,
-  RouteDetail,
-  RouteGroupDetail,
+  RouteGroupLevel,
   RouteGroupSpec,
   RouteInvoker,
   RouteSpec,
@@ -45,10 +44,10 @@ export class RouteGroupBuilder extends RequestHookAdder {
   #timeout?: Duration
   #authorize?: RouteAuthz
   #options?: RouteOptionsInput[]
-  // One level for every spec built from the same options: the compiler resolves a level once, so a configurer runs once
-  // however often the group is built.
-  #levels?: RouteOptionsLevel[]
-  #detail?: RouteGroupDetail
+  // One level for every spec built from the same options and detail: the compiler resolves a level once, so a
+  // configurer runs once however often the group is built.
+  #levels?: RouteGroupLevel[]
+  #detail?: RouteDetailInput<RouteGroupDetail>[]
   #errorHandlers?: Array<[Ctor<Error>, string | symbol]>
   #catchBy?: ErrorHandlerRef[]
   #guards?: RouteGuard[]
@@ -159,10 +158,10 @@ export class RouteGroupBuilder extends RequestHookAdder {
     return this
   }
 
-  /** Where a package attaches its own per-group metadata, under the namespace it owns. */
-  detail<K extends keyof RouteGroupDetail>(key: K, value: RouteGroupDetail[K]): this {
-    this.#detail ??= {}
-    this.#detail[key] = mergeValue(this.#detail[key], value) as RouteGroupDetail[K]
+  /** Describes the group itself: fields laid over those already set, or a function that writes them at start-up. */
+  detail<C = unknown>(input: RouteDetailInput<RouteGroupDetail, C>): this {
+    this.#detail = [...(this.#detail ?? []), input as RouteDetailInput<RouteGroupDetail>]
+    this.#levels = undefined
     return this
   }
 
@@ -177,8 +176,8 @@ export class RouteGroupBuilder extends RequestHookAdder {
   }
 
   toRouteGroup<R>(): RouteGroupSpec<R> {
-    if (this.#options !== undefined) {
-      this.#levels ??= [{ inputs: this.#options }]
+    if (this.#options !== undefined || this.#detail !== undefined) {
+      this.#levels ??= [{ options: this.#options ?? [], detail: this.#detail }]
     }
 
     return {
@@ -191,8 +190,7 @@ export class RouteGroupBuilder extends RequestHookAdder {
       bodyLimit: this.#bodyLimit,
       timeout: this.#timeout,
       authz: this.#authorize,
-      options: this.#levels,
-      detail: this.#detail,
+      levels: this.#levels,
       errorHandlers: this.#errorHandlers,
       catchBy: this.#catchBy,
       guards: this.#guards,
@@ -221,7 +219,7 @@ export class RouteBuilder extends RequestHookAdder {
   #bodyAs?: BodyMode
   #authorize?: RouteAuthz
   #options?: RouteOptionsInput[]
-  #detail?: RouteDetail
+  #detail?: RouteDetailInput<RouteDetail>[]
   #catchBy?: ErrorHandlerRef[]
   #guards?: RouteGuard[]
   #hooks?: Hooks
@@ -330,10 +328,9 @@ export class RouteBuilder extends RequestHookAdder {
     return this
   }
 
-  /** Where a package attaches its own per-route metadata, under the namespace it owns. */
-  detail<K extends keyof RouteDetail>(key: K, value: RouteDetail[K]): this {
-    this.#detail ??= {}
-    this.#detail[key] = mergeValue(this.#detail[key], value) as RouteDetail[K]
+  /** Describes the route: fields laid over those already set, or a function that writes them at start-up. */
+  detail<C = unknown>(input: RouteDetailInput<RouteDetail, C>): this {
+    this.#detail = [...(this.#detail ?? []), input as RouteDetailInput<RouteDetail>]
     return this
   }
 

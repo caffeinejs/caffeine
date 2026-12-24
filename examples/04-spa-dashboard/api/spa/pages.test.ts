@@ -243,7 +243,7 @@ describe('the single-page application', () => {
       const paths = Object.keys(((await res.json()) as { paths: Record<string, unknown> }).paths)
 
       expect(paths).toEqual(expect.arrayContaining(['/api/profile', '/api/projects', '/api/admin/users']))
-      // `detail('http', { internal: true })` on every client-route router keeps documents out of a document
+      // `detail({ internal: true })` on every client-route router keeps documents out of a document
       // describing operations.
       for (const path of ['/*', '/dashboard', '/admin', '/login']) {
         expect(paths, path).not.toContain(path)

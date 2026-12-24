@@ -46,7 +46,7 @@ const clientRoute = (ctx: IContext) => (isDocumentRequest(ctx) ? shellDocument(c
 /** The client routes, public or behind the provider, which is one `authorize` and nothing else. */
 function pages(gated: boolean) {
   return new Router()
-    .detail('http', { internal: true })
+    .detail({ internal: true })
     .authorize(gated ? {} : { allowAnonymous: true })
     .get('/', shellDocument)
     .get('/index.html', shellDocument)
@@ -69,7 +69,7 @@ function site(gated: boolean) {
 
 function assets() {
   return new Router()
-    .detail('http', { internal: true })
+    .detail({ internal: true })
     .authorize()
     .get('/assets/*', ctx => sendFile(ctx, ctx.req.path, dist))
 }

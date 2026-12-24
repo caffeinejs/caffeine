@@ -75,7 +75,7 @@ function probesPlugin(options: HealthOptions): HTTPPlugin {
 
     context.server.mount(
       new Router()
-        .detail('http', { internal: true })
+        .detail({ internal: true })
         .config(...options.routeOptions, { healthProbe: PROBE })
         .authorize({ allowAnonymous: true })
         .get(live)

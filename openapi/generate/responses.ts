@@ -44,7 +44,6 @@ export function deriveResponses(
   registry: ComponentRegistry,
   context: string,
   problemMediaTypes: readonly string[],
-  groupResponses: Record<number | string, ResponseDetail> | undefined,
   operationResponses: Record<number | string, ResponseDetail> | undefined,
 ): Record<string, ResponseObject> {
   const responses = new Map<string, ResponseObject>()
@@ -118,8 +117,7 @@ export function deriveResponses(
     addInferred(responses, String(options.errors.forbidden), options, registry, context, problemMediaTypes)
   }
 
-  // 4. Authored detail, merged over everything. Controller-wide first, then the operation's own.
-  applyDetail(responses, groupResponses)
+  // 4. Authored detail, merged over everything.
   applyDetail(responses, operationResponses)
 
   return Object.fromEntries([...responses].sort(byStatus))

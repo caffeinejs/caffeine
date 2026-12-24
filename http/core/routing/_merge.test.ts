@@ -1,15 +1,6 @@
 import { describe, it, expect } from 'vitest'
 
 import { mergeValue } from './_merge.js'
-import { RouteBuilder } from './builder.js'
-
-// The seam a package annotates a route through. Augmented here so the merge semantics below are pinned
-// against a real namespace rather than a cast.
-declare module './spec.js' {
-  interface RouteDetail {
-    testMerge?: unknown
-  }
-}
 
 describe('mergeValue', () => {
   it('merges objects', () => {
@@ -51,19 +42,5 @@ describe('mergeValue', () => {
 
     expect(Object.getPrototypeOf(merged)).toBe(Object.prototype)
     expect(merged.exempt).toBe(undefined)
-  })
-})
-
-describe('RouteBuilder detail merge', () => {
-  it('concats arrays on the same detail namespace', () => {
-    const route = new RouteBuilder().detail('testMerge', [1, 2]).detail('testMerge', [3]).toRoute()
-
-    expect(route.detail?.testMerge).toEqual([1, 2, 3])
-  })
-
-  it('overwrites on primitive detail namespace', () => {
-    const route = new RouteBuilder().detail('testMerge', true).detail('testMerge', false).toRoute()
-
-    expect(route.detail?.testMerge).toBe(false)
   })
 })

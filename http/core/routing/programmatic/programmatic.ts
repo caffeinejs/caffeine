@@ -7,9 +7,9 @@ import type { ErrorHandlerRef } from '../../error/handler.js'
 import { toRouteGuards, type GuardRef } from '../../guards/guard.js'
 import { kAddHook, RequestHookAdder, type RequestHookName, type RequestHooks } from '../../lifecycle/lifecycle.js'
 import { RouteBuilder, RouteGroupBuilder } from '../builder.js'
-import type { RouteGroupExtension } from '../extension.js'
+import type { RouteDetailInput, RouteGroupDetail } from '../detail.js'
 import type { RouteOptionsInput } from '../options.js'
-import type { RouteAuthzOptions, RouteGroupDetail, RouteValidationSchema } from '../spec.js'
+import type { RouteAuthzOptions, RouteValidationSchema } from '../spec.js'
 import { RouteChain } from './route_chain.js'
 import { attachState, stateOf, type RouterState } from './state.js'
 import type {
@@ -288,7 +288,7 @@ export class Router<
    *   .get('/:id', { params: $t.Object({ id: $t.Integer() }) }, (ctx, deps) => deps.svc.find(ctx.req.param().id))
    * ```
    *
-   * The chain is what a route needing a name, guards, authorization or an extension is written with: the inline
+   * The chain is what a route needing a name, guards, authorization or a detail is written with: the inline
    * form closes the route immediately, so there is nothing left to hang those on.
    */
   get<P extends string>(path: P): Chain<'GET', P, V, C, GD, GP, R, H>
@@ -501,9 +501,25 @@ export class Router<
     return this
   }
 
-  /** Where a package attaches its own per-group metadata, under the namespace it owns. */
-  detail<K extends keyof RouteGroupDetail>(key: K, value: RouteGroupDetail[K]): this {
-    this.#state.builder.detail(key, value)
+  /**
+   * Describes the router to a reader of the application's routes, such as a generated document: the name its routes are
+   * listed under, a description. A later call replaces the fields it sets and keeps the others, and a nested router
+   * starts from its parent's. Settings a plugin acts on go through {@link config} instead.
+   *
+   * A function runs once at start-up, handed what this router's earlier calls set and the start-up configuration. It
+   * clears a field by assigning `undefined`, which a plain object does not.
+   *
+   * ```ts
+   * new Router('/orders')
+   *   .configType<{ store: { name: string } }>()
+   *   .detail({ name: 'Orders' })
+   *   .detail((detail, { config }) => {
+   *     detail.description = `Orders of ${config.store.name}`
+   *   })
+   * ```
+   */
+  detail(input: RouteDetailInput<RouteGroupDetail, C>): this {
+    this.#state.builder.detail(input)
     return this
   }
 
@@ -527,23 +543,6 @@ export class Router<
    */
   use(plugin: HTTPPlugin | NamedToken<HTTPPlugin>): this {
     this.#state.uses.push(plugin)
-    return this
-  }
-
-  /**
-   * Applies extensions to the group, in the order given. They reach every route under it, nested groups included.
-   *
-   * ```ts
-   * const pets = new Router('/pets').extend(apiGroup({ name: 'Pets' }))
-   * ```
-   */
-  extend(extension: RouteGroupExtension, ...rest: RouteGroupExtension[]): this {
-    extension(this.#state.builder)
-
-    for (const ext of rest) {
-      ext(this.#state.builder)
-    }
-
     return this
   }
 

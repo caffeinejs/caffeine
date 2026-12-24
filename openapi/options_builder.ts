@@ -232,8 +232,8 @@ export class OpenAPIOptionsBuilder {
    * `route.url` is the route's path as the document lists it, without the base path and in route path syntax
    * (`/admin/orders/:id`). Match on it rather than on `route.group.path`, which leaves out a `@Prefix`.
    *
-   * `@Operation({ hidden: true })`, `@APIGroup({ hidden: true })` and `@Schema({ hide: true })` still apply to what
-   * it accepts.
+   * What hides a route still applies to what it accepts: `.config({ openapi: false })`, `.detail({ internal: true })`,
+   * `@Operation({ hidden: true })`, `@APIGroup({ hidden: true })` and `@Schema({ hide: true })`.
    */
   include(fn: (route: Route) => boolean): this {
     this.#options.include = fn

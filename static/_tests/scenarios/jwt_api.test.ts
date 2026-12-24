@@ -39,7 +39,7 @@ function publicSPA(): WebApplication<never, never, unknown, NodeAdapter> {
         .mount(new Router('/admin').authorize({ roles: ['admin'] }).get('/', () => ({ ok: true })))
         .get('/*', notFound),
       new Router()
-        .detail('http', { internal: true })
+        .detail({ internal: true })
         .authorize({ allowAnonymous: true })
         .get('/', shellOf(dist))
         .get('/index.html', shellOf(dist))

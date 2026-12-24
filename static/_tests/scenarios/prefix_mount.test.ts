@@ -23,7 +23,7 @@ function site(): WebApplication<never, never, unknown, NodeAdapter> {
     .mount(
       new Router().get('/', ctx => ctx.header('content-type', 'text/html').body('<h1>home</h1>')),
       new Router('/app')
-        .detail('http', { internal: true })
+        .detail({ internal: true })
         .authorize({ allowAnonymous: true })
         .get('/', shellOf(dist))
         .get('/index.html', shellOf(dist))
