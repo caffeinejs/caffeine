@@ -34,8 +34,9 @@ explains each concept, and the [reference](./reference.md) holds the defaults an
     may be unbounded. See [Observability](./reference.md#observability).
 15. Avoid step changes to a holder's wall clock: the holder checks the lease deadline against its own `Date.now()`, so
     a jump moves it. See [What a lease does not promise](./distributed-locks.md#what-a-lease-does-not-promise).
-16. Close the application on shutdown, then the backend's client or pool. That releases the locks held from `acquire`, `tryAcquire`,
-    `withLock` and `lead`, and leaves a `once` window standing. See [Lock service](./reference.md#lock-service).
+16. Provide the backend's client or pool with a `destroy` callback, so it closes after the lock service. Closing the
+    application then releases the locks held from `acquire`, `tryAcquire`, `withLock` and `lead`, and leaves a `once` window
+    standing. See [Install](./distributed-locks.md#install) and [Lock service](./reference.md#lock-service).
 17. Stop the timers and consumers that take locks before the application closes: work still running under a
     lock is not waited for, and another replica can take its key. A component can wait for its own work in `onDestroy`. See [Lock service](./reference.md#lock-service).
 18. Handle `ErrLockNotAcquired` with `reason: 'shutdown'` where requests take locks, for example by answering 503.

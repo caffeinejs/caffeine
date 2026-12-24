@@ -158,8 +158,7 @@ The package exports no schema, so the application writes this block itself:
 import { createApplication, newConfiguration } from '@caffeinejs/application'
 import { EnvConfigSource } from '@caffeinejs/application/config/env'
 import { $t, type InferSchema } from '@caffeinejs/application/schema'
-import { DistributedLock } from '@caffeinejs/distlock'
-import { RedisLockBackend } from '@caffeinejs/distlock/backend/redis'
+import { DistLockBackend, DistributedLock } from '@caffeinejs/distlock'
 
 const schema = $t.Object(
   {
@@ -182,11 +181,11 @@ type AppConfig = InferSchema<typeof schema>
 const conf = newConfiguration(schema).source(new EnvConfigSource()).build()
 
 const app = createApplication({ config: conf.config }).install(
-  DistributedLock<AppConfig>((d, { config }) => d.backend(new RedisLockBackend(client)).config(config.distlock)),
+  DistributedLock<AppConfig>((d, { config }) => d.backend(DistLockBackend).config(config.distlock)),
 )
 ```
 
-`client` is the Redis client from the guide's [Install](./distributed-locks.md#install). With an `EnvConfigSource` that
+`DistLockBackend` is provided as in the guide's [Install](./distributed-locks.md#install). With an `EnvConfigSource` that
 has no prefix, `DISTLOCK__TTL=30s` sets the lease, and an underscore inside a segment folds to camelCase, so
 `DISTLOCK__RETRY_JITTER=0.2` sets `retryJitter`.
 
@@ -207,8 +206,9 @@ drops a lapsed key when that key is asked for, and every lapsed key once every 1
 `RedisLockClient` is `Pick<RedisClientType, 'eval'>`: a client from `createClient()` in `@redis/client`, or in `redis`
 which re-exports it, satisfies it. `BunRedisLockBackend` takes a `RedisClient` from `bun`, built with
 `{ enableOfflineQueue: false, maxRetries: 2 ** 31 - 1 }`. With either client, the client is the caller's: it is expected
-connected, and the backend never connects, closes or reconnects it. Close it after the application. Both backends use
-the same keys and scripts, so instances on Node.js and on Bun exclude each other.
+connected, and the backend never connects, closes or reconnects it. Provide it with a `destroy` callback, as in the
+guide's [Install](./distributed-locks.md#install), and it closes after the lock service. Both backends use the same keys
+and scripts, so instances on Node.js and on Bun exclude each other.
 
 `RedisLockBackendOptions` has one member, `prefix`, which is put in front of every key as given: no separator is added.
 It defaults to `'locks:'`, and `''` puts nothing in front. Both Redis entry points export the type.
@@ -223,8 +223,8 @@ Backends with different prefixes share neither locks nor fencing tokens, unless 
 `{locks}:`: the counter and every lock are then in one slot, which one shard serves.
 
 `PostgresLockClient` is any object with `query(text: string, values?: unknown[]): Promise<{ rows: unknown[] }>`: a `pg`
-`Pool` and a PGlite instance satisfy it. The client is the caller's, never connected or closed by the backend. Close it
-after the application.
+`Pool` and a PGlite instance satisfy it. The client is the caller's, never connected or closed by the backend. Provide it
+with a `destroy` callback, and it closes after the lock service.
 
 `PostgresLockBackendOptions` has one member, `table`, an identifier of at most 63 characters, optionally schema-qualified. It defaults to
 `'distlock_locks'`. `PostgresLockBackend.schema(table?: string): readonly string[]` returns the statements that create
@@ -264,19 +264,24 @@ The service refuses a grant whose token is not a positive safe integer with `Err
 hand the key back, and hands back a grant whose `expiresAt` had already passed, counting it as an attempt that found the
 key held.
 
-To use a backend of your own, bind it under the `DistLockBackend` key and pass the key to the builder. A backend bound
+To use a backend of your own, provide it under the `DistLockBackend` key and pass the key to the builder. A backend bound
 with a transient lifetime is refused at start-up with the container's `ErrScopeMismatch`.
 
 ```ts
 import { createApplication } from '@caffeinejs/application'
-import { CaffeineIoC } from '@caffeinejs/di'
+import { Configuration, Provides } from '@caffeinejs/di'
 import { DistLockBackend, DistributedLock } from '@caffeinejs/distlock'
 
-// `backend` is your implementation of `DistLockBackend`.
-const container = new CaffeineIoC()
-container.bind(DistLockBackend, t => t.toValue(backend))
+// `MyBackend` is your implementation of `DistLockBackend`.
+@Configuration()
+class LockConfig {
+  @Provides(DistLockBackend)
+  backend(): DistLockBackend {
+    return new MyBackend()
+  }
+}
 
-const app = createApplication({ container }).install(DistributedLock(d => d.backend(DistLockBackend)))
+const app = createApplication().install(DistributedLock(d => d.backend(DistLockBackend)))
 ```
 
 `distLockBackendContract` from `@caffeinejs/distlock/testing` returns the checks every backend must pass, as
