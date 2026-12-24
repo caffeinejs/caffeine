@@ -89,7 +89,7 @@ describe('Class', function () {
     }
 
     class Service {
-      constructor(private readonly repo: Repo) {}
+      constructor(readonly repo: Repo) {}
     }
 
     it('should throw error', async function () {
@@ -272,7 +272,7 @@ describe('Class', function () {
     class Root {
       readonly dep: Dep
 
-      constructor(private _dep: Dep) {
+      constructor(_dep: Dep) {
         this.dep = _dep
       }
     }
