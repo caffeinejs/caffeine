@@ -1,6 +1,6 @@
 {
   "name": "@caffeinejs/example-distlock",
-  "description": "Two replicas sharing Redis locks: a job run once per window, a section one replica at a time, and a stale write refused by its fencing token",
+  "description": "Shop that runs as two replicas and shares Redis locks: a job run once per window, sales one at a time, and a stale write refused by its fencing token",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,9 +8,9 @@
     "start": "tsx index.ts"
   },
   "dependencies": {
-    "@caffeinejs/application": "0.0.0",
     "@caffeinejs/di": "0.0.0",
     "@caffeinejs/distlock": "0.0.0",
+    "@caffeinejs/http": "0.0.0",
     "@caffeinejs/std": "0.0.0",
     "@redis/client": "^6.2.1"
   }

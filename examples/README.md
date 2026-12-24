@@ -14,6 +14,6 @@ application architectures.
 6. [@caffeinejs/example-ad-exchange](06-ad-exchange): Ad exchange that fans bid requests out to eight DSPs, three of them faulty, and stays fast with resilience policies
 7. [@caffeinejs/example-blog](07-blog): VitePress blog served as HTML and Markdown, with precompressed assets and a rebuild-on-save dev loop
 8. [@caffeinejs/example-react-ssr](08-react-ssr): React pages rendered by Caffeine controllers, hydrated in the browser, with Vite for live editing and the build
-9. [@caffeinejs/example-distlock](09-distlock): Two replicas sharing Redis locks: a job run once per window, a section one replica at a time, and a stale write refused by its fencing token
+9. [@caffeinejs/example-distlock](09-distlock): Shop that runs as two replicas and shares Redis locks: a job run once per window, sales one at a time, and a stale write refused by its fencing token
 
 <!-- examples:end -->

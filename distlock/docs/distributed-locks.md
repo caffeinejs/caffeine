@@ -25,19 +25,37 @@ replica. Replicas need a backend they share, such as Redis:
 
 ```ts
 import { createApplication } from '@caffeinejs/application'
-import { DistributedLock } from '@caffeinejs/distlock'
+import { Configuration, OnLifecycle, Provides, token } from '@caffeinejs/di'
+import { DistLockBackend, DistributedLock } from '@caffeinejs/distlock'
 import { RedisLockBackend } from '@caffeinejs/distlock/backend/redis'
-import { createClient } from '@redis/client'
+import { createClient, type RedisClientType } from '@redis/client'
 
-const client = createClient({ url: process.env.REDIS_URL, disableOfflineQueue: true })
-client.on('error', error => console.error('redis', error))
-client.connect().catch(error => console.error('redis connect', error))
+export const kRedis = token<RedisClientType>(Symbol('redis'))
 
-const app = createApplication().install(DistributedLock(d => d.backend(new RedisLockBackend(client))))
-await app.bootstrap()
+@Configuration()
+class LockConfig {
+  @OnLifecycle({ destroy: client => client.close() })
+  @Provides(kRedis)
+  redis(): RedisClientType {
+    const client: RedisClientType = createClient({ url: process.env.REDIS_URL, disableOfflineQueue: true })
+    client.on('error', error => console.error('redis', error))
+    client.connect().catch(error => console.error('redis connect', error))
+
+    return client
+  }
+
+  @Provides(DistLockBackend, [kRedis])
+  backend(client: RedisClientType): DistLockBackend {
+    return new RedisLockBackend(client)
+  }
+}
+
+const app = createApplication().install(DistributedLock(d => d.backend(DistLockBackend)))
+await app.run()
 ```
 
-The client is yours to build, connect and close. Three settings matter:
+`LockConfig` declares the client and the backend that uses it, and `d.backend(DistLockBackend)` tells the lock service to
+use that backend. The backend never connects or closes the client. Three settings matter:
 
 1. `disableOfflineQueue: true` makes a command reject at once while the client is disconnected. Without it the client
    queues the command, and a lock call waits until `backendTimeout` and then fails with `ErrLockBackendTimeout`.
@@ -47,12 +65,8 @@ The client is yours to build, connect and close. Three settings matter:
    client keeps retrying, so an application that awaited it would not start. Until the server answers, a lock call
    rejects at once.
 
-Close the application before the client, so the lock service can release its keys:
-
-```ts
-await app.close()
-await client.close()
-```
+`destroy` closes the client when the application closes. The lock service depends on the client, so it closes first and
+releases its keys while the client still works.
 
 For the Bun client, `BunRedisLockBackend`, see [Redis in the package README](../README.md#redis). For replicas that share
 a PostgreSQL database, `PostgresLockBackend`, see [PostgreSQL](../README.md#postgresql).
@@ -71,21 +85,31 @@ class Reports {
 }
 ```
 
-Outside the container, read it from the application: `const locks = app.container.get(DistLock)`. The snippets below
-call `locks`, which is a `DistLock` from either route.
+The snippets below call `this.locks`, the `DistLock` injected this way.
 
-A second lock service, on a backend of its own, is installed under a name, beside the unnamed one and before
-`bootstrap()`, and injected with `IDistLock(name)`:
+A second lock service, on a backend of its own, is installed under a name, beside the unnamed one and before the
+application starts, and injected with `IDistLock(name)`:
 
 ```ts
 import { createApplication } from '@caffeinejs/application'
-import { Injectable } from '@caffeinejs/di'
-import { DistributedLock, IDistLock } from '@caffeinejs/distlock'
+import { Configuration, Injectable, Provides, token } from '@caffeinejs/di'
+import { DistLockBackend, DistributedLock, IDistLock } from '@caffeinejs/distlock'
 import { RedisLockBackend } from '@caffeinejs/distlock/backend/redis'
+import type { RedisClientType } from '@redis/client'
+
+const kReportsBackend = token<DistLockBackend>(Symbol('reports-backend'))
+
+@Configuration()
+class ReportsLockConfig {
+  @Provides(kReportsBackend, [kRedis])
+  backend(client: RedisClientType): DistLockBackend {
+    return new RedisLockBackend(client, { prefix: 'reports:' })
+  }
+}
 
 const app = createApplication()
-  .install(DistributedLock(d => d.backend(new RedisLockBackend(client))))
-  .install(DistributedLock('reports', d => d.backend(new RedisLockBackend(client, { prefix: 'reports:' }))))
+  .install(DistributedLock(d => d.backend(DistLockBackend)))
+  .install(DistributedLock('reports', d => d.backend(kReportsBackend)))
 
 @Injectable([IDistLock('reports')])
 class Exports {
@@ -93,7 +117,7 @@ class Exports {
 }
 ```
 
-Two lock services share locks and fencing tokens when they share a backend, the same Redis store and prefix, or the same PostgreSQL table. The unnamed one
+`kRedis` is the client from [Install](#install). Two lock services share locks and fencing tokens when they share a backend, the same Redis store and prefix, or the same PostgreSQL table. The unnamed one
 stays under `DistLock`, which is also `IDistLock()`.
 
 ## Take a lock
@@ -102,10 +126,20 @@ stays under `DistLock`, which is also `IDistLock()`.
 release that fails is logged and does not change what the call resolves or rejects with:
 
 ```ts
-const status = await locks.withLock('invoices:export', async () => {
-  const response = await fetch('https://billing.example.com/export', { method: 'POST' })
-  return response.status
-})
+import { Injectable } from '@caffeinejs/di'
+import { DistLock } from '@caffeinejs/distlock'
+
+@Injectable([DistLock])
+class InvoiceExport {
+  constructor(private readonly locks: DistLock) {}
+
+  run(): Promise<number> {
+    return this.locks.withLock('invoices:export', async () => {
+      const response = await fetch('https://billing.example.com/export', { method: 'POST' })
+      return response.status
+    })
+  }
+}
 ```
 
 `acquire` retries until it takes the key, then returns the `Lock` for you to release. It retries for `wait`, 5 seconds
@@ -114,21 +148,30 @@ unless you set another, pausing between attempts, and then rejects with `ErrLock
 the service hands it back.
 
 ```ts
+import { Injectable } from '@caffeinejs/di'
+import { DistLock } from '@caffeinejs/distlock'
 import { Second } from '@caffeinejs/std/duration'
 
-const lock = await locks.acquire('stock:reconcile', { wait: 10 * Second })
-try {
-  await fetch('https://stock.example.com/reconcile', { method: 'POST' })
-} finally {
-  await lock.release()
+@Injectable([DistLock])
+class StockReconciler {
+  constructor(private readonly locks: DistLock) {}
+
+  async reconcile(): Promise<void> {
+    const lock = await this.locks.acquire('stock:reconcile', { wait: 10 * Second })
+    try {
+      await fetch('https://stock.example.com/reconcile', { method: 'POST' })
+    } finally {
+      await lock.release()
+    }
+  }
 }
 ```
 
-A `Lock` is also an async disposable, so `await using` releases it when the scope ends:
+A `Lock` is also an async disposable, so `await using` releases it when the scope ends. The same method, shorter:
 
 ```ts
-async function reconcile(): Promise<void> {
-  await using lock = await locks.acquire('stock:reconcile')
+async reconcile(): Promise<void> {
+  await using lock = await this.locks.acquire('stock:reconcile', { wait: 10 * Second })
   await fetch('https://stock.example.com/reconcile', { method: 'POST' })
 }
 ```
@@ -136,10 +179,13 @@ async function reconcile(): Promise<void> {
 `tryAcquire` makes one attempt and returns `undefined` when another holder has the key:
 
 ```ts
-const lock = await locks.tryAcquire('stock:reconcile')
-if (lock === undefined) {
-  console.log('another replica is reconciling')
-} else {
+async reconcileIfFree(): Promise<void> {
+  const lock = await this.locks.tryAcquire('stock:reconcile')
+  if (lock === undefined) {
+    console.log('another replica is reconciling')
+    return
+  }
+
   try {
     await fetch('https://stock.example.com/reconcile', { method: 'POST' })
   } finally {
@@ -155,16 +201,34 @@ up late should not repeat what another did a moment ago. `once` does that: it re
 the replica that ran the function and `{ executed: false }` on every other caller:
 
 ```ts
+import { Injectable } from '@caffeinejs/di'
+import { DistLock } from '@caffeinejs/distlock'
 import { Minute } from '@caffeinejs/std/duration'
 
-async function runReport(): Promise<void> {
-  const outcome = await locks.once(
-    'reports:hourly',
-    async () => (await fetch('https://reports.example.com/hourly', { method: 'POST' })).status,
-    { ttl: 10 * Minute },
-  )
+@Injectable()
+class Mailer {
+  async send(subject: string): Promise<void> {
+    const response = await fetch('https://mail.example.com/send', { method: 'POST', body: subject })
+    if (!response.ok) {
+      throw new Error(`the mail was not sent: ${response.status}`)
+    }
+  }
+}
 
-  console.log(outcome.executed ? `ran, status ${outcome.result}` : 'another replica ran it')
+@Injectable([DistLock, Mailer])
+class DailyDigest {
+  constructor(
+    private readonly locks: DistLock,
+    private readonly mailer: Mailer,
+  ) {}
+
+  async run(): Promise<boolean> {
+    const { executed } = await this.locks.once('digest:daily', () => this.mailer.send('Daily digest'), {
+      ttl: 10 * Minute,
+    })
+
+    return executed
+  }
 }
 ```
 
@@ -300,12 +364,27 @@ leaves room for another before the lease runs out.
 when the work must stop at `ttl`, and call `lock.extend()` to push the deadline out:
 
 ```ts
+import { Injectable } from '@caffeinejs/di'
+import { DistLock } from '@caffeinejs/distlock'
 import { Minute } from '@caffeinejs/std/duration'
 
-const lock = await locks.acquire('import:nightly', { ttl: 5 * Minute, renew: false })
+@Injectable([DistLock])
+class NightlyImport {
+  constructor(private readonly locks: DistLock) {}
 
-// `false` means the lease was already lost.
-const stillHeld = await lock.extend(5 * Minute)
+  async run(files: string[]): Promise<void> {
+    await using lock = await this.locks.acquire('import:nightly', { ttl: 5 * Minute, renew: false })
+
+    for (const file of files) {
+      await fetch(`https://import.example.com/${file}`, { method: 'POST', signal: lock.signal })
+
+      // `false` means the lease was already lost.
+      if (!(await lock.extend(5 * Minute))) {
+        return
+      }
+    }
+  }
+}
 ```
 
 ## Stop when the lease is lost
@@ -314,19 +393,26 @@ A lease is lost when the backend refuses to extend it because another holder has
 renewal is confirmed. Pass `lock.signal` to the calls the work makes, and they stop:
 
 ```ts
-import { ErrLockLost } from '@caffeinejs/distlock'
+import { Injectable } from '@caffeinejs/di'
+import { DistLock, ErrLockLost } from '@caffeinejs/distlock'
 
-try {
-  await locks.withLock('rates:refresh', async lock => {
-    const response = await fetch('https://rates.example.com/latest', { signal: lock.signal })
-    return response.json()
-  })
-} catch (error) {
-  if (!(error instanceof ErrLockLost)) {
-    throw error
+@Injectable([DistLock])
+class RatesRefresh {
+  constructor(private readonly locks: DistLock) {}
+
+  async run(): Promise<void> {
+    try {
+      await this.locks.withLock('rates:refresh', async lock => {
+        await fetch('https://rates.example.com/refresh', { method: 'POST', signal: lock.signal })
+      })
+    } catch (error) {
+      if (!(error instanceof ErrLockLost)) {
+        throw error
+      }
+
+      console.warn(`lost ${error.key}: ${error.reason}`)
+    }
   }
-
-  console.warn(`lost ${error.key}: ${error.reason}`)
 }
 ```
 
@@ -336,12 +422,16 @@ because the lock service is disposed. A timer notices a lease that runs out, so 
 the deadline is told once it yields. Read `lock.lost` to poll instead of listening to the signal.
 
 `withLock` does not stop its function when the lease is lost: the function stops only if the calls it makes take the
-signal. To react in one place, listen for the `lost` event on the lock service:
+signal. To react in one place, listen for the `lost` event where the lock service is installed:
 
 ```ts
-locks.events.on('lost', ({ key, reason, renewal }) => {
-  console.warn('lease lost', { key, reason, renewal })
-})
+const app = createApplication().install(
+  DistributedLock(d =>
+    d.backend(DistLockBackend).on('lost', ({ key, reason, renewal }) => {
+      console.warn('lease lost', { key, reason, renewal })
+    }),
+  ),
+)
 ```
 
 ## Fence a write
@@ -358,20 +448,34 @@ In SQL the comparison is the `WHERE` clause of the write:
 UPDATE stock SET qty = $1, fence = $2 WHERE sku = $3 AND fence <= $2
 ```
 
-Zero rows updated means a newer holder wrote first:
+Zero rows updated means a newer holder wrote first. `Pool` is the application's own PostgreSQL pool, provided by a
+`@Configuration` class as the Redis client is in [Install](#install):
 
 ```ts
-await locks.withLock('stock:sku-1', async lock => {
-  const { rowCount } = await db.query('UPDATE stock SET qty = $1, fence = $2 WHERE sku = $3 AND fence <= $2', [
-    10,
-    lock.fencingToken,
-    'sku-1',
-  ])
+import { Injectable } from '@caffeinejs/di'
+import { DistLock } from '@caffeinejs/distlock'
+import { Pool } from 'pg'
 
-  if (rowCount === 0) {
-    throw new Error('a newer holder wrote first')
+@Injectable([DistLock, Pool])
+class StockWriter {
+  constructor(
+    private readonly locks: DistLock,
+    private readonly pool: Pool,
+  ) {}
+
+  async setQuantity(sku: string, qty: number): Promise<void> {
+    await this.locks.withLock(`stock:${sku}`, async lock => {
+      const { rowCount } = await this.pool.query(
+        'UPDATE stock SET qty = $1, fence = $2 WHERE sku = $3 AND fence <= $2',
+        [qty, lock.fencingToken, sku],
+      )
+
+      if (rowCount === 0) {
+        throw new Error('a newer holder wrote first')
+      }
+    })
   }
-})
+}
 ```
 
 Fence with `fencingToken`, never with `holderID`: the holder ID is the secret the holder extends and releases the key
@@ -397,30 +501,50 @@ a second holder while the first still believes it holds it.
 ## Test code that takes a lock
 
 A test that waits for a lease to run out is slow and flaky. `ManualClock` from `@caffeinejs/distlock/testing` moves only
-when the test calls `advance`. Pass the same one to the builder's `clock()` and to `MemoryLockBackend`: a lease stamped
-on one clock and judged on another runs out at the wrong time, and nothing reports it.
+when the test calls `advance`. Build the class under test with a lock service on that clock. This tests `DailyDigest`
+from [Run at most once per window](#run-at-most-once-per-window), with a mailer that sends nothing:
 
 ```ts
-import { createApplication } from '@caffeinejs/application'
-import { CaffeineIoC } from '@caffeinejs/di'
-import { DistLock, DistributedLock, ErrLockLost } from '@caffeinejs/distlock'
+import { newNoopLogger } from '@caffeinejs/application/logger'
+import { CaffeineDistLock, DEFAULT_DIST_LOCK_OPTIONS } from '@caffeinejs/distlock'
 import { MemoryLockBackend } from '@caffeinejs/distlock/backend/memory'
 import { ManualClock } from '@caffeinejs/distlock/testing'
-import { Second } from '@caffeinejs/std/duration'
+import { Minute } from '@caffeinejs/std/duration'
+import { expect } from 'vitest'
 
 const clock = new ManualClock()
-const app = createApplication({ container: new CaffeineIoC() }).install(
-  DistributedLock(d => d.backend(new MemoryLockBackend({ clock })).clock(clock)),
+const locks = new CaffeineDistLock(
+  new MemoryLockBackend({ clock }),
+  { ...DEFAULT_DIST_LOCK_OPTIONS, clock },
+  newNoopLogger(),
 )
-await app.bootstrap()
-const locks = app.container.get(DistLock)
+const digest = new DailyDigest(locks, { send: async () => {} })
+
+expect(await digest.run()).toBe(true)
+expect(await digest.run()).toBe(false) // still inside the window
+
+await clock.advance(10 * Minute)
+expect(await digest.run()).toBe(true)
+```
+
+The same clock makes a lease run out:
+
+```ts
+import { ErrLockLost } from '@caffeinejs/distlock'
+import { Second } from '@caffeinejs/std/duration'
 
 const lock = await locks.acquire('k', { ttl: 30 * Second, renew: false })
 await clock.advance(30 * Second)
 
-lock.signal.aborted // true
-lock.signal.reason instanceof ErrLockLost // true, with reason: 'lapsed'
+expect(lock.signal.reason).toBeInstanceOf(ErrLockLost)
+expect(lock.signal.reason.reason).toBe('lapsed')
+
+await locks.onDestroy()
 ```
+
+Give the lock service and `MemoryLockBackend` the same clock: a lease stamped on one clock and judged on another runs out
+at the wrong time, and nothing reports it. A test that starts the application passes the clock to the builder instead,
+`d.clock(clock)`.
 
 A lock that renews stays held for as long as the clock moves. `ManualClock` drives only work that settles without
 I/O, such as the memory backend's. A backend that talks to a server keeps its own clock.
