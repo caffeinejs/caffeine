@@ -167,7 +167,6 @@ expectTypeOf<NonNullable<SchemaProducer['compression']>>().toEqualTypeOf<kafka.K
 // The observability names are published with the entry, and none of the channels the package publishes on.
 expectTypeOf(kafka.KAFKA_CHANNELS).toEqualTypeOf<{
   readonly send: 'caffeinejs:kafka:send'
-  readonly write: 'caffeinejs:kafka:write'
   readonly handle: 'caffeinejs:kafka:handle'
   readonly failure: 'caffeinejs:kafka:failure'
   readonly lag: 'caffeinejs:kafka:lag'
@@ -179,8 +178,7 @@ expectTypeOf<kafka.KafkaHandleContext>().toExtend<kafka.KafkaRecordEvent>()
 expectTypeOf<kafka.KafkaFailure>().toExtend<kafka.KafkaRecordEvent>()
 expectTypeOf<kafka.KafkaHandleContext['wrap']>().toEqualTypeOf<(runner: kafka.KafkaDeliveryRunner) => void>()
 expectTypeOf<kafka.KafkaDeliveryRunner>().toEqualTypeOf<<T>(fn: () => T) => T>()
-expectTypeOf<keyof kafka.KafkaSendRecord>().toEqualTypeOf<'topic' | 'message' | 'setHeader' | 'written'>()
-expectTypeOf<kafka.KafkaSendRecord['written']>().toEqualTypeOf<(<T>(fn: () => T) => T) | null | undefined>()
+expectTypeOf<keyof kafka.KafkaSendRecord>().toEqualTypeOf<'topic' | 'message' | 'setHeader'>()
 expectTypeOf<kafka.KafkaSendContext['records']>().toEqualTypeOf<readonly kafka.KafkaSendRecord[]>()
 expectTypeOf<keyof kafka.KafkaPartitionLag>().toEqualTypeOf<'topic' | 'partition' | 'lag'>()
 expectTypeOf<kafka.KafkaLagMessage['partitions']>().toEqualTypeOf<readonly kafka.KafkaPartitionLag[]>()

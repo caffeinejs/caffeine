@@ -1,8 +1,9 @@
-import { AsyncResource } from 'node:async_hooks'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { finished } from 'node:stream/promises'
 
 import {
   type CallbackWithPromise,
+  defaultProducerStreamOptions,
   kValidateOptions,
   noopSerializer,
   type ProduceOptions,
@@ -24,13 +25,7 @@ import {
   withoutUnset,
 } from './config.js'
 import { ErrKafkaSend } from './errors.js'
-import {
-  type KafkaSendContext,
-  type KafkaSendRecord,
-  sendChannel,
-  traced,
-  writeChannel,
-} from './observability/observability.js'
+import { type KafkaSendContext, type KafkaSendRecord, sendChannel, traced } from './observability/observability.js'
 import type { KafkaRuntime } from './runtime.js'
 import { kSend, kSendBytes } from './symbols.js'
 
@@ -45,45 +40,14 @@ type BatchSend = (
   callback: CallbackWithPromise<ProduceResult>,
 ) => void
 
-// The async context of the write that gave a stream record; `null` when it was not captured.
-type Written = AsyncResource | null
-
-// The library's stream, sending each batch through `send` while `producer` is the KafkaProducer's library producer.
-// Each record it takes leaves its writer's context in `written`, in write order: the library buffers and sends the
-// records in that order, so a batch of `n` records takes the next `n` contexts.
+// The library's stream, sending each batch through `send` while `producer` is the library producer it was opened on.
 class BatchStream extends ProducerStream<string, unknown, string, KafkaHeaderValue | undefined> {
-  readonly #written: Written[]
-
-  constructor(owner: () => LibraryProducer, send: BatchSend, options: LibraryStreamOptions, written: Written[]) {
-    super({ send, owner } as unknown as LibraryProducer, options)
-    this.#written = written
-  }
-
-  override write(
-    chunk: unknown,
-    encoding?: BufferEncoding | ((error: Error | null | undefined) => void),
-    callback?: (error: Error | null | undefined) => void,
-  ): boolean {
-    this.#remember(chunk)
-    return super.write(chunk, encoding as BufferEncoding, callback)
-  }
-
-  override end(chunk?: unknown, encoding?: BufferEncoding | (() => void), callback?: () => void): this {
-    if (typeof chunk !== 'function') {
-      this.#remember(chunk)
-    }
-    return super.end(chunk, encoding as BufferEncoding, callback)
-  }
-
-  // Only for a record the stream takes, before it can start a batch: a write after the end, or of nothing, is not.
-  #remember(chunk: unknown): void {
-    if (chunk !== undefined && chunk !== null && !this.writableEnded && !this.destroyed) {
-      this.#written.push(writeChannel.hasSubscribers ? new AsyncResource('KafkaProducerWrite') : null)
-    }
+  constructor(producer: LibraryProducer, send: BatchSend, options: LibraryStreamOptions) {
+    super({ send, producer } as unknown as LibraryProducer, options)
   }
 
   override get producer(): LibraryProducer {
-    return (super.producer as unknown as { owner: () => LibraryProducer }).owner()
+    return (super.producer as unknown as { producer: LibraryProducer }).producer
   }
 }
 
@@ -170,9 +134,12 @@ export class KafkaProducer {
   /**
    * The library's streaming send: a `Writable` that batches the records written to it and sends each batch with the
    * given settings. Each batch is sent as {@link KafkaProducer.send} sends it: traced, and failing as
-   * {@link ErrKafkaSend}, which `onSendError` is told. A failed batch destroys the stream with that error and the
-   * records it still held are not sent, so listen for `error` or use `pipeline()`. {@link KafkaProducer.close} ends
-   * the streams still open; the stream is not counted in `producer().streamsCount`.
+   * {@link ErrKafkaSend}, which `onSendError` is told. It is sent in the async context the stream was opened in, not in
+   * a writer's: under `instrumentKafka()`, its span is a child of the span active there. Open a stream that several
+   * requests share outside all of them, or each record carries the trace and baggage of the one that opened it. A
+   * failed batch destroys the stream with that error and the records it still held are not sent, so listen for `error`
+   * or use `pipeline()`. {@link KafkaProducer.close} ends the streams still open; the stream is not counted in
+   * `producer().streamsCount`.
    *
    * @throws UserError (the library's) under `client.strict` for an option the library refuses.
    */
@@ -180,24 +147,26 @@ export class KafkaProducer {
     const { highWaterMark, batchSize, batchTime, reportMode, ...settings } = options
     const converted = withoutUnset({
       ...produceOptions(settings),
-      highWaterMark,
+      // The library holds writers back at `highWaterMark`, 16 when unset: a larger batch would never fill.
+      highWaterMark: highWaterMark ?? batchSize ?? defaultProducerStreamOptions.batchSize,
       batchSize,
       batchTime: millis(batchTime),
       reportMode,
     })
-    this.producer()[kValidateOptions](converted, producerStreamOptionsValidator, '/options')
-    const written: Written[] = []
+    const producer = this.producer()
+    producer[kValidateOptions](converted, producerStreamOptionsValidator, '/options')
+    // The library sends a batch from whichever write or timer flushes it: each runs where the stream was opened instead.
+    const opened = AsyncLocalStorage.snapshot()
     const stream = new BatchStream(
-      () => this.producer(),
+      producer,
       (sendOptions, callback) => {
         const { messages, ...rest } = sendOptions
-        this.#send(messages as KafkaOutboundMessage[], rest, written.splice(0, messages.length)).then(
+        opened(() => this.#send(messages as KafkaOutboundMessage[], rest, producer)).then(
           result => callback(null, result),
           (error: Error) => callback(error),
         )
       },
       converted,
-      written,
     )
     this.#streams.add(stream)
     stream.once('close', () => this.#streams.delete(stream))
@@ -210,13 +179,14 @@ export class KafkaProducer {
     await this.#publish([message], messages => this.producer().send({ messages }))
   }
 
+  // A stream's batch goes through the producer the stream was opened on, anything else through the current one.
   async #send(
     records: KafkaOutboundMessage[],
     options: LibraryProduceOptions,
-    written?: readonly Written[],
+    producer?: LibraryProducer,
   ): Promise<ProduceResult> {
     try {
-      return await this.#publish(records, messages => this.producer().send({ messages, ...options }), written)
+      return await this.#publish(records, messages => (producer ?? this.producer()).send({ messages, ...options }))
     } catch (error) {
       const failure = new ErrKafkaSend(records, sendFailure(error), { cause: error })
       this.#report(failure)
@@ -225,12 +195,11 @@ export class KafkaProducer {
   }
 
   // Sends the records inside the `send` channel. A subscriber sees one view per record, which can read the record
-  // as given and add a header, and, for a stream's records, run code in the context each was written in (`written`):
-  // the producer gets private copies, so the caller's records and header objects stay as they were.
+  // as given and add a header: the producer gets private copies, so the caller's records and header objects stay as
+  // they were.
   async #publish(
     records: readonly KafkaOutboundMessage[],
     send: (records: KafkaOutboundMessage[]) => Promise<ProduceResult>,
-    written?: readonly Written[],
   ): Promise<ProduceResult> {
     if (!sendChannel.hasSubscribers) {
       return send([...records])
@@ -247,11 +216,6 @@ export class KafkaProducer {
         setHeader: (name: string, value: KafkaHeaderValue): void => {
           copy.headers.set(name, typeof value === 'string' ? value : Buffer.from(value))
         },
-      }
-      if (written !== undefined) {
-        const resource = written[index] ?? null
-        const run = resource === null ? null : <T>(fn: () => T): T => resource.runInAsyncScope(fn)
-        Object.defineProperty(view, 'written', { value: run, enumerable: true })
       }
       Object.defineProperty(view, 'message', { value: records[index], enumerable: false })
       return Object.freeze(view) as KafkaSendRecord
@@ -307,43 +271,28 @@ export class KafkaProducer {
 
   /**
    * Ends each open {@link KafkaProducer.asStream} stream, flushing what it holds, then closes the producers that were
-   * created; a stream opened before it settles is ended too. A stream whose last batch fails does not stop the
-   * producers from closing: the first error is rethrown.
+   * created. Stop what writes to a stream first, such as a source piped into it: a write after the stream's end
+   * destroys it, and the records it still holds are not sent. A stream whose last batch fails does not stop the
+   * producers from closing: the first error is rethrown. What is opened or sent once it started is left alone: it gets
+   * a new producer, which another `close()` closes.
    */
   async close(): Promise<void> {
+    const producers = [this.#producer, this.#bytesProducer]
+    this.#producer = undefined
+    this.#bytesProducer = undefined
+
     let failure: { error: unknown } | undefined
-    const ended = new Set<LibraryStream>()
-    // Until nothing is left: a stream opened while the streams end or the producers close is ended in turn, and the
-    // producer its last batch opens is closed.
-    for (;;) {
-      const streams = [...this.#streams].filter(stream => !stream.destroyed && !ended.has(stream))
-      if (streams.length > 0) {
-        const done = streams.map(stream => finished(stream))
-        for (const stream of streams) {
-          ended.add(stream)
-          if (!stream.writableEnded) {
-            stream.end()
-          }
-        }
-        for (const outcome of await Promise.allSettled(done)) {
-          if (outcome.status === 'rejected') {
-            failure ??= { error: outcome.reason }
-          }
-        }
-        continue
+    const open = [...this.#streams].filter(stream => !stream.destroyed)
+    for (const outcome of await Promise.allSettled(open.map(stream => finished(stream.end())))) {
+      if (outcome.status === 'rejected') {
+        failure ??= { error: outcome.reason }
       }
-      const producers = [this.#producer, this.#bytesProducer].filter(producer => producer !== undefined)
-      if (producers.length === 0) {
-        break
-      }
-      this.#producer = undefined
-      this.#bytesProducer = undefined
-      for (const producer of producers) {
-        try {
-          await producer.close()
-        } catch (error) {
-          failure ??= { error }
-        }
+    }
+    for (const producer of producers) {
+      try {
+        await producer?.close()
+      } catch (error) {
+        failure ??= { error }
       }
     }
     if (failure !== undefined) {

@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { subscribe, tracingChannel, unsubscribe } from 'node:diagnostics_channel'
+import { tracingChannel } from 'node:diagnostics_channel'
 import { once } from 'node:events'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 
 import { newNoopLogger } from '@caffeinejs/application/logger'
 import { Millisecond, Second } from '@caffeinejs/std/duration'
@@ -46,8 +48,6 @@ interface FakeRuntimeOptions {
   sendError?: (messages: KafkaOutboundMessage[]) => unknown
   /** Holds every send that `sendError` does not fail until it resolves. */
   sendGate?: Promise<void>
-  /** Holds every producer's `close()` until it resolves. */
-  closeGate?: Promise<void>
 }
 
 function fakeRuntime(options: FakeRuntimeOptions = {}): {
@@ -60,11 +60,8 @@ function fakeRuntime(options: FakeRuntimeOptions = {}): {
   closeErrors: Error[]
   /** Resolves when a send reaches the fake producer. */
   sendStarted: Promise<void>
-  /** Resolves when a producer's `close()` starts. */
-  closeStarted: Promise<void>
 } {
   const sendStarted = Promise.withResolvers<void>()
-  const closeStarted = Promise.withResolvers<void>()
   const sent: Sent[] = []
   const configs: ResolvedKafkaConfig[] = []
   const closeErrors: Error[] = []
@@ -92,8 +89,6 @@ function fakeRuntime(options: FakeRuntimeOptions = {}): {
         },
         [kValidateOptions]: () => null,
         async close() {
-          closeStarted.resolve()
-          await options.closeGate
           closedCount++
           if (options.rejectClose?.includes(order)) {
             throw closeError
@@ -140,7 +135,6 @@ function fakeRuntime(options: FakeRuntimeOptions = {}): {
     closed: () => closedCount,
     closeErrors,
     sendStarted: sendStarted.promise,
-    closeStarted: closeStarted.promise,
   }
 }
 
@@ -157,13 +151,6 @@ async function sendError(sending: Promise<unknown>): Promise<ErrKafkaSend> {
 }
 
 const channel = tracingChannel<KafkaSendContext>(KAFKA_CHANNELS.send)
-
-// Subscribes the `write` channel for this test only, so that a stream keeps the context of each write.
-function traceWrites(onTestFinished: (fn: () => void) => void): void {
-  const onWrite = (): void => undefined
-  subscribe(KAFKA_CHANNELS.write, onWrite)
-  onTestFinished(() => unsubscribe(KAFKA_CHANNELS.write, onWrite))
-}
 
 // Subscribes `start` and `asyncEnd` for this test only, collecting each context they see.
 function observe(
@@ -800,12 +787,36 @@ describe('KafkaProducer', () => {
       expect(sent.map(entry => entry.options)).toStrictEqual([settings, settings])
     })
 
-    it('asStream gives the stream the highWaterMark it was given', () => {
+    it('asStream gives the stream the highWaterMark it was given, whatever its batchSize', () => {
       const { runtime } = fakeRuntime({ producer: instance })
       const kafkaProducer = new KafkaProducer(runtime)
 
-      expect(kafkaProducer.asStream({ highWaterMark: 4 }).writableHighWaterMark).toBe(4)
+      expect(kafkaProducer.asStream({ highWaterMark: 4, batchSize: 20 }).writableHighWaterMark).toBe(4)
     })
+
+    it.each([
+      { size: 'its batchSize', options: { batchSize: 20 }, held: 20 },
+      { size: 'the default batchSize', options: {}, held: 100 },
+    ])('a stream without a highWaterMark holds no more than $size before a write waits', ({ options, held }) => {
+      const { runtime } = fakeRuntime({ producer: instance })
+
+      expect(new KafkaProducer(runtime).asStream(options).writableHighWaterMark).toBe(held)
+    })
+
+    it.each([
+      { size: 'its batchSize', options: { batchSize: 20 }, count: 40, batches: [20, 20] },
+      { size: 'the default batchSize', options: {}, count: 200, batches: [100, 100] },
+    ])(
+      'a source piped into a stream without a highWaterMark fills each batch to $size',
+      async ({ options, count, batches }) => {
+        const { runtime, sent } = fakeRuntime({ producer: instance })
+        const records = Array.from({ length: count }, (_, value) => ({ topic: 't', value }))
+
+        await pipeline(Readable.from(records), new KafkaProducer(runtime).asStream(options))
+
+        expect(sent.map(entry => entry.messages.length)).toEqual(batches)
+      },
+    )
 
     it('a partial batch is sent once batchTime has passed, rounded up to whole milliseconds', async () => {
       const { runtime, sent } = fakeRuntime({ producer: instance })
@@ -927,28 +938,6 @@ describe('KafkaProducer', () => {
       expect(created()).toBe(1)
     })
 
-    it('close ends a stream opened while it waits for the others', async () => {
-      const gate = Promise.withResolvers<void>()
-      const { runtime, created, closed, sent, sendStarted } = fakeRuntime({
-        producer: instance,
-        sendGate: gate.promise,
-      })
-      const kafkaProducer = new KafkaProducer(runtime)
-      const first = kafkaProducer.asStream({ batchSize: 10 })
-      first.write({ topic: 't', value: 1 })
-      const closing = kafkaProducer.close()
-      await sendStarted
-      const second = kafkaProducer.asStream({ batchSize: 10 })
-      second.write({ topic: 't', value: 2 })
-      gate.resolve()
-      await closing
-
-      expect(second.writableEnded).toBe(true)
-      expect(sent.map(entry => entry.messages)).toEqual([[{ topic: 't', value: 1 }], [{ topic: 't', value: 2 }]])
-      expect(created()).toBe(1)
-      expect(closed()).toBe(1)
-    })
-
     it("close still closes the producers when a stream's last batch fails, and rethrows that error", async () => {
       const { runtime, closed } = fakeRuntime({ producer: instance, sendError: () => new Error('down') })
       const kafkaProducer = new KafkaProducer(runtime)
@@ -1006,86 +995,133 @@ describe('KafkaProducer', () => {
       }
     })
 
-    it('close ends a stream opened while it closes the producers, and closes the producer that stream opens', async () => {
-      const gate = Promise.withResolvers<void>()
-      const { runtime, created, closed, sent, closeStarted } = fakeRuntime({
-        producer: instance,
-        closeGate: gate.promise,
-      })
+    it('close closes the producers it started with, and leaves alone a send that starts right after it', async () => {
+      const { runtime, created, closed } = fakeRuntime({ producer: instance })
       const kafkaProducer = new KafkaProducer(runtime)
       await kafkaProducer.send('t', 1)
 
       const closing = kafkaProducer.close()
-      await closeStarted
+      await kafkaProducer.send('t', 2)
+      await closing
+
+      expect(created()).toBe(2)
+      expect(closed()).toBe(1)
+    })
+
+    it.each([
+      { sender: 'the write that fills it', batchSize: 1 },
+      { sender: 'its timer', batchSize: 10 },
+    ])('sends a batch in the async context the stream was opened in when $sender sends it', async ({ batchSize }) => {
+      const contexts = new AsyncLocalStorage<string>()
+      const sentIn: Array<string | undefined> = []
+      const { runtime, sendStarted } = fakeRuntime({
+        producer: instance,
+        offsets: () => {
+          sentIn.push(contexts.getStore())
+          return {}
+        },
+      })
+      const stream = contexts.run('opener', () => new KafkaProducer(runtime).asStream({ batchSize }))
+
+      contexts.run('writer', () => stream.write({ topic: 't', value: 1 }))
+      await sendStarted
+      await stream.close()
+
+      expect(sentIn).toEqual(['opener'])
+    })
+
+    it('tells onSendError and the send channel of a batch in the context the stream was opened in', async ({
+      onTestFinished,
+    }) => {
+      const contexts = new AsyncLocalStorage<string>()
+      const seenIn: Array<string | undefined> = []
+      const { runtime } = fakeRuntime({
+        producer: instance,
+        sendError: () => new Error('down'),
+        onSendError: () => seenIn.push(contexts.getStore()),
+      })
+      const handlers = {
+        start: () => seenIn.push(contexts.getStore()),
+        asyncEnd: () => seenIn.push(contexts.getStore()),
+      }
+      channel.subscribe(handlers)
+      onTestFinished(() => channel.unsubscribe(handlers))
+      const stream = contexts.run('opener', () => new KafkaProducer(runtime).asStream({ batchSize: 1 }))
+      const failed = once(stream, 'error')
+
+      contexts.run('writer', () => stream.write({ topic: 't', value: 1 }))
+      await failed
+
+      expect(seenIn).toEqual(['opener', 'opener', 'opener'])
+    })
+
+    it('close waits for a stream the application has ended and that still sends', async () => {
+      const gate = Promise.withResolvers<void>()
+      const { runtime, closed, sendStarted } = fakeRuntime({ producer: instance, sendGate: gate.promise })
+      const kafkaProducer = new KafkaProducer(runtime)
+      const stream = kafkaProducer.asStream({ batchSize: 10 })
+      let closedAtFinish: number | undefined
+      stream.once('finish', () => (closedAtFinish = closed()))
+      stream.end({ topic: 't', value: 1 })
+      await sendStarted
+
+      const closing = kafkaProducer.close()
+      gate.resolve()
+      await closing
+
+      expect(closedAtFinish).toBe(0)
+      expect(closed()).toBe(1)
+    })
+
+    it.each([
+      { work: 'a send', start: (kafkaProducer: KafkaProducer) => kafkaProducer.send('t', 2) },
+      {
+        work: 'a forward',
+        start: (kafkaProducer: KafkaProducer) =>
+          kafkaProducer[kSendBytes]({ topic: 't', value: Buffer.from('2'), headers: {} }),
+      },
+    ])('close leaves alone $work that starts while an open stream still sends', async ({ start }) => {
+      const gate = Promise.withResolvers<void>()
+      const { runtime, sent, closed, sendStarted } = fakeRuntime({ producer: instance, sendGate: gate.promise })
+      const kafkaProducer = new KafkaProducer(runtime)
+      kafkaProducer.asStream({ batchSize: 10 }).write({ topic: 't', value: 1 })
+
+      const closing = kafkaProducer.close()
+      await sendStarted
+      const late = start(kafkaProducer)
+      gate.resolve()
+      await Promise.all([closing, late])
+
+      expect(sent.map(entry => entry.producer)).toEqual([0, 1])
+      expect(closed()).toBe(1)
+    })
+
+    it('close leaves a stream opened while it waits for the others open, and a second close ends it', async () => {
+      const gate = Promise.withResolvers<void>()
+      const { runtime, created, closed, sent, sendStarted } = fakeRuntime({
+        producer: instance,
+        sendGate: gate.promise,
+      })
+      const kafkaProducer = new KafkaProducer(runtime)
+      kafkaProducer.asStream({ batchSize: 10 }).write({ topic: 't', value: 1 })
+
+      const closing = kafkaProducer.close()
+      await sendStarted
       const late = kafkaProducer.asStream({ batchSize: 10, batchTime: -1 })
       late.write({ topic: 't', value: 2 })
       gate.resolve()
       await closing
 
-      expect(late.writableEnded).toBe(true)
+      expect(late.writableEnded).toBe(false)
+      expect(sent.map(entry => entry.messages)).toEqual([[{ topic: 't', value: 1 }]])
+      expect(created()).toBe(2)
+      expect(closed()).toBe(1)
+
+      await kafkaProducer.close()
+
       expect(sent.map(entry => entry.messages)).toEqual([[{ topic: 't', value: 1 }], [{ topic: 't', value: 2 }]])
       expect(created()).toBe(2)
       expect(closed()).toBe(2)
-    })
-
-    it('gives each record of a stream batch the context of the write or end that gave it', async ({
-      onTestFinished,
-    }) => {
-      const writers = new AsyncLocalStorage<string>()
-      const given: Array<string | null | undefined> = []
-      traceWrites(onTestFinished)
-      const { runtime } = fakeRuntime({ producer: instance })
-      const stream = new KafkaProducer(runtime).asStream({ batchSize: 4, batchTime: -1 })
-      const shared = { topic: 't', value: 1 }
-
-      const finishing = once(stream, 'finish')
-      writers.run('a', () => stream.write(shared))
-      writers.run('b', () => stream.write(shared))
-      writers.run('c', () => stream.write({ topic: 't', value: 2 }))
-      // The send channel is subscribed only now: the writes above were kept for the write channel alone.
-      observe(onTestFinished, ctx => {
-        for (const record of ctx.records) {
-          given.push(record.written === null ? null : record.written?.(() => writers.getStore()))
-        }
-      })
-      writers.run('d', () => stream.end({ topic: 't', value: 3 }))
-      await finishing
-
-      expect(given).toEqual(['a', 'b', 'c', 'd'])
-    })
-
-    it('gives a stream record written while nothing subscribed to the write channel no context', async ({
-      onTestFinished,
-    }) => {
-      const writers = new AsyncLocalStorage<string>()
-      const given: Array<string | null | undefined> = []
-      observe(onTestFinished, ctx => {
-        for (const record of ctx.records) {
-          given.push(record.written === null ? null : record.written?.(() => writers.getStore()))
-        }
-      })
-      const { runtime } = fakeRuntime({ producer: instance })
-      const stream = new KafkaProducer(runtime).asStream({ batchSize: 2, batchTime: -1 })
-      writers.run('a', () => stream.write({ topic: 't', value: 1 }))
-
-      traceWrites(onTestFinished)
-      writers.run('b', () => stream.write({ topic: 't', value: 2 }))
-      await stream.close()
-
-      expect(given).toEqual([null, 'b'])
-    })
-
-    it("gives the records of a send no written context: they share the send's", async ({ onTestFinished }) => {
-      const records: KafkaSendRecord[] = []
-      observe(onTestFinished, ctx => records.push(...ctx.records))
-      const { runtime } = fakeRuntime({ producer: instance })
-
-      await new KafkaProducer(runtime).sendBatch([
-        { topic: 't', value: 1 },
-        { topic: 't', value: 2 },
-      ])
-
-      expect(records.map(record => Object.hasOwn(record, 'written'))).toEqual([false, false])
     })
 
     it("a stream without settings passes none, so the producer's own apply", async () => {
@@ -1106,6 +1142,20 @@ describe('KafkaProducer', () => {
 
       stream.destroy()
       await kafkaProducer.close()
+
+      expect(closed()).toBe(1)
+    })
+
+    it("close called from a failed stream's error handler closes the producer and does not reject with that error", async () => {
+      const { runtime, closed } = fakeRuntime({ producer: instance, sendError: () => new Error('down') })
+      const kafkaProducer = new KafkaProducer(runtime)
+      const stream = kafkaProducer.asStream({ batchSize: 1 })
+      const closing = new Promise<void>((resolve, reject) => {
+        stream.once('error', () => kafkaProducer.close().then(resolve, reject))
+      })
+
+      stream.write({ topic: 't', value: 1 })
+      await closing
 
       expect(closed()).toBe(1)
     })

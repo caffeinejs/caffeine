@@ -510,9 +510,13 @@ export interface KafkaProduceOptions {
 
 /** What {@link KafkaProducer.asStream} takes: the settings of each batch's send, and how the stream batches. */
 export interface KafkaProducerStreamOptions extends KafkaProduceOptions {
-  /** Records the stream holds before a write waits. Default 16. */
+  /** Records the stream holds before a write waits. Default `batchSize`, so a piped source can fill a batch. */
   highWaterMark?: number
-  /** Most records in one batch. Default 100. */
+  /**
+   * Most records in one batch. Default 100. It counts records, not bytes: the broker refuses a batch whose records for
+   * one partition, once compressed, are larger than the topic's `max.message.bytes`. A send that fails destroys the
+   * stream.
+   */
   batchSize?: number
   /** How long a batch waits for more records. Default 10 milliseconds. */
   batchTime?: Duration
