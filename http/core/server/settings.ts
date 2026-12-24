@@ -14,8 +14,8 @@ import { compileTrustProxy, type TrustProxy } from './trust.js'
 /** What `.server(...)` returns under no adapter, and what every adapter's settings start from. */
 export interface ServerSettings {
   /**
-   * How long a route's handler may run before the request is answered 503. Unset: no limit. A route's `@Timeout`
-   * wins.
+   * How long a route may take before the request is answered 503: its handler, then the first chunk of a stream it
+   * answered with. Nothing is cut after that chunk. Unset: no limit. A route's `@Timeout` wins.
    */
   handlerTimeout?: Duration
   /** The matcher routes are registered in. Defaults to {@link findMyWayMatcher}. */

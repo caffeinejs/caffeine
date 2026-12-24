@@ -45,10 +45,13 @@ import {
   kAbandon,
   kClientLeft,
   kOnClientLeave,
+  kStartBudget,
   kUnlinkClient,
   NO_SERIALIZER,
   runAfterHandler,
   type SerializerLookup,
+  StartBudget,
+  streamStarted,
 } from './answer.js'
 import { BODY_METHODS } from './body.js'
 import { BodyParserTable, compileBodyParser } from './body_parser.js'
@@ -730,6 +733,11 @@ class InFlight implements SendHooks, WorkKeeper, Drainable {
     }
   }
 
+  /** Whether a forced close cut the request. */
+  get wasCut(): boolean {
+    return this.#cutReason !== undefined
+  }
+
   // Once: the client leaving and the answer finding it gone are one abort. `#leaving` is set before a hook runs: one that
   // answers the request comes back here, and must wait for the rest.
   #leave(reason: unknown): Promise<void> {
@@ -902,6 +910,11 @@ class Pipeline<N, R> {
   #done = false
   #timedOut = false
   #timer: ReturnType<typeof setTimeout> | undefined
+  /** When the work a timeout covers began. */
+  #startedAt = 0
+  /** What the handler left of the route's timeout; unset, all of it. */
+  #left: Duration | undefined
+  #budget: StartBudget | undefined
   #resolve: ((result: R) => void) | undefined
   #reject: ((reason: unknown) => void) | undefined
 
@@ -929,14 +942,50 @@ class Pipeline<N, R> {
     }
 
     let waits: boolean
+    if (this.#store.timeout !== undefined) {
+      this.#startedAt = performance.now()
+    }
 
     try {
       waits = this.#work()
     } catch (err) {
+      this.#spend()
       return this.#rejectable(this.#errorThenRespond(err))
     }
 
-    return waits ? this.#settle() : this.#rejectable(this.#respond())
+    if (waits) {
+      return this.#settle()
+    }
+    this.#spend()
+    return this.#rejectable(this.#respond())
+  }
+
+  // The handler is over: what it took is taken off the time its streamed answer has to start.
+  #spend(): void {
+    const timeout = this.#store.timeout
+    if (timeout !== undefined) {
+      this.#left = Math.max(timeout - (performance.now() - this.#startedAt), 0)
+    }
+  }
+
+  // The time a streamed answer has to its first chunk, on a timed route. The answer to a timeout has no limit.
+  #startBudget(): StartBudget | undefined {
+    const timeout = this.#store.timeout
+    if (timeout === undefined || this.#timedOut) {
+      return undefined
+    }
+    return (this.#budget ??= new StartBudget(this.#left ?? timeout, late => {
+      const ctx = this.#ctx
+      const err = timeoutError(timeout)
+      this.#timedOut = true
+      ctx.overdue = err
+      ctx[kStartBudget] = undefined
+      ctx.expire()
+      // Before the signal aborts, which may wake what still writes.
+      ctx.overtake(this.#hooks.frame)
+      late(err)
+      ctx.abort(err)
+    }))
   }
 
   // Work that turned asynchronous after the handler, such as an async `onSend` hook or error handler: the request's
@@ -1134,16 +1183,19 @@ class Pipeline<N, R> {
     const completion = this.#completion()
 
     if (timeout !== undefined) {
-      this.#timer = setTimeout(() => {
-        const err = new ErrHTTPServiceUnavailable(`The request was not answered within ${formatDuration(timeout)}`)
-        this.#timedOut = true
-        ctx.expire()
-        ctx.abort(err)
-        // An `abort` listener may have answered just now: what its `onSend` hooks still write is then not late.
-        if (!this.#done) {
-          ctx.answerTimeout(this.#hooks.frame, () => this.#finish(true, err))
-        }
-      }, Math.ceil(timeout))
+      this.#timer = setTimeout(
+        () => {
+          const err = timeoutError(timeout)
+          this.#timedOut = true
+          ctx.expire()
+          ctx.abort(err)
+          // An `abort` listener may have answered just now: what its `onSend` hooks still write is then not late.
+          if (!this.#done) {
+            ctx.answerTimeout(this.#hooks.frame, () => this.#finish(true, err))
+          }
+        },
+        Math.ceil(Math.max(timeout - (performance.now() - this.#startedAt), 0)),
+      )
     }
 
     // At once when it is answered already, which clears the timer.
@@ -1161,6 +1213,7 @@ class Pipeline<N, R> {
     if (this.#timer !== undefined) {
       clearTimeout(this.#timer)
     }
+    this.#spend()
 
     try {
       const result = failure ? this.#errorThenRespond(err) : this.#respond()
@@ -1191,12 +1244,19 @@ class Pipeline<N, R> {
 
   #errorThenRespond(err: unknown): R | Promise<R> {
     const handled = this.#answerError(asError(err))
-    return isThenable(handled) ? Promise.resolve(handled).then(() => this.#respond()) : this.#respond()
+    return isThenable(handled) ? Promise.resolve(handled).then(() => this.#respondHandled()) : this.#respond()
+  }
+
+  // Once the error chain is over: a generator it answered with may have had no first chunk in time.
+  #respondHandled(): R | Promise<R> {
+    const overdue = this.#ctx.overdue
+    return overdue === undefined ? this.#respond() : this.#startTimedOut(overdue)
   }
 
   // The `onError` hooks, which observe; then the error chain, and the default problem for whatever it throws.
   #answerError(err: Error): void | Promise<void> {
     this.#answeringError = true
+    this.#ctx[kStartBudget] = this.#startBudget()
 
     // Answered, then failed: the answer stands.
     if (!this.#ctx.sent) {
@@ -1261,13 +1321,87 @@ class Pipeline<N, R> {
     }
   }
 
-  // The cookies, then `onSend`, then the answer the context holds goes out.
+  // The answer the context holds goes out: a streamed body once it has its first chunk, then the cookies, then `onSend`.
   #respond(): R | Promise<R> {
-    const ctx = this.#ctx
-
-    if (ctx.responded) {
+    if (this.#ctx.responded) {
       return undefined as R
     }
+
+    const body = this.#unstarted()
+    return body === undefined ? this.#flushCookies() : this.#start(body)
+  }
+
+  // The streamed body of the answer, unless its first chunk was read ahead already, or none of it is sent.
+  #unstarted(): HeldStream | ReadableStream<Uint8Array> | undefined {
+    const ctx = this.#ctx
+    const status = ctx.statusCode
+    if (this.#head || status === 204 || status === 205 || status === 304) {
+      return undefined
+    }
+
+    const held = ctx.heldStream
+    if (held !== undefined) {
+      return held.source instanceof Blob ? undefined : held
+    }
+
+    const payload = ctx.payload
+    return payload instanceof ReadableStream && ctx[kChunkBody]?.begun(payload) !== true ? payload : undefined
+  }
+
+  // Until the body has its first chunk nothing has gone out, and no `onSend` hook has run: a failure is answered as a
+  // handler's throw is.
+  #start(body: HeldStream | ReadableStream<Uint8Array>): Promise<R> {
+    const ctx = this.#ctx
+    // The answer is made: a cookie or work its source registers comes too late.
+    ctx.markResponded()
+
+    return streamStarted(ctx, body, this.#startBudget()).then(
+      started => {
+        if (this.#hooks.wasCut) {
+          dropped(started)
+          return undefined as R
+        }
+
+        ctx.takeBack()
+        if (started instanceof ReadableStream) {
+          ctx.replacePayload(started)
+        }
+        return this.#flushCookies()
+      },
+      (failure: unknown) => {
+        if (this.#hooks.wasCut) {
+          return undefined as R
+        }
+
+        ctx.takeBack()
+        // Failed or released: nothing is left to drop.
+        ctx.replacePayload(null)
+        return ctx.overdue === undefined ? this.#bodyFailed(failure) : this.#startTimedOut(ctx.overdue)
+      },
+    )
+  }
+
+  // As a handler's timeout: answered in a frame of its own, where what the handler still writes is refused.
+  #startTimedOut(err: ErrHTTPServiceUnavailable): R | Promise<R> {
+    const ctx = this.#ctx
+    ctx.overdue = undefined
+    let answered: R | Promise<R> = undefined as R
+    ctx.answerTimeout(this.#hooks.frame, () => {
+      answered = this.#bodyFailed(err, { status: err.statusCode, code: err.code })
+    })
+    return answered
+  }
+
+  // The body failed with nothing of the answer out.
+  #bodyFailed(failure: unknown, last?: { status: number; code: string }): R | Promise<R> {
+    if (this.#answeringError) {
+      this.#logSend(failure, 'Cannot send the answer')
+    }
+    return this.#answerAgain(failure, last)
+  }
+
+  #flushCookies(): R | Promise<R> {
+    const ctx = this.#ctx
 
     // The `Set-Cookie` head slot, ahead of every `onSend` hook: inline, so an answer that set no cookie pays one field
     // read and one write.
@@ -1371,8 +1505,8 @@ class Pipeline<N, R> {
 
   // The answer is taken back, and the failure answered as a handler's throw is: `onError`, then the error chain, whose
   // answer gets a cookie pass and an `onSend` pass of its own. A failure over the answer of the route's or the group's
-  // handling goes on to the global handlers, and one over any other error's answer gets a plain 500.
-  #answerAgain(failure: unknown): R | Promise<R> {
+  // handling goes on to the global handlers, and one over any other error's answer gets a plain problem, `last`.
+  #answerAgain(failure: unknown, last = { status: 500, code: 'ERR_INTERNAL' }): R | Promise<R> {
     const ctx = this.#ctx
 
     // The answer is let go whatever follows: its body will not go out, and a stream it holds would stay open.
@@ -1390,7 +1524,7 @@ class Pipeline<N, R> {
     if (this.#answeringError && !this.#scoped) {
       this.#trailerFree = true
       this.#shared.constraints.vary?.(ctx)
-      sendProblem(this.#shared, ctx, newProblem({ status: 500, code: 'ERR_INTERNAL' }))
+      sendProblem(this.#shared, ctx, newProblem(last))
       return this.#send()
     }
 
@@ -1402,7 +1536,7 @@ class Pipeline<N, R> {
 
     this.#scoped = false
     const handled = this.#resolveError(asError(failure), true)
-    return isThenable(handled) ? Promise.resolve(handled).then(() => this.#respond()) : this.#respond()
+    return isThenable(handled) ? Promise.resolve(handled).then(() => this.#respondHandled()) : this.#respond()
   }
 
   // The platform refused the head, such as a header value holding a CR or LF, and nothing has gone out. The headers of
@@ -1509,14 +1643,11 @@ class Pipeline<N, R> {
     const heldFailure = payload === null ? undefined : ctx.heldStream?.failure
     const failure = heldFailure ?? ctx[kChunkBody]?.failureOf(payload)
     if (failure !== undefined) {
-      if (this.#answeringError) {
-        this.#logSend(failure, 'Cannot send the answer')
-      }
       if (heldFailure !== undefined) {
         // Its failure ended it: nothing is left to drop. A chunked body may hold other sources open.
         ctx.replacePayload(null)
       }
-      return this.#answerAgain(failure)
+      return this.#bodyFailed(failure)
     }
 
     // No trailer follows an answer that cannot carry one (RFC 9110 §15.3.5, §15.4.5; RFC 9112 §6.3).
@@ -1536,13 +1667,18 @@ class Pipeline<N, R> {
     this.#platform.holdBodyTo?.(this.#native, ctx.bodyLimit)
 
     const answerHead: ResponseHead = trailers === undefined ? { status, headers } : { status, headers, trailers }
+    let result: R
     try {
-      return payload instanceof HeldStream
-        ? this.#platform.respondStream!(this.#native, answerHead, payload.source, hooks)
-        : this.#platform.respond(this.#native, answerHead, payload, hooks)
+      result =
+        payload instanceof HeldStream
+          ? this.#platform.respondStream!(this.#native, answerHead, payload.take(), hooks)
+          : this.#platform.respond(this.#native, answerHead, payload, hooks)
     } catch (err) {
       return this.#refused(err)
     }
+    // The platform has the answer: a forced close cuts it through `cancelWith` from now on, however late that comes.
+    hooks.pipeline = undefined
+    return result
   }
 }
 
@@ -1559,6 +1695,10 @@ function assertServable(route: { readonly timeout?: Duration }, methods: readonl
       'Write a positive duration, such as 30 * Second',
     )
   }
+}
+
+function timeoutError(timeout: Duration): ErrHTTPServiceUnavailable {
+  return new ErrHTTPServiceUnavailable(`The request was not answered within ${formatDuration(timeout)}`)
 }
 
 /** Computes each trailer: one whose function fails or gives no field value is dropped and logged. */

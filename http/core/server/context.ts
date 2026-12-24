@@ -24,7 +24,7 @@ import type { CorrelationIDProvider } from '../correlation/correlation.js'
 import { errorStatus, type ProblemEncoder } from '../error/encode.js'
 import type { GlobalErrorHandlerOptions } from '../error/error.js'
 import type { ErrorHandlerProvider } from '../error/handler.js'
-import { ErrHTTPBadRequest } from '../error/http.js'
+import { ErrHTTPBadRequest, type ErrHTTPServiceUnavailable } from '../error/http.js'
 import { newProblem } from '../error/problem.js'
 import type { ValidationSlot } from '../error/validation.js'
 import { asError, isThenable, type SendPayload } from '../lifecycle/lifecycle.js'
@@ -43,11 +43,13 @@ import {
   kClientLeft,
   kOnClientLeave,
   kResponderKit,
+  kStartBudget,
   kUnlinkClient,
   noop,
   onStreamError,
   REPRESENTATION_HEADERS,
   shapeAnswer,
+  type StartBudget,
 } from './answer.js'
 import { contentTooLarge, ErrRequestBodyConsumed, limitStream, refusableBody } from './body.js'
 import { configurationError, kindOf, sendProblem } from './error.js'
@@ -238,7 +240,10 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   /** Why `ctx.signal` aborts, before it was first read: the first reason given. */
   #abortReason?: { readonly reason: unknown };
 
-  [kChunkBody]?: ChunkBody
+  [kChunkBody]?: ChunkBody;
+  [kStartBudget]?: StartBudget
+  /** The time a streamed answer had to its first chunk is up, and nothing has answered that yet. */
+  overdue?: ErrHTTPServiceUnavailable
 
   constructor(
     shared: ServerShared,
@@ -720,7 +725,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     return this.#headers
   }
 
-  /** Whether the answer has been handed to the platform. */
+  /** Whether the answer has been handed to the platform, or waits for the first chunk of its body before it is. */
   get responded(): boolean {
     return this.#responded
   }
@@ -729,7 +734,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     this.#responded = true
   }
 
-  /** The platform refused the answer handed to it, and nothing has gone out: another may take its place. */
+  /** Nothing of the answer has gone out: it may still change, or another take its place. */
   takeBack(): void {
     this.#responded = false
   }
@@ -769,20 +774,25 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   }
 
   /**
-   * Runs `answer`, which answers the request's timeout, in a frame of its own made from `frame`. From then on a write
-   * from another frame, such as the handler's, is late. One from outside every frame is not: what answers the timeout
-   * may write from a callback that lost its own.
+   * The request's timeout has the answer from now on: a write from another frame than the one {@link answerTimeout} makes
+   * from `frame`, such as the handler's, is late. One from outside every frame is not: what answers the timeout may write
+   * from a callback that lost its own.
    */
-  answerTimeout(frame: ExecutionContext | undefined, answer: () => void): void {
-    const storage = this.#shared.storage
-    if (storage === undefined || frame === undefined) {
-      answer()
-      return
+  overtake(frame: ExecutionContext | undefined): void {
+    if (this.#shared.storage !== undefined && frame !== undefined) {
+      this.#timeoutAnswer ??= {}
     }
+  }
 
-    const mark = {}
-    this.#timeoutAnswer = mark
-    storage.run(frame.with(kTimeoutAnswer, mark), answer)
+  /** Runs `answer`, which answers the request's timeout, in a frame of its own made from `frame`: see {@link overtake}. */
+  answerTimeout(frame: ExecutionContext | undefined, answer: () => void): void {
+    this.overtake(frame)
+    const mark = this.#timeoutAnswer
+    if (mark === undefined || frame === undefined) {
+      answer()
+    } else {
+      this.#shared.storage!.run(frame.with(kTimeoutAnswer, mark), answer)
+    }
   }
 
   /** Opens the `onSend` window: the status and headers may be written again, a body still may not. */

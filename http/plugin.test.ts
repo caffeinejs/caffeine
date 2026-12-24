@@ -211,6 +211,7 @@ describe('WebApplication.use()', () => {
         task = Promise.resolve()
         ctx.server.waitUntil!(task)
         return new ReadableStream<Uint8Array>({
+          start: controller => controller.enqueue(new Uint8Array(0)),
           async pull(controller) {
             await gate.promise
             controller.enqueue(new TextEncoder().encode('ok'))

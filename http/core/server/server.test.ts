@@ -1,4 +1,5 @@
-import { Readable } from 'node:stream'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { PassThrough, Readable, Stream } from 'node:stream'
 
 import { newNoopLogger, type Logger } from '@caffeinejs/application/logger'
 import {
@@ -2226,7 +2227,11 @@ describe('HTTPServer', () => {
         }),
     }
     const engine = await serveEngine(
-      new Router('/s').get('/').handler(() => new ReadableStream<Uint8Array>({ cancel })),
+      new Router('/s')
+        .get('/')
+        .handler(
+          () => new ReadableStream<Uint8Array>({ start: controller => controller.enqueue(new Uint8Array(1)), cancel }),
+        ),
     )
     const response = await engine.serve(platform, new Request('http://localhost/s'), [])
 
@@ -2286,7 +2291,9 @@ describe('HTTPServer', () => {
   it('cancels only the unread stream, once, when graceful shutdown becomes forced', async () => {
     const router = new Router('/s')
     router.get('/finished').handler(() => new Response('done').body)
-    router.get('/unread').handler(() => new ReadableStream<Uint8Array>())
+    router
+      .get('/unread')
+      .handler(() => new ReadableStream<Uint8Array>({ start: controller => controller.enqueue(new Uint8Array(1)) }))
     const engine = await serveEngine(router)
     let hooks!: SendHooks
     const cancel = vi.fn()
@@ -2388,7 +2395,7 @@ describe('HTTPServer', () => {
     const served = await serve(
       new Router('/s').get('/').handler(ctx => {
         ctx.server.waitUntil!(held.promise)
-        return new ReadableStream<Uint8Array>({ cancel })
+        return new ReadableStream<Uint8Array>({ start: controller => controller.enqueue(new Uint8Array(1)), cancel })
       }),
       a => a.shutdown(s => s.drainDelay(0)).onClose(onClose),
     )
@@ -2659,6 +2666,7 @@ describe('HTTPServer', () => {
       new Router('/s').get('/').handler(
         () =>
           new ReadableStream<Uint8Array>({
+            start: controller => controller.enqueue(new Uint8Array(0)),
             async pull(controller) {
               await held.promise
               controller.enqueue(new TextEncoder().encode('late'))
@@ -2683,11 +2691,15 @@ describe('HTTPServer', () => {
 
   it('ends a stalled streamed body when the shutdown budget runs out', async () => {
     const served = await serve(
-      new Router('/s').get('/').handler(() => new ReadableStream<Uint8Array>()),
+      new Router('/s')
+        .get('/')
+        .handler(() => new ReadableStream<Uint8Array>({ start: controller => controller.enqueue(new Uint8Array(1)) })),
       a => a.shutdown(s => s.drainDelay(0).shutdownTimeout(200 * Millisecond)),
     )
     const res = await fetchOn(served, '/s')
-    const read = res.body!.getReader().read()
+    const reader = res.body!.getReader()
+    await reader.read()
+    const read = reader.read()
 
     const error = await served.close().catch((err: unknown) => err)
 
@@ -2952,7 +2964,7 @@ describe('HTTPServer', () => {
       const served = await serve(
         new Router('/s').get('/').handler(ctx => {
           refused(ctx)
-          return new ReadableStream<Uint8Array>({ cancel })
+          return new ReadableStream<Uint8Array>({ start: controller => controller.enqueue(new Uint8Array(1)), cancel })
         }),
       )
 
@@ -5677,6 +5689,7 @@ describe('a Node stream the answer holds or drops', () => {
   /** Serves a stream that fails while `hook` runs: what `onError` and the error handler saw. */
   async function failingDuring(hook: 'onSend' | 'onAfterHandler', answered?: string) {
     const source = failing(failure)
+    source.push('first')
     const seen: Error[] = []
     const handled: unknown[] = []
     @Catch(Error)
@@ -5833,6 +5846,7 @@ describe('a Node stream the answer holds or drops', () => {
   it('answers a plain 500 for an error handler whose own stream failed while an async onSend hook ran', async () => {
     const logger = capturing()
     const source = failing(failure)
+    source.push('first')
     @Catch(ErrBoom)
     class Streaming implements ErrorHandler<ErrBoom> {
       handle(ctx: IContext): ActionResult {
@@ -5867,6 +5881,7 @@ describe('a Node stream the answer holds or drops', () => {
 
   it("asks the global handlers when the stream of a route's own error answer failed", async () => {
     const source = failing(failure)
+    source.push('first')
     @Catch(ErrBoom)
     class Streaming implements ErrorHandler<ErrBoom> {
       handle(): ActionResult {
@@ -5908,6 +5923,1121 @@ describe('a Node stream the answer holds or drops', () => {
     expect(await res.text()).toBe('from the global handler')
     expect(handled.length).toBe(1)
     expect(handled[0]).toBe(failure)
+  })
+})
+
+// Nothing has gone out before the first chunk, so a failure until then is still answered as a handler's throw is.
+describe('a streamed answer before its first chunk', () => {
+  const failure = new Error('the file is not there')
+  const encode = (text: string): Uint8Array => new TextEncoder().encode(text)
+  const failingNode = (err: Error = failure): Readable =>
+    new Readable({
+      read() {
+        this.destroy(err)
+      },
+    })
+  const failingWeb = (): ReadableStream<Uint8Array> =>
+    new ReadableStream({
+      pull() {
+        throw failure
+      },
+    })
+
+  /** Closes within 200 ms: a stream that sends nothing would hold the close until its budget. */
+  const brief = (a: FetchApp): FetchApp => a.shutdown(s => s.drainDelay(0).shutdownTimeout(200 * Millisecond))
+
+  /** An error handler that keeps what it was asked with, and answers with `answer`. */
+  function answering(answer: (ctx: IContext) => ActionResult) {
+    const handled: unknown[] = []
+    @Catch(Error)
+    class Answering implements ErrorHandler<Error> {
+      handle(ctx: IContext, err: Error): ActionResult {
+        handled.push(err)
+        return answer(ctx)
+      }
+    }
+    return { handled, Answering }
+  }
+
+  const fromHandler = (ctx: IContext): ActionResult => {
+    ctx.status(500)
+    return 'from the handler'
+  }
+
+  /** A stream that sends nothing, and counts how often it was let go. */
+  const silent: readonly [string, () => { stream: ActionResult; released: () => number }][] = [
+    [
+      'a Node stream',
+      () => {
+        let released = 0
+        const stream = new Readable({
+          read: () => undefined,
+          destroy: (err, done) => {
+            released++
+            done(err)
+          },
+        })
+        return { stream, released: () => released }
+      },
+    ],
+    [
+      'a web stream',
+      () => {
+        let released = 0
+        return { stream: new ReadableStream({ cancel: () => void released++ }), released: () => released }
+      },
+    ],
+  ]
+
+  it.each<[string, (ctx: IContext) => unknown]>([
+    ['a Node stream', () => failingNode()],
+    ['a web stream', () => failingWeb()],
+    ['the web stream of a Response', () => new Response(failingWeb())],
+    ['a Node stream given to ctx.body()', ctx => void ctx.body(failingNode())],
+    [
+      'a generator given to ctx.body()',
+      ctx =>
+        void ctx.body(
+          // oxlint-disable-next-line require-yield
+          (async function* () {
+            throw failure
+          })(),
+        ),
+    ],
+  ])('answers 500 through the error handlers for %s that fails', async (_case, answer) => {
+    const trace: string[] = []
+    const seen: Error[] = []
+    const { handled, Answering } = answering(fromHandler)
+    const served = await serve(
+      new Router('/s').get('/').handler(ctx => answer(ctx as unknown as IContext) as ActionResult),
+      a =>
+        a
+          .onError((_ctx, err) => void seen.push(err))
+          .onResponse(() => void trace.push('onResponse'))
+          .onRequestAborted(() => void trace.push('onRequestAborted'))
+          .errorHandling(e => e.globalHandlers(Answering)),
+    )
+
+    const res = await fetchOn(served, '/s')
+
+    expect(res.status).toBe(500)
+    expect(await res.text()).toBe('from the handler')
+    expect([seen.length, handled.length]).toEqual([1, 1])
+    expect(seen[0]).toBe(failure)
+    expect(handled[0]).toBe(failure)
+    expect(trace).toEqual(['onResponse'])
+  })
+
+  it('answers 500 for a Node stream that closes without an error', async () => {
+    const seen: (Error & { code?: string })[] = []
+    const served = await serve(
+      new Router('/s').get('/').handler(() => {
+        const source = new PassThrough()
+        setImmediate(() => source.destroy())
+        return source
+      }),
+      a => a.onError((_ctx, err) => void seen.push(err)),
+    )
+
+    expect((await fetchOn(served, '/s')).status).toBe(500)
+    expect(seen.map(err => err.code)).toEqual(['ERR_STREAM_PREMATURE_CLOSE'])
+  })
+
+  it('answers 500, and cancels it, for a web stream whose first chunk is neither text nor bytes', async () => {
+    const seen: (Error & { code?: string })[] = []
+    const cancelled = latch()
+    const cancel = vi.fn(() => cancelled.release())
+    const served = await serve(
+      new Router('/s')
+        .get('/')
+        .handler(() => new ReadableStream({ pull: controller => controller.enqueue(42 as never), cancel })),
+      a => a.onError((_ctx, err) => void seen.push(err)),
+    )
+
+    expect((await fetchOn(served, '/s')).status).toBe(500)
+    expect(seen.map(err => err.code)).toEqual(['ERR_INVALID_PAYLOAD_TYPE'])
+    await cancelled.promise
+    expect(cancel).toHaveBeenCalledTimes(1)
+  })
+
+  // `controller.error()` with no argument: the failure is `undefined`.
+  it('answers 500, and aborts nothing, for a web stream that fails with no reason', async () => {
+    let signal: AbortSignal | undefined
+    const served = await serve(
+      new Router('/s').get('/').handler(ctx => {
+        signal = ctx.signal
+        return new ReadableStream({ pull: controller => controller.error() })
+      }),
+    )
+
+    expect((await fetchOn(served, '/s')).status).toBe(500)
+    expect(signal!.aborted).toBe(false)
+  })
+
+  it('leaves nothing on the 500 of what described the stream', async () => {
+    const served = await serve(
+      new Router('/s').get('/').handler(ctx => {
+        ctx.headers({ 'content-length': '5', 'content-disposition': 'attachment', etag: '"v1"' })
+        return failingNode()
+      }),
+    )
+
+    const res = await fetchOn(served, '/s')
+
+    expect(res.status).toBe(500)
+    expect([res.headers.get('content-disposition'), res.headers.get('etag')]).toEqual([null, null])
+    expect(res.headers.get('content-length')).toBe(String((await res.arrayBuffer()).byteLength))
+  })
+
+  it('answers a plain 500 when the stream of the global error handler fails', async () => {
+    const logger = capturing()
+    const { Answering } = answering(() => failingNode())
+    const served = await serve(
+      new Router('/s').get('/').handler(() => {
+        throw new ErrBoom('boom')
+      }),
+      a => a.errorHandling(e => e.globalHandlers(Answering)).logger(b => b.use(logger)),
+    )
+
+    const res = await fetchOn(served, '/s')
+
+    expect(res.status).toBe(500)
+    expect(((await res.json()) as { code: string }).code).toBe('ERR_INTERNAL')
+    expect(logger.error.mock.calls.filter(([fields]) => (fields as { err?: unknown }).err === failure).length).toBe(1)
+  })
+
+  it.each<[string, (first: Promise<void>, rest: Promise<void>) => ActionResult]>([
+    [
+      'a Node stream',
+      (first, rest) =>
+        Readable.from(
+          (async function* () {
+            await first
+            yield 'a'
+            await rest
+            yield* ['b', 'c']
+          })(),
+        ),
+    ],
+    [
+      'a web stream',
+      (first, rest) => {
+        const chunks = ['a', 'b', 'c']
+        return new ReadableStream({
+          async pull(controller) {
+            await (chunks.length === 3 ? first : rest)
+            const next = chunks.shift()
+            if (next === undefined) {
+              controller.close()
+            } else {
+              controller.enqueue(encode(next))
+            }
+          },
+        })
+      },
+    ],
+  ])('answers with the first chunk of %s, and sends every one in order', async (_case, answer) => {
+    for (const entry of ['request', 'fetch'] as const) {
+      const first = latch()
+      const rest = latch()
+      const started = latch()
+      const served = await serve(
+        new Router('/s').get('/').handler(() => {
+          started.release()
+          return answer(first.promise, rest.promise)
+        }),
+      )
+      let answered = false
+
+      const pending = Promise.resolve(entry === 'fetch' ? fetchOn(served, '/s') : served.request('/s')).finally(
+        () => (answered = true),
+      )
+      await started.promise
+      await tick()
+      expect(answered).toBe(false)
+      first.release()
+      const res = await pending
+      rest.release()
+
+      expect(res.status).toBe(200)
+      expect(await res.text()).toBe('abc')
+      await served.close()
+    }
+  })
+
+  it.each<[string, () => ActionResult]>([
+    ['a Node stream', () => Readable.from([])],
+    ['a web stream', () => new ReadableStream({ start: controller => controller.close() })],
+  ])('answers an empty 200 for %s that ends without a chunk', async (_case, answer) => {
+    const served = await serve(new Router('/s').get('/').handler(answer))
+
+    const res = await fetchOn(served, '/s')
+
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('')
+  })
+
+  // A hook writes what it makes of the answer it is handed: of one that never goes out, that would stay on the error.
+  it.each<[string, () => ActionResult]>([
+    ['a Node stream', () => failingNode()],
+    ['a web stream', () => failingWeb()],
+  ])('runs the onSend hooks once, over the 500, for %s that fails', async (_case, answer) => {
+    const statuses: number[] = []
+    const served = await serve(new Router('/s').get('/').handler(answer), a =>
+      a.onSend(ctx => {
+        statuses.push(ctx.statusCode)
+        ctx.header(`x-saw-${ctx.statusCode}`, '1')
+      }),
+    )
+
+    const res = await fetchOn(served, '/s')
+
+    expect(res.status).toBe(500)
+    expect(statuses).toEqual([500])
+    expect([res.headers.get('x-saw-200'), res.headers.get('x-saw-500')]).toEqual([null, '1'])
+  })
+
+  it.each<[string, (first: Promise<void>) => ActionResult]>([
+    [
+      'a Node stream',
+      first =>
+        Readable.from(
+          (async function* () {
+            await first
+            yield* ['a', 'b']
+          })(),
+        ),
+    ],
+    [
+      'a web stream',
+      first => {
+        const chunks = ['a', 'b']
+        return new ReadableStream({
+          async pull(controller) {
+            await first
+            const next = chunks.shift()
+            if (next === undefined) {
+              controller.close()
+            } else {
+              controller.enqueue(encode(next))
+            }
+          },
+        })
+      },
+    ],
+  ])('hands %s to the onSend hooks once its first chunk is there, that chunk included', async (_case, answer) => {
+    const first = latch()
+    const started = latch()
+    let ran = false
+    const served = await serve(
+      new Router('/s').get('/').handler(() => {
+        started.release()
+        return answer(first.promise)
+      }),
+      a =>
+        brief(a).onSend(async (_ctx, payload) => {
+          ran = true
+          return `<${await new Response(payload).text()}>`
+        }),
+    )
+
+    const pending = fetchOn(served, '/s')
+    await started.promise
+    await tick()
+    expect(ran).toBe(false)
+    first.release()
+
+    expect(await (await pending).text()).toBe('<ab>')
+  })
+
+  // A `data` listener makes the stream flow: resumed before the platform took it, its first chunk would go there alone.
+  it.each(
+    (['before the handler returns it', 'after ctx.body()'] as const).flatMap(when =>
+      ([false, true] as const).map(waits => [when, waits] as const),
+    ),
+  )('sends every chunk of a Node stream the handler listens to %s (async onSend hook: %s)', async (when, waits) => {
+    const heard: string[] = []
+    const served = await serve(
+      new Router('/s').get('/').handler(ctx => {
+        const source = new PassThrough()
+        const listen = (): void => void source.on('data', chunk => void heard.push(String(chunk)))
+        setImmediate(() => {
+          source.write('a')
+          setImmediate(() => source.end('b'))
+        })
+        if (when === 'after ctx.body()') {
+          ctx.body(source)
+          listen()
+          return
+        }
+        listen()
+        return source
+      }),
+      a =>
+        waits
+          ? a.onSend(async () => {
+              await tick()
+              await tick()
+              await tick()
+            })
+          : a,
+    )
+
+    expect(await (await fetchOn(served, '/s')).text()).toBe('ab')
+    expect(heard.join('')).toBe('ab')
+  })
+
+  it.each(silent)('fails the request, and lets go of %s, when a forced close comes first', async (_case, make) => {
+    const started = latch()
+    const { stream, released } = make()
+    const engine = await serveEngine(
+      new Router('/s').get('/').handler(() => {
+        started.release()
+        return stream
+      }),
+    )
+
+    const pending = Promise.resolve(engine.serve(fetchPlatform, new Request('http://localhost/s'), []))
+    const failed = pending.then(
+      () => undefined,
+      (err: unknown) => err,
+    )
+    await started.promise
+    await tick()
+    const closing = engine.close()
+    engine.forceClose()
+
+    expect(await failed).toBeInstanceOf(ErrHTTPServiceUnavailable)
+    await closing
+    await tick()
+    expect(released()).toBe(1)
+  })
+
+  it.each(silent)('lets go of %s when the client leaves first', async (_case, make) => {
+    const started = latch()
+    const ended = latch()
+    const trace: string[] = []
+    const { stream, released } = make()
+    const served = await serve(
+      new Router('/s').get('/').handler(() => {
+        started.release()
+        return stream
+      }),
+      a =>
+        a
+          .onError(() => void trace.push('onError'))
+          .onRequestAborted(() => void trace.push('onRequestAborted'))
+          .onRequestEnd(() => ended.release()),
+    )
+    const client = new AbortController()
+
+    const pending = Promise.resolve(fetchOn(served, '/s', { signal: client.signal })).catch(() => undefined)
+    await started.promise
+    await tick()
+    client.abort(new Error('the client left'))
+    await ended.promise
+    await pending
+    await tick()
+
+    expect(released()).toBe(1)
+    expect(trace).toEqual(['onRequestAborted'])
+  })
+
+  // The answer was made, though nothing of it is out: its source is late for a cookie or for work of the request.
+  it.each<[string, (ctx: IContext) => void, new (...args: never[]) => Error]>([
+    ['a cookie', ctx => void ctx.cookie('a', '1'), ErrCookieTooLate],
+    ['work', ctx => ctx.server.waitUntil!(Promise.resolve()), ErrWaitUntilClosed],
+  ])('refuses %s its source registers', async (_case, register, refusal) => {
+    let refused: unknown
+    const served = await serve(
+      new Router('/s').get('/').handler(ctx =>
+        Readable.from(
+          (async function* () {
+            try {
+              register(ctx as unknown as IContext)
+            } catch (err) {
+              refused = err
+            }
+            yield 'a'
+          })(),
+        ),
+      ),
+    )
+
+    const res = await served.request('/s')
+
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('a')
+    expect(refused).toBeInstanceOf(refusal)
+    expect(res.headers.getSetCookie()).toEqual([])
+  })
+
+  describe('on a timed route', () => {
+    const LIMIT = 50 * Millisecond
+
+    it.each(
+      silent.flatMap(([kind, make]) => (['route', 'server'] as const).map(owner => [kind, owner, make] as const)),
+    )('answers 503 once, and lets go of %s, when the timeout of the %s passes', async (_case, owner, make) => {
+      const seen: Error[] = []
+      let signal: AbortSignal | undefined
+      const { stream, released } = make()
+      const route = new Router('/s').get('/')
+      const served = await serve(
+        (owner === 'route' ? route.timeout(LIMIT) : route).handler(ctx => {
+          signal = ctx.signal
+          return stream
+        }),
+        a =>
+          brief(owner === 'server' ? a.server(() => ({ handlerTimeout: LIMIT })) : a).onError(
+            (_ctx, err) => void seen.push(err),
+          ),
+      )
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+      const pending = fetchOn(served, '/s')
+      await vi.advanceTimersByTimeAsync(LIMIT)
+      const res = await pending
+
+      expect(res.status).toBe(503)
+      expect(seen.length).toBe(1)
+      expect(seen[0]).toBeInstanceOf(ErrHTTPServiceUnavailable)
+      expect(signal!.reason).toBe(seen[0])
+      expect(released()).toBe(1)
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('counts the time of the handler and the wait together', async () => {
+      const served = await serve(
+        new Router('/s')
+          .get('/')
+          .timeout(LIMIT)
+          .handler(async () => {
+            await new Promise(resolve => setTimeout(resolve, 30))
+            return new ReadableStream<Uint8Array>()
+          }),
+        brief,
+      )
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+      let status: number | undefined
+
+      const pending = Promise.resolve(fetchOn(served, '/s')).then(res => (status = res.status))
+      await vi.advanceTimersByTimeAsync(49)
+      expect(status).toBe(undefined)
+      await vi.advanceTimersByTimeAsync(1)
+      await pending
+
+      expect(status).toBe(503)
+    })
+
+    // No timer runs while a synchronous handler does: its time is taken off all the same.
+    it('counts the time of a synchronous handler', async () => {
+      const served = await serve(
+        new Router('/s')
+          .get('/')
+          .timeout(LIMIT)
+          .handler(() => {
+            vi.advanceTimersByTime(30)
+            return new ReadableStream<Uint8Array>()
+          }),
+        brief,
+      )
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+      let status: number | undefined
+
+      const pending = Promise.resolve(fetchOn(served, '/s')).then(res => (status = res.status))
+      await vi.advanceTimersByTimeAsync(19)
+      expect(status).toBe(undefined)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(status).toBe(503)
+      await pending
+    })
+
+    it('counts the work a handler does before it first waits', async () => {
+      const served = await serve(
+        new Router('/s')
+          .get('/')
+          .timeout(LIMIT)
+          .handler(async () => {
+            vi.advanceTimersByTime(30)
+            await new Promise(() => undefined)
+          }),
+        brief,
+      )
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+      let status: number | undefined
+
+      const pending = Promise.resolve(fetchOn(served, '/s')).then(res => (status = res.status))
+      await vi.advanceTimersByTimeAsync(19)
+      expect(status).toBe(undefined)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(status).toBe(503)
+      await pending
+    })
+
+    it('counts the wait of a stream that failed against the one that answers it', async () => {
+      const { handled, Answering } = answering(() => new ReadableStream())
+      const served = await serve(
+        new Router('/s')
+          .get('/')
+          .timeout(LIMIT)
+          .handler(
+            () =>
+              new ReadableStream<Uint8Array>({
+                async pull() {
+                  await new Promise(resolve => setTimeout(resolve, 30))
+                  throw failure
+                },
+              }),
+          ),
+        a => brief(a).errorHandling(e => e.globalHandlers(Answering)),
+      )
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+      let status: number | undefined
+
+      const pending = Promise.resolve(fetchOn(served, '/s')).then(res => (status = res.status))
+      await vi.advanceTimersByTimeAsync(49)
+      expect(status).toBe(undefined)
+      await vi.advanceTimersByTimeAsync(1)
+      await pending
+
+      expect(status).toBe(503)
+      expect(handled.length).toBe(1)
+      expect(handled[0]).toBe(failure)
+    })
+
+    it.each(['an onSend hook', 'an error handler'])('does not count the time of %s', async slow => {
+      const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
+      // Its first chunk comes 20 ms after it is answered with, in the 30 ms the route's handler left.
+      const late = () =>
+        new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            await wait(20)
+            controller.enqueue(encode('late'))
+            controller.close()
+          },
+        })
+      @Catch(Error)
+      class Slow implements ErrorHandler<Error> {
+        async handle(): Promise<ActionResult> {
+          await wait(100)
+          return late()
+        }
+      }
+      const served = await serve(
+        new Router('/s')
+          .get('/')
+          .timeout(LIMIT)
+          .handler(async () => {
+            await wait(20)
+            if (slow === 'an error handler') {
+              throw new ErrBoom('boom')
+            }
+            return late()
+          }),
+        a =>
+          slow === 'an onSend hook'
+            ? brief(a).onSend(() => wait(100))
+            : brief(a).errorHandling(e => e.globalHandlers(Slow)),
+      )
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+
+      const pending = fetchOn(served, '/s')
+      await vi.advanceTimersByTimeAsync(140)
+
+      expect(await (await pending).text()).toBe('late')
+    })
+
+    it.each<[string, () => ActionResult | Promise<ActionResult>]>([
+      ['stream', () => new ReadableStream()],
+      ['handler', () => new Promise<never>(() => undefined)],
+    ])('does not time the stream that answers the timeout of a %s', async (_case, silence) => {
+      const first = latch()
+      const { handled, Answering } = answering(ctx => {
+        ctx.status(503)
+        return new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            await first.promise
+            controller.enqueue(encode('late'))
+            controller.close()
+          },
+        })
+      })
+      const served = await serve(new Router('/s').get('/').timeout(LIMIT).handler(silence), a =>
+        brief(a).errorHandling(e => e.globalHandlers(Answering)),
+      )
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+      const pending = fetchOn(served, '/s')
+      await vi.advanceTimersByTimeAsync(3 * LIMIT)
+      first.release()
+      const res = await pending
+
+      expect(res.status).toBe(503)
+      expect(await res.text()).toBe('late')
+      expect(handled.length).toBe(1)
+    })
+
+    it('refuses what the handler still writes once its stream timed out', async () => {
+      const timedOut = latch()
+      const written = latch()
+      const served = await serve(
+        new Router('/s')
+          .get('/')
+          .timeout(LIMIT)
+          .handler(async ctx => {
+            ctx.body(new ReadableStream())
+            await timedOut.promise
+            ctx.header('x-late', '1')
+            ctx.body('late')
+            written.release()
+          }),
+        a =>
+          brief(a).onError(() => {
+            timedOut.release()
+            return written.promise
+          }),
+      )
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+      const pending = fetchOn(served, '/s')
+      await vi.advanceTimersByTimeAsync(LIMIT)
+      const res = await pending
+
+      expect(res.status).toBe(503)
+      expect(res.headers.get('x-late')).toBe(null)
+      expect(((await res.json()) as { code: string }).code).toBe('ERR_HTTP_SERVICE_UNAVAILABLE')
+    })
+
+    it('cuts nothing once the first chunk is there', async () => {
+      const second = latch()
+      let sent = 0
+      const served = await serve(
+        new Router('/s')
+          .get('/')
+          .timeout(LIMIT)
+          .handler(
+            () =>
+              new ReadableStream<Uint8Array>({
+                async pull(controller) {
+                  if (sent++ === 0) {
+                    controller.enqueue(encode('a'))
+                    return
+                  }
+                  await second.promise
+                  controller.enqueue(encode('b'))
+                  controller.close()
+                },
+              }),
+          ),
+      )
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+      const res = await fetchOn(served, '/s')
+      expect(vi.getTimerCount()).toBe(0)
+      await vi.advanceTimersByTimeAsync(2 * LIMIT)
+      second.release()
+
+      expect(res.status).toBe(200)
+      expect(await res.text()).toBe('ab')
+    })
+
+    /** What an error handler answers with that never sends anything. */
+    const mute: readonly [string, () => ActionResult][] = [
+      ['stream', () => new ReadableStream()],
+      [
+        'generator',
+        async function* () {
+          await new Promise(() => undefined)
+          yield 'never'
+        },
+      ],
+      [
+        'NDJSON()',
+        () =>
+          NDJSON(
+            (async function* () {
+              await new Promise(() => undefined)
+              yield 'never'
+            })(),
+          ),
+      ],
+    ]
+
+    it.each(mute)(
+      "asks the global handlers when the %s of a route's error handler sends nothing in time",
+      async (_case, answer) => {
+        const route = answering(answer)
+        const last = answering(ctx => {
+          ctx.status(418)
+          return 'from the global handler'
+        })
+        const served = await serve(
+          new Router('/s')
+            .get('/')
+            .timeout(LIMIT)
+            .catchBy([route.Answering])
+            .handler(() => {
+              throw new ErrBoom('boom')
+            }),
+          a => brief(a).errorHandling(e => e.globalHandlers(last.Answering)),
+        )
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+        const pending = fetchOn(served, '/s')
+        await vi.advanceTimersByTimeAsync(LIMIT)
+        const res = await pending
+
+        expect(res.status).toBe(418)
+        expect(await res.text()).toBe('from the global handler')
+        expect([route.handled.length, last.handled.length]).toEqual([1, 1])
+        expect(last.handled[0]).toBeInstanceOf(ErrHTTPServiceUnavailable)
+        expect(vi.getTimerCount()).toBe(0)
+      },
+    )
+
+    it.each(mute)(
+      'answers a plain 503 when the %s of the global error handler sends nothing in time',
+      async (_case, answer) => {
+        const { Answering } = answering(answer)
+        let signal: AbortSignal | undefined
+        const served = await serve(
+          new Router('/s')
+            .get('/')
+            .timeout(LIMIT)
+            .handler(ctx => {
+              signal = ctx.signal
+              throw new ErrBoom('boom')
+            }),
+          a => brief(a).errorHandling(e => e.globalHandlers(Answering)),
+        )
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+        const pending = fetchOn(served, '/s')
+        await vi.advanceTimersByTimeAsync(LIMIT)
+        const res = await pending
+
+        expect(res.status).toBe(503)
+        expect(((await res.json()) as { code: string }).code).toBe('ERR_HTTP_SERVICE_UNAVAILABLE')
+        expect(signal!.reason).toBeInstanceOf(ErrHTTPServiceUnavailable)
+        expect(vi.getTimerCount()).toBe(0)
+      },
+    )
+
+    it('cuts nothing of the generator of an error handler once its first chunk is there', async () => {
+      const second = latch()
+      let signal: AbortSignal | undefined
+      const { Answering } = answering(async function* () {
+        yield 'a'
+        await second.promise
+        yield 'b'
+      } as () => ActionResult)
+      const served = await serve(
+        new Router('/s')
+          .get('/')
+          .timeout(LIMIT)
+          .handler(ctx => {
+            signal = ctx.signal
+            throw new ErrBoom('boom')
+          }),
+        a => brief(a).errorHandling(e => e.globalHandlers(Answering)),
+      )
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+      const res = await fetchOn(served, '/s')
+      expect(vi.getTimerCount()).toBe(0)
+      await vi.advanceTimersByTimeAsync(2 * LIMIT)
+      expect(signal!.aborted).toBe(false)
+      second.release()
+
+      expect(await res.text()).toBe('ab')
+    })
+
+    it.each(['later', 'as ctx.signal aborts', 'in an abort listener'] as const)(
+      "refuses what the generator of a route's error handler that timed out still writes %s",
+      async when => {
+        const timedOut = latch()
+        const written = latch()
+        const { Answering } = answering(ctx =>
+          (async function* () {
+            const write = (): void => {
+              ctx.header('x-late', '1')
+              ctx.header('cache-control', 'public')
+              written.release()
+            }
+            if (when === 'in an abort listener') {
+              // Bound to the request's frame, where a real timer aborts the signal: the driven one aborts it outside.
+              ctx.signal.addEventListener('abort', AsyncLocalStorage.bind(write), { once: true })
+              await written.promise
+            } else {
+              await (when === 'later'
+                ? timedOut.promise
+                : new Promise(resolve => ctx.signal.addEventListener('abort', resolve, { once: true })))
+              write()
+            }
+            yield 'late'
+          })(),
+        )
+        @Catch(Error)
+        class Working implements ErrorHandler<Error> {
+          async handle(ctx: IContext): Promise<ActionResult> {
+            timedOut.release()
+            await written.promise
+            ctx.status(503).header('x-own', '1')
+            return 'from the global handler'
+          }
+        }
+        const served = await serve(
+          new Router('/s')
+            .get('/')
+            .timeout(LIMIT)
+            .catchBy([Answering])
+            .handler(() => {
+              throw new ErrBoom('boom')
+            }),
+          a =>
+            brief(a)
+              .errorHandling(e => e.globalHandlers(Working))
+              .onSend(async ctx => {
+                await tick()
+                ctx.header('x-sent', '1')
+              }),
+        )
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+        const pending = fetchOn(served, '/s')
+        await vi.advanceTimersByTimeAsync(LIMIT)
+        const res = await pending
+
+        expect([res.status, await res.text()]).toEqual([503, 'from the global handler'])
+        expect([res.headers.get('x-own'), res.headers.get('x-sent')]).toEqual(['1', '1'])
+        expect([res.headers.get('x-late'), res.headers.get('cache-control')]).toEqual([null, null])
+      },
+    )
+
+    // The global handler is asked after a failed answer here, not as the route's handler fails.
+    it("answers a plain 503 when the global handler's generator is late over a route's failed stream", async () => {
+      const route = answering(() => failingNode())
+      const last = answering(mute[1]![1])
+      const served = await serve(
+        new Router('/s')
+          .get('/')
+          .timeout(LIMIT)
+          .catchBy([route.Answering])
+          .handler(() => {
+            throw new ErrBoom('boom')
+          }),
+        a => brief(a).errorHandling(e => e.globalHandlers(last.Answering)),
+      )
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+      const pending = fetchOn(served, '/s')
+      while (last.handled.length === 0) {
+        await tick()
+      }
+      await vi.advanceTimersByTimeAsync(LIMIT)
+      const res = await pending
+
+      expect(res.status).toBe(503)
+      expect(((await res.json()) as { code: string }).code).toBe('ERR_HTTP_SERVICE_UNAVAILABLE')
+      expect([route.handled.length, last.handled.length]).toEqual([1, 1])
+      expect(last.handled[0]).toBe(failure)
+    })
+
+    // The route's generator used up the time: what the global handler answers the timeout with is not timed.
+    it('does not time the generator that answers the timeout of another', async () => {
+      const first = latch()
+      const route = answering(mute[1]![1])
+      const last = answering(async function* () {
+        await first.promise
+        yield 'late'
+      } as () => ActionResult)
+      const served = await serve(
+        new Router('/s')
+          .get('/')
+          .timeout(LIMIT)
+          .catchBy([route.Answering])
+          .handler(() => {
+            throw new ErrBoom('boom')
+          }),
+        a => brief(a).errorHandling(e => e.globalHandlers(last.Answering)),
+      )
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+      const pending = fetchOn(served, '/s')
+      await vi.advanceTimersByTimeAsync(3 * LIMIT)
+      first.release()
+
+      expect(await (await pending).text()).toBe('late')
+    })
+  })
+
+  // `pipe` and `data` events, with no `read()` and no async iterator.
+  describe('from a Node stream of the old kind', () => {
+    /** One that calls `run` a turn after it is made, and counts what let it go. */
+    function old(run: (source: Stream) => void) {
+      const calls = { destroy: 0, close: 0 }
+      const source = Object.assign(new Stream(), { destroy: () => void calls.destroy++ })
+      setImmediate(() => run(source))
+      return { source, calls }
+    }
+
+    /** One that sends nothing until `resume()`, which its own `pipe()` calls, as `form-data` does. */
+    function resumed(): Stream {
+      const source = new Stream()
+      const pipe = source.pipe.bind(source)
+      return Object.assign(source, {
+        pipe: ((destination, options) => {
+          pipe(destination, options)
+          setImmediate(() => {
+            source.emit('data', 'a')
+            source.emit('data', 'b')
+            source.emit('end')
+          })
+          return destination
+        }) as Stream['pipe'],
+      })
+    }
+
+    const ways: readonly [string, (ctx: IContext, source: Stream) => ActionResult][] = [
+      ['returned', (_ctx, source) => source],
+      ['given to ctx.body()', (ctx, source) => void ctx.body(source)],
+    ]
+
+    it.each(ways)('sends every chunk of one %s that ends while an async onSend hook waits', async (_way, answer) => {
+      const ended = latch()
+      const { source, calls } = old(s => {
+        s.emit('data', 'a')
+        s.emit('data', 'b')
+        s.emit('end')
+        s.emit('close')
+        ended.release()
+      })
+      const served = await serve(
+        new Router('/s').get('/').handler(ctx => answer(ctx as unknown as IContext, source)),
+        a => a.onSend(() => ended.promise),
+      )
+
+      const res = await fetchOn(served, '/s')
+
+      expect(res.status).toBe(200)
+      expect(await res.text()).toBe('ab')
+      expect(calls.destroy).toBe(0)
+    })
+
+    it.each(ways)('sends one %s that starts only once it is piped', async (_way, answer) => {
+      const served = await serve(
+        new Router('/s').get('/').handler(ctx => answer(ctx as unknown as IContext, resumed())),
+      )
+
+      const res = await fetchOn(served, '/s')
+
+      expect(res.status).toBe(200)
+      expect(await res.text()).toBe('ab')
+    })
+
+    // As `minipass` makes them: `read()` and an async iterator, yet it flows to `data` listeners whatever else listens.
+    it.each(ways)(
+      "sends every chunk of another library's stream the handler listens to as well, %s",
+      async (_way, answer) => {
+        const heard: string[] = []
+        const served = await serve(
+          new Router('/s').get('/').handler(ctx => {
+            const { source } = old(s => {
+              s.emit('data', 'a')
+              setImmediate(() => {
+                s.emit('data', 'b')
+                s.emit('end')
+                s.emit('close')
+              })
+            })
+            Object.assign(source, {
+              read: () => null,
+              [Symbol.asyncIterator]: () => {
+                throw new Error('it flows: nothing is left to iterate')
+              },
+            })
+            source.on('data', chunk => void heard.push(String(chunk)))
+            return answer(ctx as unknown as IContext, source)
+          }),
+          brief,
+        )
+
+        expect(await (await fetchOn(served, '/s')).text()).toBe('ab')
+        expect(heard.join('')).toBe('ab')
+      },
+    )
+
+    // Its `close` went by before the handler returned it: nothing more would tell that it is over.
+    it('answers 500 for one that was destroyed before the handler returned it', async () => {
+      const served = await serve(
+        new Router('/s').get('/').handler(() => Object.assign(new Stream(), { destroyed: true })),
+        brief,
+      )
+      const client = AbortSignal.timeout(1000)
+
+      expect((await fetchOn(served, '/s', { signal: client })).status).toBe(500)
+    })
+
+    it('sends one a generator yields that starts only once it is piped', async () => {
+      const served = await serve(
+        new Router('/s').get('/').handler(async function* () {
+          yield resumed()
+        }),
+        brief,
+      )
+
+      expect(await (await fetchOn(served, '/s')).text()).toBe('ab')
+    })
+
+    it('answers 500 through onError for one that fails', async () => {
+      const seen: Error[] = []
+      const served = await serve(
+        new Router('/s').get('/').handler(() => old(s => s.emit('error', failure)).source),
+        a => a.onError((_ctx, err) => void seen.push(err)),
+      )
+
+      expect((await fetchOn(served, '/s')).status).toBe(500)
+      expect(seen.length).toBe(1)
+      expect(seen[0]).toBe(failure)
+    })
+
+    it('answers 500 for one that closes without an error', async () => {
+      const seen: (Error & { code?: string })[] = []
+      const served = await serve(
+        new Router('/s').get('/').handler(() => old(s => s.emit('close')).source),
+        a => a.onError((_ctx, err) => void seen.push(err)),
+      )
+
+      expect((await fetchOn(served, '/s')).status).toBe(500)
+      expect(seen.map(err => err.code)).toEqual(['ERR_STREAM_PREMATURE_CLOSE'])
+    })
+
+    it.each(['destroy', 'close'] as const)('lets go of one that has %s() when the client leaves', async method => {
+      const started = latch()
+      const ended = latch()
+      const { source, calls } = old(() => undefined)
+      if (method === 'close') {
+        Object.assign(source, { destroy: undefined, close: () => void calls.close++ })
+      }
+      const served = await serve(
+        new Router('/s').get('/').handler(() => {
+          started.release()
+          return source
+        }),
+        a => a.onRequestEnd(() => ended.release()),
+      )
+      const client = new AbortController()
+
+      const pending = Promise.resolve(fetchOn(served, '/s', { signal: client.signal })).catch(() => undefined)
+      await started.promise
+      await tick()
+      client.abort(new Error('the client left'))
+      await ended.promise
+      await pending
+      await tick()
+
+      expect(calls[method]).toBe(1)
+    })
   })
 })
 

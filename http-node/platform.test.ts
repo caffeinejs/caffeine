@@ -2,10 +2,11 @@ import assert from 'node:assert'
 import { AsyncLocalStorage, createHook } from 'node:async_hooks'
 import { spawn } from 'node:child_process'
 import { EventEmitter, once } from 'node:events'
-import { createServer, IncomingMessage, request as httpRequest, ServerResponse } from 'node:http'
+import { createReadStream } from 'node:fs'
+import { Agent, createServer, IncomingMessage, request as httpRequest, ServerResponse } from 'node:http'
 import { connect as http2Connect, constants as http2Constants, type Http2ServerResponse } from 'node:http2'
 import { connect as netConnect, type Server as NetServer, Socket } from 'node:net'
-import { duplexPair, Readable } from 'node:stream'
+import { duplexPair, Readable, Stream } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 
 import { newNoopLogger } from '@caffeinejs/application/logger'
@@ -78,6 +79,24 @@ async function http2Body(origin: string, headers: Record<string, string>): Promi
       chunks.push(chunk as Buffer)
     }
     return Buffer.concat(chunks).toString()
+  } finally {
+    session.close()
+  }
+}
+
+/** The status of a GET of `path`, over HTTP/2 when `http2`, once the answer is read whole. */
+async function statusOf(origin: string, path: string, http2: boolean): Promise<number> {
+  if (!http2) {
+    const res = await fetch(`${origin}${path}`)
+    await res.arrayBuffer()
+    return res.status
+  }
+  const session = http2Connect(origin)
+  try {
+    const stream = session.request({ ':path': path })
+    const [headers] = (await once(stream, 'response')) as [Record<string, unknown>]
+    await once(stream.resume(), 'end')
+    return headers[':status'] as number
   } finally {
     session.close()
   }
@@ -673,13 +692,14 @@ describe('the Node platform', () => {
 
   it('cuts the response when a Node stream answer fails part-way, and logs it', async () => {
     const error = vi.fn()
+    const received = Promise.withResolvers<void>()
     const routes = new Router('/a')
     routes.get('/broken').handler(() => {
       let sent = false
       return new Readable({
         read() {
           if (sent) {
-            this.destroy(new Error('the source failed'))
+            void received.promise.then(() => this.destroy(new Error('the source failed')))
             return
           }
           sent = true
@@ -689,8 +709,10 @@ describe('the Node platform', () => {
     })
     const { origin } = await serve(routes, { logger: { error } })
 
-    // Cut before or after its head is flushed: either way the client never reads a whole answer.
-    await expect(fetch(`${origin}/a/broken`).then(res => res.text())).rejects.toThrow()
+    const reader = (await fetch(`${origin}/a/broken`)).body!.getReader()
+    expect(Buffer.from((await reader.read()).value!).toString()).toBe('first')
+    received.resolve()
+    await expect(reader.read()).rejects.toThrow()
 
     const sending = error.mock.calls.filter(call => call[1] === 'Cannot send the streamed answer')
     expect(sending.length).toBe(1)
@@ -716,6 +738,7 @@ describe('the Node platform', () => {
   // A stream nobody listens to ends the process with its error, and a file that cannot open fails after it was destroyed.
   // Vitest listens for that error, so only a process of its own shows the exit.
   it.each([
+    ['is the answer', 'GET', '/plain', 500],
     ['answers a HEAD', 'HEAD', '/head', 200],
     ['is under a 204', 'GET', '/no-content', 204],
     ['waits on an async onSend hook', 'GET', '/on-send', 500],
@@ -755,9 +778,134 @@ describe('the Node platform', () => {
     expect(uncaught).toEqual([])
   })
 
+  it.each([
+    ['HTTP/1.1', {}],
+    ['HTTP/2', { http2: true }],
+  ])(
+    'answers 500 through onError for a file that is not there, over %s, and goes on serving',
+    async (_case, settings) => {
+      const seen: (Error & { code?: string })[] = []
+      const routes = new Router('/a')
+      routes
+        .get('/file')
+        .onError((_ctx, err) => void seen.push(err))
+        .handler(() => createReadStream(fileURLToPath(new URL('./no-such-file', import.meta.url))))
+      routes.get('/ok').handler(() => 'ok')
+      const { origin } = await serve(routes, { settings })
+
+      expect(await statusOf(origin, '/a/file', 'http2' in settings)).toBe(500)
+      expect(seen.map(err => err.code)).toEqual(['ENOENT'])
+      expect(await statusOf(origin, '/a/ok', 'http2' in settings)).toBe(200)
+    },
+  )
+
+  it('lets go of a Node stream whose client leaves before its first chunk, and logs nothing', async () => {
+    const error = vi.fn()
+    const started = Promise.withResolvers<void>()
+    const closed = Promise.withResolvers<void>()
+    const routes = new Router('/a')
+    routes.get('/silent').handler(() => {
+      started.resolve()
+      return new Readable({
+        read() {},
+        destroy(err, done) {
+          closed.resolve()
+          done(err)
+        },
+      })
+    })
+    const { port } = await serve(routes, { logger: { error } })
+
+    const socket = await connected(port)
+    socket.write('GET /a/silent HTTP/1.1\r\nHost: x\r\n\r\n')
+    await started.promise
+    socket.destroy()
+    await closed.promise
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(error).not.toHaveBeenCalled()
+  })
+
+  // Read by the wait for its first chunk, the request would look consumed, and its connection would close.
+  it('keeps the connection of a request answered with its own body', async () => {
+    const sockets = new Set<Socket>()
+    const routes = new Router('/a')
+    routes
+      .post('/echo')
+      .body('stream')
+      .handler(ctx => {
+        assert(ctx.platform.name === 'node')
+        sockets.add(ctx.platform.incoming.socket as Socket)
+        return ctx.platform.incoming as Readable
+      })
+    const { port } = await serve(routes)
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 })
+    onTestFinished(() => agent.destroy())
+    const echo = (body: string): Promise<string> =>
+      new Promise((resolve, reject) => {
+        const options = { port, host: '127.0.0.1', path: '/a/echo', method: 'POST', agent }
+        const request = httpRequest({ ...options, headers: { 'content-type': 'text/plain' } }, res => {
+          let text = ''
+          res.on('data', chunk => (text += String(chunk)))
+          res.on('end', () => resolve(text))
+        })
+        request.on('error', reject)
+        request.end(body)
+      })
+
+    expect([await echo('one'), await echo('two')]).toEqual(['one', 'two'])
+    expect(sockets.size).toBe(1)
+  })
+
+  // The request is the platform's to let go: destroyed with the stream that timed out, it would reset the connection.
+  it('answers 503 to a client that sends no body in time to a route that answers with it', async () => {
+    const routes = new Router('/a')
+    routes
+      .post('/echo')
+      .body('stream')
+      .timeout(50 * Millisecond)
+      .handler(ctx => {
+        assert(ctx.platform.name === 'node')
+        return ctx.platform.incoming as Readable
+      })
+    const { port } = await serve(routes)
+
+    const head = await raw(
+      port,
+      'POST /a/echo HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\n',
+      /\r\n\r\n/,
+    )
+
+    expect(head.startsWith('HTTP/1.1 503')).toBe(true)
+  })
+
+  it.each<[string, (source: Stream) => void]>([
+    ['ends and closes at once', source => source.emit('close')],
+    ['only ends', () => undefined],
+  ])('sends a stream of the old kind that %s', async (_case, last) => {
+    const routes = new Router('/a')
+    routes.get('/old').handler(() => {
+      const source = new Stream()
+      setImmediate(() => {
+        source.emit('data', 'a')
+        source.emit('data', 'b')
+        source.emit('end')
+        last(source)
+      })
+      return source
+    })
+    const { origin } = await serve(routes)
+
+    const res = await fetch(`${origin}/a/old`)
+
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('ab')
+  })
+
   it('answers 500 through onError for a Node stream that failed while an async onSend hook ran', async () => {
     const failure = new Error('the upstream was reset')
     const source = failingStream(failure)
+    source.push('first')
     const seen: Error[] = []
     const routes = new Router('/a')
     routes
@@ -970,6 +1118,7 @@ describe('the Node platform', () => {
 
   it('destroys the Node stream of an answer whose head is refused', async () => {
     const source = new Readable({ read() {} })
+    source.push('x')
     const routes = new Router('/a')
     routes.get('/bad-header').handler(ctx => {
       ctx.header('x-bad', 'a\r\nb')
@@ -3369,7 +3518,12 @@ describe('the request body on Node', () => {
       .handler(ctx => {
         const body = ctx.req.body() as ReadableStream<Uint8Array>
         cancelled = head.promise.then(() => body.cancel())
-        return new ReadableStream<Uint8Array>({ start: controller => answer.resolve(controller) })
+        return new ReadableStream<Uint8Array>({
+          start: controller => {
+            controller.enqueue(new Uint8Array(0))
+            answer.resolve(controller)
+          },
+        })
       })
     const app = createWebApplication({ adapter: node() })
       .logger(b => b.use(newNoopLogger()))

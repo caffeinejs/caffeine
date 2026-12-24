@@ -24,7 +24,8 @@ import type { RouteStore } from './server.js'
  * `@CatchWith`, the group's own handler, the global handlers, then the default problem. A throw from a scoped stage
  * goes on to the global handlers; a throw from those is logged and answered with the default problem for it.
  *
- * `true` when the route's or the group's own handling answered: the global handlers were not asked.
+ * `true` when the route's or the group's own handling answered: the global handlers were not asked. Whichever handled it,
+ * there is no answer when that was a generator with no first chunk in time, which `ctx.overdue` tells.
  */
 export function answerError(
   shared: ServerShared,
@@ -48,7 +49,7 @@ export function answerError(
   if (isThenable(handled)) {
     return Promise.resolve(handled).then(
       done => (done ? true : globalStage(shared, ctx, err)),
-      (failure: unknown) => scopedFailed(shared, ctx, failure),
+      (failure: unknown) => (ctx.overdue === undefined ? scopedFailed(shared, ctx, failure) : true),
     )
   }
 
@@ -186,6 +187,10 @@ function scopedFailed(shared: ServerShared, ctx: Context, failure: unknown): voi
 /** Answers `err` with the global handlers, and with the default problem for whatever they throw. */
 export function globalStage(shared: ServerShared, ctx: Context, err: Error): void | Promise<void> {
   const fallBack = (failure: unknown): void => {
+    if (ctx.overdue !== undefined) {
+      return
+    }
+
     const thrown = asError(failure)
     shared.logger.error(
       { reqId: ctx.req.id, err: thrown },
