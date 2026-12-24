@@ -2,7 +2,6 @@ import { type AnySchema, hasFileSchema, isStandardSchema, isTypeBoxSchema } from
 import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { StandardSchemaV1 } from '@standard-schema/spec'
 
-import type { IContext } from '../../context.js'
 import { ErrHTTPBadRequest, ErrHTTPUnsupportedMediaType } from '../error/http.js'
 import { mediaTypeEssence } from '../error/serializer.js'
 import { ErrRequestValidation, type ValidationSlot } from '../error/validation.js'
@@ -243,7 +242,6 @@ function whenStored(stored: void | PromiseLike<void>, done: (err?: Error) => voi
 // body that arrives once the first pass is over, and what one settles with after that pass is dropped.
 function parseWith(ctx: Context, entry: BodyParserEntry, done: (err?: Error) => void, unlessEmpty: boolean): boolean {
   const req = ctx.req
-  const api = ctx as unknown as IContext
   const keep = (value: unknown): void => {
     if (!ctx.expired) {
       req.setSlot('body', value)
@@ -251,7 +249,7 @@ function parseWith(ctx: Context, entry: BodyParserEntry, done: (err?: Error) => 
   }
 
   if (entry.body === 'stream') {
-    const kept = andThen(entry.parse(api, req.bodyStream()), keep)
+    const kept = andThen(entry.parse(ctx, req.bodyStream()), keep)
     if (!isThenable(kept)) {
       return false
     }
@@ -260,7 +258,7 @@ function parseWith(ctx: Context, entry: BodyParserEntry, done: (err?: Error) => 
   }
 
   return readBytes(req, done, bytes =>
-    ctx.expired || (unlessEmpty && bytes.byteLength === 0) ? undefined : andThen(entry.parse(api, bytes), keep),
+    ctx.expired || (unlessEmpty && bytes.byteLength === 0) ? undefined : andThen(entry.parse(ctx, bytes), keep),
   )
 }
 

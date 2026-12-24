@@ -41,7 +41,7 @@ export type HTTPCachingConfigurer<C = unknown> = HTTPPluginConfigurer<HTTPCachin
  * Per-route behavior is the `@CacheControl` / `@CacheInvalidate` decorators or the `cache` /
  * `cacheInvalidate` route options, set with `.config(...)`. Wherever it is installed, its hooks run after every
  * hook of the server, its routers and the route's guards, so a request the authentication gate or a guard refuses is
- * never served from the store. A payload an earlier `onSend` hook turned into a stream is stored too, and gets no
+ * never served from the store. The store is read once the request's body is, before the request is validated. A payload an earlier `onSend` hook turned into a stream is stored too, and gets no
  * generated `ETag`.
  */
 export function HTTPCaching<C = unknown>(options?: HTTPCachingOptions | HTTPCachingConfigurer<C>): HTTPPlugin<C> {

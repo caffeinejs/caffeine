@@ -307,46 +307,14 @@ describe('scoped plugin registration', () => {
     expect(registered).toBe(2)
   })
 
-  // A router's group prefix leads its routes after its parent's path: its plugins see the path its routes start at,
-  // and what they mount or declare nests there.
-  it.each([
-    ['/v1', '/pets', '/api/v1/pets'],
-    ['/v1/', '/pets', '/api/v1/pets'],
-  ])('scopes a router prefixed %j with path %j at its prefix and path', async (prefix, path, at) => {
-    const seen: string[] = []
-    const prefixed = new Router(path)
-      .extend((group: { prefix(prefix: string): unknown }) => {
-        group.prefix(prefix)
-      })
-      .use(({ server }) => {
-        seen.push(server.prefix)
-        server.mount(
-          new Router('/x').get('/', () => ({ x: true })),
-          new Router().get('/bare', () => ({ bare: true })),
-        )
-      })
-      .get('/', () => ({ pets: true }))
-      .mount(new Router('/kids').get('/', () => ({ kids: true })))
-    app = createWebApplication({ adapter: adapter() }).mount(new Router('/api').mount(prefixed))
-    await app.bootstrap()
-
-    expect(seen).toEqual([at])
-    expect(
-      await Promise.all([at, `${at}/x`, `${at}/bare`, `${at}/kids`].map(async p => (await app!.request(p)).status)),
-    ).toEqual([200, 200, 200, 200])
-  })
-
-  // A path given to mount(...) is where the router is mounted, as a group around it would be: its group prefix comes
-  // after it, and both forms serve and scope the router at one path.
+  // A path given to mount(...) is where the router is mounted, as a group around it would be: both forms serve and
+  // scope the router at one path.
   it.each([
     ['mount(path, router)', (child: AnyRouter) => new Router('/api').mount('/external', child)],
     ['a group around it', (child: AnyRouter) => new Router('/api').group('/external', g => g.mount(child))],
-  ])('scopes a prefixed router mounted with %s after the mount path', async (_, mount) => {
+  ])('scopes a router mounted with %s after the mount path', async (_, mount) => {
     const seen: string[] = []
     const child = new Router('/things')
-      .extend((group: { prefix(prefix: string): unknown }) => {
-        group.prefix('/v1')
-      })
       .use(({ server }) => {
         seen.push(server.prefix)
       })
@@ -354,16 +322,13 @@ describe('scoped plugin registration', () => {
     app = createWebApplication({ adapter: adapter() }).mount(mount(child))
     await app.bootstrap()
 
-    expect([seen, (await app.request('/api/external/v1/things')).status]).toEqual([['/api/external/v1/things'], 200])
+    expect([seen, (await app.request('/api/external/things')).status]).toEqual([['/api/external/things'], 200])
   })
 
   // Its plugins' scope is where its routes are: a trailing slash on the mount path joins as its routes join it.
-  it('scopes a router with an empty group prefix where its routes are when mounted at a path ending in a slash', async () => {
+  it('scopes a router where its routes are when mounted at a path ending in a slash', async () => {
     const seen: string[] = []
     const child = new Router('/child')
-      .extend((group: { prefix(prefix: string): unknown }) => {
-        group.prefix('')
-      })
       .use(({ server }) => {
         seen.push(server.prefix)
         server.mount(new Router('/extra').get('/', () => ({ extra: true })))
@@ -396,8 +361,8 @@ describe('scoped plugin registration', () => {
     expect([calls, (await app.request('/conf/child')).status]).toEqual([1, 200])
   })
 
-  // The capability the extension mechanism did not have. A route group has a plugin scope of its own, so
-  // the same plugin covers that group's routes and no others when it is registered there.
+  // A route group has a plugin scope of its own, so the same plugin covers that group's routes and no others when it is
+  // registered there.
   it('keeps a router-installed plugin inside that router', async () => {
     const pets = new Router('/scoped-pets').use(stamping('pets-stamp', 'x-pets')).get('/', () => ({ ok: true }))
 
@@ -413,7 +378,7 @@ describe('scoped plugin registration', () => {
   })
 
   // A nested group is flattened into its own context, so inheritance is carried rather than encapsulated —
-  // `router.use(...)` reaches the groups below it the way `router.extend(...)` configuration does.
+  // `router.use(...)` reaches the groups below it the way `router.config(...)` does.
   it('reaches a nested group from the router that installed the plugin', async () => {
     const shop = new Router('/scoped-shop').use(stamping('shop-stamp', 'x-shop')).get('/', () => ({ ok: true }))
 

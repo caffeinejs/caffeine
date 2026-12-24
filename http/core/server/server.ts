@@ -531,7 +531,7 @@ export class HTTPServer {
         const store: RouteStore = {
           route,
           group,
-          handle: handler === initial ? handle : (ctx: Context) => handler(ctx as unknown as IContext),
+          handle: handler === initial ? handle : (ctx: Context) => handler(ctx),
           headers: [...definition.header],
           contentType: definition.contentType || undefined,
           status:
@@ -548,6 +548,7 @@ export class HTTPServer {
             root: this.#root,
             scopes: levels.map(level => level.hooks),
             group,
+            vars: route.vars,
             guards: route.guards,
             target,
             compiled: route.hooks,

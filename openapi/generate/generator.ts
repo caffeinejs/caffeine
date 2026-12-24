@@ -1,7 +1,13 @@
-import { defaultProblemFormats, type AuthSchemeDescriptor, type Route } from '@caffeinejs/http'
+import {
+  defaultProblemFormats,
+  type AuthSchemeDescriptor,
+  type Route,
+  type RouteDetail,
+  type RouteGroupDetail,
+} from '@caffeinejs/http'
 import { errMessage } from '@caffeinejs/std/err'
 
-import type { APIGroupDetail, OperationDetail } from '../decorators/detail.js'
+import type { OpenAPIRouteOptions } from '../decorators/detail.js'
 import { ErrOpenAPIConfiguration, ErrOpenAPIOperationConflict } from '../errors.js'
 import type { OpenAPIOptions } from '../options.js'
 import type {
@@ -55,10 +61,9 @@ export interface GenerateInput {
  * Pure: no server, no container, no I/O. That keeps it testable against hand-built `Route[]` fixtures and
  * leaves the door open for a CLI that emits the document without starting a server.
  *
- * The package's own document-serving routes reach `routes` like any other registered route; their group
- * is marked hidden, so it is skipped here the way any hidden group is. A group or route another feature marked
- * `detail.http.internal` — a single-page application's shell — is skipped the same way, and so is a route whose
- * schema says `hide: true` or one `options.include` leaves out.
+ * A group whose detail says `internal` is skipped, as this package's own document-serving routes and a single-page
+ * application's shell are. So is a route whose detail says it, whose `openapi` option is `false`, whose schema says
+ * `hide: true`, or that `options.include` leaves out.
  */
 export function generateDocument(input: GenerateInput): OpenAPIDocument {
   const { options } = input
@@ -73,13 +78,14 @@ export function generateDocument(input: GenerateInput): OpenAPIDocument {
   const pendingHeads: PendingHead[] = []
 
   for (const [router, all] of Map.groupBy(input.routes, route => route.group)) {
-    const group = router.detail?.openapi
-    if (group?.hidden === true || router.detail?.http?.internal === true) {
+    const group = router.detail
+    if (group?.internal === true) {
       continue
     }
 
     const { include } = options
-    const routes = include === undefined ? all : all.filter(route => include(route))
+    const included = include === undefined ? all : all.filter(route => include(route))
+    const routes = included.filter(route => !isHidden(route))
     if (routes.length === 0) {
       continue
     }
@@ -90,15 +96,9 @@ export function generateDocument(input: GenerateInput): OpenAPIDocument {
     }
 
     for (const route of routes) {
-      const detail = route.detail?.openapi
-      if (detail?.hidden === true || route.schema?.hide === true || route.detail?.http?.internal === true) {
-        continue
-      }
-
       const pending = addRoute({
         route,
         group,
-        detail,
         tagName,
         paths,
         registry,
@@ -154,8 +154,7 @@ export function generateDocument(input: GenerateInput): OpenAPIDocument {
 
 interface AddRouteInput {
   route: Route
-  group: APIGroupDetail | undefined
-  detail: OperationDetail | undefined
+  group: RouteGroupDetail | undefined
   tagName: string
   paths: Record<string, PathItemObject>
   registry: ComponentRegistry
@@ -163,6 +162,11 @@ interface AddRouteInput {
   securitySchemes: Record<string, SecuritySchemeObject> | undefined
   input: GenerateInput
   warn: (message: string) => void
+}
+
+/** Whether a route is kept out of every document, on its own or by its router's `openapi` option. */
+function isHidden(route: Route): boolean {
+  return route.detail?.internal === true || route.options.openapi === false || route.schema?.hide === true
 }
 
 /** A GET route's HEAD, documented after every route so an explicit HEAD keeps its own operation. */
@@ -203,8 +207,10 @@ function headResponses(responses: Record<string, ResponseObject>): Record<string
 }
 
 function addRoute(ctx: AddRouteInput): PendingHead | undefined {
-  const { route, group, detail, input, warn } = ctx
+  const { route, group, input, warn } = ctx
   const { options } = input
+  const { detail } = route
+  const authored = route.options.openapi || undefined
 
   const url = route.url
   const { templates, parameters: pathParams } = translatePath(url)
@@ -223,13 +229,13 @@ function addRoute(ctx: AddRouteInput): PendingHead | undefined {
 
   const operation: OperationObject = {
     operationId,
-    tags: detail?.tags ?? [ctx.tagName],
+    tags: detail?.tags === undefined ? [ctx.tagName] : [...detail.tags],
     ...(detail?.summary === undefined ? {} : { summary: detail.summary }),
     ...(describe(detail, route) === undefined ? {} : { description: describe(detail, route) }),
     ...(detail?.externalDocs === undefined ? {} : { externalDocs: detail.externalDocs }),
     ...((detail?.deprecated ?? group?.deprecated) ? { deprecated: true } : {}),
-    ...(derivedParameters.length > 0 || detail?.parameters !== undefined
-      ? { parameters: mergeParameters(derivedParameters, detail?.parameters) }
+    ...(derivedParameters.length > 0 || authored?.parameters !== undefined
+      ? { parameters: mergeParameters(derivedParameters, authored?.parameters) }
       : {}),
     responses: deriveResponses(
       route,
@@ -237,28 +243,30 @@ function addRoute(ctx: AddRouteInput): PendingHead | undefined {
       ctx.registry,
       context,
       input.problemMediaTypes ?? DEFAULT_PROBLEM_MEDIA_TYPES,
-      group?.responses,
-      detail?.responses,
+      authored?.responses,
     ),
-    ...extensionsOf(detail),
+    ...extensionsOf(authored),
   }
 
   const requestBody = deriveRequestBody(route, ctx.registry, context)
   if (requestBody !== undefined) {
     operation.requestBody =
-      detail?.requestBody === undefined
+      authored?.requestBody === undefined
         ? requestBody
-        : { ...requestBody, ...detail.requestBody, content: { ...requestBody.content, ...detail.requestBody.content } }
+        : {
+            ...requestBody,
+            ...authored.requestBody,
+            content: { ...requestBody.content, ...authored.requestBody.content },
+          }
   }
 
-  const security = detail?.security ?? deriveSecurity(route, ctx.securitySchemes) ?? group?.security
+  const security = authored?.security ?? deriveSecurity(route, ctx.securitySchemes)
   if (security !== undefined) {
     operation.security = security
   }
 
-  const servers = detail?.servers ?? group?.servers
-  if (servers !== undefined) {
-    operation.servers = servers
+  if (authored?.servers !== undefined) {
+    operation.servers = authored.servers
   }
 
   // A route serving a bodyless method and a body-carrying one documents the body on the latter only.
@@ -299,13 +307,13 @@ function addRoute(ctx: AddRouteInput): PendingHead | undefined {
     }
   }
 
-  return route.detail?.http?.head === true && route.methods.includes('GET') && !route.methods.includes('HEAD')
+  return detail?.head === true && route.methods.includes('GET') && !route.methods.includes('HEAD')
     ? { templates, operation: withoutBody, operationId, site }
     : undefined
 }
 
 /** The operation's description, with the authorization note appended when the route requires more than auth. */
-function describe(detail: OperationDetail | undefined, route: Route): string | undefined {
+function describe(detail: RouteDetail | undefined, route: Route): string | undefined {
   const note = authorizationNote(route)
   const described = detail?.description
 
@@ -317,7 +325,7 @@ function describe(detail: OperationDetail | undefined, route: Route): string | u
 }
 
 /** Authored parameters are merged over derived ones by `(name, in)`, never appended blindly. */
-function mergeParameters(derived: ParameterObject[], authored: OperationDetail['parameters']): ParameterObject[] {
+function mergeParameters(derived: ParameterObject[], authored: OpenAPIRouteOptions['parameters']): ParameterObject[] {
   if (authored === undefined) {
     return derived
   }
@@ -333,7 +341,7 @@ function mergeParameters(derived: ParameterObject[], authored: OperationDetail['
   return [...merged.values()]
 }
 
-function tagObject(name: string, group: APIGroupDetail, options: OpenAPIOptions): TagObject {
+function tagObject(name: string, group: RouteGroupDetail, options: OpenAPIOptions): TagObject {
   return {
     name,
     ...(group.description === undefined ? {} : { description: group.description }),

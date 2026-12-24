@@ -69,7 +69,7 @@ export class ErrWaitUntilClosed extends ErrCaffeineWebApplication {
  *
  * The import keeps the file a module, so the block adds to the package's types instead of replacing them. Every
  * extension shares these names, so an extension picks one specific to it. An entry only some routes carry is declared
- * where they are, with `Router.vars`.
+ * where they are, with `Router.vars`, which also types one a function computes.
  *
  * An entry holds `undefined` until something writes it, whatever its declared type: declare it optional when what
  * writes it may not cover every route that reads it.

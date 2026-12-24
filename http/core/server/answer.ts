@@ -4,7 +4,6 @@ import * as zlib from 'node:zlib'
 
 import { errMessage } from '@caffeinejs/std/err'
 
-import type { IContext } from '../../context.js'
 import { MediaType } from '../../media.js'
 import { Responder } from '../../response.js'
 import type { VaryReply } from '../../vary.js'
@@ -451,7 +450,7 @@ export function answer(ctx: Context, result: unknown, unwrapped = false, firstPa
       ctx.body(result)
       return
     }
-    return answer(ctx, result.respond(ctx as unknown as IContext, ctx[kResponderKit]), true, firstPass)
+    return answer(ctx, result.respond(ctx, ctx[kResponderKit]), true, firstPass)
   }
 
   if (isChunkSource(result)) {

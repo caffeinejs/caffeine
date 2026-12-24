@@ -238,13 +238,13 @@ describe('openapi endpoints', () => {
   })
 
   // A route a feature registers on the application's behalf — a single-page application's shell — is not part
-  // of the API it describes. `detail('http', { internal: true })` is http's own marker for that.
+  // of the API it describes. `detail({ internal: true })` is http's own marker for that.
   it('does not describe a group another feature marked internal', async () => {
     app = newBuilder(o => o.docs(false).public()).use(
       mounting(
         new Router()
           .name('shell')
-          .detail('http', { internal: true })
+          .detail({ internal: true })
           .get('/*')
           .handler(() => 'shell'),
       ),

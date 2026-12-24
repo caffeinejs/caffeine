@@ -1,9 +1,8 @@
 import { $t } from '@caffeinejs/application/schema'
-import { Router, version, createWebApplication, type WebApplication } from '@caffeinejs/http'
+import { Router, version, createWebApplication, type AnyRouter, type WebApplication } from '@caffeinejs/http'
 import { node, type NodeAdapter } from '@caffeinejs/http-node'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { apiGroup, operation } from '../decorators/index.js'
 import { OpenAPI } from '../feature.js'
 import { openapi } from '../openapi.js'
 import type { OpenAPIDocument, OperationObject } from '../spec/spec.js'
@@ -24,20 +23,21 @@ describe('openapi from a programmatic router', () => {
     }
   })
 
-  it('documents a router through the apiGroup and operation extensions', async () => {
+  it('documents a router from its detail and its openapi option', async () => {
     const pets = new Router('/documented-pets')
       .name('DocumentedPets')
-      .extend(apiGroup({ name: 'Documented', description: 'Browse documented pets' }))
+      .detail({ name: 'Documented', description: 'Browse documented pets' })
 
     pets
       .get('/:id')
-      .extend(operation({ summary: 'Get a pet by ID', operationId: 'getDocumentedPet' }))
+      .detail({ summary: 'Get a pet by ID', operationId: 'getDocumentedPet' })
+      .config({ openapi: { responses: { 404: { description: 'No pet with that ID' } } } })
       .schema({ params: $t.Object({ id: $t.String() }), response: { 200: petSchema } })
       .handler(ctx => ctx.body({ id: ctx.req.param().id, name: 'Rex' }))
 
     pets
       .get('/hidden')
-      .extend(operation({ hidden: true }))
+      .config({ openapi: false })
       .handler(() => ({}))
 
     app = createWebApplication({ adapter: node() })
@@ -53,26 +53,10 @@ describe('openapi from a programmatic router', () => {
     expect(get?.operationId).toBe('getDocumentedPet')
     expect(get?.summary).toBe('Get a pet by ID')
     expect(get?.tags).toEqual(['Documented'])
+    expect(get?.responses?.['404']).toEqual({ description: 'No pet with that ID' })
     expect(document.tags).toContainEqual({ name: 'Documented', description: 'Browse documented pets' })
 
-    // `hidden` keeps an operation out of the document, same as it does on a controller.
     expect(document.paths?.['/documented-pets/hidden']).toBeUndefined()
-  })
-
-  it('takes a bare tag name for apiGroup', async () => {
-    const stores = new Router('/named-stores').name('NamedStores').extend(apiGroup('Stores'))
-    stores.get('/').handler(() => [])
-
-    app = createWebApplication({ adapter: node() })
-      .install(OpenAPI())
-      .use(openapi(o => o.docs(false).public()))
-      .mount(stores) as WebApplication<never, never, unknown, NodeAdapter>
-    await app.bootstrap()
-
-    const document = (await (await app.request('/openapi.json')).json()) as OpenAPIDocument
-
-    expect(operationAt(document, '/named-stores')?.tags).toEqual(['Stores'])
-    expect(document.tags).toContainEqual({ name: 'Stores' })
   })
 
   it("describes routes declared with a router the same way it describes a controller's", async () => {
@@ -157,5 +141,69 @@ describe('openapi from a programmatic router', () => {
 
     await app.close()
     app = undefined
+  })
+
+  /** The document an application serving `routers` generates. */
+  async function documentOf(...routers: AnyRouter[]): Promise<OpenAPIDocument> {
+    const built = createWebApplication({ adapter: node() })
+      .install(OpenAPI())
+      .use(openapi(o => o.docs(false).public()))
+      .mount(...routers) as WebApplication<never, never, unknown, NodeAdapter>
+    app = built
+    await built.bootstrap()
+
+    return (await (await built.request('/openapi.json')).json()) as OpenAPIDocument
+  }
+
+  it('deprecates every route of a deprecated router, except one that says otherwise', async () => {
+    const document = await documentOf(
+      new Router('/old')
+        .detail({ deprecated: true })
+        .get('/', () => null)
+        .get('/kept')
+        .detail({ deprecated: false })
+        .handler(() => null)
+        .group('/nested', nested => nested.get('/', () => null)),
+    )
+
+    expect(operationAt(document, '/old')?.deprecated).toBe(true)
+    expect(operationAt(document, '/old/nested')?.deprecated).toBe(true)
+    expect(operationAt(document, '/old/kept')?.deprecated).toBe(undefined)
+  })
+
+  it('lists a tag for a router with any detail, under its derived name', async () => {
+    const document = await documentOf(
+      new Router('/described').detail({ description: 'Only described' }).get('/', () => null),
+      new Router('/bare').get('/', () => null),
+    )
+
+    expect(document.tags).toContainEqual({ name: 'Described', description: 'Only described' })
+    expect(document.tags?.map(tag => tag.name)).not.toContain('Bare')
+  })
+
+  it('leaves out a route an onRoute hook marks internal after the document plugin', async () => {
+    const built = createWebApplication({ adapter: node() })
+      .install(OpenAPI())
+      .use(openapi(o => o.docs(false).public()))
+      .use(({ server }) => {
+        server.onRoute(route => {
+          if (route.url === '/marked') {
+            route.detail!.internal = true
+          }
+        })
+      })
+      .mount(
+        new Router()
+          .get('/marked')
+          .detail({ summary: 'Marked' })
+          .handler(() => null)
+          .get('/unmarked', () => null),
+      ) as WebApplication<never, never, unknown, NodeAdapter>
+    app = built
+    await built.bootstrap()
+
+    const document = (await (await built.request('/openapi.json')).json()) as OpenAPIDocument
+    expect(document.paths?.['/marked']).toBe(undefined)
+    expect(operationAt(document, '/unmarked')).not.toBe(undefined)
   })
 })

@@ -48,3 +48,10 @@ group.use(Authentication(() => undefined))
 group.use('/a', probed)
 // @ts-expect-error The factory is called: a plugin is what it returns
 group.use(() => cors())
+
+// A controller's prefix and path hold no parameter, as a router's path holds none.
+group.prefix('/tenants')
+// @ts-expect-error A group prefix holds no parameter
+group.prefix('/tenants/:id')
+// @ts-expect-error A group path holds no parameter
+group.path('/tenants/:id')

@@ -198,8 +198,8 @@ export function buildApp(container: Container, options: BuildAppOptions = {}) {
       .use(idempotency(i => i.scope(ctx => ctx.user.findFirst('sub')?.value as string | undefined)))
       .use(staticFiles(s => s.serve(publicRoot, { prefix: '/static' })))
       // The document is generated from the routes themselves — @Schema, @Status, @Authorize, the $p pickers and
-      // the routers' own `.schema()` are the source, and @APIGroup/@Operation (with their `apiGroup()` and
-      // `operation()` twins) add only what those cannot say. 3.2.0 because QUERY /pets needs it: a 3.1 path item
+      // the routers' own `.schema()` are the source, and @APIGroup/@Operation (`.detail()` on a router) add only
+      // what those cannot say. 3.2.0 because QUERY /pets needs it: a 3.1 path item
       // has no field for a method outside the fixed set.
       .use(
         openapi(o =>

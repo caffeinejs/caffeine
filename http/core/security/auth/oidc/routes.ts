@@ -95,7 +95,7 @@ export function mountOIDCRoutes(context: HTTPSetupContext, oidc: OIDCMeta): void
   })
 
   const router = new Router()
-    .detail('http', { internal: true })
+    .detail({ internal: true })
     .config({ oidcRoute: OIDC_ROUTE })
     .authorize({ allowAnonymous: true })
 

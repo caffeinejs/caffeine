@@ -3,6 +3,7 @@ import type { AnySchema, InferWire } from '@caffeinejs/application/schema'
 import type { IContext } from '../../../context.js'
 import type { InferBody, InferHeaders, InferParams, InferQuery } from '../../../request.js'
 import type { RouteValidationSchema } from '../spec.js'
+import type { ReturnedContext } from './vars.js'
 
 /** Flattens an intersection so editors show one object rather than a chain of `&`. */
 export type Simplify<T> = { [K in keyof T]: T[K] } & {}
@@ -297,8 +298,7 @@ type SuccessOf<E, O> = E extends AnySchema
     ? HandlerOutput<O>
     : MediaWire<E>
 
-type HandlerOutput<O> =
-  Awaited<O> extends { readonly req: unknown; status: (code: number) => unknown } ? unknown : Awaited<O>
+type HandlerOutput<O> = Awaited<O> extends ReturnedContext ? unknown : Awaited<O>
 
 /**
  * What a route answers with, per status code, so a caller that checks the status knows the body that goes with it.
@@ -346,6 +346,19 @@ export type RoutesOf<T> = T extends { readonly __routes?: infer R } ? NonNullabl
  * variables typed rather than resetting them to what an undeclared router has.
  */
 export type VarsOf<T> = T extends { readonly __vars?: infer V } ? NonNullable<V> : never
+
+/**
+ * What `ctx.vars` carries under a `Router` where its `.vars(...)` functions may not have run: what they add is there or
+ * `undefined`. Of several routers, an entry only some of them have reads as possibly `undefined` too.
+ */
+export type HookVarsOf<T> = PadUnion<T extends { readonly __hookVars?: infer H } ? NonNullable<H> : never>
+
+// Gives each member the keys only the others have, as absent, so that every key can be read from the union.
+type PadUnion<U, K extends PropertyKey = KeysOfUnion<U>> = U extends unknown
+  ? Simplify<U & { [P in Exclude<K, keyof U>]?: undefined }>
+  : never
+
+type KeysOfUnion<U> = U extends unknown ? keyof U : never
 
 /**
  * What `ctx.config` is typed as under a `Router`, as the router declared it with `.configType()`.

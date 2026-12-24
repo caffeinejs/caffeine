@@ -148,6 +148,7 @@ describe('composeRouteHooks without hooks of its own', () => {
       root,
       scopes: [compileLevel([])],
       group: {} as IRouteGroup<Context>,
+      vars: undefined,
       guards: undefined,
       target: { clazz: undefined, handler: 'x' },
       compiled: undefined,

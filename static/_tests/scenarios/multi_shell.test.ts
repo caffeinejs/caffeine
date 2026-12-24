@@ -36,13 +36,13 @@ function origin(authenticateByDefault: boolean): WebApplication<never, never, un
     .mount(
       new Router('/api').get('/pets', () => ({ pets: [] })).get('/*', notFound),
       new Router()
-        .detail('http', { internal: true })
+        .detail({ internal: true })
         .authorize({ allowAnonymous: true })
         .get('/', shellOf(dist))
         .get('/index.html', shellOf(dist))
         .get('/*', clientRouteOf(dist)),
       new Router()
-        .detail('http', { internal: true })
+        .detail({ internal: true })
         .authorize({ roles: ['admin'] })
         .get('/admin', shellOf(adminDist))
         .get('/admin/assets/*', ctx => sendFile(ctx, ctx.req.path.slice('/admin'.length), adminDist))

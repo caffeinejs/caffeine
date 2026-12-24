@@ -4,12 +4,14 @@ import { expectTypeOf } from 'vitest'
 import {
   type AnyRouter,
   Authentication,
+  blend,
   type ContextPlatform,
   cors,
   type HTTPPlugin,
   type IContext,
   Router,
   type SendPayload,
+  UseGuards,
 } from '../../../index.js'
 
 /**
@@ -135,11 +137,153 @@ declare const oneOfTwo: '/users' | '/teams/:team'
 new Router(oneOfTwo)
 declare const literalUnion: '/users' | '/teams'
 new Router(literalUnion)
-// A plugin's group prefix is a router path too.
-new Router().extend(group => {
-  group.prefix('/tenants')
-  // @ts-expect-error A group prefix holds no parameter
-  group.prefix('/tenants/:id')
-  // @ts-expect-error A group path holds no parameter
-  group.path('/tenants/:id')
+
+// What a `.vars(...)` function returns is read as it is where the function has run, and as possibly `undefined` at the
+// points that may run without it.
+interface Tenant {
+  readonly name: string
+}
+
+class Tenants {
+  find(name: string | undefined): Promise<Tenant | undefined> {
+    return Promise.resolve(name === undefined ? undefined : { name })
+  }
+}
+
+const tenanted = new Router('/pets').vars({ tenants: Tenants }, async (ctx, { tenants }) => {
+  const tenant = await tenants.find(ctx.req.header('x-tenant'))
+  return tenant === undefined ? ctx.notFound() : { tenant }
 })
+
+tenanted
+  .onRequest(ctx => {
+    expectTypeOf(ctx.vars.tenant).toEqualTypeOf<Tenant | undefined>()
+  })
+  .onSend(ctx => {
+    expectTypeOf(ctx.vars.tenant).toEqualTypeOf<Tenant | undefined>()
+  })
+  .onResponse(ctx => {
+    expectTypeOf(ctx.vars.tenant).toEqualTypeOf<Tenant | undefined>()
+  })
+  .onError(ctx => {
+    expectTypeOf(ctx.vars.tenant).toEqualTypeOf<Tenant | undefined>()
+  })
+  .onRequestAborted(ctx => {
+    expectTypeOf(ctx.vars.tenant).toEqualTypeOf<Tenant | undefined>()
+  })
+  .onRequestEnd(ctx => {
+    expectTypeOf(ctx.vars.tenant).toEqualTypeOf<Tenant | undefined>()
+  })
+  .onBeforeValidation(ctx => {
+    expectTypeOf(ctx.vars.tenant).toEqualTypeOf<Tenant>()
+  })
+  .onBeforeHandler(ctx => {
+    expectTypeOf(ctx.vars.tenant).toEqualTypeOf<Tenant>()
+  })
+  .onAfterHandler(ctx => {
+    expectTypeOf(ctx.vars.tenant).toEqualTypeOf<Tenant>()
+  })
+  .group('/nested', nested =>
+    nested
+      .onError(ctx => {
+        expectTypeOf(ctx.vars.tenant).toEqualTypeOf<Tenant | undefined>()
+      })
+      .get('/', ctx => expectTypeOf(ctx.vars.tenant).toEqualTypeOf<Tenant>()),
+  )
+  .get('/one')
+  .vars(ctx => ({ label: ctx.vars.tenant.name.length }))
+  .onError(ctx => {
+    expectTypeOf(ctx.vars.label).toEqualTypeOf<number | undefined>()
+  })
+  .handler(ctx => {
+    expectTypeOf(ctx.vars.label).toEqualTypeOf<number>()
+    expectTypeOf(ctx.vars.tenant).toEqualTypeOf<Tenant>()
+  })
+  .onError(ctx => {
+    expectTypeOf(ctx.vars.tenant).toEqualTypeOf<Tenant | undefined>()
+    // @ts-expect-error Nor on the router the route was opened from
+    return void ctx.vars.label
+  })
+  .get('/two')
+  .handler(ctx => {
+    expectTypeOf(ctx.vars.tenant).toEqualTypeOf<Tenant>()
+    // @ts-expect-error What one route adds is not on the next
+    return ctx.vars.label
+  })
+
+// A route opened on a blend is not under the routers it combines.
+blend(tenanted).get('/beside', ctx => expectTypeOf(ctx.vars.tenant).toEqualTypeOf<Tenant | undefined>())
+
+// It reads the entries of every router of the blend, each as whatever those routers may have set.
+blend(
+  new Router().vars(() => ({ name: 'Ana', id: 'a' })),
+  new Router().vars(() => ({ age: 3, id: 1 })),
+  new Router(),
+).get('/', ctx => {
+  expectTypeOf(ctx.vars.name).toEqualTypeOf<string | undefined>()
+  expectTypeOf(ctx.vars.age).toEqualTypeOf<number | undefined>()
+  expectTypeOf(ctx.vars.id).toEqualTypeOf<string | number | undefined>()
+})
+
+// An entry typed as a union stays one, and still narrows.
+type Who = { kind: 'user'; id: string } | { kind: 'guest' }
+blend(new Router().vars<Who>()).get('/', ctx => {
+  expectTypeOf(ctx.vars.kind).toEqualTypeOf<'user' | 'guest'>()
+  if (ctx.vars.kind === 'user') {
+    expectTypeOf(ctx.vars.id).toEqualTypeOf<string>()
+  }
+})
+blend(
+  new Router().vars((): Who => ({ kind: 'guest' })),
+  new Router().vars(() => ({ age: 3 })),
+).get('/', ctx => {
+  expectTypeOf(ctx.vars.kind).toEqualTypeOf<'user' | 'guest' | undefined>()
+  expectTypeOf(ctx.vars.age).toEqualTypeOf<number | undefined>()
+})
+
+// Each call adds to what the ones before it declared, one that only answers adds nothing.
+new Router()
+  .vars<{ a: string }>()
+  .vars<{ b: number }>()
+  .vars(ctx => ctx.notFound())
+  .onError(ctx => {
+    expectTypeOf(ctx.vars.a).toEqualTypeOf<string>()
+  })
+  .get('/', ctx => {
+    expectTypeOf(ctx.vars.a).toEqualTypeOf<string>()
+    expectTypeOf(ctx.vars.b).toEqualTypeOf<number>()
+  })
+  .group('/nested', nested =>
+    nested.vars<{ c: boolean }>().get('/', ctx => {
+      expectTypeOf(ctx.vars.a).toEqualTypeOf<string>()
+      expectTypeOf(ctx.vars.c).toEqualTypeOf<boolean>()
+    }),
+  )
+
+// Without services, a function and a guard are handed what was injected before them.
+new Router()
+  .inject({ greeter: Greeter })
+  .vars((_ctx, { greeter }) => ({ greeting: greeter.greet() }))
+  .guards([(ctx, { greeter }) => greeter.greet() === ctx.vars.greeting])
+
+// @ts-expect-error A function that returns nothing adds nothing
+new Router().vars(() => undefined)
+// @ts-expect-error A promise of nothing adds nothing either
+new Router().vars(async () => undefined)
+// @ts-expect-error A Response answers a request from a handler, not from here: the request would go on
+new Router().vars(() => new Response(null, { status: 401 }))
+// @ts-expect-error An error is thrown, not returned
+new Router().vars(async () => new Error('no tenant'))
+
+// A guard function goes only where what it reads is there.
+const ofTenant = (ctx: IContext<{ tenant: Tenant }>) => ctx.vars.tenant.name === 'acme'
+
+tenanted.guards([ofTenant])
+tenanted.configType<AppConfig>().guards([ofTenant])
+tenanted.get('/').guards([ofTenant])
+// @ts-expect-error Nothing adds a tenant to this router
+new Router().guards([ofTenant])
+// @ts-expect-error Nor to a controller
+UseGuards(ofTenant)
+// @ts-expect-error A guard answers with a boolean or a GuardResult
+new Router().guards([() => 'yes'])

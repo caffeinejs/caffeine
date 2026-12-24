@@ -35,7 +35,7 @@ function adminSite(authenticateByDefault: boolean): WebApplication<never, never,
     .mount(
       new Router('/api').authorize({ roles: ['admin'] }).get('/report', () => ({ rows: [] })),
       new Router()
-        .detail('http', { internal: true })
+        .detail({ internal: true })
         .authorize({ roles: ['admin'] })
         .get('/', shellOf(dist))
         .get('/index.html', shellOf(dist))

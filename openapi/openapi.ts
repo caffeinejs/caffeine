@@ -188,7 +188,7 @@ function openapiPlugin(name: string, options: OpenAPIOptions, provider: OpenAPIP
     const authz = options.secure === undefined ? undefined : toRouteAuthz(options.secure)
     const router = new Router(options.routes.base === '/' ? '' : options.routes.base)
       .name(label)
-      .detail('openapi', { hidden: true })
+      .detail({ internal: true })
 
     if (paths.json !== undefined) {
       endpoint(router, paths.json, 'application/json', authz).handler(() => document)

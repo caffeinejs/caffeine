@@ -1,5 +1,6 @@
+import type { RouteDetail, RouteGroupDetail } from '@caffeinejs/http'
+
 import type {
-  ExternalDocumentationObject,
   Extensions,
   MediaTypeObject,
   ParameterObject,
@@ -9,19 +10,14 @@ import type {
   ServerObject,
 } from '../spec/spec.js'
 
-/**
- * Claims this package's namespace on the route detail routing already carries.
- *
- * Declared here, next to the types it names, so `http` needs no knowledge of OpenAPI and a reader of a
- * route's detail gets these types rather than an `unknown` to cast.
- */
 declare module '@caffeinejs/http' {
-  interface RouteDetail {
-    openapi?: OperationDetail
-  }
-
-  interface RouteGroupDetail {
-    openapi?: APIGroupDetail
+  interface RouteOptions {
+    /**
+     * What only an OpenAPI document reads about a route. What describes the route to any reader, such as its summary,
+     * goes in its detail. A route's value replaces its router's whole value. `false` leaves the routes out of every
+     * document; they are still served.
+     */
+    openapi?: OpenAPIRouteOptions | false
   }
 
   interface RouteValidationSchema {
@@ -33,31 +29,9 @@ declare module '@caffeinejs/http' {
   }
 }
 
-/**
- * What `@Operation` adds to a route.
- *
- * Every field here is something routing and JSON Schema genuinely cannot express. Nothing that `@Schema`,
- * `@Status`, `@Produces`, `@Authorize` or the `$p` pickers already state belongs in this type — the generator
- * reads those directly, and duplicating them here would recreate the hand-maintained annotation layer this
- * package exists to avoid.
- */
-export interface OperationDetail extends Extensions {
-  /** A short label for the operation. Consumers show it in lists. */
-  summary?: string
-  /** The long-form explanation. CommonMark. */
-  description?: string
-  /**
-   * The operation's stable identifier, which client generators turn into a method name. Defaults to
-   * `${controller}_${handler}`; set it when the name is part of your published contract.
-   */
-  operationId?: string
-  /** Overrides the tag derived from `@APIGroup` or the controller name. */
-  tags?: string[]
-  deprecated?: boolean
-  /** Omits the operation from the document entirely. */
-  hidden?: boolean
-  externalDocs?: ExternalDocumentationObject
-  /** Servers this one operation lives on, when they differ from the document's. */
+/** The `openapi` route option. Its `x-…` keys are copied onto the operation. */
+export interface OpenAPIRouteOptions extends Extensions {
+  /** Servers the operation lives on, when they differ from the document's. */
   servers?: ServerObject[]
   /** Replaces the security requirement derived from `@Authorize` / `@Roles` / `@AllowAnonymous`. */
   security?: SecurityRequirementObject[]
@@ -72,33 +46,56 @@ export interface OperationDetail extends Extensions {
   responses?: Record<number | string, ResponseDetail>
 }
 
+/**
+ * What `@Operation` adds to a route: fields of its detail, and those of its `openapi` route option.
+ *
+ * Every field here is something routing and JSON Schema genuinely cannot express. Nothing that `@Schema`,
+ * `@Status`, `@Produces`, `@Authorize` or the `$p` pickers already state belongs in this type — the generator
+ * reads those directly.
+ */
+export interface OperationDetail
+  extends
+    Pick<RouteDetail, 'summary' | 'description' | 'operationId' | 'tags' | 'deprecated' | 'externalDocs'>,
+    OpenAPIRouteOptions {
+  /** Omits the operation from the document entirely. */
+  hidden?: boolean
+}
+
 /** A response, as authored on `@Operation`. `description` is optional here and defaulted by the generator. */
 export interface ResponseDetail extends Omit<Partial<ResponseObject>, 'content'> {
   content?: Record<string, MediaTypeObject>
 }
 
 /**
- * What `@APIGroup` adds to a controller: the tag its routes belong to, plus anything that should apply to
- * every one of them.
+ * What `@APIGroup` adds to a controller: the tag its routes belong to, plus what applies to each of them.
  *
- * A tag declared here also produces the document's top-level `tags[]` entry, so the description is written
- * once rather than repeated on each operation.
+ * A tag declared here also produces the document's top-level `tags[]` entry, so the description is written once rather
+ * than repeated on each operation. Its `x-…` keys are copied onto that entry. Its `summary` is written under 3.2.0
+ * only.
+ *
+ * `security`, `servers` and `responses` reach a route only when the route sets no OpenAPI option of its own: one whose
+ * `@Operation` states any of `responses`, `parameters`, `requestBody`, `security`, `servers` or an `x-…` key takes none
+ * of the three.
  */
-export interface APIGroupDetail extends Extensions {
-  /** The tag name. Defaults to the controller's class name with a trailing `Controller` removed. */
-  name?: string
-  description?: string
-  /** 3.2.0 only: a short label beside the longer description. */
-  summary?: string
-  externalDocs?: ExternalDocumentationObject
+export interface APIGroupDetail
+  extends
+    Pick<RouteGroupDetail, 'name' | 'summary' | 'description' | 'deprecated' | 'externalDocs'>,
+    Pick<OpenAPIRouteOptions, 'security' | 'servers' | 'responses'>,
+    Extensions {
   /** Omits every route of the controller from the document. */
   hidden?: boolean
-  /** Marks every route of the controller deprecated. */
-  deprecated?: boolean
-  /** Applied to every route that does not state its own. */
-  security?: SecurityRequirementObject[]
-  /** Applied to every route that does not state its own. */
-  servers?: ServerObject[]
-  /** Merged into every route's responses — the place for the error shapes a whole controller shares. */
-  responses?: Record<number | string, ResponseDetail>
+}
+
+const OPTION_FIELDS = new Set(['servers', 'security', 'parameters', 'requestBody', 'responses'])
+
+/**
+ * The fields of `detail` that make an `openapi` route option, or `undefined` when it sets none. Any other key is left
+ * out: a route's option replaces its group's, so one this package does not know must not count as one.
+ */
+export function openAPIOptionOf(detail: OpenAPIRouteOptions): OpenAPIRouteOptions | undefined {
+  const fields = Object.entries(detail).filter(
+    ([key, value]) => value !== undefined && (OPTION_FIELDS.has(key) || key.startsWith('x-')),
+  )
+
+  return fields.length === 0 ? undefined : Object.fromEntries(fields)
 }

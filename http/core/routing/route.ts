@@ -8,15 +8,10 @@ import type { ErrorHandler } from '../error/handler.js'
 import type { Guard } from '../guards/guard.js'
 import type { SendPayload } from '../lifecycle/lifecycle.js'
 import { AuthzRouteService } from '../security/authz/index.js'
+import type { RouteDetail, RouteGroupDetail } from './detail.js'
 import type { RouteOptions } from './options.js'
-import type {
-  BodyMode,
-  RouteAuthz,
-  RouteDetail,
-  RouteGroupDetail,
-  RouteInvoker,
-  RouteValidationSchema,
-} from './spec.js'
+import type { VarsEntry } from './programmatic/vars.js'
+import type { BodyMode, RouteAuthz, RouteInvoker, RouteValidationSchema } from './spec.js'
 
 /** Error types mapped to the handler class that renders them, as declared by `@CatchWith`. */
 export type CatchByMap = Map<Ctor<Error>, Provider<ErrorHandler<Error>>>
@@ -113,14 +108,16 @@ export interface IRoute<R = unknown> {
    */
   readonly options: Readonly<Partial<RouteOptions>>
   /**
-   * What packages annotated this route with.
+   * What describes this route.
    *
-   * Copied from the spec while the route compiles, so a plugin enriching it from an `onRoute` hook never
-   * writes back into the authored spec. A GET route's automatic HEAD twin carries the *same* object, so an
+   * Resolved while the route compiles onto an object of its own, so a plugin enriching it from an `onRoute` hook never
+   * writes back into what was authored. A GET route's automatic HEAD twin carries the *same* object, so an
    * enrichment is written once and both spellings observe it.
    */
   detail?: RouteDetail
   catchBy?: CatchByMap
+  /** What its routers and the route itself add to `ctx.vars`, in the order they run: ahead of its guards. */
+  vars?: readonly VarsEntry[]
   guards?: readonly CompiledGuard<Guard>[]
   authorization: RouteAuthorization
   /**
@@ -171,7 +168,7 @@ export interface Route<R = unknown> {
   readonly statusCode?: number
   /** How the raw body reaches the handler. Set by `@Body(...)` or `.body(...)`. */
   readonly bodyAs?: BodyMode
-  /** What packages annotated this route with. An `onRoute` hook may enrich it for readers that come later. */
+  /** What describes this route. An `onRoute` hook may enrich it for readers that come later. */
   readonly detail?: RouteDetail
   readonly guards?: readonly CompiledGuard<Guard>[]
   readonly authorization: Readonly<RouteAuthorization>

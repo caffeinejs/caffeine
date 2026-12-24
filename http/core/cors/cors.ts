@@ -173,7 +173,7 @@ function corsPolicy(config: CORSConfig): HTTPPlugin {
     if (!isServerScope(context.server)) {
       context.server.mount(
         new Router()
-          .detail('http', { internal: true })
+          .detail({ internal: true })
           .config({ constraints: null })
           .authorize({ allowAnonymous: true })
           .options('/', notFound)

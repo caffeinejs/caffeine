@@ -21,7 +21,7 @@ function site(): WebApplication<never, never, unknown, NodeAdapter> {
     .use(staticFiles(s => s.serve(dist, { unrouted: ['index.html'], anonymous: true, immutable: ['assets/**'] })))
     .mount(
       new Router()
-        .detail('http', { internal: true })
+        .detail({ internal: true })
         .authorize({ allowAnonymous: true })
         .get('/', shellOf(dist))
         .get('/index.html', shellOf(dist))

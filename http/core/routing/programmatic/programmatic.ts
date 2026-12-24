@@ -1,22 +1,15 @@
-import {
-  $i,
-  type InjectedOf,
-  type InjectionHelpers,
-  type InjectionToken,
-  type NamedToken,
-  type ObjectInjectionSpec,
-} from '@caffeinejs/di'
+import { $i, type InjectedOf, type InjectionHelpers, type NamedToken, type ObjectInjectionSpec } from '@caffeinejs/di'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { Duration } from '@caffeinejs/std/duration'
 
 import type { HTTPPlugin } from '../../../plugin.js'
 import type { ErrorHandlerRef } from '../../error/handler.js'
-import type { Guard } from '../../guards/guard.js'
+import { toRouteGuards, type GuardRef } from '../../guards/guard.js'
 import { kAddHook, RequestHookAdder, type RequestHookName, type RequestHooks } from '../../lifecycle/lifecycle.js'
 import { RouteBuilder, RouteGroupBuilder } from '../builder.js'
-import type { RouteGroupExtension } from '../extension.js'
+import type { RouteDetailInput, RouteGroupDetail } from '../detail.js'
 import type { RouteOptionsInput } from '../options.js'
-import type { RouteAuthzOptions, RouteGroupDetail, RouteValidationSchema } from '../spec.js'
+import type { RouteAuthzOptions, RouteValidationSchema } from '../spec.js'
 import { RouteChain } from './route_chain.js'
 import { attachState, stateOf, type RouterState } from './state.js'
 import type {
@@ -29,6 +22,7 @@ import type {
   RouteHandler,
   RoutesOf,
 } from './types.js'
+import { varsSteps, type AddedVars, type MergeVars, type VarsArgs, type VarsFunction, type VarsResult } from './vars.js'
 
 const ALL_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
 
@@ -71,12 +65,16 @@ export class Router<
   GD = undefined,
   GP extends string = '',
   R = never,
-> extends RequestHookAdder<V, C> {
+  H = V,
+> extends RequestHookAdder<V, C, H> {
   /** Phantom — names the routes this router declares, for `RoutesOf`. Never assigned, never read. */
   declare readonly __routes?: R
 
   /** Phantom — names what `ctx.vars` carries under this router, for `VarsOf`. Never assigned, never read. */
   declare readonly __vars?: V
+
+  /** Phantom — names what `ctx.vars` carries where the `.vars(...)` functions may not have run, for `HookVarsOf`. */
+  declare readonly __hookVars?: H
 
   /** Phantom — names what `ctx.config` is typed as under this router. Never assigned, never read. */
   declare readonly __config?: C
@@ -91,8 +89,10 @@ export class Router<
     this.#state = {
       builder: new RouteGroupBuilder(),
       path,
+      vars: [],
       routes: [],
       children: [],
+      groups: [],
       uses: [],
     }
 
@@ -109,22 +109,49 @@ export class Router<
   }
 
   /**
-   * Declares what `ctx.vars` carries for every route of the group and of the groups nested under it.
+   * Adds to `ctx.vars` for every route of the group and of the groups nested under it.
+   *
+   * Given a function, `ctx.vars` gains what it returns, typed from it:
    *
    * ```ts
-   * const pets = new Router('/pets').vars<{ tenant: Tenant }>()
-   *
-   * pets.get('/:id').handler(ctx => ctx.vars.tenant)
+   * new Router('/pets')
+   *   .vars({ tenants: Tenants }, async (ctx, { tenants }) => {
+   *     const tenant = await tenants.find(ctx.req.header('x-tenant'))
+   *     return tenant === undefined ? ctx.notFound() : { tenant }
+   *   })
+   *   .get('/', ctx => ctx.vars.tenant.name)
    * ```
    *
-   * Added to what `ContextVariableMap` declares for every route. An entry reads with the type given here, so write
-   * `tenant?: Tenant` when the hook that sets it does not cover every route.
+   * It runs once per request, after the body is read and before the guards and validation, so `ctx.req` holds what the
+   * client sent, unchecked. An outer router's functions run before a nested one's, in the order written, and each reads
+   * what those before it added. A function ends the request by throwing, or by returning the context: `ctx.notFound()`
+   * answers with a problem, `ctx.status(404)` with that status and no body, and no guard or handler runs.
    *
-   * Written as a call rather than `new Router<Vars>(path)` because naming one type argument stops the compiler
-   * inferring the rest, which would drop the group's path from the routes the router declares.
+   * With services, only this function is handed them. Without, it is handed what `inject(...)` declared before it.
+   *
+   * A hook at `onRequest`, `onSend`, `onResponse`, `onError`, `onRequestAborted` or `onRequestEnd` may run for a request
+   * the function did not run for, so it reads the values as possibly `undefined`.
+   *
+   * With a type and no function, only declares entries that something else writes:
+   *
+   * ```ts
+   * new Router('/pets').vars<{ tenant: Tenant }>()
+   * ```
+   *
+   * Every hook reads such an entry with the type given, so write `tenant?: Tenant` when what sets it does not cover every
+   * route. `ContextVariableMap` declares the entries of every route.
    */
-  vars<V2>(): Router<V2, C, GD, GP, R> {
-    return this as unknown as Router<V2, C, GD, GP, R>
+  vars<V2>(): Router<MergeVars<V, V2>, C, GD, GP, R, MergeVars<H, V2>>
+  vars<O extends VarsResult>(
+    fn: VarsFunction<V, C, GD, O>,
+  ): Router<MergeVars<V, AddedVars<O>>, C, GD, GP, R, MergeVars<H, Partial<AddedVars<O>>>>
+  vars<const S extends ObjectInjectionSpec, O extends VarsResult>(
+    services: S,
+    fn: VarsFunction<V, C, InjectedOf<S>, O>,
+  ): Router<MergeVars<V, AddedVars<O>>, C, GD, GP, R, MergeVars<H, Partial<AddedVars<O>>>>
+  vars(...args: VarsArgs): any {
+    this.#state.vars.push(...varsSteps(args, this.#state.injection))
+    return this
   }
 
   /**
@@ -140,8 +167,8 @@ export class Router<
    * Only the type: the values come from the application's own configuration either way. A function handed to
    * {@link config} reads the same type.
    */
-  configType<C2>(): Router<V, C2, GD, GP, R> {
-    return this as unknown as Router<V, C2, GD, GP, R>
+  configType<C2>(): Router<V, C2, GD, GP, R, H> {
+    return this as unknown as Router<V, C2, GD, GP, R, H>
   }
 
   /**
@@ -166,8 +193,10 @@ export class Router<
   }
 
   /**
-   * Declares dependencies for every route of the group and of the groups nested under it, keyed by the name the
-   * handlers read them under. Values are container keys or any `$i` helper.
+   * Declares dependencies for the routes and groups written after it, keyed by the name the handlers read them under.
+   * Values are container keys or any `$i` helper. A name injected again is the new dependency from there on. A route or
+   * a group opened before keeps what it was opened with; a mounted router gets every dependency, wherever its `mount`
+   * is written.
    *
    * A function is handed `$i`, so a group reaching for `optional`, `allOf`, `provide` or `config` does not have to
    * import it. Both forms produce the same dependencies and type the handler the same way, but only the function
@@ -178,10 +207,10 @@ export class Router<
    * new Router('/pets').inject($i => ({ svc: PetService, audit: $i.optional(Audit) }))
    * ```
    */
-  inject<const SPEC extends ObjectInjectionSpec>(spec: SPEC): Router<V, C, MergeDeps<GD, InjectedOf<SPEC>>, GP, R>
+  inject<const SPEC extends ObjectInjectionSpec>(spec: SPEC): Router<V, C, MergeDeps<GD, InjectedOf<SPEC>>, GP, R, H>
   inject<const SPEC extends ObjectInjectionSpec>(
     build: (i: InjectionHelpers<C>) => SPEC,
-  ): Router<V, C, MergeDeps<GD, InjectedOf<SPEC>>, GP, R>
+  ): Router<V, C, MergeDeps<GD, InjectedOf<SPEC>>, GP, R, H>
   inject(specOrBuild: ObjectInjectionSpec | ((i: InjectionHelpers) => ObjectInjectionSpec)): any {
     const spec = typeof specOrBuild === 'function' ? specOrBuild($i) : specOrBuild
 
@@ -196,19 +225,23 @@ export class Router<
    */
   group<CP extends string, CR>(
     path: LiteralGroupPath<CP>,
-    configure: (router: Router<V, C, GD, JoinGroupPath<GP, CP>, never>) => Router<any, any, any, any, CR>,
-  ): Router<V, C, GD, GP, R | CR>
+    configure: (router: Router<V, C, GD, JoinGroupPath<GP, CP>, never, H>) => Router<any, any, any, any, CR>,
+  ): Router<V, C, GD, GP, R | CR, H>
   group<CP extends string>(
     path: LiteralGroupPath<CP>,
-    configure: (router: Router<V, C, GD, JoinGroupPath<GP, CP>, never>) => unknown,
+    configure: (router: Router<V, C, GD, JoinGroupPath<GP, CP>, never, H>) => unknown,
   ): this
   group<CP extends string>(
     path: LiteralGroupPath<CP>,
-    configure: (router: Router<V, C, GD, JoinGroupPath<GP, CP>, never>) => unknown,
+    configure: (router: Router<V, C, GD, JoinGroupPath<GP, CP>, never, H>) => unknown,
   ): this {
-    const child = new Router<V, C, GD, JoinGroupPath<GP, CP>, never>(path as never)
+    const child = new Router<V, C, GD, JoinGroupPath<GP, CP>, never, H>(path as never)
+    // What is injected here later is for what is written after this group.
+    const state = stateOf(child)!
+    state.injection = this.#state.injection
     configure(child)
-    this.#state.children.push(stateOf(child)!)
+    this.#state.children.push(state)
+    this.#state.groups.push(state)
     return this
   }
 
@@ -225,10 +258,10 @@ export class Router<
   mount<MP extends string, const RS extends ReadonlyArray<Router<any, any, any, any, any>>>(
     path: LiteralGroupPath<MP>,
     ...routers: RS
-  ): Router<V, C, GD, GP, R | PrefixRoutePaths<RoutesOf<RS[number]>, JoinGroupPath<GP, MP>>>
+  ): Router<V, C, GD, GP, R | PrefixRoutePaths<RoutesOf<RS[number]>, JoinGroupPath<GP, MP>>, H>
   mount<const RS extends ReadonlyArray<Router<any, any, any, any, any>>>(
     ...routers: RS
-  ): Router<V, C, GD, GP, R | PrefixRoutePaths<RoutesOf<RS[number]>, GP>>
+  ): Router<V, C, GD, GP, R | PrefixRoutePaths<RoutesOf<RS[number]>, GP>, H>
   mount(...args: Array<string | Router<any, any, any, any, any>>): this {
     const path = typeof args[0] === 'string' ? args[0] : ''
     const routers = (typeof args[0] === 'string' ? args.slice(1) : args) as Array<Router<any, any, any, any, any>>
@@ -255,103 +288,103 @@ export class Router<
    *   .get('/:id', { params: $t.Object({ id: $t.Integer() }) }, (ctx, deps) => deps.svc.find(ctx.req.param().id))
    * ```
    *
-   * The chain is what a route needing a name, guards, authorization or an extension is written with: the inline
+   * The chain is what a route needing a name, guards, authorization or a detail is written with: the inline
    * form closes the route immediately, so there is nothing left to hang those on.
    */
-  get<P extends string>(path: P): Chain<'GET', P, V, C, GD, GP, R>
+  get<P extends string>(path: P): Chain<'GET', P, V, C, GD, GP, R, H>
   get<P extends string, O>(
     path: P,
     handler: Handler<Empty, P, V, C, GD, GP, O>,
-  ): Closed<'GET', P, Empty, O, V, C, GD, GP, R>
+  ): Closed<'GET', P, Empty, O, V, C, GD, GP, R, H>
   get<P extends string, S extends RouteValidationSchema, O>(
     path: P,
     schema: S,
     handler: Handler<S, P, V, C, GD, GP, O>,
-  ): Closed<'GET', P, S, O, V, C, GD, GP, R>
+  ): Closed<'GET', P, S, O, V, C, GD, GP, R, H>
   get(path: string, schemaOrHandler?: unknown, handler?: unknown): any {
     return this.#route(['GET'], path, schemaOrHandler, handler)
   }
 
-  post<P extends string>(path: P): Chain<'POST', P, V, C, GD, GP, R>
+  post<P extends string>(path: P): Chain<'POST', P, V, C, GD, GP, R, H>
   post<P extends string, O>(
     path: P,
     handler: Handler<Empty, P, V, C, GD, GP, O>,
-  ): Closed<'POST', P, Empty, O, V, C, GD, GP, R>
+  ): Closed<'POST', P, Empty, O, V, C, GD, GP, R, H>
   post<P extends string, S extends RouteValidationSchema, O>(
     path: P,
     schema: S,
     handler: Handler<S, P, V, C, GD, GP, O>,
-  ): Closed<'POST', P, S, O, V, C, GD, GP, R>
+  ): Closed<'POST', P, S, O, V, C, GD, GP, R, H>
   post(path: string, schemaOrHandler?: unknown, handler?: unknown): any {
     return this.#route(['POST'], path, schemaOrHandler, handler)
   }
 
-  put<P extends string>(path: P): Chain<'PUT', P, V, C, GD, GP, R>
+  put<P extends string>(path: P): Chain<'PUT', P, V, C, GD, GP, R, H>
   put<P extends string, O>(
     path: P,
     handler: Handler<Empty, P, V, C, GD, GP, O>,
-  ): Closed<'PUT', P, Empty, O, V, C, GD, GP, R>
+  ): Closed<'PUT', P, Empty, O, V, C, GD, GP, R, H>
   put<P extends string, S extends RouteValidationSchema, O>(
     path: P,
     schema: S,
     handler: Handler<S, P, V, C, GD, GP, O>,
-  ): Closed<'PUT', P, S, O, V, C, GD, GP, R>
+  ): Closed<'PUT', P, S, O, V, C, GD, GP, R, H>
   put(path: string, schemaOrHandler?: unknown, handler?: unknown): any {
     return this.#route(['PUT'], path, schemaOrHandler, handler)
   }
 
-  patch<P extends string>(path: P): Chain<'PATCH', P, V, C, GD, GP, R>
+  patch<P extends string>(path: P): Chain<'PATCH', P, V, C, GD, GP, R, H>
   patch<P extends string, O>(
     path: P,
     handler: Handler<Empty, P, V, C, GD, GP, O>,
-  ): Closed<'PATCH', P, Empty, O, V, C, GD, GP, R>
+  ): Closed<'PATCH', P, Empty, O, V, C, GD, GP, R, H>
   patch<P extends string, S extends RouteValidationSchema, O>(
     path: P,
     schema: S,
     handler: Handler<S, P, V, C, GD, GP, O>,
-  ): Closed<'PATCH', P, S, O, V, C, GD, GP, R>
+  ): Closed<'PATCH', P, S, O, V, C, GD, GP, R, H>
   patch(path: string, schemaOrHandler?: unknown, handler?: unknown): any {
     return this.#route(['PATCH'], path, schemaOrHandler, handler)
   }
 
-  delete<P extends string>(path: P): Chain<'DELETE', P, V, C, GD, GP, R>
+  delete<P extends string>(path: P): Chain<'DELETE', P, V, C, GD, GP, R, H>
   delete<P extends string, O>(
     path: P,
     handler: Handler<Empty, P, V, C, GD, GP, O>,
-  ): Closed<'DELETE', P, Empty, O, V, C, GD, GP, R>
+  ): Closed<'DELETE', P, Empty, O, V, C, GD, GP, R, H>
   delete<P extends string, S extends RouteValidationSchema, O>(
     path: P,
     schema: S,
     handler: Handler<S, P, V, C, GD, GP, O>,
-  ): Closed<'DELETE', P, S, O, V, C, GD, GP, R>
+  ): Closed<'DELETE', P, S, O, V, C, GD, GP, R, H>
   delete(path: string, schemaOrHandler?: unknown, handler?: unknown): any {
     return this.#route(['DELETE'], path, schemaOrHandler, handler)
   }
 
-  head<P extends string>(path: P): Chain<'HEAD', P, V, C, GD, GP, R>
+  head<P extends string>(path: P): Chain<'HEAD', P, V, C, GD, GP, R, H>
   head<P extends string, O>(
     path: P,
     handler: Handler<Empty, P, V, C, GD, GP, O>,
-  ): Closed<'HEAD', P, Empty, O, V, C, GD, GP, R>
+  ): Closed<'HEAD', P, Empty, O, V, C, GD, GP, R, H>
   head<P extends string, S extends RouteValidationSchema, O>(
     path: P,
     schema: S,
     handler: Handler<S, P, V, C, GD, GP, O>,
-  ): Closed<'HEAD', P, S, O, V, C, GD, GP, R>
+  ): Closed<'HEAD', P, S, O, V, C, GD, GP, R, H>
   head(path: string, schemaOrHandler?: unknown, handler?: unknown): any {
     return this.#route(['HEAD'], path, schemaOrHandler, handler)
   }
 
-  options<P extends string>(path: P): Chain<'OPTIONS', P, V, C, GD, GP, R>
+  options<P extends string>(path: P): Chain<'OPTIONS', P, V, C, GD, GP, R, H>
   options<P extends string, O>(
     path: P,
     handler: Handler<Empty, P, V, C, GD, GP, O>,
-  ): Closed<'OPTIONS', P, Empty, O, V, C, GD, GP, R>
+  ): Closed<'OPTIONS', P, Empty, O, V, C, GD, GP, R, H>
   options<P extends string, S extends RouteValidationSchema, O>(
     path: P,
     schema: S,
     handler: Handler<S, P, V, C, GD, GP, O>,
-  ): Closed<'OPTIONS', P, S, O, V, C, GD, GP, R>
+  ): Closed<'OPTIONS', P, S, O, V, C, GD, GP, R, H>
   options(path: string, schemaOrHandler?: unknown, handler?: unknown): any {
     return this.#route(['OPTIONS'], path, schemaOrHandler, handler)
   }
@@ -363,16 +396,16 @@ export class Router<
    * The default matcher carries QUERY in its method set, so nothing has to be opted into. Documenting it does need
    * `.version('3.2.0')` on `@caffeinejs/openapi`: a 3.1 path item has no field for a method outside the fixed set.
    */
-  query<P extends string>(path: P): Chain<'QUERY', P, V, C, GD, GP, R>
+  query<P extends string>(path: P): Chain<'QUERY', P, V, C, GD, GP, R, H>
   query<P extends string, O>(
     path: P,
     handler: Handler<Empty, P, V, C, GD, GP, O>,
-  ): Closed<'QUERY', P, Empty, O, V, C, GD, GP, R>
+  ): Closed<'QUERY', P, Empty, O, V, C, GD, GP, R, H>
   query<P extends string, S extends RouteValidationSchema, O>(
     path: P,
     schema: S,
     handler: Handler<S, P, V, C, GD, GP, O>,
-  ): Closed<'QUERY', P, S, O, V, C, GD, GP, R>
+  ): Closed<'QUERY', P, S, O, V, C, GD, GP, R, H>
   query(path: string, schemaOrHandler?: unknown, handler?: unknown): any {
     return this.#route(['QUERY'], path, schemaOrHandler, handler)
   }
@@ -381,33 +414,33 @@ export class Router<
    * GET, POST, PUT, PATCH, DELETE, HEAD and OPTIONS, for a path that answers all of them. QUERY is not among them:
    * declare it with {@link query}.
    */
-  all<P extends string>(path: P): Chain<AllMethod, P, V, C, GD, GP, R>
+  all<P extends string>(path: P): Chain<AllMethod, P, V, C, GD, GP, R, H>
   all<P extends string, O>(
     path: P,
     handler: Handler<Empty, P, V, C, GD, GP, O>,
-  ): Closed<AllMethod, P, Empty, O, V, C, GD, GP, R>
+  ): Closed<AllMethod, P, Empty, O, V, C, GD, GP, R, H>
   all<P extends string, S extends RouteValidationSchema, O>(
     path: P,
     schema: S,
     handler: Handler<S, P, V, C, GD, GP, O>,
-  ): Closed<AllMethod, P, S, O, V, C, GD, GP, R>
+  ): Closed<AllMethod, P, S, O, V, C, GD, GP, R, H>
   all(path: string, schemaOrHandler?: unknown, handler?: unknown): any {
     return this.#route([...ALL_METHODS], path, schemaOrHandler, handler)
   }
 
   /** The escape hatch for a method the verb helpers do not name, or for one route answering a chosen few. */
-  route<M extends string, P extends string>(method: M | M[], path: P): Chain<M, P, V, C, GD, GP, R>
+  route<M extends string, P extends string>(method: M | M[], path: P): Chain<M, P, V, C, GD, GP, R, H>
   route<M extends string, P extends string, O>(
     method: M | M[],
     path: P,
     handler: Handler<Empty, P, V, C, GD, GP, O>,
-  ): Closed<M, P, Empty, O, V, C, GD, GP, R>
+  ): Closed<M, P, Empty, O, V, C, GD, GP, R, H>
   route<M extends string, P extends string, S extends RouteValidationSchema, O>(
     method: M | M[],
     path: P,
     schema: S,
     handler: Handler<S, P, V, C, GD, GP, O>,
-  ): Closed<M, P, S, O, V, C, GD, GP, R>
+  ): Closed<M, P, S, O, V, C, GD, GP, R, H>
   route(method: string | string[], path: string, schemaOrHandler?: unknown, handler?: unknown): any {
     return this.#route(Array.isArray(method) ? method : [method], path, schemaOrHandler, handler)
   }
@@ -429,8 +462,12 @@ export class Router<
     return this
   }
 
-  guards(guards: InjectionToken<Guard>[]): this {
-    this.#state.builder.guards(guards)
+  /**
+   * Adds guards to every route of the group: container keys of a `Guard`, or functions handed the context and what
+   * `inject(...)` declared before them. They run after the `.vars(...)` functions, before the request is validated.
+   */
+  guards(guards: readonly GuardRef<V, C, GD>[]): this {
+    this.#state.builder.guards(toRouteGuards(guards, this.#state.injection))
     return this
   }
 
@@ -464,13 +501,29 @@ export class Router<
     return this
   }
 
-  /** Where a package attaches its own per-group metadata, under the namespace it owns. */
-  detail<K extends keyof RouteGroupDetail>(key: K, value: RouteGroupDetail[K]): this {
-    this.#state.builder.detail(key, value)
+  /**
+   * Describes the router to a reader of the application's routes, such as a generated document: the name its routes are
+   * listed under, a description. A later call replaces the fields it sets and keeps the others, and a nested router
+   * starts from its parent's. Settings a plugin acts on go through {@link config} instead.
+   *
+   * A function runs once at start-up, handed what this router's earlier calls set and the start-up configuration. It
+   * clears a field by assigning `undefined`, which a plain object does not.
+   *
+   * ```ts
+   * new Router('/orders')
+   *   .configType<{ store: { name: string } }>()
+   *   .detail({ name: 'Orders' })
+   *   .detail((detail, { config }) => {
+   *     detail.description = `Orders of ${config.store.name}`
+   *   })
+   * ```
+   */
+  detail(input: RouteDetailInput<RouteGroupDetail, C>): this {
+    this.#state.builder.detail(input)
     return this
   }
 
-  protected override [kAddHook](name: RequestHookName, fn: RequestHooks<V, C>[RequestHookName]): void {
+  protected override [kAddHook](name: RequestHookName, fn: RequestHooks<V, C, H>[RequestHookName]): void {
     this.#state.builder[name](fn as never)
   }
 
@@ -480,9 +533,9 @@ export class Router<
    * mounted on, once per place, with `context.server` scoped to this router there: what it mounts nests under the
    * router, and the hooks it adds run in front of the router's routes.
    *
-   * Those hooks run before the hooks the router's own `on…` methods add, whatever order the calls are written in: a
-   * router's hooks run after the guards. A router is written without knowing which application it will be mounted
-   * into, so the configuration there is typed `unknown`.
+   * Those hooks run before the hooks the router's own `on…` methods add at the same point, whatever order the calls are
+   * written in, and at `onBeforeValidation` the `.vars(...)` functions and the guards run between the two. A router is
+   * written without knowing which application it will be mounted into, so the configuration there is typed `unknown`.
    *
    * ```ts
    * const pets = new Router('/pets').use(authentication(g => g.name('pets')))
@@ -490,23 +543,6 @@ export class Router<
    */
   use(plugin: HTTPPlugin | NamedToken<HTTPPlugin>): this {
     this.#state.uses.push(plugin)
-    return this
-  }
-
-  /**
-   * Applies extensions to the group, in the order given. They reach every route under it, nested groups included.
-   *
-   * ```ts
-   * const pets = new Router('/pets').extend(apiGroup({ name: 'Pets' }))
-   * ```
-   */
-  extend(extension: RouteGroupExtension, ...rest: RouteGroupExtension[]): this {
-    extension(this.#state.builder)
-
-    for (const ext of rest) {
-      ext(this.#state.builder)
-    }
-
     return this
   }
 
@@ -527,6 +563,9 @@ export class Router<
       builder: new RouteBuilder(),
       method,
       path,
+      // What is injected here later is for the routes written after this one.
+      injection: this.#state.injection,
+      vars: [],
       named: false,
     }
 
@@ -559,7 +598,7 @@ type AnyRouteChain = RouteChain<any, any, any, any, any, any, any, any, any>
 type AnyRouteHandler = RouteHandler<any, any, any, any, any, any>
 
 /** What a verb answers when it was given no handler: the route, still open for configuration. */
-type Chain<M extends string, P extends string, V, C, GD, GP extends string, R> = RouteChain<
+type Chain<M extends string, P extends string, V, C, GD, GP extends string, R, H> = RouteChain<
   Empty,
   P,
   GD,
@@ -568,7 +607,8 @@ type Chain<M extends string, P extends string, V, C, GD, GP extends string, R> =
   GD,
   GP,
   M,
-  R
+  R,
+  H
 >
 
 /** What a verb answers when a handler closed the route there and then: the group, carrying the route. */
@@ -582,7 +622,8 @@ type Closed<
   GD,
   GP extends string,
   R,
-> = Router<V, C, GD, GP, R | DeclaredRoute<M, JoinPath<GP, P>, S, O>>
+  H,
+> = Router<V, C, GD, GP, R | DeclaredRoute<M, JoinPath<GP, P>, S, O>, H>
 
 /** A handler written inline on a verb, typed against the route's schema and its full path. */
 type Handler<S extends RouteValidationSchema, P extends string, V, C, GD, GP extends string, O> = RouteHandler<

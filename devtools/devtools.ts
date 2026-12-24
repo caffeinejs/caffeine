@@ -326,7 +326,7 @@ function devToolsPlugin<C>(options: DevToolsOptions, events?: EventsTool): HTTPP
       context.logger.warn({ path: options.path }, 'Devtools are running in production')
     }
 
-    const router = new Router(options.path).detail('http', { internal: true }).use(devToolsGuard)
+    const router = new Router(options.path).detail({ internal: true }).use(devToolsGuard)
 
     if (options.authorize !== undefined) {
       router.authorize(options.authorize)

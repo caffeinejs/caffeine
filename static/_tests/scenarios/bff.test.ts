@@ -51,7 +51,7 @@ function bff(gatedPages: boolean): WebApplication<never, never, unknown, NodeAda
     .get('/*', notFound)
 
   const pages = new Router()
-    .detail('http', { internal: true })
+    .detail({ internal: true })
     .authorize(gatedPages ? {} : { allowAnonymous: true })
     .get('/', shellOf(dist))
     .get('/index.html', shellOf(dist))
@@ -59,12 +59,12 @@ function bff(gatedPages: boolean): WebApplication<never, never, unknown, NodeAda
   // The sign-in page is a client route, so it stays anonymous whichever posture the rest takes: a gated
   // login page redirects to itself.
   const signIn = new Router()
-    .detail('http', { internal: true })
+    .detail({ internal: true })
     .authorize({ allowAnonymous: true })
     .get('/login', shellOf(dist))
 
   const rest = new Router()
-    .detail('http', { internal: true })
+    .detail({ internal: true })
     .authorize(gatedPages ? {} : { allowAnonymous: true })
     .get('/*', clientRouteOf(dist))
 

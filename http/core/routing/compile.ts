@@ -5,7 +5,7 @@ import { errMessage } from '@caffeinejs/std/err'
 import { boundTo } from '../../binding.js'
 import type { HTTPSetupContext } from '../../plugin.js'
 import { buildCatchByMap, ErrConfiguration } from '../error/index.js'
-import type { Guard } from '../guards/index.js'
+import { FunctionGuard, type Guard, type RouteGuard } from '../guards/guard.js'
 import { kGlobalGuards } from '../guards/keys.js'
 import { REQUEST_HOOK_NAMES } from '../lifecycle/lifecycle.js'
 import type { AuthoredHooks } from '../lifecycle/route_definition.js'
@@ -20,6 +20,7 @@ import {
   kAuthzOpts,
   PolicyEvaluator,
 } from '../security/authz/index.js'
+import { applyDetail, resolveGroupDetail, type RouteGroupDetail } from './detail.js'
 import { mergeAuthz } from './inherit.js'
 import {
   applyRouteOptions,
@@ -27,7 +28,6 @@ import {
   layerRouteOptions,
   resolveRouteOptionLevels,
   type RouteOptions,
-  type RouteOptionsLevel,
 } from './options.js'
 import {
   IRoute,
@@ -38,7 +38,7 @@ import {
   type RouteGroupHook,
   type RouteGroupScope,
 } from './route.js'
-import type { RouteAuthz, RouteSpec, RouteGroupSpec } from './spec.js'
+import type { RouteAuthz, RouteGroupLevel, RouteGroupSpec, RouteSpec } from './spec.js'
 
 /** What a route source contributes on top of the spec: identity, and how the routes are invoked. */
 export interface RouteGroupMeta<R> {
@@ -85,15 +85,17 @@ export function createRouteGroupCompiler(context: Omit<HTTPSetupContext, 'server
 
   const compiledGuards = new Map<InjectionToken<Guard>, CompiledGuard<Guard>>()
   // Absent when the application never installed `Guards(...)` — no global guards, same as an empty list.
-  const globalGuardKeys = container.getOptional(kGlobalGuards) ?? []
-  const globalGuards = dedupe(compileGuardKeys(container, globalGuardKeys, 'application', compiledGuards))
+  const globalGuards = dedupe(
+    compileGuards(container, container.getOptional(kGlobalGuards) ?? [], 'application', compiledGuards),
+  )
 
   // Absent when the application configured no authentication, which leaves every route naming no scheme of
   // its own with none.
   const defaultScheme = container.getOptional(AuthenticationSchemeProvider)?.defaultAuthenticateScheme
 
   // A router's level is one array in every group nested under it: resolved once, its configurers run once.
-  const resolvedLevels = new WeakMap<RouteOptionsLevel, Partial<RouteOptions>>()
+  const resolvedOptions = new WeakMap<RouteGroupLevel, Partial<RouteOptions>>()
+  const resolvedDetail = new WeakMap<RouteGroupLevel, RouteGroupDetail>()
 
   return function compileRouteGroup<R>(
     spec: RouteGroupSpec<R>,
@@ -102,9 +104,9 @@ export function createRouteGroupCompiler(context: Omit<HTTPSetupContext, 'server
   ): IRouteGroup<R> {
     // Once for the group, shared by every route that sets none of its own; a route's own keys replace the group's.
     const groupOptions =
-      spec.options === undefined
+      spec.levels === undefined
         ? kNoRouteOptions
-        : Object.freeze(resolveRouteOptionLevels(spec.options, context, meta.name, resolvedLevels))
+        : Object.freeze(resolveRouteOptionLevels(spec.levels, context, meta.name, resolvedOptions))
 
     const compileRoute = (route: RouteSpec<R>): IRoute<R> => {
       const owner = `${meta.name}.${String(route.name)}`
@@ -144,10 +146,9 @@ export function createRouteGroupCompiler(context: Omit<HTTPSetupContext, 'server
         statusCode: route.statusCode,
         bodyAs: route.bodyAs,
         options,
-        // Copied, not shared: a plugin enriching the compiled route's detail from an `onRoute` hook must not
-        // write back into the spec the route was authored from.
-        detail: route.detail === undefined ? undefined : { ...route.detail },
+        detail: route.detail === undefined ? undefined : applyDetail(route.detail, context, owner),
         catchBy: buildCatchByMap(container, route.catchBy, { owner, declaredBy: '"@CatchWith"' }),
+        vars: route.vars,
         guards: compileRouteGuardChain(container, compiledGuards, globalGuards, spec.guards, route.guards, owner),
         hooks: compileHooks(spec.hooks, meta.hooks, route.hooks),
         authorization: (() => {
@@ -187,7 +188,7 @@ export function createRouteGroupCompiler(context: Omit<HTTPSetupContext, 'server
       catchBy: buildCatchByMap(container, spec.catchBy, { owner: meta.name, declaredBy: '"@CatchWith"' }),
       // Kept on the router rather than merged down: group-level metadata describes the group, and a reader
       // that wants both levels reads them separately rather than receiving one flattened bag.
-      detail: spec.detail,
+      detail: spec.levels && resolveGroupDetail(spec.levels, context, meta.name, resolvedDetail),
       boundTo: boundTo(spec.labels),
       routes: spec.routes.map(compileRoute),
       scopes,
@@ -231,13 +232,11 @@ function compileRouteGuardChain(
   container: Container,
   compiledGuards: Map<InjectionToken<Guard>, CompiledGuard<Guard>>,
   globalGuards: readonly CompiledGuard<Guard>[],
-  routerGuards: InjectionToken<Guard>[] | undefined,
-  routeGuards: InjectionToken<Guard>[] | undefined,
+  routerGuards: RouteGuard[] | undefined,
+  routeGuards: RouteGuard[] | undefined,
   owner: string,
 ): readonly CompiledGuard<Guard>[] | undefined {
-  const routerKeys = routerGuards ?? []
-  const routeKeys = routeGuards ?? []
-  const local = compileGuardKeys(container, [...routerKeys, ...routeKeys], owner, compiledGuards)
+  const local = compileGuards(container, [...(routerGuards ?? []), ...(routeGuards ?? [])], owner, compiledGuards)
 
   if (globalGuards.length === 0 && local.length === 0) {
     return undefined
@@ -250,9 +249,34 @@ function compileRouteGuardChain(
   return dedupe([...globalGuards, ...local])
 }
 
-// One compiled entry per token, so a guard listed twice for a route runs once, where it first appears.
-function dedupe(chain: CompiledGuard<Guard>[]): CompiledGuard<Guard>[] {
-  return [...new Set(chain)]
+function compileGuards(
+  container: Container,
+  guards: readonly RouteGuard[],
+  owner: string,
+  compiledGuards: Map<InjectionToken<Guard>, CompiledGuard<Guard>>,
+): CompiledGuard<Guard>[] {
+  return guards.flatMap(guard =>
+    guard instanceof FunctionGuard
+      ? { kind: 'instance' as const, name: guard.fn.name || 'anonymous', instance: guard }
+      : compileGuardKeys(container, [guard], owner, compiledGuards),
+  )
+}
+
+// A guard listed twice for a route runs once, where it first appears.
+function dedupe(chain: readonly CompiledGuard<Guard>[]): CompiledGuard<Guard>[] {
+  const seen = new Set<unknown>()
+
+  return chain.filter(entry => {
+    const identity = identityOf(entry)
+    return seen.has(identity) ? false : seen.add(identity)
+  })
+}
+
+// One compiled entry per token. A function is itself, unless it is handed dependencies: another level may bind another
+// service under the same name, and skipping its check would let a request through.
+function identityOf(entry: CompiledGuard<Guard>): unknown {
+  const guard = entry.kind === 'instance' ? entry.instance : undefined
+  return guard instanceof FunctionGuard && guard.deps === undefined ? guard.fn : entry
 }
 
 /**

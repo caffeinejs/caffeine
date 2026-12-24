@@ -3,15 +3,16 @@ import { $i, type Container, type ObjectInjectionSpec } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 
 import { ErrConfiguration } from '../../error/index.js'
+import { FunctionGuard, type RouteGuard } from '../../guards/guard.js'
 import type { RouteGroupMeta } from '../compile.js'
 import { inheritGroupSpec } from '../inherit.js'
-import type { RouteOptionsLevel } from '../options.js'
 import { normalizeGroupPath, normalizeRoutePath, parseRoutePattern, type RoutePatternPart } from '../paths.js'
 import { $p } from '../picker.js'
 import type { RouteGroupScope } from '../route.js'
 import type { ScopeChains } from '../scope_chain.js'
-import type { RouteGroupSpec, RouteSpec } from '../spec.js'
+import type { RouteGroupLevel, RouteGroupSpec, RouteSpec } from '../spec.js'
 import type { RouterState, RouteState } from './state.js'
+import { varsEntry, type VarsEntry, type VarsStep } from './vars.js'
 
 /** One group ready to compile: the spec the compiler reads, and the name it is known by. */
 export interface FlatRouteGroup<R> {
@@ -31,9 +32,9 @@ export interface FlatRouteGroup<R> {
  * @param childrenOf - A router's children at one place, the chain `scopes` ending with it, as start-up sees them: those
  *   it declared, by default, and on a server also those its plugins mounted there.
  * @param parent - What `root` nests under when it is not mounted on a server: the place the routers nest under, a
- *   controller, or a router and those above it, with its spec, full path, scopes and injection.
- * @param levels - Each place's own route-option levels, kept across walks of one server, so a router's configurer
- *   runs once per place it is mounted at, however often its place is walked.
+ *   controller, or a router and those above it, with its spec, full path, scopes, injection and vars.
+ * @param levels - Each place's own levels, its route options and detail, kept across walks of one server, so a
+ *   router's configurer runs once per place it is mounted at, however often its place is walked.
  * @param parents - Each place's {@link FlatParent}, recorded as it is walked, so a router mounted later at that place
  *   nests under it as a walk from there would.
  */
@@ -42,11 +43,11 @@ export function flattenRouter<R>(
   container: Container,
   childrenOf: ChildrenOf = state => state.children,
   parent?: FlatParent<R>,
-  levels?: ScopeChains<RouteOptionsLevel[] | undefined>,
+  levels?: ScopeChains<RouteGroupLevel[] | undefined>,
   parents?: ScopeChains<FlatParent<R>>,
 ): FlatRouteGroup<R>[] {
   const out: FlatRouteGroup<R>[] = []
-  walk<R>(root, parent?.path ?? '', parent?.spec, parent?.injection, parent?.scopes ?? [], {
+  walk<R>(root, parent?.path ?? '', parent?.spec, parent?.injection, parent?.vars ?? [], parent?.scopes ?? [], {
     container,
     childrenOf,
     levels,
@@ -71,29 +72,24 @@ export interface FlatParent<R> {
   readonly meta?: Pick<RouteGroupMeta<R>, 'onRequest' | 'handleError' | 'hooks'>
   /** The dependencies the place's routes declared, which the routers under it inherit. */
   readonly injection?: ObjectInjectionSpec
+  /** What the place's routers add to `ctx.vars`, which the routers under it run first. */
+  readonly vars?: readonly VarsEntry[]
 }
 
 /**
- * Where a router's routes start at one place: its parent's path, the path it was mounted at, then its group prefix,
- * then its own path. A router's children nest under it.
+ * Where a router's routes start at one place: its parent's path, the path it was mounted at, then its own path. A
+ * router's children nest under it.
  */
-export function scopePathOf(parentPath: string, prefix: string | undefined, state: RouterState): string {
-  const { at, own } = placeOf(state)
-  const lead = parentPath + normalizeGroupPath(at)
-  return prefix === undefined ? lead + normalizeGroupPath(own) : lead + prefix + normalizeGroupPath(own)
-}
-
-/** A router's path split in two: where `mount(path, ...)` put it, and its own. */
-function placeOf(state: RouterState): { readonly at: string; readonly own: string } {
+export function scopePathOf(parentPath: string, state: RouterState): string {
   const at = state.at ?? ''
-  return { at, own: state.path.slice(at.length) }
+  return parentPath + normalizeGroupPath(at) + normalizeGroupPath(state.path.slice(at.length))
 }
 
 /** What every level of one walk shares. */
 interface Walk<R> {
   readonly container: Container
   readonly childrenOf: ChildrenOf
-  readonly levels: ScopeChains<RouteOptionsLevel[] | undefined> | undefined
+  readonly levels: ScopeChains<RouteGroupLevel[] | undefined> | undefined
   readonly parents: ScopeChains<FlatParent<R>> | undefined
   /** What the routers of the walk's parent run with. */
   readonly meta: FlatParent<R>['meta']
@@ -107,6 +103,7 @@ function walk<R>(
   parentPath: string,
   parentSpec: RouteGroupSpec<R> | undefined,
   parentInjection: ObjectInjectionSpec | undefined,
+  parentVars: readonly VarsEntry[],
   parentScopes: readonly RouteGroupScope[],
   context: Walk<R>,
 ): void {
@@ -115,33 +112,27 @@ function walk<R>(
   context.stack.push(state)
 
   const injection = merge(parentInjection, state.injection)
+  const vars = [...parentVars, ...compileVars(context.container, state.vars, parentInjection)]
   const own = state.builder.toRouteGroup<R>()
 
-  // A group prefix comes after the parent's path, and the group's own path is relative to it: the server serves the
-  // group's root at its whole path.
-  const { at, own: ownPath } = placeOf(state)
-  const lead = parentPath + normalizeGroupPath(at)
-  const prefix = own.prefix === undefined ? undefined : lead + own.prefix
-  const path = own.prefix === undefined ? lead + normalizeGroupPath(ownPath) : normalizeGroupPath(ownPath)
-  const scopePath = scopePathOf(parentPath, own.prefix, state)
-  own.prefix = prefix
+  const path = scopePathOf(parentPath, state)
   own.path = path
-  own.routes = state.routes.map(route => compileRoute<R>(route, path, injection, context.container))
+  own.routes = state.routes.map(route => compileRoute<R>(route, path, parentInjection, vars, context.container))
+  own.guards = compileGuardFunctions(context.container, own.guards, parentInjection)
 
-  // After the whole path it serves at: under a prefix, `path` alone leaves out the parent's.
-  const name = state.name ?? defaultGroupName(scopePath)
+  const name = state.name ?? defaultGroupName(path)
 
   // A nested group is a scope of its own, so what a parent router registered reaches it only through this chain.
   // Carrying the chain is what makes `router.use(...)` inherit the way `router.config(...)` does.
-  const scopes = [...parentScopes, { key: state, path: scopePath }]
+  const scopes = [...parentScopes, { key: state, path }]
 
-  // This router's own options: a failure in them names it, not a router nested under it. Kept per place, so a second
+  // This router's own level: a failure in it names it, not a router nested under it. Kept per place, so a second
   // walk of it hands the compiler the levels it already resolved.
-  const owned = () => own.options?.map(level => ({ ...level, owner: name }))
-  own.options = context.levels === undefined ? owned() : context.levels.at(scopes, owned)
+  const owned = () => own.levels?.map(level => ({ ...level, owner: name }))
+  own.levels = context.levels === undefined ? owned() : context.levels.at(scopes, owned)
 
   const spec = parentSpec === undefined ? own : inheritGroupSpec(parentSpec, own)
-  context.parents?.at(scopes, () => ({ spec, path: scopePath, scopes, injection, meta: context.meta }))
+  context.parents?.at(scopes, () => ({ spec, path, scopes, injection, vars, meta: context.meta }))
 
   assertUniqueRouteNames(spec.routes, name)
 
@@ -150,7 +141,9 @@ function walk<R>(
   }
 
   for (const child of context.childrenOf(state, scopes)) {
-    walk<R>(child, scopePath, spec, injection, scopes, context)
+    // A group already holds what this router had injected when it was opened.
+    const outer = state.groups.includes(child) ? parentInjection : injection
+    walk<R>(child, path, spec, outer, vars, scopes, context)
   }
 
   context.stack.pop()
@@ -182,10 +175,12 @@ function labelOf(state: RouterState): string {
   return state.name ?? (state.path === '' ? '/' : state.path)
 }
 
+/** One route ready to compile, `outer` being what the routers above its own inject. */
 function compileRoute<R>(
   state: RouteState,
   groupPath: string,
-  groupInjection: ObjectInjectionSpec | undefined,
+  outer: ObjectInjectionSpec | undefined,
+  groupVars: readonly VarsEntry[],
   container: Container,
 ): RouteSpec<R> {
   const path = normalizeRoutePath(state.path)
@@ -210,14 +205,51 @@ function compileRoute<R>(
 
   // The context first, the dependencies second — the shape the handler is typed against. Both are pickers, so
   // the route compiles to the engine's arity-specialized handler like any other.
-  const deps = compileInjection(container, merge(groupInjection, state.injection))
+  const deps = compileInjection(container, merge(outer, state.injection))
   spec.parameters = deps === undefined ? [$p.context()] : [$p.context(), deps]
+  spec.guards = compileGuardFunctions(container, spec.guards, outer)
+
+  const vars = [...groupVars, ...compileVars(container, state.vars, outer)]
+  spec.vars = vars.length === 0 ? undefined : vars
 
   return spec
 }
 
+/** Each `.vars(...)` call ready to run, `outer` being what the routers above it inject. */
+function compileVars(
+  container: Container,
+  steps: readonly VarsStep[],
+  outer: ObjectInjectionSpec | undefined,
+): VarsEntry[] {
+  return steps.map(({ fn, services, injection }) =>
+    varsEntry(fn, injectionBag(container, services ?? merge(outer, injection))),
+  )
+}
+
+/** `guards` with each function given its dependencies, `outer` being what the routers above it inject. */
+function compileGuardFunctions(
+  container: Container,
+  guards: readonly RouteGuard[] | undefined,
+  outer: ObjectInjectionSpec | undefined,
+): RouteGuard[] | undefined {
+  return guards?.map(guard =>
+    guard instanceof FunctionGuard
+      ? new FunctionGuard(guard.fn, guard.injection, injectionBag(container, merge(outer, guard.injection)))
+      : guard,
+  )
+}
+
+/** Compiles the dependencies a route declared into the picker that hands them to its handler. */
+export function compileInjection(
+  container: Container,
+  spec: ObjectInjectionSpec | undefined,
+): ParameterPickOptions<unknown> | undefined {
+  const bag = injectionBag(container, spec)
+  return bag === undefined ? undefined : $p.just(bag)
+}
+
 /**
- * Compiles the dependencies a route declared into the picker that hands them to its handler.
+ * The dependencies `spec` declares, as the one object a function is handed; `undefined` for none.
  *
  * The whole spec becomes one `$i.object` descriptor, so resolution is the container's — the same code an
  * `@Injectable` constructor goes through, with the same support for `$i.optional`, `$i.allOf` and the rest.
@@ -227,15 +259,8 @@ function compileRoute<R>(
  * request-scoped binding the instance belonging to the scope the request is running in. Nothing about resolution
  * has to happen per request for that to hold, which is why nothing does.
  */
-export function compileInjection(
-  container: Container,
-  spec: ObjectInjectionSpec | undefined,
-): ParameterPickOptions<unknown> | undefined {
-  if (spec === undefined || isEmpty(spec)) {
-    return undefined
-  }
-
-  return $p.just(container.resolver($i.object(spec))())
+function injectionBag(container: Container, spec: ObjectInjectionSpec | undefined): unknown {
+  return spec === undefined || isEmpty(spec) ? undefined : container.resolver($i.object(spec))()
 }
 
 function isEmpty(spec: ObjectInjectionSpec): boolean {

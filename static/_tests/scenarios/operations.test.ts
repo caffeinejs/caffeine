@@ -22,7 +22,7 @@ const api = () => new Router('/api').get('/pets', () => ({ pets: [] })).get('/*'
 
 const pages = () =>
   new Router()
-    .detail('http', { internal: true })
+    .detail({ internal: true })
     .authorize({ allowAnonymous: true })
     .get('/', shellOf(dist))
     .get('/index.html', shellOf(dist))

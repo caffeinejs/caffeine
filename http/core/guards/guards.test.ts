@@ -1,6 +1,7 @@
 import { ErrGuardConfiguration } from '@caffeinejs/application/framework'
+import { $t } from '@caffeinejs/application/schema'
 import { CaffeineIoC, ErrInvalidDecorator, Injectable, Lifetime, Scopes, reflect, token } from '@caffeinejs/di'
-import { describe, it, expect } from 'vitest'
+import { beforeEach, describe, it, expect } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
 import {
@@ -17,13 +18,14 @@ import {
   Router,
   UseGuards,
   type ActionResult,
+  type AnyRouter,
   GuardResult,
   type IContext,
   type WebApplication,
   Guards,
 } from '../../index.js'
 import { adapter } from '../../platform/adapter.testkit.js'
-import type { GuardInput } from './guard.js'
+import type { GuardInput, GuardReturn } from './guard.js'
 
 // What the framework adds to every problem it sends. The values are pinned where they are what a test is about.
 const STAMPED = { correlation_id: expect.any(String), timestamp: expect.any(String) }
@@ -679,21 +681,28 @@ describe('denial', () => {
   })
 })
 
-describe('on_request', () => {
+describe('before_validation', () => {
   @Injectable()
   class HeaderGuard implements Guard {
     guard(input: GuardInput): boolean {
-      // `body` is off the guard's view of the request by type; reached through a cast, it answers undefined,
-      // which is the point: the guard runs before the body has been parsed.
-      return (
-        (input.context.req as { body?: () => unknown }).body!() === undefined &&
-        input.context.req.header('x-token') === 'ok'
-      )
+      const body = input.context.req.body() as { secret?: number } | undefined
+      return body?.secret === 1 && input.context.req.header('x-token') === 'ok'
     }
   }
 
-  @Controller('/on-request')
-  class OnRequestController {
+  const seen: unknown[] = []
+
+  // Lets a request with the token through, as `HeaderGuard` does, and records the body it was handed.
+  @Injectable()
+  class RecordingGuard implements Guard {
+    guard(input: GuardInput): boolean {
+      seen.push(input.context.req.body())
+      return input.context.req.header('x-token') === 'ok'
+    }
+  }
+
+  @Controller('/before-validation')
+  class BeforeValidationController {
     @UseGuards(HeaderGuard)
     @Post('/echo')
     echo() {
@@ -707,20 +716,82 @@ describe('on_request', () => {
     }
   }
 
-  void [HeaderGuard, OnRequestController]
+  void [HeaderGuard, RecordingGuard, BeforeValidationController]
 
-  it('runs before the body is parsed and can read headers', async () => {
+  beforeEach(() => {
+    seen.length = 0
+  })
+
+  const json = (body: string, headers: Record<string, string> = {}) => ({
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body,
+  })
+
+  // A guard decides who may ask, so it answers before a schema says what was wrong with the question.
+  it('hands a guard the body as it was sent, and answers its denial over a failing schema', async () => {
+    const router = new Router('/guarded-body').guards([RecordingGuard])
+    router
+      .post('/')
+      .schema({ body: $t.Object({ n: $t.Integer() }) })
+      .handler(() => 'ok')
+    const app = buildApp().mount(router)
+    await app.bootstrap()
+
+    const res = await app.request('/guarded-body', json('{"n":"x"}'))
+
+    expect(res.status).toBe(403)
+    expect(seen).toEqual([{ n: 'x' }])
+
+    await app.close()
+  })
+
+  it('hands a guard a raw stream, unread for the handler', async () => {
+    const router = new Router('/guarded-stream').guards([RecordingGuard])
+    router
+      .post('/')
+      .body('stream')
+      .handler(async ctx => {
+        const stream = ctx.req.body() as ReadableStream
+        return { same: stream === seen[0], text: await new Response(stream).text() }
+      })
+    const app = buildApp().mount(router)
+    await app.bootstrap()
+
+    const res = await app.request('/guarded-stream', json('{"whole":true}', { 'x-token': 'ok' }))
+
+    expect(seen[0]).toBeInstanceOf(ReadableStream)
+    expect(await res.json()).toEqual({ same: true, text: '{"whole":true}' })
+
+    await app.close()
+  })
+
+  it('answers a body it cannot parse before the guard runs', async () => {
+    const router = new Router('/guarded-malformed').guards([RecordingGuard])
+    router.post('/').handler(() => 'ok')
+    const app = buildApp().mount(router)
+    await app.bootstrap()
+
+    const res = await app.request('/guarded-malformed', json('{"n":'))
+
+    expect(res.status).toBe(400)
+    expect(seen).toEqual([])
+
+    await app.close()
+  })
+
+  it('runs once the body is parsed and can read headers', async () => {
     const app = buildApp()
     await app.bootstrap()
 
-    const denied = await app.request('/on-request/echo', {
+    const denied = await app.request('/before-validation/echo', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ secret: 1 }),
     })
     expect(denied.status).toBe(403)
 
-    const allowed = await app.request('/on-request/echo', {
+    const allowed = await app.request('/before-validation/echo', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-token': 'ok' },
       body: JSON.stringify({ secret: 1 }),
@@ -994,6 +1065,277 @@ describe('structural_guard', () => {
 
     const res = await app.request('/bare-guard')
     expect(res.status).toBe(403)
+
+    await app.close()
+  })
+})
+
+describe('guard functions', () => {
+  class Members {
+    has(name: string | undefined): boolean {
+      return name === 'ana'
+    }
+  }
+
+  async function serve(router: AnyRouter, configure: (app: WebApplication) => unknown = () => undefined) {
+    const app = buildApp().mount(router)
+    configure(app)
+    await app.bootstrap()
+    return app
+  }
+
+  it.each<[string, () => GuardReturn, number]>([
+    ['true', () => true, 200],
+    ['a promise of true', () => Promise.resolve(true), 200],
+    ['false', () => false, 403],
+    ['a promise of false', () => Promise.resolve(false), 403],
+    ['an unauthenticated result', () => GuardResult.unauthenticated('who are you'), 401],
+    // A guard that forgets to return is not an allow.
+    ['nothing', () => undefined as unknown as boolean, 500],
+  ])('answers a function that returns %s', async (_name, guard, status) => {
+    const app = await serve(new Router('/fn').guards([guard]).get('/', () => 'ok'))
+
+    expect((await app.request('/fn')).status).toBe(status)
+
+    await app.close()
+  })
+
+  it('hands the error handlers what a function throws', async () => {
+    const failure = new ErrHTTPUnauthorized()
+    const seen: unknown[] = []
+    const router = new Router('/fn')
+      .guards([
+        () => {
+          throw failure
+        },
+      ])
+      .onError((_ctx, err) => void seen.push(err))
+      .get('/', () => 'ok')
+    const app = await serve(router)
+
+    expect((await app.request('/fn')).status).toBe(401)
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toBe(failure)
+
+    await app.close()
+  })
+
+  it('hands a function the injected dependencies and what .vars() computed', async () => {
+    const router = new Router('/fn')
+      .inject({ members: Members })
+      .vars(ctx => ({ user: ctx.req.header('x-user') }))
+      .guards([(ctx, { members }) => members.has(ctx.vars.user)])
+      .get('/')
+      .guards([(ctx, { members }) => members.has(ctx.vars.user)])
+      .handler(() => 'ok')
+    const app = await serve(router, a => a.container.bind(Members, t => t.toSelf()))
+
+    expect((await app.request('/fn', { headers: { 'x-user': 'ana' } })).status).toBe(200)
+    expect((await app.request('/fn', { headers: { 'x-user': 'bob' } })).status).toBe(403)
+
+    await app.close()
+  })
+
+  it('runs from @UseGuards and Guards(), with no dependencies', async () => {
+    const calls: unknown[][] = []
+    const fromDecorator = (...args: unknown[]) => calls.push(['decorator', args.length, args[1]]) > 0
+    const fromGlobal = (...args: unknown[]) => calls.push(['global', args.length, args[1]]) > 0
+
+    @UseGuards(fromDecorator)
+    @Controller('/fn-decorated')
+    class FnController {
+      @Get('/')
+      ok() {
+        return { ok: true }
+      }
+    }
+    void [FnController]
+
+    const app = buildApp().install(Guards(g => g.global(fromGlobal)))
+    await app.bootstrap()
+
+    expect((await app.request('/fn-decorated')).status).toBe(200)
+    expect(calls).toEqual([
+      ['global', 2, undefined],
+      ['decorator', 2, undefined],
+    ])
+
+    await app.close()
+  })
+
+  it('runs a function listed on a router and on its route once', async () => {
+    let calls = 0
+    const guard = () => ++calls > 0
+    const app = await serve(
+      new Router('/fn')
+        .guards([guard])
+        .get('/')
+        .guards([guard])
+        .handler(() => 'ok'),
+    )
+
+    expect((await app.request('/fn')).status).toBe(200)
+    expect(calls).toBe(1)
+
+    await app.close()
+  })
+
+  // Another service under the same name is another check: skipping the second would let through what it refuses.
+  it('runs a function listed twice each time when it is handed dependencies', async () => {
+    const asked: string[] = []
+    class Open {
+      allows(): boolean {
+        asked.push('open')
+        return true
+      }
+    }
+    class Closed {
+      allows(): boolean {
+        asked.push('closed')
+        return false
+      }
+    }
+    const guard = (_ctx: IContext, { repo }: { repo: { allows(): boolean } }) => repo.allows()
+    const router = new Router('/fn')
+      .inject({ repo: Open })
+      .guards([guard])
+      .get('/outer', () => 'ok')
+      .get('/inner')
+      .inject({ repo: Closed })
+      .guards([guard])
+      .handler(() => 'ok')
+    const app = await serve(router, a => {
+      a.container.bind(Open, t => t.toSelf())
+      a.container.bind(Closed, t => t.toSelf())
+    })
+
+    expect((await app.request('/fn/outer')).status).toBe(200)
+    expect(asked).toEqual(['open'])
+
+    asked.length = 0
+    expect((await app.request('/fn/inner')).status).toBe(403)
+    expect(asked).toEqual(['open', 'closed'])
+
+    await app.close()
+  })
+
+  it('hands a function what was injected before it, whatever is injected later under the same name', async () => {
+    class A {
+      readonly name = 'a'
+    }
+    class B {
+      readonly name = 'b'
+    }
+    const seen: string[] = []
+    const router = new Router('/fn')
+      .inject({ repo: A })
+      .guards([(_ctx, { repo }) => seen.push(`router ${repo.name}`) > 0])
+      .inject({ repo: B })
+      .get('/')
+      .guards([(_ctx, { repo }) => seen.push(`route ${repo.name}`) > 0])
+      .inject({ repo: A })
+      .handler((_ctx, { repo }) => void seen.push(`handler ${repo.name}`))
+    const app = await serve(router, a => {
+      a.container.bind(A, t => t.toSelf())
+      a.container.bind(B, t => t.toSelf())
+    })
+
+    await app.request('/fn')
+
+    expect(seen).toEqual(['router a', 'route b', 'handler a'])
+
+    await app.close()
+  })
+
+  // A service injected for later routes must not decide for an earlier one.
+  it('does not let a service injected later decide for a route or a group opened before it', async () => {
+    class Open {
+      allows(): boolean {
+        return true
+      }
+    }
+    class Closed {
+      allows(): boolean {
+        return false
+      }
+    }
+    const router = new Router('/fn')
+      .inject({ gate: Closed })
+      .get('/')
+      .guards([(_ctx, { gate }) => gate.allows()])
+      .handler(() => 'ok')
+      .group('/nested', nested => nested.guards([(_ctx, { gate }) => gate.allows()]).get('/', () => 'ok'))
+      .inject({ gate: Open })
+      .get('/later')
+      .guards([(_ctx, { gate }) => gate.allows()])
+      .handler(() => 'ok')
+    const app = await serve(router, a => {
+      a.container.bind(Open, t => t.toSelf())
+      a.container.bind(Closed, t => t.toSelf())
+    })
+
+    expect((await app.request('/fn')).status).toBe(403)
+    expect((await app.request('/fn/nested')).status).toBe(403)
+    expect((await app.request('/fn/later')).status).toBe(200)
+
+    await app.close()
+  })
+
+  it('runs a function handed dependencies once for every route under its router, however the route got there', async () => {
+    let calls = 0
+    const router = new Router('/fn')
+      .use(({ server }) => void server.mount(new Router('/plugin').get('/', () => 'ok')))
+      .inject({ members: Members })
+      .guards([(ctx, { members }) => ++calls > 0 && members.has(ctx.req.header('x-user'))])
+      .group('/nested', nested => nested.get('/', () => 'ok'))
+      .mount(new Router('/mounted').get('/', () => 'ok'))
+      .get('/', () => 'ok')
+    const app = await serve(router, a => {
+      a.container.bind(Members, t => t.toSelf())
+      a.onRoute((route, { server }) => {
+        if (route.url === '/fn') {
+          server.mount(new Router('/late').get('/', () => 'ok'))
+        }
+      })
+    })
+    const status = async (path: string, user: string) =>
+      (await app.request(path, { headers: { 'x-user': user } })).status
+
+    for (const path of ['/fn', '/fn/nested', '/fn/mounted', '/fn/plugin', '/fn/late']) {
+      calls = 0
+      expect([path, await status(path, 'ana'), calls]).toEqual([path, 200, 1])
+      expect([path, await status(path, 'bob'), calls]).toEqual([path, 403, 2])
+    }
+
+    await app.close()
+  })
+
+  it('still takes a class for a container key', async () => {
+    class Unbound implements Guard {
+      guard(): boolean {
+        return true
+      }
+    }
+
+    await expect(serve(new Router('/fn').guards([Unbound]).get('/', () => 'ok'))).rejects.toThrow(ErrGuardConfiguration)
+  })
+
+  it('names the function to an onRoute hook', async () => {
+    const names: (string | undefined)[] = []
+    function onlyMembers() {
+      return true
+    }
+    const app = await serve(
+      new Router('/fn').guards([onlyMembers, () => true]).get('/', () => 'ok'),
+      a =>
+        a.onRoute(route => {
+          if (route.url === '/fn') {
+            names.push(...(route.guards ?? []).map(guard => guard.name))
+          }
+        }),
+    )
+
+    expect(names).toEqual(['onlyMembers', 'anonymous'])
 
     await app.close()
   })

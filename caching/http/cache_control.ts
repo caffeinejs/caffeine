@@ -194,7 +194,7 @@ export interface CacheControlOptions {
    * any service, reach it by. Non-empty strings; a list that holds anything else is refused at start-up.
    *
    * A function names them from the request, such as `` req => [`product:${req.param('id')}`] ``. It runs before the
-   * request is validated and before its body is read, so a parameter is the text the client sent: give a value that has
+   * request is validated, so a parameter is the text the client sent: give a value that has
    * several spellings one, so `042` and `42` are one tag, and do not throw on a malformed one, which validation
    * answers with a `400`. A function that throws, or returns anything but a list of non-empty strings, fails the
    * request. An empty list stores the response under no tag.
@@ -607,8 +607,9 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
     }
   }
 
-  // OnRequest phase: check if the request is cacheable and return the cached response if it is
-  async function onRequest(ctx: IContext): Promise<void> {
+  // Checks if the request is cacheable and returns the cached response if it is. After the guards, which run at the start
+  // of this point: a hit never reaches a caller one of them refuses.
+  async function lookup(ctx: IContext): Promise<void> {
     if (!methods.includes(ctx.req.method)) {
       // No status header here, but the observer still hears of it: leaving it out would drop these requests from
       // every hit ratio computed off the events.
@@ -1267,7 +1268,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
     return copy
   }
 
-  route.onRequest(onRequest)
+  route.onBeforeValidation(lookup)
   route.onSend(onSend)
 
   // A lease the store hook did not give back: a send hook before it failed twice, or a forced close cut the request.

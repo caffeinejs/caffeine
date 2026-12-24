@@ -60,7 +60,7 @@ export interface ScopedServer<C = unknown>
   /**
    * Serves routers, compiled as `app.mount(...)` compiles them: the same guards, authorization, start-up checks and
    * routers' own plugins, and listed in a generated OpenAPI document unless a group is marked
-   * `detail('http', { internal: true })`. The groups stay out of `app.routeGroups`, and a router mounted twice in
+   * `detail({ internal: true })`. The groups stay out of `app.routeGroups`, and a router mounted twice in
    * one place, or one the server already serves there, is served once.
    *
    * They nest under this scope's {@link prefix}: on the server the server serves them as mounted; on a router they

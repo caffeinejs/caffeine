@@ -1,9 +1,9 @@
 import type { Container } from '@caffeinejs/di'
 
 import { bindGroup } from '../../../binding.js'
-import type { RouteOptionsLevel } from '../options.js'
 import type { DeclaredRouteGroup, RouteSource } from '../routing.js'
 import type { ScopeChains } from '../scope_chain.js'
+import type { RouteGroupLevel } from '../spec.js'
 import { flattenRouter, type ChildrenOf, type FlatParent } from './flatten.js'
 import type { Router } from './programmatic.js'
 import { stateOf, type RouterState } from './state.js'
@@ -64,8 +64,8 @@ export interface FluentRouteOptions<R> {
   readonly server?: string
   /** The place the routers nest under: a controller, or a router and those above it. */
   readonly parent?: FlatParent<R>
-  /** Each place's own route-option levels, kept across the walks of one server. */
-  readonly levels?: ScopeChains<RouteOptionsLevel[] | undefined>
+  /** Each place's own levels, its route options and detail, kept across the walks of one server. */
+  readonly levels?: ScopeChains<RouteGroupLevel[] | undefined>
   /** Each place's {@link FlatParent}, recorded as the walks go, for the routers mounted at it later. */
   readonly parents?: ScopeChains<FlatParent<R>>
 }

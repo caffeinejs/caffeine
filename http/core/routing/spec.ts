@@ -1,6 +1,6 @@
 import type { ParameterPickOptions } from '@caffeinejs/application/framework'
 import { isStandardSchema, isTypeBoxSchema, type AnySchema } from '@caffeinejs/application/schema'
-import type { Ctor, InjectionToken } from '@caffeinejs/di'
+import type { Ctor } from '@caffeinejs/di'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
@@ -9,11 +9,13 @@ import type { PluginTarget } from '../../plugin_slot.js'
 import { ErrConfiguration } from '../error/common.js'
 import type { ErrorHandlerRef } from '../error/handler.js'
 import { mediaTypeEssence } from '../error/serializer.js'
-import type { Guard } from '../guards/guard.js'
+import type { RouteGuard } from '../guards/guard.js'
 import type { RequestHookName } from '../lifecycle/lifecycle.js'
 import type { AuthoredHooks } from '../lifecycle/route_definition.js'
 import { isPlainObject } from './_merge.js'
-import type { RouteOptionsInput, RouteOptionsLevel } from './options.js'
+import type { RouteDetail, RouteDetailInput, RouteGroupDetail } from './detail.js'
+import type { RouteOptionsInput } from './options.js'
+import type { VarsEntry } from './programmatic/vars.js'
 
 /**
  * A group of routes, as authored. Inert: it describes routes, it does not know how any of them is called.
@@ -31,14 +33,14 @@ export interface RouteGroupSpec<R> {
   timeout?: Duration
   authz?: RouteAuthz
   /**
-   * One list per router level, outermost first. A more specific level's key replaces a less specific one's, and the
-   * route's own replaces them all, except a Map, which merges by key.
+   * The group's own level and those of the routers it is nested in, outermost first. A more specific level's option or
+   * detail field replaces a less specific one's, and a route's own option replaces them all, except a Map, which merges
+   * by key.
    */
-  options?: RouteOptionsLevel[]
-  detail?: RouteGroupDetail
+  levels?: RouteGroupLevel[]
   errorHandlers?: Array<[Ctor<Error>, string | symbol]>
   catchBy?: ErrorHandlerRef[]
-  guards?: InjectionToken<Guard>[]
+  guards?: RouteGuard[]
   /** A controller's `@Use(...)` entries, in the order written. */
   uses?: PluginTarget[]
   /** Hooks covering every route of the group, in the order written. */
@@ -47,6 +49,14 @@ export interface RouteGroupSpec<R> {
   methodHooks?: Array<[RequestHookName, string | symbol]>
   /** What labelled the group, keyed by whoever reads it: which server serves it, for one. */
   labels?: Map<symbol, unknown>
+}
+
+/** What one router or controller declared for its routes, as a group carries it. */
+export interface RouteGroupLevel {
+  readonly options: readonly RouteOptionsInput[]
+  readonly detail?: readonly RouteDetailInput<RouteGroupDetail>[]
+  /** The router or controller that declared it, named in a failure; the compiled group's name when unset. */
+  readonly owner?: string
 }
 
 export interface RouteSpec<R> {
@@ -71,9 +81,11 @@ export interface RouteSpec<R> {
   bodyAs?: BodyMode
   authz?: RouteAuthz
   options?: RouteOptionsInput[]
-  detail?: RouteDetail
+  detail?: RouteDetailInput<RouteDetail>[]
   catchBy?: ErrorHandlerRef[]
-  guards?: InjectionToken<Guard>[]
+  guards?: RouteGuard[]
+  /** What its routers and the route itself add to `ctx.vars`, in the order they run. */
+  vars?: readonly VarsEntry[]
   /** Hooks for this route alone, in the order written. */
   hooks?: AuthoredHooks
 }
@@ -259,7 +271,7 @@ export function checkRouteResponse(entry: unknown, where: string): entry is Rout
  * How a route's raw body is delivered: as a `Buffer`, or as a stream left unparsed.
  *
  * Absent means the ordinary content-type parsers apply. This changes what the handler receives, so it is a
- * field of its own rather than something carried in {@link RouteDetail}, which is descriptive only.
+ * field of its own rather than something carried in the route's detail, which is descriptive only.
  */
 export type BodyMode = 'buffer' | 'stream'
 
@@ -294,53 +306,4 @@ export interface RouteAuthz {
   /** One entry per `roles` declaration: any role of an entry satisfies that entry, and every entry has to be satisfied. */
   roleGroups: ReadonlyArray<readonly string[]>
   schemes?: readonly string[]
-}
-
-/**
- * What a package annotates a route with, keyed by a namespace that package owns.
- *
- * Empty here on purpose. A package that annotates routes augments this interface with its own field, so a
- * reader gets the real type instead of an `unknown` it has to cast:
- *
- * ```ts
- * declare module '@caffeinejs/http' {
- *   interface RouteDetail {
- *     openapi?: OperationDetail
- *   }
- * }
- * ```
- *
- * Routing carries the value through untouched, which is what lets a package describe a route without this
- * one knowing the package exists.
- */
-export interface RouteDetail {
-  /** The one namespace this package owns. See {@link RouteGroupDetail.http}. */
-  http?: {
-    /**
-     * The route is served by the framework or a feature on the application's behalf and is not part of the
-     * application's API: a single-page application's shell, for one. A reader that describes the
-     * application's routes skips it.
-     */
-    internal?: boolean
-    /** A reader that describes the routes lists the HEAD the server answers for this GET route beside it. */
-    head?: boolean
-  }
-}
-
-/**
- * The group-level counterpart of {@link RouteDetail}.
- *
- * Group detail describes the group itself and is never merged down into its routes — a reader that wants both
- * reads the two levels separately. A group nested inside another does inherit, which is the one merge
- * `inheritGroupSpec` performs.
- */
-export interface RouteGroupDetail {
-  /**
-   * The one namespace this package owns. `internal` marks a group the framework or a feature registered on
-   * the application's behalf, which a reader describing the application's API skips; `@caffeinejs/openapi`
-   * honours it the way it honours its own `openapi.hidden`.
-   */
-  http?: {
-    internal?: boolean
-  }
 }
