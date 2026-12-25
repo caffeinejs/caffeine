@@ -170,7 +170,7 @@ class UnexpectedController {
 
   @Get('/teapot')
   teapot(): ActionResult {
-    throw Object.assign(new Error('short and stout'), { statusCode: 418 })
+    throw Object.assign(new Error('short and stout'), { statusCode: 418, expose: true })
   }
 
   @Post('/validated')
@@ -431,20 +431,20 @@ describe('an unexpected failure', () => {
     await app.close()
   })
 
-  // The status says how to react — retry, or do not. Only the message disclosed anything.
-  it('keeps the status the error asked for rather than collapsing it to 500', async () => {
+  // The 503 is the dependency's: nothing says this application is unavailable.
+  it("answers 500 for an error with a 5xx of its own, which may be an upstream's", async () => {
     const app = createWebApplication({ adapter: adapter() })
     await app.bootstrap()
 
     const res = await app.request('/unexpected/unavailable')
     const text = await res.text()
 
-    expect(res.status).toBe(503)
+    expect(res.status).toBe(500)
     expect(JSON.parse(text)).toEqual({
       type: 'about:blank',
-      title: 'Service Unavailable',
-      status: 503,
-      detail: 'Service Unavailable',
+      title: 'Internal Server Error',
+      status: 500,
+      detail: 'Internal Server Error',
       code: 'ERR_INTERNAL',
       ...STAMPED,
     })
@@ -815,12 +815,13 @@ describe('failures from the real world', () => {
     await app.close()
   })
 
-  // What a rate limiter throws: a 429 that tells the client when to come back.
+  // What a rate limiter built on http-errors throws: a 429 that tells the client when to come back.
   it('keeps the headers a 4xx from a library carries, beside the problem', async () => {
     const app = createWebApplication({ adapter: adapter() }).mount(
       new Router('/search').get('/', () => {
         throw Object.assign(new Error('Rate limit exceeded, retry in 30 seconds'), {
           statusCode: 429,
+          expose: true,
           code: 'FST_ERR_RATE_LIMIT',
           headers: { 'retry-after': '30', 'x-ratelimit-remaining': '0' },
         })
@@ -849,7 +850,7 @@ describe('failures from the real world', () => {
   it('names a status Node has no phrase for', async () => {
     const app = createWebApplication({ adapter: adapter() }).mount(
       new Router('/upload').get('/', () => {
-        throw Object.assign(new Error('Client closed the request'), { statusCode: 499 })
+        throw Object.assign(new Error('Client closed the request'), { statusCode: 499, expose: true })
       }),
     )
     await app.bootstrap()
@@ -913,12 +914,13 @@ describe('failures from the real world', () => {
   })
 
   // Only a request validation names the slot its pointers are in. A `validation` array on any other error has none,
-  // so its entries could not say where they failed, and the error answers as any other 4xx.
+  // so its entries could not say where they failed, and the error answers as any other 4xx that exposes its message.
   it('lists nothing from a validation array on an error that is not a request validation', async () => {
     const app = createWebApplication({ adapter: adapter() }).mount(
       new Router('/webhooks').post('/', () => {
         throw Object.assign(new Error('Webhook payload is invalid'), {
           statusCode: 422,
+          expose: true,
           code: 'ERR_WEBHOOK_PAYLOAD',
           validation: [{ keyword: 'required', instancePath: '/data', schemaPath: '#/required', params: {} }],
         })

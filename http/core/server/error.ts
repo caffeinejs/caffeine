@@ -86,8 +86,8 @@ function global(shared: ServerShared, ctx: Context, err: Error): void | Promise<
 }
 
 /**
- * The problem nothing else answered `err` with: an `ErrHTTP`'s own, a public message, a 4xx's message, or a 5xx that
- * says nothing of its cause.
+ * The problem nothing else answered `err` with: an `ErrHTTP`'s own, a public message, the message of a 4xx that exposes
+ * it, or a 500 that says nothing of its cause.
  */
 export function defaultProblem(shared: ServerShared, ctx: Context, err: Error): void {
   const log = shared.logger
@@ -138,9 +138,11 @@ export function defaultProblem(shared: ServerShared, ctx: Context, err: Error): 
     return
   }
 
-  const status = errorStatus(err)
+  // `expose: true` is how `http-errors` marks a message written for the caller. A status on any other error may be an
+  // upstream's, as on what an HTTP client rejects with, and answers nothing here.
+  const status = (err as { expose?: unknown }).expose === true ? errorStatus(err) : 500
 
-  // A 4xx describes what the caller got wrong, so its message is written for them and answers as the detail.
+  // A 4xx describes what the caller got wrong: the message answers as the detail.
   if (status < 500) {
     log.info({ reqId: ctx.req.id, err }, err.message)
 
@@ -159,9 +161,9 @@ export function defaultProblem(shared: ServerShared, ctx: Context, err: Error): 
     return
   }
 
-  // Nothing here was written for a client. It stays in the log, and the response names the status and nothing else.
+  // Nothing here was written for a client. It stays in the log, and the response says only that the server failed.
   log.error({ reqId: ctx.req.id, err }, err.message)
-  sendProblem(shared, ctx, newProblem({ status, code: 'ERR_INTERNAL' }), err)
+  sendProblem(shared, ctx, newProblem({ status: 500, code: 'ERR_INTERNAL' }), err)
 }
 
 /** Answers with `problem`, in the format the request asks for, so the response varies on Accept. */

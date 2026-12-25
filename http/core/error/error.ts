@@ -68,6 +68,13 @@ export interface GlobalErrorHandlerOptions {
  * never calls it renders every error as an RFC 9457 problem, in the format the request's `Accept` asks for:
  * `application/problem+json`, `text/markdown`, or `application/json` when it names neither.
  *
+ * Of the errors no handler takes, only one made to be answered sets the status: an `ErrHTTP`, a request that failed its
+ * schema, or an error with a `publicMessage`, a `code` and a `statusCode`, which sends that message. Failing those, one
+ * with a 4xx and `expose: true`, the `http-errors` convention, sends its own message and `headers`. Any other answers
+ * 500, whatever `status` or `statusCode` it carries: on the error of an HTTP client, that is the upstream's. The body
+ * says nothing of its cause unless `exposeStacktrace` is on. Throw an `ErrHTTP`, or enrol a handler, to answer it
+ * otherwise.
+ *
  * What a call adds is enrolment: which `@Catch` handler classes render errors for the whole application.
  * Declaring a class is no longer enough — a handler nobody named here is still reachable through `@CatchWith`
  * on a controller or route, and nowhere else.
