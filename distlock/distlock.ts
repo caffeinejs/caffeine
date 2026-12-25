@@ -5,6 +5,7 @@ import { errMessage } from '@caffeinejs/std/err'
 
 import { backendCall } from './_backend_call.js'
 import { acquireChannel, onceChannel, publishContended, traced, withLockChannel, type Writable } from './_channels.js'
+import { requireDuration } from './_durations.js'
 import { HeldLock } from './_lock.js'
 import { sleep } from './_sleep.js'
 import { type DistLockBackend, type LockLease } from './backend.js'
@@ -78,6 +79,7 @@ export interface Lock {
    * `false` means the lock was already `lost`, so whatever the critical section is doing is no longer
    * protected.
    *
+   * @throws ErrDistLockConfiguration when `ttl` is not a finite duration above 0.
    * @throws ErrLockBackendTimeout when no answer comes within `backendTimeout`, waiting included. The extension may
    *   still land; when it does, the lock applies it.
    */
@@ -104,7 +106,10 @@ export interface AcquireOptions {
    */
   ttl?: Duration
 
-  /** How long `acquire` keeps retrying before it gives up. `0` makes it a single attempt. */
+  /**
+   * How long `acquire` keeps retrying before it gives up. `0` makes it a single attempt, and a negative one is refused:
+   * write a wait computed from a deadline as `Math.max(0, deadline - Date.now())`.
+   */
   wait?: Duration
 
   /**
@@ -168,7 +173,7 @@ export interface DistLock {
    * It takes at most one `backendTimeout`, and one more when the backend grants a key the service hands back: one
    * whose lease had run out, with an invalid fencing token, or granted while the service was being disposed.
    *
-   * @throws ErrDistLockConfiguration when the key is empty.
+   * @throws ErrDistLockConfiguration when the key is empty, or `ttl` is not a finite duration above 0.
    * @throws ErrLockFencingToken when the backend grants the key with a fencing token that is not a positive safe
    *   integer.
    * @throws ErrLockBackendTimeout when the backend does not answer within `backendTimeout`.
@@ -182,7 +187,8 @@ export interface DistLock {
    * It takes at most `wait` and one `backendTimeout`, and one more when the backend grants a key the service hands
    * back: one whose lease had run out, with an invalid fencing token, or granted while the service was being disposed.
    *
-   * @throws ErrDistLockConfiguration when the key is empty, or `retryDelay` is longer than a timer can wait.
+   * @throws ErrDistLockConfiguration when the key is empty, `ttl` is not a finite duration above 0, `wait` or
+   *   `retryDelay` is negative or not finite, or `retryDelay` is longer than a timer can wait.
    * @throws ErrLockNotAcquired when the `wait` budget runs out, or once the lock service is disposed: its `reason` says
    *   which. When `signal` aborts, it rejects with whatever `signal` aborted with.
    * @throws ErrLockFencingToken when the backend grants the key with a fencing token that is not a positive safe
@@ -196,7 +202,8 @@ export interface DistLock {
    * Acquires the key, runs the action, and releases in a `finally`, on success and on throw alike. A release that
    * fails is logged and does not change what the call resolves or rejects with.
    *
-   * @throws ErrDistLockConfiguration when the key is empty, or `retryDelay` is longer than a timer can wait.
+   * @throws ErrDistLockConfiguration when the key is empty, `ttl` is not a finite duration above 0, `wait` or
+   *   `retryDelay` is negative or not finite, or `retryDelay` is longer than a timer can wait.
    * @throws ErrLockNotAcquired when the `wait` budget runs out, or once the lock service is disposed: its `reason` says
    *   which.
    * @throws ErrLockBackendTimeout when the backend does not answer an attempt within `backendTimeout`. An attempt that
@@ -215,7 +222,7 @@ export interface DistLock {
    * action ends, so does its hold on the lock: `lock.signal` aborts, and `lock.release()` and `lock.extend()` do
    * nothing from then on, so a window still standing stays.
    *
-   * @throws ErrDistLockConfiguration when the key is empty.
+   * @throws ErrDistLockConfiguration when the key is empty, or `ttl` is not a finite duration above 0.
    * @throws ErrLockNotAcquired once the lock service is disposed, without running the action.
    * @throws ErrLockBackendTimeout when the backend does not answer within `backendTimeout`.
    */
@@ -235,7 +242,7 @@ export interface DistLock {
    * Name `key` after the role, such as `"reports:hourly"`, not after an item: it is held or tried for until the election
    * ends. Call this once for each key and share the election: two calls in one process compete like two replicas.
    *
-   * @throws ErrDistLockConfiguration when the key is empty.
+   * @throws ErrDistLockConfiguration when the key is empty, or `ttl` is not a finite duration above 0.
    */
   lead(key: string, options?: LeadOptions): Election
 }
@@ -351,6 +358,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
     requireKey(key)
 
     const ttl = options.ttl ?? this.options.ttl
+    requireTTL(key, ttl)
 
     return traced(
       acquireChannel,
@@ -383,6 +391,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
     requireKey(key)
 
     const ttl = options.ttl ?? this.options.ttl
+    requireTTL(key, ttl)
 
     return traced(
       onceChannel,
@@ -393,6 +402,8 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
 
   lead(key: string, options: LeadOptions = {}): Election {
     requireKey(key)
+    // Here, not left to the attempts: the election swallows what they reject with.
+    requireTTL(key, options.ttl ?? this.options.ttl)
 
     return new LeaseElection(this, this.#clock, key, options, this.#withdrawal.signal)
   }
@@ -417,6 +428,11 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
           .build(),
       )
     }
+
+    const refused = `Cannot acquire lock ${JSON.stringify(key)}`
+    requireTTL(key, ttl)
+    requireDuration('wait', wait, refused, '{ wait: 5 * Second }')
+    requireDuration('retryDelay', retryDelay, refused, '{ retryDelay: 100 * Millisecond }')
 
     return traced(
       acquireChannel,
@@ -805,6 +821,10 @@ function requireKey(key: string): void {
         .build(),
     )
   }
+}
+
+function requireTTL(key: string, ttl: Duration): void {
+  requireDuration('ttl', ttl, `Cannot acquire lock ${JSON.stringify(key)}`, '{ ttl: 30 * Second }')
 }
 
 function settleHold(ctx: Writable<WithLockContext> | undefined, lock: HeldLock, now: number): void {

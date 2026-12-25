@@ -3,7 +3,7 @@ import { InlineConfigSource } from '@caffeinejs/application/config/inline'
 import { newNoopLogger } from '@caffeinejs/application/logger'
 import { $t, type InferSchema } from '@caffeinejs/application/schema'
 import { CaffeineIoC, ErrScopeMismatch, Scopes } from '@caffeinejs/di'
-import { formatDuration, MAX_TIMER_DELAY, Second } from '@caffeinejs/std/duration'
+import { formatDuration, MAX_TIMER_DELAY, Minute, Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { DistLockConfigSchema } from './_spectypes/index.js'
@@ -80,6 +80,45 @@ describe('distlock builder backendTimeout', () => {
 
   it('accepts a backendTimeout of exactly what a timer can wait', async () => {
     const app = newApp(d => d.backendTimeout(MAX_TIMER_DELAY))
+
+    await expect(app.bootstrap()).resolves.toBeUndefined()
+    opened.push(() => app.close())
+  })
+})
+
+describe('distlock builder durations', () => {
+  it.each([
+    ...[0, -1 * Second, Number.NaN, Infinity].map(value => ({ setting: 'ttl' as const, value })),
+    ...[-1 * Second, Number.NaN, Infinity].map(value => ({ setting: 'wait' as const, value })),
+    ...[-1 * Second, Number.NaN, Infinity].map(value => ({ setting: 'retryDelay' as const, value })),
+  ])('refuses to start with a $setting of $value', async ({ setting, value }) => {
+    const booting = newApp(d => d[setting](value)).bootstrap()
+
+    await expect(booting).rejects.toBeInstanceOf(ErrDistLockConfiguration)
+  })
+
+  // The text is the only place that says which setting it was.
+  it.each(['ttl', 'wait', 'retryDelay'] as const)('names the %s it refused to start with', async setting => {
+    const booting = newApp(d => d[setting](-1 * Second)).bootstrap()
+
+    await expect(booting).rejects.toThrow(`${setting} "-1000ms"`)
+  })
+
+  it('accepts a wait and a retryDelay of 0', async () => {
+    const app = newApp(d => d.wait(0).retryDelay(0))
+
+    await expect(app.bootstrap()).resolves.toBeUndefined()
+    opened.push(() => app.close())
+  })
+
+  it('refuses to start with a ttl of 0 from config()', async () => {
+    const booting = newApp(d => d.config({ ttl: 0 })).bootstrap()
+
+    await expect(booting).rejects.toBeInstanceOf(ErrDistLockConfiguration)
+  })
+
+  it('starts when a setter replaces a duration config() could not run on', async () => {
+    const app = newApp(d => d.config({ ttl: 0 }).ttl(1 * Minute))
 
     await expect(app.bootstrap()).resolves.toBeUndefined()
     opened.push(() => app.close())

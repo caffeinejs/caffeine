@@ -228,6 +228,12 @@ describe('distlock configuration', () => {
     await expect(booting).rejects.toThrow('app.distlock.ttl')
   })
 
+  it('refuses to start when a setter replaces a good wait of the tree with a negative one', async () => {
+    const booting = newLock(new SpyBackend(), { wait: '5s' }, d => d.wait(-1 * Second))
+
+    await expect(booting).rejects.toBeInstanceOf(ErrDistLockConfiguration)
+  })
+
   // The schema is internal to the package for now; the feature never reads it.
   it('does not export the config schema from the package barrel', async () => {
     const barrel: Record<string, unknown> = await import('./index.js')
