@@ -69,6 +69,9 @@ updates:
     ignore:
       - dependency-name: 'typescript'
         update-types: ['version-update:semver-major']
+      # `versions`, not `update-types`: Dependabot reads only `versions` for a security update.
+      - dependency-name: 'prisma'
+        versions: ['>=8']
     allow:
       - dependency-type: all
         update-types:
