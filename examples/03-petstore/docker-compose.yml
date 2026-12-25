@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:19-alpine@sha256:5ff02674c0b20dbb699e58729e56619dec69c9f3f691f303b629c0326f552c89
+    image: postgres:19-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
     environment:
       POSTGRES_USER: petstore
       POSTGRES_PASSWORD: petstore
@@ -73,7 +73,7 @@ services:
 
   # The petstore dashboard, provisioned with its datasources. Anonymous visitors may view; sign in as admin/admin to edit.
   grafana:
-    image: grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2
+    image: grafana/grafana:13.4.1@sha256:5733544633c2af3000acf7cb689848aaa9a87f8562d15e3f27b3f0f1341263a7
     depends_on:
       - prometheus
       - tempo
