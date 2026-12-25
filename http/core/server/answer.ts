@@ -2,7 +2,6 @@ import { finished, PassThrough, Readable } from 'node:stream'
 import { types } from 'node:util'
 import * as zlib from 'node:zlib'
 
-import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
 import { MediaType } from '../../media.js'
@@ -40,9 +39,6 @@ export const kOnClientLeave = Symbol('caffeine.http.client.on-leave')
 
 /** On `Context`, once it is answered with a chunked body: that body, asked what a stream it reads has failed with. */
 export const kChunkBody = Symbol('caffeine.http.answer.chunk-body')
-
-/** On `Context`, while a timed route's error is answered: the time left for the first chunk of a generator it answers with. */
-export const kStartBudget = Symbol('caffeine.http.answer.start-budget')
 
 /**
  * On `Context`: a server close cut the request before it was answered: what waits for its client to leave is called
@@ -542,30 +538,26 @@ export class HeldStream {
   #bytes?: ReadableStream<Uint8Array>
   #read = false
   #failure: Error | undefined
-  /** What the handler returned: {@link source} itself, unless that reads it. Its failures are heard here. */
-  readonly #origin: object
   /** Lets go of a source held back since {@link onStarted}. */
   #letFlow = noop
-  /** What is sent. */
   readonly source: object
 
-  constructor(origin: object) {
-    this.#origin = origin
-    this.source = origin instanceof Blob || origin instanceof Readable ? origin : readableOf(origin)
-    onStreamError(origin, err => {
+  constructor(stream: object) {
+    this.source = stream instanceof Blob || stream instanceof Readable ? stream : readableOf(stream)
+    onStreamError(this.source, err => {
       this.#failure ??= err
     })
   }
 
   /** What the source failed with, if it did. `errored` tells of a failure from before it was held. */
   get failure(): Error | undefined {
-    return this.#failure ?? (this.#origin as { errored?: Error | null }).errored ?? undefined
+    return this.#failure ?? (this.source as { errored?: Error | null }).errored ?? undefined
   }
 
   /** Calls `fn` with what the source failed with, or fails with later. */
   onFailure(fn: (err: Error) => void): void {
     if (this.failure === undefined) {
-      onStreamError(this.#origin, fn)
+      onStreamError(this.source, fn)
     } else {
       fn(this.failure)
     }
@@ -746,50 +738,39 @@ export function asBytes(ctx: Context, stream: object): ReadableStream<Uint8Array
 
 /**
  * A stream that is no `Readable` of this Node, one of the old kind with `pipe` and `data` events or another library's, as
- * one. Read from now on, so that no chunk is lost to another listener, and through its own `pipe()`, which is what starts
- * some of them. Destroying it before the stream is over releases the stream.
+ * one. Read through its own `pipe()`, which is what starts some of them. Destroyed before its end, it releases the stream.
  */
 function readableOf(stream: object): Readable {
-  const source = stream as NodeJS.ReadableStream & { destroy?: () => void; close?: () => void; destroyed?: boolean }
+  const source = stream as NodeJS.ReadableStream & {
+    destroyed?: boolean
+    errored?: Error | null
+    destroy?: () => void
+    close?: () => void
+    abort?: () => void
+  }
   if (typeof source.on !== 'function') {
     // No events to hear: read through its iterator.
     return Readable.from(source).on('error', noop)
   }
 
-  let over = false
-  const reader = new PassThrough({
+  const reader: PassThrough = new PassThrough({
     objectMode: true,
     destroy(err, done) {
-      if (!over) {
-        over = true
-        if (typeof source.destroy === 'function') {
-          source.destroy()
-        } else {
-          source.close?.()
-        }
+      if (!reader.writableEnded) {
+        ;(source.destroy ?? source.close ?? source.abort)?.call(source)
       }
       done(err)
     },
   })
-  // Its failures are the stream's own, heard there too.
   reader.on('error', noop)
-  source.on('error', err => reader.destroy(err))
-  source.on('end', () => {
-    over = true
-  })
-  source.on('close', () => {
-    if (!over) {
-      over = true
-      reader.destroy()
-    }
-  })
+  // One let go of may still fail, as a file that is not there does: heard here all the same.
+  source.on('error', err => void (reader.destroyed ? reader.emit('error', err) : reader.destroy(err)))
+  source.on('close', () => void (reader.writableEnded || reader.destroy()))
   if (source.destroyed === true) {
     // Its `close` went by already.
-    over = true
-    reader.destroy()
-  } else {
-    source.pipe(reader)
+    return reader.destroy(source.errored ?? undefined)
   }
+  source.pipe(reader)
   return reader
 }
 
@@ -1391,19 +1372,12 @@ async function primeChunks(ctx: Context, source: ChunkSource): Promise<void> {
   if (abandoned) {
     return
   }
-  const late = Promise.withResolvers<never>()
-  const inTime = ctx[kStartBudget]?.wait(err => {
-    // Before the signal aborts with it, which would pass for a client that left.
-    stop()
-    late.reject(err)
-  })
   try {
-    const next = cursor.next(
+    first = await cursor.next(
       () => ctx.getHeader('content-type'),
       () => pick().write,
       () => ctx.getHeader('content-type'),
     )
-    first = await (inTime === undefined ? next : Promise.race([next, late.promise]))
   } catch (err) {
     // The read the release ended: nobody is left to answer.
     if (abandoned) {
@@ -1415,7 +1389,6 @@ async function primeChunks(ctx: Context, source: ChunkSource): Promise<void> {
     throw err
   } finally {
     stop()
-    inTime?.()
   }
 
   if (abandoned || ctx.sent || ctx.responded || (ctx.expired && !expired)) {
@@ -1427,66 +1400,8 @@ async function primeChunks(ctx: Context, source: ChunkSource): Promise<void> {
   ctx.body(ChunkBody.primed(cursor, first, cursor.text || first === undefined ? undefined : pick().write))
 }
 
-/** What is left of a route's timeout for the first chunk of its streamed answer: one budget for each wait there is. */
-export class StartBudget {
-  #left: Duration
-  readonly #expire: (late: (err: Error) => void) => void
-
-  /** `expire` ends the request's time: it hands `late` the error that says so, then aborts the request with it. */
-  constructor(left: Duration, expire: (late: (err: Error) => void) => void) {
-    this.#left = left
-    this.#expire = expire
-  }
-
-  /** Calls `late` once the budget is spent. Returns what ends the wait, whose time is taken off the budget. */
-  wait(late: (err: Error) => void): () => void {
-    const from = performance.now()
-    const timer = setTimeout(() => this.#expire(late), Math.ceil(this.#left))
-    return () => {
-      clearTimeout(timer)
-      this.#left = Math.max(this.#left - (performance.now() - from), 0)
-    }
-  }
-}
-
-/**
- * Waits until `payload`, the streamed answer of `ctx`, has its first chunk or has ended, or until nobody waits for it: its
- * client left, or a server close cut the request. Resolves with the body to send, that chunk still in it. Rejects with
- * what the stream failed with first, or with the error of `budget` once that is spent: the stream is then released.
- */
-export async function streamStarted(
-  ctx: Context,
-  payload: HeldStream | ReadableStream<Uint8Array>,
-  budget?: StartBudget,
-): Promise<HeldStream | ReadableStream<Uint8Array>> {
-  const { promise, resolve, reject } = Promise.withResolvers<void>()
-  let body = payload
-  let unwatch = noop
-  if (payload instanceof HeldStream) {
-    unwatch = payload.onStarted(resolve, reject)
-  } else {
-    const { ahead, first } = readAhead(payload)
-    body = ahead
-    first.then(() => resolve(), reject)
-  }
-  const stop = ctx[kOnClientLeave](() => resolve())
-  const inTime = budget?.wait(err => {
-    reject(err)
-    release(ctx, body, err)
-  })
-
-  try {
-    await promise
-  } finally {
-    unwatch()
-    stop()
-    inTime?.()
-  }
-  return body
-}
-
 /** `stream` with its first chunk read ahead: a stream that still sends it, and the read, which fails as `stream` does. */
-function readAhead(stream: ReadableStream<Uint8Array>): {
+export function readAhead(stream: ReadableStream<Uint8Array>): {
   readonly ahead: ReadableStream<Uint8Array>
   readonly first: Promise<unknown>
 } {
@@ -1509,20 +1424,6 @@ function readAhead(stream: ReadableStream<Uint8Array>): {
     { highWaterMark: 0 },
   )
   return { ahead, first }
-}
-
-// Lets go of a body whose time is up. The request itself is the platform's: destroyed, it would take the connection, and
-// the answer to the timeout with it.
-function release(ctx: Context, body: HeldStream | ReadableStream<Uint8Array>, reason: Error): void {
-  if (body instanceof ReadableStream) {
-    void body.cancel(reason).catch(noop)
-    return
-  }
-
-  const source = body.take()
-  if (ctx.platform.name !== 'node' || source !== ctx.platform.incoming) {
-    ;(source as { destroy?: () => void }).destroy?.()
-  }
 }
 
 /** Calls `fn` with `signal`'s reason once it aborts, at once if it has. Returns what stops listening. */

@@ -859,6 +859,7 @@ describe('the Node platform', () => {
 
   // The request is the platform's to let go: destroyed with the stream that timed out, it would reset the connection.
   it('answers 503 to a client that sends no body in time to a route that answers with it', async () => {
+    const started = Promise.withResolvers<void>()
     const routes = new Router('/a')
     routes
       .post('/echo')
@@ -866,17 +867,25 @@ describe('the Node platform', () => {
       .timeout(50 * Millisecond)
       .handler(ctx => {
         assert(ctx.platform.name === 'node')
+        started.resolve()
         return ctx.platform.incoming as Readable
       })
     const { port } = await serve(routes)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 
-    const head = await raw(
-      port,
-      'POST /a/echo HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\n',
-      /\r\n\r\n/,
-    )
+    try {
+      const head = raw(
+        port,
+        'POST /a/echo HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\n',
+        /\r\n\r\n/,
+      )
+      await started.promise
+      await vi.advanceTimersByTimeAsync(50)
 
-    expect(head.startsWith('HTTP/1.1 503')).toBe(true)
+      expect((await head).startsWith('HTTP/1.1 503')).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it.each<[string, (source: Stream) => void]>([

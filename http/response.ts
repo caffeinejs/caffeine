@@ -20,8 +20,9 @@ import { type IContext } from './context.js'
  * (`text/plain; charset=utf-8`, `application/octet-stream` or `application/x-ndjson`). `NDJSON(rows)` declares JSON
  * lines. A chunk of another kind in a body of text is refused, and so is a `Response`. A `Blob` sends its bytes, and a
  * stream or another iterable is spliced in as its own chunks. `undefined` and empty chunks send nothing. A failure
- * before the first chunk answers as an error; after it, the body is cut. A `HEAD` reads it to its first chunk and
- * releases it, and a body that is not sent to its end stops it through its `return()`, at its next `yield`.
+ * before the first chunk answers as an error; after it, the body is cut. A `HEAD` releases it: unread when it was given
+ * to `ctx.body(...)`, else read to its first chunk. A body that is not sent to its end stops it through its `return()`,
+ * at its next `yield`.
  *
  * A `File` from an upload carries the type its client claimed: answer one with `Attachment(...)`, or set its type,
  * rather than return it as it is.
