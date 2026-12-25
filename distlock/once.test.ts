@@ -1,11 +1,14 @@
 import { createApplication } from '@caffeinejs/application'
+import { newNoopLogger } from '@caffeinejs/application/logger'
 import { CaffeineIoC } from '@caffeinejs/di'
-import { Minute, type Duration } from '@caffeinejs/std/duration'
+import { Minute, Second, type Duration } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { DistLockBackend, LockLease } from './backend.js'
 import { MemoryLockBackend } from './backend/memory/index.js'
-import { DistLock } from './distlock.js'
+import { CaffeineDistLock, DistLock } from './distlock.js'
+import { ErrDistLockConfiguration } from './errors.js'
+import { DEFAULT_DIST_LOCK_OPTIONS } from './options.js'
 import { DistributedLock } from './plugin.js'
 
 /**
@@ -199,6 +202,43 @@ describe('once', () => {
       executed: true,
       result: 'second',
     })
+  })
+
+  // Accepted, a window of 0 answers that another caller has the work, so the action never runs anywhere.
+  it.each([0, -1 * Second, Number.NaN, Infinity])('refuses a window of %s and does not run the action', async ttl => {
+    const lock = await newLock()
+    const published = vi.fn()
+    lock.events.on('once', published)
+    lock.events.on('acquire', published)
+    const action = vi.fn()
+
+    await expect(lock.once('nightly-report', action, { ttl })).rejects.toBeInstanceOf(ErrDistLockConfiguration)
+
+    expect(action).not.toHaveBeenCalled()
+    expect(published).not.toHaveBeenCalled()
+  })
+
+  it('refuses a window of 0 when its signal already aborted', async () => {
+    const lock = await newLock()
+    const signal = AbortSignal.abort(new Error('gone'))
+
+    const asked = lock.once('nightly-report', () => undefined, { ttl: 0, signal })
+
+    await expect(asked).rejects.toBeInstanceOf(ErrDistLockConfiguration)
+  })
+
+  it('refuses a configured window of 0 when the service is built without the builder', async () => {
+    const lock = new CaffeineDistLock(
+      new MemoryLockBackend(),
+      { ...DEFAULT_DIST_LOCK_OPTIONS, ttl: 0 },
+      newNoopLogger(),
+    )
+    opened.push(() => lock.onDestroy())
+    const action = vi.fn()
+
+    await expect(lock.once('nightly-report', action)).rejects.toBeInstanceOf(ErrDistLockConfiguration)
+
+    expect(action).not.toHaveBeenCalled()
   })
 
   // Two applications, one shared backend: the cross-replica claim reduced to a single process.

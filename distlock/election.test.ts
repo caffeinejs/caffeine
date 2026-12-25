@@ -292,6 +292,43 @@ describe('lead', () => {
     expect(thrown).toMatchObject({ code: 'ERR_DIST_LOCK_CONFIGURATION' })
   })
 
+  // Accepted, the election asks the backend in a loop, and what each attempt fails with is swallowed.
+  it.each([0, -1 * Second, Number.NaN, Infinity])('refuses a ttl of %s, and asks the backend for nothing', ttl => {
+    const { backend, join } = newFleet()
+    const tryAcquire = vi.spyOn(backend, 'tryAcquire')
+
+    expect(() => join().locks.lead(KEY, { ttl })).toThrow(ErrDistLockConfiguration)
+    expect(tryAcquire).not.toHaveBeenCalled()
+  })
+
+  it('refuses a configured ttl of 0 when the service is built without the builder', () => {
+    const { clock, backend } = newFleet()
+    const options = { ...DEFAULT_DIST_LOCK_OPTIONS, ttl: 0, clock }
+    const locks = new CaffeineDistLock(backend, options, new RecordingLogger())
+    opened.push(() => locks.onDestroy())
+
+    expect(() => locks.lead(KEY)).toThrow(ErrDistLockConfiguration)
+  })
+
+  it('leads on its own ttl whatever the configured durations', async () => {
+    const { clock, backend } = newFleet()
+    const options = { ...DEFAULT_DIST_LOCK_OPTIONS, ttl: 0, wait: -1 * Millisecond, retryDelay: Number.NaN, clock }
+    const locks = new CaffeineDistLock(backend, options, new RecordingLogger())
+    opened.push(() => locks.onDestroy())
+
+    const election = locks.lead(KEY, { ttl: TTL })
+    await clock.advance(0)
+
+    expect(election.lock?.key).toBe(KEY)
+  })
+
+  it('refuses a ttl of 0 once the service is disposed', async () => {
+    const { locks } = newFleet().join()
+    await locks.onDestroy()
+
+    expect(() => locks.lead(KEY, { ttl: 0 })).toThrow(ErrDistLockConfiguration)
+  })
+
   it.each([
     { name: 'the ttl of the service when it sets none', options: {}, ttl: TTL },
     { name: 'its own ttl when it sets one', options: { ttl: 2 * Minute }, ttl: 2 * Minute },

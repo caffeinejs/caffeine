@@ -3,6 +3,7 @@ import { MAX_TIMER_DELAY, type Duration } from '@caffeinejs/std/duration'
 
 import { backendCall } from './_backend_call.js'
 import { extendChannel, publishLost, releaseChannel, traced, type Writable } from './_channels.js'
+import { requireDuration } from './_durations.js'
 import type { DistLockBackend, LockLease } from './backend.js'
 import type { LockClock } from './clock.js'
 import type { DistLock, Lock } from './distlock.js'
@@ -109,6 +110,10 @@ export class HeldLock implements Lock {
   }
 
   async extend(ttl?: Duration): Promise<boolean> {
+    if (ttl !== undefined) {
+      requireDuration('ttl', ttl, `Cannot extend lock ${JSON.stringify(this.key)}`, 'lock.extend(30 * Second)')
+    }
+
     if (this.#ended || this.#lost) {
       return false
     }

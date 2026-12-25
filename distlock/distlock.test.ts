@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DistLockBackend, LockLease } from './backend.js'
 import { FaultyBackend, StalledBackend, track } from './backend.testkit.js'
 import { MemoryLockBackend } from './backend/memory/index.js'
-import { CaffeineDistLock, DistLock, IDistLock, type Lock } from './distlock.js'
+import { CaffeineDistLock, DistLock, IDistLock, type AcquireOptions, type Lock } from './distlock.js'
 import {
   ErrDistLockConfiguration,
   ErrLockBackendTimeout,
@@ -182,6 +182,26 @@ const emptyKeyCalls = [
   { method: 'once', call: (lock: DistLock) => lock.once('', () => undefined) },
 ]
 
+type WaitingMethod = 'acquire' | 'withLock'
+
+const WAITING: readonly WaitingMethod[] = ['acquire', 'withLock']
+
+/** Each duration a call cannot run on, in each way to ask for a lock that uses it. */
+const refusedDurations = [
+  { option: 'ttl', values: [0, -1 * Second, Number.NaN, Infinity], methods: ['tryAcquire', ...WAITING] as const },
+  { option: 'wait', values: [-1 * Second, Number.NaN, Infinity], methods: WAITING },
+  { option: 'retryDelay', values: [-1 * Second, Number.NaN, Infinity], methods: WAITING },
+].flatMap(({ option, values, methods }) => values.flatMap(value => methods.map(method => ({ option, value, method }))))
+
+/** Asks for the key `k`. */
+function ask(
+  lock: DistLock,
+  method: 'tryAcquire' | WaitingMethod,
+  options?: AcquireOptions,
+): Promise<Lock | undefined> {
+  return method === 'withLock' ? lock.withLock('k', () => undefined, options) : lock[method]('k', options)
+}
+
 describe('distributed lock', () => {
   // The claim the whole package makes: while one holder has the key, nobody else gets it.
   it('refuses a second holder while the key is taken', async () => {
@@ -326,6 +346,119 @@ describe('distributed lock', () => {
     const held = await lock.acquire('orders:rebuild', { retryDelay: MAX_TIMER_DELAY })
 
     expect(held.key).toBe('orders:rebuild')
+  })
+
+  // Accepted, each fails without a word: a key that is never held or never given up, or a store asked in a loop.
+  it.each(refusedDurations)(
+    'refuses a $option of $value in $method before an acquisition starts',
+    async ({ option, value, method }) => {
+      const { backend, service, to } = stalledService([])
+      close = () => service.onDestroy()
+      const onAcquire = vi.fn()
+      service.events.on('acquire', onAcquire)
+
+      const asked = track(ask(service, method, { [option]: value }))
+      await to(0)
+
+      expect(asked.error).toBeInstanceOf(ErrDistLockConfiguration)
+      expect(backend.sent.acquire).toBe(0)
+      expect(onAcquire).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(refusedDurations)(
+    'refuses a configured $option of $value in $method when the service is built without the builder',
+    async ({ option, value, method }) => {
+      const { backend, log, to } = stalledService([])
+      const service = new CaffeineDistLock(backend, { ...DEFAULT_DIST_LOCK_OPTIONS, [option]: value }, log)
+      close = () => service.onDestroy()
+
+      const asked = track(ask(service, method))
+      await to(0)
+
+      expect(asked.error).toBeInstanceOf(ErrDistLockConfiguration)
+      expect(backend.sent.acquire).toBe(0)
+    },
+  )
+
+  // The text is the only place that says which duration it was, and what it held.
+  it.each([
+    { option: 'ttl', value: 0, written: '0ms' },
+    { option: 'ttl', value: Infinity, written: 'Infinity' },
+    { option: 'wait', value: Number.NaN, written: 'NaN' },
+    // Rounded to the nanosecond it would read as 0, which a wait may be.
+    { option: 'wait', value: -1e-7 * Millisecond, written: '-1e-7ms' },
+    { option: 'retryDelay', value: -1 * Second, written: '-1000ms' },
+  ])('names the $option of $value it refused', async ({ option, value, written }) => {
+    const { service } = stalledService([])
+    close = () => service.onDestroy()
+
+    const error = await service.acquire('k', { [option]: value }).catch((e: unknown) => e)
+
+    expect((error as Error).message).toContain(`${option} "${written}"`)
+  })
+
+  it("takes a call's own durations over configured ones it could not run on", async () => {
+    const { backend, log } = stalledService([])
+    const configured = { ...DEFAULT_DIST_LOCK_OPTIONS, ttl: 0, wait: -1 * Millisecond, retryDelay: -1 * Millisecond }
+    const service = new CaffeineDistLock(backend, configured, log)
+    close = () => service.onDestroy()
+
+    const lock = await service.acquire('k', { ttl: 1 * Minute, wait: 0, retryDelay: 0 })
+
+    expect(lock.key).toBe('k')
+  })
+
+  it('ignores wait and retryDelay in tryAcquire, which does not wait', async () => {
+    const { service } = stalledService([])
+    close = () => service.onDestroy()
+
+    const lock = await service.tryAcquire('k', { wait: -1 * Millisecond, retryDelay: Number.NaN })
+
+    expect(lock?.key).toBe('k')
+  })
+
+  // Neither waits, so a wait the service could not run on is no reason to refuse them.
+  it.each(['tryAcquire', 'once'] as const)('runs %s on its own ttl whatever the configured durations', async method => {
+    const { backend, log } = stalledService([])
+    const configured = { ...DEFAULT_DIST_LOCK_OPTIONS, ttl: 0, wait: -1 * Millisecond, retryDelay: Number.NaN }
+    const service = new CaffeineDistLock(backend, configured, log)
+    close = () => service.onDestroy()
+
+    const own = { ttl: 1 * Minute }
+    await (method === 'once' ? service.once('k', () => undefined, own) : service.tryAcquire('k', own))
+
+    expect(await backend.tryAcquire('k', 1 * Minute)).toBeUndefined()
+  })
+
+  it.each(refusedDurations)(
+    'refuses a $option of $value in $method when its signal already aborted',
+    async ({ option, value, method }) => {
+      const { service } = stalledService([])
+      close = () => service.onDestroy()
+
+      const asked = ask(service, method, { [option]: value, signal: AbortSignal.abort(new Error('gone')) })
+
+      await expect(asked).rejects.toBeInstanceOf(ErrDistLockConfiguration)
+    },
+  )
+
+  it.each(['wait', 'retryDelay'])('refuses a %s a fraction of a millisecond below 0', async option => {
+    const { service } = stalledService([])
+    close = () => service.onDestroy()
+
+    await expect(service.acquire('k', { [option]: -0.5 * Millisecond })).rejects.toBeInstanceOf(
+      ErrDistLockConfiguration,
+    )
+  })
+
+  it('accepts a ttl of a fraction of a millisecond', async () => {
+    const { service } = stalledService([])
+    close = () => service.onDestroy()
+
+    const lock = await service.acquire('k', { ttl: 0.5 * Millisecond, renew: false })
+
+    expect(lock.key).toBe('k')
   })
 
   // Jitter adds up to a whole retryDelay on top of it. Past the timer range the pause fires after 1 ms, so a
@@ -1005,6 +1138,81 @@ describe('distributed lock', () => {
     await vi.advanceTimersByTimeAsync(50)
 
     expect(held.signal.aborted).toBe(false)
+  })
+
+  // Answered `true`, a NaN leaves a lock that can never tell its lease ran out.
+  it.each([0, -1 * Second, Number.NaN, Infinity])(
+    'refuses to extend a lease by %s, and leaves it as it was',
+    async ttl => {
+      const { backend, service, to } = stalledService([])
+      close = () => service.onDestroy()
+      const onExtend = vi.fn()
+      service.events.on('extend', onExtend)
+      const lock = await service.acquire('k', { ttl: 1 * Minute, renew: false })
+      const expiresAt = lock.expiresAt
+
+      const extended = track(lock.extend(ttl))
+      await to(0)
+
+      expect(extended.error).toBeInstanceOf(ErrDistLockConfiguration)
+      expect(backend.sent.extend).toBe(0)
+      expect(onExtend).not.toHaveBeenCalled()
+      expect(lock.expiresAt).toBe(expiresAt)
+      expect(lock.lost).toBe(false)
+    },
+  )
+
+  // `false` would say the lease was lost, and hide the mistake for as long as the lock is.
+  it('refuses to extend a released lock by a ttl of 0 too', async () => {
+    const { service } = stalledService([])
+    close = () => service.onDestroy()
+    const lock = await service.acquire('k')
+    await lock.release()
+
+    await expect(lock.extend(0)).rejects.toBeInstanceOf(ErrDistLockConfiguration)
+  })
+
+  // The lease's duration is what every renewal runs on: one spoiled by a refused call would lose the lock.
+  it('keeps renewing on the duration it was acquired with after it refused to extend by 0', async () => {
+    const { backend, service, to } = stalledService([])
+    close = () => service.onDestroy()
+    const lock = await service.acquire('k', { ttl: 300 * Millisecond })
+
+    await expect(lock.extend(0)).rejects.toBeInstanceOf(ErrDistLockConfiguration)
+    await to(250)
+
+    expect(backend.ttls).toEqual([300, 300])
+  })
+
+  it('refuses a ttl of 0 at once while another extension is on the wire, and applies that one', async () => {
+    const { backend, service, to } = stalledService(['extend'])
+    close = () => service.onDestroy()
+    const start = Date.now()
+    const lock = await service.acquire('k', { ttl: 1 * Second, renew: false })
+    const landing = track(lock.extend(1 * Minute))
+    await to(10)
+
+    const refused = track(lock.extend(0))
+    await to(10)
+
+    expect(refused.error).toBeInstanceOf(ErrDistLockConfiguration)
+    expect(landing.settled).toBe(false)
+
+    backend.answer('extend')
+    await to(20)
+
+    expect(landing.value).toBe(true)
+    expect(lock.expiresAt).toBe(start + 10 + 1 * Minute)
+  })
+
+  it('refuses to extend a lost lock by a ttl of 0 too', async () => {
+    const { service, to } = stalledService([])
+    close = () => service.onDestroy()
+    const lock = await service.acquire('k', { ttl: T, renew: false })
+    await to(T)
+
+    expect(lock.signal.reason).toBeInstanceOf(ErrLockLost)
+    await expect(lock.extend(0)).rejects.toBeInstanceOf(ErrDistLockConfiguration)
   })
 
   it('does not call a lease longer than a timer can wait lost before its deadline', async () => {
@@ -1833,6 +2041,29 @@ describe('disposal', () => {
 
     await expect(call(service)).rejects.toBeInstanceOf(ErrDistLockConfiguration)
   })
+
+  it.each(['tryAcquire', 'acquire', 'withLock', 'once'] as const)(
+    'refuses a ttl of 0 in %s once disposed',
+    async method => {
+      const { service } = stalledService([])
+      await service.onDestroy()
+
+      const asked =
+        method === 'once' ? service.once('k', () => undefined, { ttl: 0 }) : ask(service, method, { ttl: 0 })
+
+      await expect(asked).rejects.toBeInstanceOf(ErrDistLockConfiguration)
+    },
+  )
+
+  it.each(refusedDurations.filter(({ option }) => option !== 'ttl'))(
+    'refuses a $option of $value in $method once disposed',
+    async ({ option, value, method }) => {
+      const { service } = stalledService([])
+      await service.onDestroy()
+
+      await expect(ask(service, method, { [option]: value })).rejects.toBeInstanceOf(ErrDistLockConfiguration)
+    },
+  )
 
   // The key really is another holder's, so the work is claimed: shutdown changes nothing about that answer.
   it('skips a once whose key another holder has, even while the service is disposed', async () => {

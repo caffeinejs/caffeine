@@ -6,6 +6,7 @@ import { $i, isValidKey, Scopes, token, type InjectionsFor, type InjectionToken 
 import { formatDuration, MAX_TIMER_DELAY, type Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
+import { requireDuration } from './_durations.js'
 import type { DistLockBackend } from './backend.js'
 import type { LockClock } from './clock.js'
 import { CaffeineDistLock, DEFAULT_INSTANCE, DistLock, IDistLock } from './distlock.js'
@@ -186,6 +187,11 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
           .build(),
       )
     }
+
+    const refused = `Cannot install ${subject}`
+    requireDuration('ttl', options.ttl, refused, '.ttl(30 * Second)')
+    requireDuration('wait', options.wait, refused, '.wait(5 * Second)')
+    requireDuration('retryDelay', options.retryDelay, refused, '.retryDelay(100 * Millisecond)')
 
     if (!(options.backendTimeout > 0 && options.backendTimeout <= MAX_TIMER_DELAY)) {
       throw new ErrDistLockConfiguration(

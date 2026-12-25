@@ -160,6 +160,22 @@ describe('distlock diagnostics channels', () => {
     expect(published.filter(p => p.channel === 'acquire')).toHaveLength(0)
   })
 
+  it('a refused ttl ends withLock in an error, and starts no acquisition', async () => {
+    const { lock } = await newApp()
+    const published = record(lock)
+
+    await expect(lock.withLock('a', () => undefined, { ttl: 0, wait: 0 })).rejects.toBeInstanceOf(
+      ErrDistLockConfiguration,
+    )
+
+    expect(published.map(p => `${p.channel}:${p.sub}`)).toEqual([
+      'withLock:start',
+      'withLock:end',
+      'withLock:error',
+      'withLock:asyncEnd',
+    ])
+  })
+
   it.each(emptyKeyCalls)('an empty key given to $method publishes nothing', async ({ call }) => {
     const { lock } = await newApp()
     const published = record(lock)
