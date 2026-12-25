@@ -5,7 +5,7 @@ import { createContainer } from '../../app.container.js'
 import { type AdExchangeApp, buildApp, type BuildAppOptions } from '../../app.js'
 import type { AdRequest } from '../../auction/auction.schemas.js'
 import type { DSPStatus } from '../../dsps/dsp.schemas.js'
-import { rootModule } from '../../root.gen.mod.js'
+import { rootModule } from '../../root.mod.gen.js'
 import type { FakeDSP } from './dsp.js'
 
 /** One DSP the exchange under test calls: a fake one, with the `qps` it agreed to, if any. */

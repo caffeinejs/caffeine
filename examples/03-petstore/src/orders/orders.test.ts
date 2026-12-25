@@ -6,7 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 import { type PetstoreApp, buildApp } from '../app.js'
 import { sessionHeader, signInWithGithub, stubGithub } from '../util/testing/github.js'
-import { ordersModule } from './orders.gen.mod.js'
+import { ordersModule } from './orders.mod.gen.js'
 import { OrdersRepository } from './orders.repository.js'
 import type { CreateOrderDTO, OrderDTO } from './orders.schemas.js'
 

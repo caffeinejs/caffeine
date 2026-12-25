@@ -11,10 +11,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 import { Prisma } from '../generated/prisma/client.js'
 import { type PetstoreApp, buildApp } from './app.js'
-import { homeModule } from './home/home.gen.mod.js'
-import { ordersModule } from './orders/orders.gen.mod.js'
-import { petsModule } from './pets/pets.gen.mod.js'
-import { usersModule } from './users/users.gen.mod.js'
+import { homeModule } from './home/home.mod.gen.js'
+import { ordersModule } from './orders/orders.mod.gen.js'
+import { petsModule } from './pets/pets.mod.gen.js'
+import { usersModule } from './users/users.mod.gen.js'
 import { kPrisma } from './util/db/prisma.js'
 import { sessionHeader, signInWithGithub, stubGithub } from './util/testing/github.js'
 

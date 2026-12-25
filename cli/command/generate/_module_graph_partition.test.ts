@@ -58,7 +58,7 @@ describe('module graph partition', () => {
         'libs/util.ts',
         'libs/db/client.ts',
         'vendor/skip.ts',
-        'orders/orders.gen.mod.ts',
+        'orders/orders.mod.gen.ts',
       ],
       {
         depth: 1,
@@ -75,8 +75,8 @@ describe('module graph partition', () => {
   })
 
   it('distinguishes handwritten and generated mod files', () => {
-    expect(isGeneratedMod('orders/orders.gen.mod.ts')).toBe(true)
+    expect(isGeneratedMod('orders/orders.mod.gen.ts')).toBe(true)
     expect(isHandwrittenMod('orders/orders.mod.ts')).toBe(true)
-    expect(isHandwrittenMod('orders/orders.gen.mod.ts')).toBe(false)
+    expect(isHandwrittenMod('orders/orders.mod.gen.ts')).toBe(false)
   })
 })

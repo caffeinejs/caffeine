@@ -2,15 +2,15 @@
 // Regenerate: caffeine generate modules
 
 import { mod, type Module } from '@caffeinejs/di'
-import { utilModule } from '../util/util.gen.mod.js'
-import { HomeController } from './home.controller.js'
+import { utilModule } from '../util/util.mod.gen.js'
+import { GithubAuthController } from './github.controller.js'
 
-export const homeModule: Module = mod({
-  name: 'home',
+export const authModule: Module = mod({
+  name: 'auth',
   needs: () => [
     utilModule,
   ],
   provides: () => [
-    HomeController,
+    GithubAuthController,
   ],
 })

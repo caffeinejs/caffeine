@@ -1,7 +1,7 @@
 export const DEFAULT_GRAPH_ROOT = 'src'
 export const DEFAULT_DEPTH = 1
 export const DEFAULT_MAX_DEPTH = 8
-export const GENERATED_MOD_SUFFIX = '.gen.mod.ts'
+export const GENERATED_MOD_SUFFIX = '.mod.gen.ts'
 
 export interface PartitionOptions {
   depth: number
@@ -15,7 +15,7 @@ export function isGeneratedMod(rel: string): boolean {
 }
 
 export function isHandwrittenMod(rel: string): boolean {
-  return rel.endsWith('.mod.ts') && !rel.endsWith(GENERATED_MOD_SUFFIX)
+  return rel.endsWith('.mod.ts')
 }
 
 export function toRootRel(cwdRel: string, root: string): string | undefined {

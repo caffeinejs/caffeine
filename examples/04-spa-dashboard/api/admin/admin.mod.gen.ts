@@ -2,7 +2,7 @@
 // Regenerate: caffeine generate modules
 
 import { mod, type Module } from '@caffeinejs/di'
-import { authModule } from '../auth/auth.gen.mod.js'
+import { authModule } from '../auth/auth.mod.gen.js'
 import { AdminController } from './admin.controller.js'
 
 export const adminModule: Module = mod({
