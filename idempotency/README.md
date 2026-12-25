@@ -29,12 +29,32 @@ Install every `@caffeinejs/*` package at the same exact version:
 one never receives another's stored response, and `.scope(false)` shares one key namespace on purpose.
 
 ```ts
-import { Idempotency } from '@caffeinejs/idempotency'
+import { Configuration, OnLifecycle, Provides } from '@caffeinejs/di'
+import { Controller, createWebApplication, Post, Status } from '@caffeinejs/http'
+import { node } from '@caffeinejs/http-node'
+import { Idempotency, IdempotencyStore } from '@caffeinejs/idempotency'
 import { HTTPIdempotent, idempotency } from '@caffeinejs/idempotency/http'
 import { PostgresIdempotencyStore } from '@caffeinejs/idempotency/store/postgres'
+import { Pool } from 'pg'
 
-@Controller('/payments')
+@Configuration()
+class IdempotencyConfig {
+  @OnLifecycle({ destroy: pool => pool.end() })
+  @Provides(Pool)
+  pool(): Pool {
+    return new Pool({ connectionString: process.env.DATABASE_URL })
+  }
+
+  @Provides(IdempotencyStore, [Pool])
+  store(pool: Pool): IdempotencyStore {
+    return new PostgresIdempotencyStore(pool)
+  }
+}
+
+@Controller('/payments', [Payments])
 class PaymentsController {
+  constructor(private readonly payments: Payments) {}
+
   @HTTPIdempotent()
   @Status(201)
   @Post('/', p => [p.body()])
@@ -44,9 +64,13 @@ class PaymentsController {
 }
 
 const app = createWebApplication({ adapter: node() })
-  .install(Idempotency(i => i.store(new PostgresIdempotencyStore(pool))))
+  .install(Idempotency(i => i.store(IdempotencyStore)))
   .use(idempotency(i => i.scope(ctx => ctx.user.findFirst('sub')?.value as string | undefined)))
 ```
+
+`Payments` is the application's own service. `IdempotencyConfig` declares the store and the pool it runs on, and
+`i.store(IdempotencyStore)` tells the service to use that store. The store never closes the pool: `destroy` does, when
+the application closes. [PostgreSQL](#postgresql) has the table and the timeouts the pool needs.
 
 Scope by the authenticated caller, from a scheme that runs before the plugin, never by a value the caller sets freely
 such as a header: the scope is what keeps one caller from receiving another's stored response.
@@ -124,9 +148,13 @@ which is required: keep it across deployments and class renames, or a retry that
 operation again.
 
 ```ts
+import { Injectable } from '@caffeinejs/di'
 import { Idempotent } from '@caffeinejs/idempotency/aop'
 
+@Injectable([PaymentProvider])
 class Refunds {
+  constructor(private readonly provider: PaymentProvider) {}
+
   @Idempotent({ name: 'refunds.refund', key: (refundID: string) => refundID })
   async refund(refundID: string, amount: number): Promise<Receipt> {
     return this.provider.refund(refundID, amount)
@@ -142,14 +170,31 @@ it on a listener method to deduplicate messages.
 
 ## Programmatic
 
-```ts
-const service = app.container.get(IdempotencyService)
+Inject `IdempotencyService` to run any function through it:
 
-const { value, replayed } = await service.run(orderID, async () => provider.charge(orderID, amount), {
-  scope: merchantID,
-  fingerprint: { amount },
-})
+```ts
+import { Injectable } from '@caffeinejs/di'
+import { IdempotencyService } from '@caffeinejs/idempotency'
+
+@Injectable([IdempotencyService, PaymentProvider])
+class Charges {
+  constructor(
+    private readonly idempotency: IdempotencyService,
+    private readonly provider: PaymentProvider,
+  ) {}
+
+  async charge(merchantID: string, orderID: string, amount: number): Promise<Receipt> {
+    const { value } = await this.idempotency.run(orderID, () => this.provider.charge(orderID, amount), {
+      scope: merchantID,
+      fingerprint: { amount },
+    })
+
+    return value
+  }
+}
 ```
+
+The result also has `replayed`, which is `true` when `value` is a stored outcome.
 
 `run` rejects with `ErrIdempotencyInFlight` (and its `retryAfter`) while another call with the key runs,
 `ErrIdempotentOperationFailed` for a duplicate of a call that threw, `ErrIdempotencyStore` when the store fails at
@@ -172,9 +217,12 @@ record in the transaction that writes the effect makes both commit or roll back 
 `pg`, it is the client that ran `BEGIN`:
 
 ```ts
-@Controller('/payments', [$i.provide(HTTPIdempotencyContext)])
+@Controller('/payments', [$i.provide(HTTPIdempotencyContext), Pool])
 class PaymentsController {
-  constructor(private readonly idempotency: Provider<HTTPIdempotencyContext>) {}
+  constructor(
+    private readonly idempotency: Provider<HTTPIdempotencyContext>,
+    private readonly pool: Pool,
+  ) {}
 
   @HTTPIdempotent()
   @Status(201)
@@ -182,7 +230,7 @@ class PaymentsController {
   async create(body: PaymentRequest): Promise<Payment> {
     // Read before the first await, and kept: once the request is over, the container no longer resolves it.
     const execution = this.idempotency.get().execution!
-    const client = await pool.connect()
+    const client = await this.pool.connect()
     try {
       await client.query('BEGIN')
       const payment = await insertPayment(client, body)
@@ -277,16 +325,28 @@ Record keys are SHA-256 hashes: neither the key nor the scope reaches the store.
 record key:
 
 ```ts
+import { Configuration, Provides } from '@caffeinejs/di'
+import { IdempotencyStore } from '@caffeinejs/idempotency'
 import { EncryptedIdempotencyStore } from '@caffeinejs/idempotency/store/encrypted'
+import { PostgresIdempotencyStore } from '@caffeinejs/idempotency/store/postgres'
 
-const records = new PostgresIdempotencyStore(pool)
+@Configuration()
+class IdempotencyConfig {
+  @Provides(PostgresIdempotencyStore, [Pool])
+  records(pool: Pool): PostgresIdempotencyStore {
+    return new PostgresIdempotencyStore(pool)
+  }
 
-app.install(Idempotency(i => i.store(new EncryptedIdempotencyStore(records, [secret, previousSecret]))))
+  @Provides(IdempotencyStore, [PostgresIdempotencyStore])
+  store(records: PostgresIdempotencyStore): IdempotencyStore {
+    return new EncryptedIdempotencyStore(records, [secret, previousSecret])
+  }
+}
 ```
 
 The first secret seals and every one opens, so a secret rotates by putting the new one first. Each is at least 32
-characters or 32 bytes. A record stored in plain text is refused, not trusted. Call `prune` on the inner store. An
-application that passes a key to `.store(key)` builds the wrapper inside the binding of that key.
+characters or 32 bytes. A record stored in plain text is refused, not trusted. Call `prune` on the inner store: a
+scheduled job injects `PostgresIdempotencyStore`, which has a key of its own above.
 
 ## PostgreSQL
 
@@ -304,17 +364,21 @@ The schema creates a trigger that dates a completed record from its commit, so a
 transaction is still replayed for its whole `ttl`. A claim never waits on a record another transaction holds: it
 answers in flight at once.
 
-`storeTimeout` ends the wait for a statement, not the statement, which keeps its connection. Bound both in the pool:
+`storeTimeout` ends the wait for a statement, not the statement, which keeps its connection. Bound both where the pool is provided:
 
 ```ts
-const pool = new Pool({
-  connectionString,
-  // Together below storeTimeout, 5 * Second by default.
-  connectionTimeoutMillis: 2 * Second,
-  statement_timeout: 2 * Second,
-  // Above storeTimeout.
-  query_timeout: 10 * Second,
-})
+@OnLifecycle({ destroy: pool => pool.end() })
+@Provides(Pool)
+pool(): Pool {
+  return new Pool({
+    connectionString: process.env.DATABASE_URL,
+    // Together below storeTimeout, 5 * Second by default.
+    connectionTimeoutMillis: 2 * Second,
+    statement_timeout: 2 * Second,
+    // Above storeTimeout.
+    query_timeout: 10 * Second,
+  })
+}
 ```
 
 - `connectionTimeoutMillis` and `statement_timeout` together stay below `storeTimeout`, so PostgreSQL cancels a blocked
