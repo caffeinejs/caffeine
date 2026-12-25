@@ -79,7 +79,7 @@ describe('hasScopeWithinGraph — aspect scope detection', function () {
   // aspect injecting a TRANSIENT dep would ordinarily be a captive-dependency violation.
 
   class AspectWithDep implements MethodAspect {
-    constructor(private readonly _dep: string) {}
+    constructor(readonly _dep: string) {}
     before(): void {}
   }
 

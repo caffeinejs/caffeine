@@ -73,7 +73,7 @@ class AppConfig {
 
 @Injectable({ scope: Scope.REQUEST })
 class AppLogger {
-  constructor(private readonly config: AppConfig) {}
+  constructor(readonly config: AppConfig) {}
   log(_msg: string): void {
     /* no-op */
   }
@@ -81,7 +81,7 @@ class AppLogger {
 
 @Injectable()
 class TestRepository {
-  constructor(private readonly config: AppConfig) {}
+  constructor(readonly config: AppConfig) {}
   find(): unknown[] {
     return []
   }
@@ -92,7 +92,7 @@ class TestRepository {
 @UseInterceptors(RequestIdInterceptor)
 class TestController {
   constructor(
-    private readonly repo: TestRepository,
+    readonly repo: TestRepository,
     private readonly logger: AppLogger,
   ) {}
 
