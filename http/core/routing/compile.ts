@@ -7,7 +7,6 @@ import type { HTTPSetupContext } from '../../plugin.js'
 import { buildCatchByMap, ErrConfiguration } from '../error/index.js'
 import { FunctionGuard, type Guard, type RouteGuard } from '../guards/guard.js'
 import { kGlobalGuards } from '../guards/keys.js'
-import { REQUEST_HOOK_NAMES } from '../lifecycle/lifecycle.js'
 import type { AuthoredHooks } from '../lifecycle/route_definition.js'
 import { AuthenticationSchemeProvider } from '../security/auth/scheme_provider.js'
 import {
@@ -33,7 +32,6 @@ import {
   IRoute,
   IRouteGroup,
   RouteGroupErrorHandler,
-  type CompiledHooks,
   type RouteDispatch,
   type RouteGroupHook,
   type RouteGroupScope,
@@ -48,8 +46,8 @@ export interface RouteGroupMeta<R> {
   target?: Function
   onRequest?: RouteGroupHook<R, unknown>
   handleError?: RouteGroupErrorHandler<R>
-  /** Hooks the source adds to every route of the group, after the group's own: a controller's hook methods. */
-  hooks?: CompiledHooks<R>
+  /** What {@link IRouteGroup.methodHooks} is for the group. */
+  methodHooks?: AuthoredHooks
   /**
    * The dispatch for one route. A source that leaves it undefined gets the spec's own `handle` called with the
    * picked arguments, which is all a plain function needs.
@@ -150,7 +148,7 @@ export function createRouteGroupCompiler(context: Omit<HTTPSetupContext, 'server
         catchBy: buildCatchByMap(container, route.catchBy, { owner, declaredBy: '"@CatchWith"' }),
         vars: route.vars,
         guards: compileRouteGuardChain(container, compiledGuards, globalGuards, spec.guards, route.guards, owner),
-        hooks: compileHooks(spec.hooks, meta.hooks, route.hooks),
+        hooks: route.hooks,
         authorization: (() => {
           // Always compiled, never gated on a decorator being present: an undecorated route is exactly
           // the one a configured fallback policy has to reach, and compileRoutePolicy is what knows
@@ -184,6 +182,8 @@ export function createRouteGroupCompiler(context: Omit<HTTPSetupContext, 'server
       name: meta.name,
       target: meta.target,
       onRequest: meta.onRequest,
+      hooks: spec.hooks,
+      methodHooks: meta.methodHooks,
       handleError: meta.handleError,
       catchBy: buildCatchByMap(container, spec.catchBy, { owner: meta.name, declaredBy: '"@CatchWith"' }),
       // Kept on the router rather than merged down: group-level metadata describes the group, and a reader
@@ -292,36 +292,4 @@ function effectiveSchemes(named: readonly string[] | undefined, defaultScheme: s
   }
 
   return defaultScheme === undefined ? [] : [defaultScheme]
-}
-
-/**
- * A route's hooks as it carries them: the group's, then the source's, then the route's own, point by point.
- * `undefined` when none of them has one.
- */
-function compileHooks<R>(
-  group: AuthoredHooks | undefined,
-  source: CompiledHooks<R> | undefined,
-  route: AuthoredHooks | undefined,
-): CompiledHooks<R> | undefined {
-  if (group === undefined && source === undefined && route === undefined) {
-    return undefined
-  }
-
-  const compiled: Record<string, unknown[]> = {}
-  let any = false
-
-  // An authored hook takes the context and, at `onBeforeValidation`, `onAfterHandler`, `onSend` and `onError`, one more
-  // argument: never the request.
-  const authored = (fns: readonly unknown[] | undefined): unknown[] =>
-    (fns ?? []).map(
-      fn => (_req: R, ctx: unknown, arg: unknown) => (fn as (ctx: unknown, arg: unknown) => unknown)(ctx, arg),
-    )
-
-  for (const name of REQUEST_HOOK_NAMES) {
-    const list = [...authored(group?.[name]), ...(source?.[name] ?? []), ...authored(route?.[name])]
-    compiled[name] = list
-    any ||= list.length > 0
-  }
-
-  return any ? (compiled as unknown as CompiledHooks<R>) : undefined
 }

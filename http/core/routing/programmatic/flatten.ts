@@ -69,7 +69,7 @@ export interface FlatParent<R> {
   readonly path: string
   readonly scopes: readonly RouteGroupScope[]
   /** What the place's routes run with besides their spec: its instance, hook methods and error handlers. */
-  readonly meta?: Pick<RouteGroupMeta<R>, 'onRequest' | 'handleError' | 'hooks'>
+  readonly meta?: Pick<RouteGroupMeta<R>, 'onRequest' | 'handleError' | 'methodHooks'>
   /** The dependencies the place's routes declared, which the routers under it inherit. */
   readonly injection?: ObjectInjectionSpec
   /** What the place's routers add to `ctx.vars`, which the routers under it run first. */

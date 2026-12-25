@@ -69,14 +69,15 @@ The shared `PrismaClient` is provided once via `@Provides(PrismaClient)` and inj
 `@Injectable([PrismaClient])`.
 
 Telemetry comes from `@caffeinejs/o11y`. The `O11y` feature starts the SDK built in `src/app.telemetry.ts`, and
-`o11y()`, the first plugin, records one span and one `http.server.request.duration` measurement per request.
+`o11y()`, the first plugin, records a span per request, one under it for each hook and guard and for the handler, and one
+`http.server.request.duration` measurement.
 A traced answer carries a `traceresponse` header.
 
 The decorators of `@caffeinejs/o11y` record the rest, on a few methods:
 
 | Decorator                | On                                                      | Records                                           | Reached by                                   |
 | ------------------------ | ------------------------------------------------------- | ------------------------------------------------- | -------------------------------------------- |
-| `@Traced()`              | `PetsRepository.list`, `search`                         | a child span of the request's                     | `GET /pets`, `QUERY /pets`                   |
+| `@Traced()`              | `PetsRepository.list`, `search`                         | a child span of the handler's                     | `GET /pets`, `QUERY /pets`                   |
 | `@Traced({ … })`         | `OrdersRepository.create`                               | the span `orders.place`, with `petstore.pet.id`   | `POST /orders`, signed in                    |
 | `@Timed(...)`            | `PetsRepository.list`, `search`, `get`, `countByStatus` | the histogram `petstore.pet.query.duration`       | the pet reads; `GET /inventories`, signed in |
 | `@InFlightCounted(...)`  | `PetsRepository.list`, `search`                         | the up-down counter `petstore.pet.active_queries` | `GET /pets`, `QUERY /pets`                   |

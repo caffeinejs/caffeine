@@ -170,7 +170,7 @@ function authenticationGate(resolved: ResolvedGate): HTTPPlugin {
         authorizers.set(route, authorizer)
       }
     })
-    context.server.onRequest(ctx => {
+    context.server.onRequest(function authentication(ctx) {
       const route = ctx.route
       // This gate's `onRoute` saw every route its `onRequest` covers: the entry names the innermost gate. A miss has
       // none, and is authenticated by the default scheme and authorized by nothing.

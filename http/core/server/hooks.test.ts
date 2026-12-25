@@ -1,10 +1,12 @@
-import { Injectable } from '@caffeinejs/di'
+import { Injectable, Lifetime, Scopes } from '@caffeinejs/di'
 import { Millisecond } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../../application.js'
+import { Controller, Get, OnBeforeHandler, OnSend, UseGuards } from '../../decorators/index.js'
 import { type HTTPPlugin } from '../../plugin.js'
 import type { Guard } from '../guards/guard.js'
+import type { RouteDefinition } from '../lifecycle/route_definition.js'
 import { Router } from '../routing/programmatic/programmatic.js'
 import type { IRouteGroup } from '../routing/route.js'
 import type { Context } from './context.js'
@@ -151,7 +153,7 @@ describe('composeRouteHooks without hooks of its own', () => {
       vars: undefined,
       guards: undefined,
       target: { clazz: undefined, handler: 'x' },
-      compiled: undefined,
+      own: undefined,
       added: {},
       first: {},
       last: {},
@@ -280,5 +282,242 @@ describe('compileLevel', () => {
 
     expect(res.status).toBe(404)
     expect(hook).toHaveBeenCalledTimes(0)
+  })
+})
+
+@Injectable()
+class TenantGuard implements Guard {
+  guard(): boolean {
+    trace.push('TenantGuard')
+    return true
+  }
+}
+
+@Injectable()
+class ClosedGuard implements Guard {
+  guard(): boolean {
+    return false
+  }
+}
+
+function stamp(): void {
+  trace.push('stamp')
+}
+
+@Controller('/traced-pets')
+class PetsController {
+  @OnBeforeHandler()
+  check(): void {
+    trace.push('check')
+  }
+
+  @OnSend(stamp)
+  @UseGuards(TenantGuard)
+  @Get('/')
+  list(): string {
+    return 'pets'
+  }
+}
+
+@Controller('/traced-orders')
+class OrdersController {
+  @OnSend()
+  sign(): void {
+    trace.push('sign')
+  }
+
+  @Get('/')
+  list(): string {
+    return 'orders'
+  }
+}
+void [PetsController, OrdersController]
+
+describe('route.trace', () => {
+  // Records in `trace` where each hook and guard of the routes under `path` starts and ends.
+  const bracketing =
+    (path: string) =>
+    (route: RouteDefinition): void => {
+      if (route.url.startsWith(path)) {
+        route.trace = (point, name, run) => (ctx, arg) => {
+          trace.push(`> ${point} ${name}`)
+          const result = run(ctx, arg)
+          trace.push(`< ${point} ${name}`)
+          return result
+        }
+      }
+    }
+
+  async function serving(a: WebApplication<any, any, any>): Promise<WebApplication<any, any, any>> {
+    app = a
+    await a.bootstrap()
+    return a
+  }
+
+  it("runs what it returns in place of each hook and guard, under the function's, the method's or the class's name", async () => {
+    const a = await serving(
+      createWebApplication()
+        .onRequest(function audit() {
+          trace.push('audit')
+        })
+        .onRoute(bracketing('/traced-pets')),
+    )
+
+    const res = await a.request('/traced-pets')
+
+    expect(await res.text()).toBe('pets')
+    expect(trace).toEqual([
+      '> onRequest audit',
+      'audit',
+      '< onRequest audit',
+      '> guard TenantGuard',
+      'TenantGuard',
+      '< guard TenantGuard',
+      '> onBeforeHandler check',
+      'check',
+      '< onBeforeHandler check',
+      '> onSend stamp',
+      'stamp',
+      '< onSend stamp',
+    ])
+  })
+
+  // Such a method runs on the controller the request reached. A request refused before that reaches none.
+  it("runs nothing for a controller's hook method on a request answered before its controller", async () => {
+    const a = await serving(
+      createWebApplication()
+        .onRequest(function refuse(ctx) {
+          if (ctx.req.hasHeader('x-refuse')) {
+            ctx.status(401).body()
+          }
+        })
+        .onRoute(bracketing('/traced-orders')),
+    )
+
+    await a.request('/traced-orders')
+    const reached = trace.splice(0)
+    await a.request('/traced-orders', { headers: { 'x-refuse': 'yes' } })
+
+    expect(reached).toEqual(['> onRequest refuse', '< onRequest refuse', '> onSend sign', 'sign', '< onSend sign'])
+    expect(trace).toEqual(['> onRequest refuse', '< onRequest refuse'])
+  })
+
+  it('calls a function with no name anonymous', async () => {
+    const a = await serving(
+      createWebApplication()
+        .onRoute(bracketing('/x'))
+        .mount(
+          new Router('/x')
+            .guards([() => true])
+            .get('/')
+            .onRequest(() => undefined)
+            .handler(() => 'x'),
+        ),
+    )
+
+    await a.request('/x')
+
+    expect(trace).toEqual(['> onRequest anonymous', '< onRequest anonymous', '> guard anonymous', '< guard anonymous'])
+  })
+
+  it('leaves the hooks the server shares as they are on a route that has none', async () => {
+    const a = await serving(
+      createWebApplication()
+        .onRequest(step('hook'))
+        .onRoute(bracketing('/x'))
+        .mount(
+          new Router('/x').get('/').handler(() => 'x'),
+          new Router('/y').get('/').handler(() => 'y'),
+        ),
+    )
+
+    await a.request('/y')
+
+    expect(trace).toEqual(['hook'])
+  })
+
+  // It wraps the gate: what a guard decided must reach the server as it was.
+  it('refuses a request a guard denied, and runs no guard after it', async () => {
+    const a = await serving(
+      createWebApplication()
+        .onRoute(bracketing('/x'))
+        .mount(
+          new Router('/x')
+            .guards([ClosedGuard, TenantGuard])
+            .get('/')
+            .handler(() => 'x'),
+        ),
+    )
+
+    const res = await a.request('/x')
+
+    expect(res.status).toBe(403)
+    expect(trace).toEqual(['> guard ClosedGuard', '< guard ClosedGuard'])
+  })
+
+  // Such a guard has no instance while the server builds the route, and each request has its own.
+  it('runs a request-scoped guard on the instance of each request', async () => {
+    const instances: MembershipGuard[] = []
+    @Injectable()
+    @Lifetime(Scopes.REQUEST)
+    class MembershipGuard implements Guard {
+      guard(): boolean {
+        instances.push(this)
+        return true
+      }
+    }
+    const a = await serving(
+      createWebApplication()
+        .onRoute(bracketing('/x'))
+        .mount(
+          new Router('/x')
+            .guards([MembershipGuard])
+            .get('/')
+            .handler(() => 'x'),
+        ),
+    )
+
+    const first = await a.request('/x')
+    const second = await a.request('/x')
+
+    expect([first.status, second.status]).toEqual([200, 200])
+    expect(new Set(instances).size).toBe(2)
+    expect(trace).toEqual([
+      '> guard MembershipGuard',
+      '< guard MembershipGuard',
+      '> guard MembershipGuard',
+      '< guard MembershipGuard',
+    ])
+  })
+
+  // A plugin used on a router times that router's routes, whatever one used on the server wrote before it.
+  it('wraps with what the last onRoute hook wrote, a router over the server', async () => {
+    const naming =
+      (by: string): HTTPPlugin =>
+      ({ server }) => {
+        server.onRoute(route => {
+          route.trace = (_point, name, run) => (ctx, arg) => {
+            trace.push(`${by} ${name}`)
+            return run(ctx, arg)
+          }
+        })
+      }
+    const a = await serving(
+      createWebApplication()
+        .onRequest(function audit() {
+          trace.push('audit')
+        })
+        .use(naming('server'))
+        .mount(
+          new Router('/x')
+            .use(naming('router'))
+            .get('/')
+            .handler(() => 'x'),
+        ),
+    )
+
+    await a.request('/x')
+
+    expect(trace).toEqual(['router audit', 'audit'])
   })
 })

@@ -389,7 +389,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
   if (opts === false) {
     // @CacheControl(false): actively disable caching with the full set of no-cache headers. The restrictive
     // form, so it is written over whatever the handler set.
-    route.onSend(ctx => {
+    route.onSend(function cacheControl(ctx) {
       ctx.header('Cache-Control', 'no-store, max-age=0, must-revalidate, proxy-revalidate')
       ctx.header('Expires', '0')
       ctx.header('Pragma', 'no-cache')
@@ -609,7 +609,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
 
   // Checks if the request is cacheable and returns the cached response if it is. After the guards, which run at the start
   // of this point: a hit never reaches a caller one of them refuses.
-  async function onBeforeValidation(ctx: IContext): Promise<void> {
+  const onBeforeValidation = async function cacheControl(ctx: IContext): Promise<void> {
     if (!methods.includes(ctx.req.method)) {
       // No status header here, but the observer still hears of it: leaving it out would drop these requests from
       // every hit ratio computed off the events.
@@ -992,7 +992,10 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
   // A response the policy caches awaits the store; every other one is finished here and now, so a response the
   // server sends while this route's read hook is still waiting on the store — its handler timeout's 503 — goes
   // out without waiting on it.
-  function onSend(ctx: IContext, payload: SendPayload): SendPayload | void | Promise<SendPayload | void> {
+  const onSend = function cacheControl(
+    ctx: IContext,
+    payload: SendPayload,
+  ): SendPayload | void | Promise<SendPayload | void> {
     const state = states.get(ctx)
     if (state?.cached) {
       return
@@ -1275,7 +1278,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
   // The request ends once its answer went through the store hook, so this never comes ahead of it. The write of a
   // copied stream may outlast a request whose client left: its lease goes back with the flight.
   if (lock !== undefined && lockable) {
-    route.onRequestEnd(ctx => {
+    route.onRequestEnd(function cacheControl(ctx) {
       const state = states.get(ctx)
       if (state?.copying !== true) {
         giveBack(ctx, state)

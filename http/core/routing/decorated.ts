@@ -5,8 +5,9 @@ import { getRouteGroup, hookDecoratorName } from '../../decorators/registrar/reg
 import { Keys } from '../../symbols.js'
 import { ErrCaffeineWebApplication, ErrConfiguration, resolveByErrorChain } from '../error/index.js'
 import { isThenable, REQUEST_HOOK_NAMES } from '../lifecycle/lifecycle.js'
+import type { AuthoredHooks } from '../lifecycle/route_definition.js'
 import type { RouteGroupMeta } from './compile.js'
-import { kErrorUnhandled, type CompiledHooks, type RouteDispatch, type RouteGroupErrorHandler } from './route.js'
+import { kErrorUnhandled, type RouteDispatch, type RouteGroupErrorHandler } from './route.js'
 import type { DeclaredRouteGroup, RouteSource } from './routing.js'
 import type { RouteSpec, RouteGroupSpec } from './spec.js'
 
@@ -67,16 +68,16 @@ export function controllerSetup<R>(
   key: Function,
   spec: RouteGroupSpec<R>,
   container: Container,
-): Pick<RouteGroupMeta<R>, 'onRequest' | 'handleError' | 'hooks'> {
+): Pick<RouteGroupMeta<R>, 'onRequest' | 'handleError' | 'methodHooks'> {
   const binding = container.getBinding(key as InjectionToken<ControllerInstance>)
-  const { onRequest, handleError, hooks } = controllerMeta<R>(
+  const { onRequest, handleError, methodHooks } = controllerMeta<R>(
     spec,
     key,
     binding?.scopeID === Scopes.SINGLETON,
     container.wrap(key as InjectionToken<ControllerInstance>),
   )
 
-  return { onRequest, handleError, hooks }
+  return { onRequest, handleError, methodHooks }
 }
 
 function missingRouteDefinition(name: string): ErrCaffeineWebApplication {
@@ -97,7 +98,7 @@ function controllerMeta<R>(
 ): RouteGroupMeta<R> {
   const name = key.name
   const errorHandlers = buildErrorHandlerMap(spec.errorHandlers, name, new Set(spec.routes.map(route => route.name)))
-  const methodHooks = buildMethodHooks<R>(spec, name)
+  const methodHooks = buildMethodHooks(spec, name)
 
   // The `@Catch` and hook method forms need the controller instance the route runs on, so when either is in play the
   // instance is resolved once per request (inside the live request scope) and reused by the route dispatch — correct
@@ -120,7 +121,7 @@ function controllerMeta<R>(
       done()
     },
     handleError: errorHandlers === undefined ? undefined : sharedTargetErrorHandler<R>(errorHandlers),
-    hooks: methodHooks,
+    methodHooks,
     dispatch: route => sharedTargetDispatch<R>(route),
   }
 }
@@ -225,14 +226,13 @@ function buildErrorHandlerMap(
 }
 
 /**
- * A controller's hook methods as hooks every route of it runs, after its class-level ones. Each runs on the instance
- * the group's `onRequest` resolved, and is skipped when there is none: a hook ahead of the group's answered, or the
- * request failed, before the controller was reached.
+ * A controller's hook methods as hooks every route of it runs, after its class-level ones, on the instance the group's
+ * `onRequest` resolved. The server runs none for a request that reached no instance: see {@link IRouteGroup.methodHooks}.
  *
  * Refuses a hook method that is also a route, and a route method carrying a hook decorator but no verb. Runs at build
  * (app.bootstrap()), so the throw is observable, not an import crash.
  */
-function buildMethodHooks<R>(spec: RouteGroupSpec<R>, controller: string): CompiledHooks<R> | undefined {
+function buildMethodHooks<R>(spec: RouteGroupSpec<R>, controller: string): AuthoredHooks | undefined {
   const verbless = spec.routes.find(route => route.method.length === 0 && route.hooks !== undefined)
   if (verbless !== undefined) {
     throw new ErrConfiguration(
@@ -267,11 +267,12 @@ function buildMethodHooks<R>(spec: RouteGroupSpec<R>, controller: string): Compi
       )
     }
 
-    hooks[point].push((req: R, ctx: unknown, arg: unknown) => {
-      const instance = (req as RequestWithTarget).routeTarget
-      return instance === null ? undefined : instance[key].call(instance, ctx, arg)
-    })
+    // Under the method's own name, which `route.trace` is told. The engine's context is the request the instance is on.
+    const hook: ControllerInstance = {
+      [key]: (ctx: unknown, arg: unknown) => (ctx as RequestWithTarget).routeTarget![key](ctx, arg),
+    }
+    hooks[point].push(hook[key])
   }
 
-  return hooks as unknown as CompiledHooks<R>
+  return hooks
 }

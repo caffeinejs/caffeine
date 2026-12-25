@@ -4,18 +4,28 @@ import { connect, type Socket } from 'node:net'
 
 import { CaffeineIoC, contextKey, ContextStorage, ExecutionContext, Scopes, type Ctor } from '@caffeinejs/di'
 import {
+  authentication,
+  Authentication,
+  AuthenticateResult,
+  AuthenticationTicket,
+  BaseAuthenticationHandler,
   Controller,
+  cors,
   createWebApplication,
   ErrConfiguration,
+  ErrHTTPForbidden,
   ErrHTTPNotFound,
   Get,
   healthProbes,
+  Identity,
   Keys,
   OnResponse,
+  Principal,
   Router,
   type AnyRouter,
   type ContextPlatform,
   type HTTPPluginConfigurer,
+  type IContext,
   type WebApplication,
 } from '@caffeinejs/http'
 import { node, type NodeAdapter } from '@caffeinejs/http-node'
@@ -116,8 +126,18 @@ describe('o11y()', () => {
     return spans.find(span => span.kind === SpanKind.SERVER)
   }
 
+  // The span of a hook, a guard or the handler: these tests are about the request's own, but for those of
+  // `describe('the hooks, the guards and the handler')`.
+  const isStep = (span: ReadableSpan): boolean =>
+    span.instrumentationScope.name === '@caffeinejs/o11y' && span.attributes['url.path'] === undefined
+
+  // The span id of the request that the hook, guard or handler with the span `id` ran for: its parent's.
+  function requestOf(id: string | undefined): string | undefined {
+    return h.aside.find(span => span.spanContext().spanId === id)?.parentSpanContext?.spanId
+  }
+
   beforeEach(() => {
-    h = telemetryHarness()
+    h = telemetryHarness(isStep)
   })
 
   afterEach(async () => {
@@ -197,7 +217,7 @@ describe('o11y()', () => {
     expect(tenant).toBe('acme')
   })
 
-  it('makes the server span the active one in the handler, across an await', async () => {
+  it('makes the span of the handler the active one in it, under the server span, across an await', async () => {
     const booted = build({
       routers: [
         new Router('/x').get('/', async () => {
@@ -211,7 +231,7 @@ describe('o11y()', () => {
     const res = await booted.request('/x')
 
     const [span] = await h.spans(1)
-    expect(await res.text()).toBe(span?.spanContext().spanId)
+    expect(requestOf(await res.text())).toBe(span?.spanContext().spanId)
   })
 
   it('parents a span the handler starts', async () => {
@@ -231,7 +251,7 @@ describe('o11y()', () => {
 
     const spans = await h.spans(2)
     const inner = spans.find(span => span.name === 'inner')
-    expect(inner?.parentSpanContext?.spanId).toBe(serverSpan(spans)?.spanContext().spanId)
+    expect(requestOf(inner?.parentSpanContext?.spanId)).toBe(serverSpan(spans)?.spanContext().spanId)
   })
 
   it('parents a span that a waitUntil task starts after the answer left', async () => {
@@ -258,7 +278,7 @@ describe('o11y()', () => {
 
     const spans = await h.spans(2)
     const late = spans.find(span => span.name === 'late')
-    expect(late?.parentSpanContext?.spanId).toBe(server?.spanContext().spanId)
+    expect(requestOf(late?.parentSpanContext?.spanId)).toBe(server?.spanContext().spanId)
   })
 
   it('keeps work left outside waitUntil in the trace of its request once the answer has left', async () => {
@@ -285,7 +305,7 @@ describe('o11y()', () => {
 
     const spans = await h.spans(2)
     const late = spans.find(span => span.name === 'late')
-    expect(late?.parentSpanContext?.spanId).toBe(server?.spanContext().spanId)
+    expect(requestOf(late?.parentSpanContext?.spanId)).toBe(server?.spanContext().spanId)
   })
 
   it('marks a 5xx answered without a throw as an error, with the status as its type', async () => {
@@ -318,17 +338,12 @@ describe('o11y()', () => {
     expect(span?.attributes['error.type']).toBe('_OTHER')
   })
 
-  it('refuses a telemetry member that is not a boolean, naming the route', async () => {
+  it.each(['tracing', 'metrics', 'hooks'])('refuses a telemetry %s that is not a boolean', async member => {
     const booted = build({
-      routers: [new Router('/x').config({ telemetry: { tracing: 'yes' } as never }).get('/', () => 'ok')],
+      routers: [new Router('/x').config({ telemetry: { [member]: 'yes' } as never }).get('/', () => 'ok')],
     })
 
-    const failure = booted.bootstrap()
-
-    await expect(failure).rejects.toThrow(
-      'Cannot serve "GET /x": its telemetry setting must be a boolean or an object of "tracing" and "metrics" booleans',
-    )
-    await expect(failure).rejects.toBeInstanceOf(ErrConfiguration)
+    await expect(booted.bootstrap()).rejects.toBeInstanceOf(ErrConfiguration)
   })
 
   // A propagator may list the carrier's fields rather than ask for the ones it knows.
@@ -1076,7 +1091,9 @@ describe('o11y()', () => {
     it('measures the same interval as the span when the processor is slow', async () => {
       let ended: ReadableSpan | undefined
       const slow = processor(span => {
-        ended = span
+        if (span.kind === SpanKind.SERVER) {
+          ended = span
+        }
         const start = performance.now()
         while (performance.now() - start < 20) {
           // Spins: the processor's own time, which neither signal may count.
@@ -1666,7 +1683,7 @@ describe('o11y()', () => {
 
     const spans = await h.spans(2)
     const inner = spans.find(span => span.name === 'inner')
-    expect(inner?.parentSpanContext?.spanId).toBe(serverSpan(spans)?.spanContext().spanId)
+    expect(requestOf(inner?.parentSpanContext?.spanId)).toBe(serverSpan(spans)?.spanContext().spanId)
     expect(await h.points('http.server.request.duration')).toHaveLength(1)
   })
 
@@ -1868,7 +1885,7 @@ describe('o11y()', () => {
     }
   })
 
-  it('makes its span the active one in the handler when reading the active context failed before', async () => {
+  it('runs the handler under its span when reading the active context failed before', async () => {
     const manager = new AsyncLocalStorageContextManager().enable()
     context.setGlobalContextManager(manager)
     const active = manager.active.bind(manager)
@@ -1903,7 +1920,7 @@ describe('o11y()', () => {
     const [server] = await h.spans(1)
 
     expect(res.status).toBe(200)
-    expect(seen).toBe(server?.spanContext().spanId)
+    expect(requestOf(seen)).toBe(server?.spanContext().spanId)
   })
 
   it('serves the request once when the context manager fails before it runs it, and reports the failure', async () => {
@@ -2222,7 +2239,7 @@ describe('o11y()', () => {
       const [server] = await h.spans(1)
       await apps[1 - closing]?.close()
 
-      expect(seen).toBe(server?.spanContext().spanId)
+      expect(requestOf(seen)).toBe(server?.spanContext().spanId)
       expect(storage.run).toBe(before)
     })
   })
@@ -2387,7 +2404,7 @@ describe('o11y()', () => {
       expect(points[0]?.attributes['network.protocol.version']).toBe('1.1')
     })
 
-    it('makes its span the active one in the handler', async () => {
+    it('runs the handler under its span', async () => {
       instrument()
       let tracer!: Tracer
       const booted = build({
@@ -2405,7 +2422,7 @@ describe('o11y()', () => {
 
       const spans = await h.spans(3)
       const inner = spans.find(span => span.name === 'inner')
-      expect(inner?.parentSpanContext?.spanId).toBe(ours(spans)?.spanContext().spanId)
+      expect(requestOf(inner?.parentSpanContext?.spanId)).toBe(ours(spans)?.spanContext().spanId)
     })
 
     it('traces nothing for a request the SDK ignores, and measures it', async () => {
@@ -2425,7 +2442,7 @@ describe('o11y()', () => {
       await send(booted, '/s')
       await Promise.all([sdk.done, ended.promise])
 
-      expect(h.ended).toHaveLength(0)
+      expect([...h.ended, ...h.aside]).toHaveLength(0)
       const points = await h.points(DURATION)
       expect(points).toHaveLength(1)
       expect(points[0]?.attributes['network.protocol.version']).toBe(undefined)
@@ -2548,7 +2565,7 @@ describe('o11y()', () => {
     })
 
     // The hooks the server runs as the answer leaves re-enter the request's frame, whatever the SDK bound.
-    it('keeps its span active in an onResponse hook', async () => {
+    it('runs an onResponse hook under its span', async () => {
       instrument()
       let active: string | undefined
       const booted = build({
@@ -2562,11 +2579,11 @@ describe('o11y()', () => {
       await send(booted, '/pets/7')
 
       const spans = await h.spans(2)
-      expect(active).toBe(ours(spans)?.spanContext().spanId)
+      expect(requestOf(active)).toBe(ours(spans)?.spanContext().spanId)
     })
 
     // The SDK binds the response's events to its own span: once a streamed answer ends, that one is active.
-    it('keeps its span active in the hooks and the body of a streamed answer', async () => {
+    it('keeps its span active in the body of a streamed answer, and runs the hooks after it under it', async () => {
       instrument()
       const ended = Promise.withResolvers<void>()
       const active: Record<string, string | undefined> = {}
@@ -2596,7 +2613,9 @@ describe('o11y()', () => {
       await ended.promise
 
       const id = ours(await h.spans(2))?.spanContext().spanId
-      expect(active).toEqual({ 'first chunk': id, 'second chunk': id, onResponse: id, onRequestEnd: id })
+      expect(active).toMatchObject({ 'first chunk': id, 'second chunk': id })
+      expect(requestOf(active['onResponse'])).toBe(id)
+      expect(requestOf(active['onRequestEnd'])).toBe(id)
     })
 
     // The other onContext hooks still run after one throws, so the capture an earlier hook's failure would skip is made.
@@ -2725,6 +2744,407 @@ describe('o11y()', () => {
     expect(plain?.parentSpanContext).toBe(undefined)
     expect(plain?.spanContext().traceId).not.toBe(boot?.spanContext().traceId)
     expect(continued?.parentSpanContext?.spanId).toBe('b7ad6b7169203331')
+  })
+
+  describe('the hooks, the guards and the handler', () => {
+    beforeEach(async () => {
+      await h.close()
+      h = telemetryHarness()
+    })
+
+    // Each span as `parent > name`, in the order they ended, once `count` have.
+    async function recorded(count: number): Promise<string[]> {
+      const spans = await h.spans(count)
+      const names = new Map(spans.map(span => [span.spanContext().spanId, span.name]))
+      return spans.map(({ name, parentSpanContext: parent }) =>
+        parent === undefined ? name : `${names.get(parent.spanId) ?? 'unknown'} > ${name}`,
+      )
+    }
+
+    // A span of the application, started after an `await` where it is called: it is recorded under what was active there.
+    async function work(name: string): Promise<void> {
+      await Promise.resolve()
+      h.tracerProvider.getTracer('app').startSpan(name).end()
+    }
+
+    function audit(): void {
+      // Runs, and does nothing.
+    }
+
+    function gate(): boolean {
+      return true
+    }
+
+    class SignedIn extends BaseAuthenticationHandler<object> {
+      constructor() {
+        super({})
+      }
+
+      async authenticate(): Promise<AuthenticateResult> {
+        const principal = new Principal(true, [new Identity('test', true, [])])
+        return AuthenticateResult.success(new AuthenticationTicket(principal, 'test'))
+      }
+    }
+
+    it('have a span each under the span of the request, active while they run, with nothing set', async () => {
+      const booted = build({
+        customize: a =>
+          a
+            .install(Authentication(auth => auth.addStrategy('test', new SignedIn()).default('test')))
+            .use(cors(c => c.origins('*')))
+            .use(authentication())
+            .onRequest(async function loadTenant() {
+              await work('tenant query')
+            }) as TestApp,
+        routers: [
+          new Router('/pets')
+            .guards([
+              async function TenantGuard() {
+                await work('role query')
+                return true
+              },
+              gate,
+            ])
+            .get('/')
+            .handler(async () => {
+              await work('pet query')
+              return 'pets'
+            }),
+        ],
+      })
+      await booted.bootstrap()
+
+      const res = await booted.request('/pets')
+
+      const expected = [
+        'GET /pets > onRequest cors',
+        'GET /pets > onRequest authentication',
+        'onRequest loadTenant > tenant query',
+        'GET /pets > onRequest loadTenant',
+        'guard TenantGuard > role query',
+        'GET /pets > guard TenantGuard',
+        'GET /pets > guard gate',
+        'handler > pet query',
+        'GET /pets > handler',
+        'GET /pets > onSend cors',
+        'GET /pets',
+      ]
+      expect(await res.text()).toBe('pets')
+      expect(await recorded(expected.length)).toEqual(expected)
+    })
+
+    // The plugin records through hooks of its own: a span around each would only measure the measuring.
+    it('have none for the hooks of o11y() itself', async () => {
+      const booted = build({ routers: [pets()] })
+      await booted.bootstrap()
+
+      await booted.request('/pets/7')
+
+      expect(await recorded(2)).toEqual(['GET /pets/:id > handler', 'GET /pets/:id'])
+    })
+
+    // What each point hands its hooks beside the context, and what each hook answers, crosses the span as it is.
+    it('are handed what their point hands them, and the server what they answer', async () => {
+      const failure = new RangeError('broken')
+      const observed: unknown[] = []
+      const booted = build({
+        routers: [
+          new Router('/x')
+            .post('/')
+            .onBeforeValidation((_ctx, body) => ({ ...(body as object), read: true }))
+            .onAfterHandler(async (_ctx, value) => ({ ...(value as object), handled: true }))
+            .onSend((_ctx, payload) => `${String(payload)}!`)
+            .handler(ctx => ctx.req.body()),
+          new Router('/fails')
+            .get('/')
+            .onError((_ctx, err) => void observed.push(err))
+            .handler(() => {
+              throw failure
+            }),
+        ],
+      })
+      await booted.bootstrap()
+
+      const res = await booted.request('/x', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{"id":1}',
+      })
+      await booted.request('/fails')
+
+      expect(await res.text()).toBe('{"id":1,"read":true,"handled":true}!')
+      expect(observed.length).toBe(1)
+      expect(observed[0]).toBe(failure)
+    })
+
+    it('end their span once they have settled, not when they returned a promise', async () => {
+      const entered = Promise.withResolvers<void>()
+      const held = Promise.withResolvers<void>()
+      const booted = build({
+        routers: [
+          new Router('/x').get('/', async () => {
+            entered.resolve()
+            await held.promise
+            return 'ok'
+          }),
+        ],
+      })
+      await booted.bootstrap()
+
+      const pending = booted.request('/x')
+      await entered.promise
+      await new Promise(resolve => setImmediate(resolve))
+      const before = [...h.ended]
+      held.resolve()
+      await pending
+
+      expect(before).toEqual([])
+      expect(await recorded(2)).toEqual(['GET /x > handler', 'GET /x'])
+    })
+
+    const every = ['GET /x > onRequest audit', 'GET /x > guard gate', 'GET /x > handler', 'GET /x']
+    const handlerOnly = ['GET /x > handler', 'GET /x']
+
+    it.each<[string, HTTPPluginConfigurer<O11yHTTPBuilder> | undefined, object | boolean | undefined, string[]]>([
+      ['hooks(false)', o => o.hooks(false), undefined, handlerOnly],
+      ['a route with its hooks off', undefined, { hooks: false }, handlerOnly],
+      ['a route with its hooks on, under hooks(false)', o => o.hooks(false), { hooks: true }, every],
+      [
+        'a route set to true, under a plugin that records nothing',
+        o => o.tracing(false).metrics(false).hooks(false),
+        true,
+        every,
+      ],
+    ])('follow %s', async (_name, plugin, telemetry, expected) => {
+      const booted = build({
+        plugin,
+        customize: a => a.onRequest(audit) as TestApp,
+        routers: [
+          new Router('/x')
+            .config({ telemetry: telemetry as boolean | undefined })
+            .guards([gate])
+            .get('/')
+            .handler(() => 'ok'),
+        ],
+      })
+      await booted.bootstrap()
+
+      await booted.request('/x')
+
+      expect(await recorded(expected.length)).toEqual(expected)
+    })
+
+    it('have none on a route that is not traced', async () => {
+      const { left, resolve } = leaving()
+      const booted = build({
+        routers: [
+          new Router('/x')
+            .config({ telemetry: { tracing: false } })
+            .get('/')
+            .onRequestEnd(resolve)
+            .handler(() => 'ok'),
+        ],
+      })
+      await booted.bootstrap()
+
+      await booted.request('/x')
+      await left.promise
+
+      expect(h.ended).toEqual([])
+    })
+
+    // A refusal is the server working as it should: like the span of a request answered with a 4xx, it is no error.
+    it.each([
+      ['a refusal', false, new ErrHTTPForbidden('no'), 403, 'ErrHTTPForbidden', SpanStatusCode.UNSET, []],
+      ['a refusal thrown at once', true, new ErrHTTPForbidden('no'), 403, 'ErrHTTPForbidden', SpanStatusCode.UNSET, []],
+      ['a failure', false, new RangeError('broken'), 500, 'RangeError', SpanStatusCode.ERROR, ['exception']],
+      [
+        'a failure thrown at once',
+        true,
+        new RangeError('broken'),
+        500,
+        'RangeError',
+        SpanStatusCode.ERROR,
+        ['exception'],
+      ],
+    ])('put %s on their span', async (_what, atOnce, thrown, status, type, code, requestEvents) => {
+      const booted = build({
+        routers: [
+          new Router('/x').get('/', () => {
+            if (atOnce) {
+              throw thrown
+            }
+            return Promise.resolve().then(() => {
+              throw thrown
+            })
+          }),
+        ],
+      })
+      await booted.bootstrap()
+
+      const res = await booted.request('/x')
+
+      const [handler, request] = await h.spans(2)
+      expect(res.status).toBe(status)
+      expect(handler?.name).toBe('handler')
+      expect(handler?.attributes).toEqual({ 'error.type': type })
+      expect(handler?.status.code).toBe(code)
+      expect(handler?.events).toEqual([])
+      expect(request?.events.map(event => event.name)).toEqual(requestEvents)
+    })
+
+    // Once the request has waited, answering through the context sends the answer inside the handler's own call.
+    it('keep an onSend hook under the request when the handler answers through the context', async () => {
+      const booted = build({
+        customize: a => a.onSend(audit) as TestApp,
+        routers: [
+          new Router('/x').get('/', async (ctx: IContext) => {
+            await Promise.resolve()
+            ctx.body('answered')
+          }),
+        ],
+      })
+      await booted.bootstrap()
+
+      const res = await booted.request('/x')
+
+      expect(await res.text()).toBe('answered')
+      expect((await recorded(3)).toSorted()).toEqual(['GET /x', 'GET /x > handler', 'GET /x > onSend audit'])
+    })
+
+    it('have a span in the trace of the request when they run once the answer has left', async () => {
+      const booted = build({
+        routers: [
+          new Router('/x')
+            .get('/')
+            .onRequestEnd(audit)
+            .handler(() => 'ok'),
+        ],
+      })
+      await booted.bootstrap()
+
+      await booted.request('/x')
+
+      expect(await recorded(3)).toEqual(['GET /x > handler', 'GET /x', 'GET /x > onRequestEnd audit'])
+    })
+
+    it('have none for a request no route matched', async () => {
+      const { left, resolve } = leaving()
+      const booted = build({
+        customize: a => a.onRequest(audit).onRequestEnd(resolve) as TestApp,
+        routers: [pets()],
+      })
+      await booted.bootstrap()
+
+      await booted.request('/nowhere')
+      await left.promise
+
+      expect(h.ended.map(span => span.name)).toEqual(['GET'])
+    })
+
+    it('have one span under two o11y() over one route', async () => {
+      const booted = build({
+        routers: [
+          new Router('/x')
+            .use(o11y())
+            .guards([gate])
+            .get('/')
+            .handler(() => 'ok'),
+        ],
+      })
+      await booted.bootstrap()
+
+      await booted.request('/x')
+
+      expect(await recorded(3)).toEqual(['GET /x > guard gate', 'GET /x > handler', 'GET /x'])
+    })
+
+    // A plugin sets baggage this way, for the calls the handler makes.
+    it('run in the context a later plugin set around the handler', async () => {
+      let tenant: string | undefined
+      const booted = build({
+        routers: [
+          new Router('/x')
+            .use(({ server }) => {
+              server.onRoute(route => {
+                const inner = route.handler
+                route.handler = ctx => {
+                  const baggage = propagation.createBaggage({ tenant: { value: 'acme' } })
+                  return context.with(propagation.setBaggage(context.active(), baggage), () => inner(ctx))
+                }
+              })
+            })
+            .get('/')
+            .handler(() => {
+              tenant = propagation.getActiveBaggage()?.getEntry('tenant')?.value
+              return 'ok'
+            }),
+        ],
+      })
+      await booted.bootstrap()
+
+      await booted.request('/x')
+
+      expect(tenant).toBe('acme')
+      expect(await recorded(2)).toEqual(['GET /x > handler', 'GET /x'])
+    })
+
+    // A query builder runs when something subscribes to it, and again for each one that does.
+    it('start lazy work a handler returns once, under the handler', async () => {
+      const subscribed = vi.fn()
+      const booted = build({
+        routers: [
+          new Router('/x').get('/', () => ({
+            then(done: (rows: string) => void) {
+              subscribed()
+              h.tracerProvider.getTracer('app').startSpan('query').end()
+              done('rows')
+            },
+          })),
+        ],
+      })
+      await booted.bootstrap()
+
+      const res = await booted.request('/x')
+
+      expect(await res.text()).toBe('rows')
+      expect(subscribed).toHaveBeenCalledTimes(1)
+      expect(await recorded(3)).toEqual(['handler > query', 'GET /x > handler', 'GET /x'])
+    })
+
+    it('run once when the tracer fails for their span', async () => {
+      const logger: DiagLogger = { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn(), verbose: vi.fn() }
+      diag.setLogger(logger, DiagLogLevel.ERROR)
+      onTestFinished(() => diag.disable())
+      const failure = new Error('tracer down')
+      const handler = vi.fn(() => 'body')
+      const booted = build({
+        feature: o => {
+          h.register()
+          o.meterProvider(h.meterProvider).tracerProvider({
+            getTracer: scope => {
+              const real = h.tracerProvider.getTracer(scope)
+              const startSpan: Tracer['startSpan'] = (name, options, parent) => {
+                if (name === 'handler') {
+                  throw failure
+                }
+                return real.startSpan(name, options, parent)
+              }
+              return { startSpan } as Tracer
+            },
+          })
+        },
+        routers: [new Router('/x').get('/', handler)],
+      })
+      await booted.bootstrap()
+
+      const res = await booted.request('/x')
+
+      expect(await res.text()).toBe('body')
+      expect(handler).toHaveBeenCalledTimes(1)
+      expect(await recorded(1)).toEqual(['GET /x'])
+      expect(vi.mocked(logger.error).mock.calls.flat()).toContain(failure)
+    })
   })
 
   it("records only its router's routes when used on a router", async () => {

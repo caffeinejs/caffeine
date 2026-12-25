@@ -1,8 +1,8 @@
 # @caffeinejs/o11y
 
 OpenTelemetry for CaffeineJS applications, built on the official `@opentelemetry/api`. The `O11y` feature starts the
-OpenTelemetry SDK the application builds, and with `o.manageLifecycle()` shuts it down; the HTTP plugin records one span and one measurement per
-request; `@Traced()` puts a method in a span of its own, `@Counted(...)` adds to a counter each time a method
+OpenTelemetry SDK the application builds, and with `o.manageLifecycle()` shuts it down; the HTTP plugin records a span per
+request, one for each of its hooks and guards and for its handler, and one measurement; `@Traced()` puts a method in a span of its own, `@Counted(...)` adds to a counter each time a method
 completes, `@InFlightCounted(...)` counts the calls in flight, and `@Timed(...)` records how long each call takes.
 Nothing is instrumented unless you ask for it.
 
@@ -159,22 +159,55 @@ adds no status and no `error.type` of its own.
 
 One `http.server.request.duration` measurement, a histogram in seconds, with `http.request.method`, `http.route`,
 `url.scheme`, `http.response.status_code` and, on a 5xx, `error.type`. The span and the measurement cover the same
-interval when both are this plugin's, so the time an exporter spends on the span is in neither. Without
+interval when both are this plugin's, so the time an exporter spends on that span is in neither. Without
 `o.meterProvider(...)`, a meter provider registered with the OpenTelemetry API after start-up is picked up by the next
 measured request.
 
-The span is the active one in the whole request: every plugin's hooks from `onRequest` on, the handler and everything it
-awaits, a streamed body, trailers and the teardown of the request scope. Work the request started stays in its trace after the
-answer has gone. An incoming `traceparent` is continued through the propagator the SDK registered. A context active where
-the server was called, such as around `app.request()` or where it started listening, is not: only an SDK instrumentation's
+Under the span of the request, one span for each hook, each guard and the handler:
+
+```text
+GET /pets/:id
+  onRequest cors
+  onRequest authentication
+  guard TenantGuard
+  handler
+    PetsRepository.get
+  onSend cors
+```
+
+| Field        | Value                                                                                                                                               |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Name         | `handler`, `guard <name>`, or the point of the hook and its name: that of the function, the controller's method, or the class or token of the guard |
+| `error.type` | When it threw: the error's `name`                                                                                                                   |
+| Status       | `ERROR` when it threw, unless it threw an `ErrHTTP` below 500, such as a 403. The exception is on the span of the request                           |
+
+A function with no name is recorded as `anonymous`: pass `function loadTenant(ctx) {}` rather than an arrow function to
+find it in a trace. Not recorded: the body and its validation, a `.vars(...)` function, and the hooks of a request no
+route matched. They show as time between two spans. A plugin that replaces a route's handler after `o11y()` drops the
+handler's span.
+
+A hook, a guard and the handler run with their own span as the active one: an attribute set on the active span goes on
+it, and a span started there is its child, in work left running after the answer has gone too. The span of the request is
+the active one everywhere else: while a generator the handler returned is read, in trailers and in the teardown of the
+request scope. Which span is active in the `pull` of a `ReadableStream` is not fixed. A handler that answers through the
+context instead, such as with `ctx.body(value)`, may send the answer under its own span.
+
+An incoming `traceparent` is continued through the propagator the SDK registered. A context active where the server was
+called, such as around `app.request()` or where it started listening, is not: only an SDK instrumentation's
 server span is. A route that is not traced runs in whatever context was active there.
 
 ### Switches
 
-Application-wide, on the plugin. Both are on by default:
+Application-wide, on the plugin. All are on by default:
+
+| Method        | What it turns off with `false`                                             |
+| ------------- | -------------------------------------------------------------------------- |
+| `o.tracing()` | Every span                                                                 |
+| `o.metrics()` | The duration                                                               |
+| `o.hooks()`   | The spans of the hooks and guards. The request and its handler keep theirs |
 
 ```ts
-app.use(o11y(o => o.tracing(true).metrics(false)))
+app.use(o11y(o => o.hooks(false)))
 ```
 
 Per route, with the `telemetry` route option, or `@RouteTelemetry(...)` on a controller or a method, over the plugin's
@@ -481,7 +514,7 @@ Each measurement carries these attributes. An attribute of either name in the op
 | `ErrFeatureNotInstalled`: `Cannot use feature "o11y": it is not installed`                                                                            | Install `O11y(...)` on the application before using `o11y()`                                                                                                                                                                                                                                      |
 | `ErrConfiguration`: `Cannot trace HTTP requests: no OpenTelemetry context manager is registered, ...`                                                 | Register one before the application starts (see [Context manager](#context-manager)); or turn tracing off with `o11y(o => o.tracing(false))`                                                                                                                                                      |
 | `ErrTelemetrySDKRegistered`: `Cannot start the OpenTelemetry SDK: a tracer provider, a meter provider or a context manager is already registered ...` | Leave out `o.sdk(...)` to record through the SDK already registered; or call `o.manageLifecycle()` on the `O11y` of the application that started the other SDK, and close it first; or shut that SDK down and clear the OpenTelemetry API yourself; or give that SDK to `O11y((o) => o.sdk(...))` |
-| `ErrConfiguration`: `Cannot serve "GET /x": "spans" is not a telemetry setting`                                                                       | Use `tracing` or `metrics`                                                                                                                                                                                                                                                                        |
+| `ErrConfiguration`: `Cannot serve "GET /x": "spans" is not a telemetry setting`                                                                       | Use `tracing`, `metrics` or `hooks`                                                                                                                                                                                                                                                               |
 | `ErrConfiguration`: `Cannot serve "GET /x": its telemetry setting must be a boolean or an object of ...`                                              | Write `.config({ telemetry: false })`, or `@RouteTelemetry(false)` on a controller or a method                                                                                                                                                                                                    |
 | `ErrConfiguration`: `Cannot record HTTP request durations: durationBuckets(...) takes finite, non-negative boundaries ...`                            | Pass finite, non-negative durations in ascending order                                                                                                                                                                                                                                            |
 | `ErrInvalidDecorator`: `Cannot trace "m": @Traced is on a static method, which is never woven`                                                        | Move `@Traced()` to a public instance method                                                                                                                                                                                                                                                      |

@@ -2646,3 +2646,32 @@ describe('HTTPIdempotencyContext', () => {
     await container.dispose()
   })
 })
+
+// A trace names each hook after its function: one with no name says nothing about the plugin that was slow.
+it('names every hook idempotency() adds after itself', async () => {
+  const asked: string[] = []
+  await start(
+    [
+      new Router('/orders')
+        .config({ idempotency: {} })
+        .post('/')
+        .handler(() => 'placed') as unknown as Router,
+    ],
+    {
+      after: app =>
+        void app.onRoute(route => {
+          route.trace = (point, name, run) => {
+            asked.push(`${point} ${name}`)
+            return run
+          }
+        }),
+    },
+  )
+
+  expect(asked.toSorted()).toEqual([
+    'onBeforeHandler idempotency',
+    'onRequestEnd idempotency',
+    'onSend idempotency',
+    'onSend idempotency',
+  ])
+})

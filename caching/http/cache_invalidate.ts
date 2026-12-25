@@ -72,17 +72,19 @@ export function attachCacheInvalidateHook(route: RouteDefinition, opts: CacheInv
   const evicts = (ctx: IContext): boolean => evictOnError || (ctx.statusCode >= 200 && ctx.statusCode < 400)
 
   if (typeof opts.tags !== 'function' && !evictOnError) {
-    route.onSend(ctx => (evicts(ctx) ? evict(ctx, tagsOf(ctx.req)) : undefined))
+    route.onSend(function cacheInvalidate(ctx) {
+      return evicts(ctx) ? evict(ctx, tagsOf(ctx.req)) : undefined
+    })
     return
   }
 
   // Named before the handler runs: a function that throws then fails a request that has changed nothing yet, and a
   // request a guard or validation refused has no tags, so it evicts nothing whatever its status.
   const named = new WeakMap<IContext, readonly string[]>()
-  route.onBeforeHandler(ctx => {
+  route.onBeforeHandler(function cacheInvalidate(ctx) {
     named.set(ctx, tagsOf(ctx.req))
   })
-  route.onSend(ctx => {
+  route.onSend(function cacheInvalidate(ctx) {
     const tags = named.get(ctx)
     return tags !== undefined && tags.length > 0 && evicts(ctx) ? evict(ctx, tags) : undefined
   })

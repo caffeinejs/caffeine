@@ -20,15 +20,17 @@ import { sessionHeader, signInWithGithub, stubGithub } from './util/testing/gith
 
 const TRACEPARENT = '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01'
 
-// Collects every ended span, and resolves `spans(count)` once that many have ended.
+// Collects every ended span, and resolves `spans(count)` once that many requests have ended theirs, which is the last one
+// of a request but for the hooks that run after its answer.
 function spanLatch(): SpanProcessor & { ended: ReadableSpan[]; spans(count: number): Promise<ReadableSpan[]> } {
   const ended: ReadableSpan[] = []
+  const requests = () => ended.filter(span => span.kind === SpanKind.SERVER).length
   let waiters: Array<{ count: number; resolve: (spans: ReadableSpan[]) => void }> = []
 
   return {
     ended,
     spans: count => {
-      if (ended.length >= count) {
+      if (requests() >= count) {
         return Promise.resolve(ended)
       }
       const { promise, resolve } = Promise.withResolvers<ReadableSpan[]>()
@@ -38,8 +40,8 @@ function spanLatch(): SpanProcessor & { ended: ReadableSpan[]; spans(count: numb
     onStart: () => undefined,
     onEnd: span => {
       ended.push(span)
-      const ready = waiters.filter(waiter => ended.length >= waiter.count)
-      waiters = waiters.filter(waiter => ended.length < waiter.count)
+      const ready = waiters.filter(waiter => requests() >= waiter.count)
+      waiters = waiters.filter(waiter => requests() < waiter.count)
       for (const waiter of ready) {
         waiter.resolve(ended)
       }
@@ -50,7 +52,13 @@ function spanLatch(): SpanProcessor & { ended: ReadableSpan[]; spans(count: numb
 }
 
 function serverSpan(spans: readonly ReadableSpan[]): ReadableSpan | undefined {
-  return spans.find(span => span.kind === SpanKind.SERVER)
+  return spans.findLast(span => span.kind === SpanKind.SERVER)
+}
+
+// The names from `span` up to the span of its request.
+function lineage(spans: readonly ReadableSpan[], span: ReadableSpan | undefined): string[] {
+  const parent = spans.find(other => other.spanContext().spanId === span?.parentSpanContext?.spanId)
+  return span === undefined ? [] : [span.name, ...lineage(spans, parent)]
 }
 
 // A reader whose export interval never fires: a test collects it when it wants to read it.
@@ -118,17 +126,17 @@ describe('telemetry', () => {
   const reader = memoryReader()
   let app: PetstoreApp
 
-  // One request, and the `count` spans it ended: its server span and the repository's, unless the repository has none.
-  async function traced(
-    path: string,
-    init?: RequestInit,
-    count = 2,
-  ): Promise<{ res: Response; spans: ReadableSpan[] }> {
-    const before = latch.ended.length
+  // How many requests have ended their span.
+  const requests = (): number => latch.ended.filter(span => span.kind === SpanKind.SERVER).length
+
+  // One request, and the spans of its trace.
+  async function traced(path: string, init?: RequestInit): Promise<{ res: Response; spans: ReadableSpan[] }> {
+    const before = requests()
     const res = await app.request(path, init)
     await res.arrayBuffer()
-    const spans = (await latch.spans(before + count)).slice(before)
-    return { res, spans }
+    const spans = await latch.spans(before + 1)
+    const traceId = serverSpan(spans)?.spanContext().traceId
+    return { res, spans: spans.filter(span => span.spanContext().traceId === traceId) }
   }
 
   // Signs in against a stubbed GitHub. Two requests, and the server span of each ends after its response: both are
@@ -136,7 +144,7 @@ describe('telemetry', () => {
   async function signIn(): Promise<Record<string, string>> {
     stubGithub()
     try {
-      const before = latch.ended.length
+      const before = requests()
       const session = await signInWithGithub(app)
       await latch.spans(before + 2)
       return sessionHeader(session)
@@ -158,13 +166,11 @@ describe('telemetry', () => {
     const { res, spans } = await traced('/pets')
 
     const server = serverSpan(spans)
-    const repository = spans.find(span => span.kind !== SpanKind.SERVER)
+    const repository = spans.find(span => span.name === 'PetsRepository.list')
     expect(res.status).toBe(200)
     expect(server?.name).toBe('GET /pets')
     expect(server?.attributes['http.response.status_code']).toBe(200)
-    expect(repository?.name).toBe('PetsRepository.list')
-    expect(repository?.spanContext().traceId).toBe(server?.spanContext().traceId)
-    expect(repository?.parentSpanContext?.spanId).toBe(server?.spanContext().spanId)
+    expect(lineage(spans, repository)).toEqual(['PetsRepository.list', 'handler', 'GET /pets'])
   })
 
   it("continues the caller's trace and sends it back", async () => {
@@ -197,13 +203,16 @@ describe('telemetry', () => {
   it('records nothing for the home page, which turned telemetry off', async () => {
     // Taken before the home page, so a span it ended would be among the ones read below.
     const before = latch.ended.length
+    const requested = requests()
     const home = await app.request('/')
     await home.arrayBuffer()
     const pets = await app.request('/pets')
     await pets.arrayBuffer()
 
-    const spans = (await latch.spans(before + 2)).slice(before)
-    expect(spans.map(span => span.name)).toEqual(['PetsRepository.list', 'GET /pets'])
+    const spans = (await latch.spans(requested + 1)).slice(before)
+    const server = serverSpan(spans)
+    expect(server?.name).toBe('GET /pets')
+    expect(new Set(spans.map(span => span.spanContext().traceId))).toEqual(new Set([server?.spanContext().traceId]))
     expect(home.status).toBe(200)
     expect(home.headers.has('traceresponse')).toBe(false)
     expect(await measured(reader, '/')).toBe(0)
@@ -231,8 +240,8 @@ describe('telemetry', () => {
 
     await traced('/pets')
     await traced('/pets', { method: 'QUERY', headers: { 'content-type': 'application/json' }, body: '{}' })
-    await traced('/pets/019b4132-70aa-764f-b315-e2803d882a24', undefined, 1)
-    await traced('/inventories', { headers: session }, 1)
+    await traced('/pets/019b4132-70aa-764f-b315-e2803d882a24')
+    await traced('/inventories', { headers: session })
 
     expect(await timed()).toEqual({
       list: before['list']! + 1,
@@ -286,15 +295,11 @@ describe('telemetry', () => {
       Object.assign(new Error('Unique constraint failed'), { name: 'PrismaClientKnownRequestError' }),
     )
     const register = () =>
-      traced(
-        '/users',
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ username: 'octocat', email: 'octocat@example.com', password: 'correct horse' }),
-        },
-        1,
-      )
+      traced('/users', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'octocat', email: 'octocat@example.com', password: 'correct horse' }),
+      })
 
     const created = await register()
     await register()
@@ -360,11 +365,11 @@ describe('telemetry', () => {
     )
 
     const spansOf = ({ spans }: { spans: ReadableSpan[] }) => ({
-      server: serverSpan(spans),
+      spans,
       order: spans.find(span => span.name === 'orders.place'),
     })
-    for (const { server, order } of [spansOf(placed), spansOf(refused)]) {
-      expect(order?.parentSpanContext?.spanId).toBe(server?.spanContext().spanId)
+    for (const { spans, order } of [spansOf(placed), spansOf(refused)]) {
+      expect(lineage(spans, order)).toEqual(['orders.place', 'handler', 'POST /orders'])
       expect(order?.attributes['petstore.pet.id']).toBe(petId)
     }
     expect(spansOf(placed).order?.status.code).toBe(SpanStatusCode.UNSET)
@@ -379,7 +384,7 @@ describe('a second application in the same process', () => {
     const a = petstore(first.latch, first.reader)
     await a.bootstrap()
     await (await a.request('/pets')).arrayBuffer()
-    await first.latch.spans(2)
+    await first.latch.spans(1)
     await a.close()
 
     const second = { latch: spanLatch(), reader: memoryReader() }
@@ -388,7 +393,7 @@ describe('a second application in the same process', () => {
       await b.bootstrap()
       await (await b.request('/pets')).arrayBuffer()
 
-      const spans = await second.latch.spans(2)
+      const spans = await second.latch.spans(1)
       expect(serverSpan(spans)?.name).toBe('GET /pets')
       expect(await measured(second.reader, '/pets')).toBe(1)
     } finally {
