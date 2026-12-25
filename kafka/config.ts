@@ -617,12 +617,14 @@ export interface AdminClient {
  * to drive the integration without a broker.
  */
 export interface KafkaClients {
-  /** `instance` is the name of the Kafka instance the client belongs to. */
-  createProducer(config: ResolvedKafkaConfig, instance: string): LibraryProducer
-  /** `config.consumer` holds the settings of the consumer to create: its listener's, over the instance's. */
+  createProducer(config: ResolvedKafkaConfig): LibraryProducer
+  /**
+   * `config.consumer` holds the settings of the consumer to create: its listener's, over the instance's. `instance` is
+   * the name of the Kafka instance it belongs to.
+   */
   createConsumer(config: ResolvedKafkaConfig, groupID: string, instance: string): ConsumerClient
   /** Creates an admin client for topic provisioning. Optional — fakes/minimal setups may omit it. */
-  createAdmin?(config: ResolvedKafkaConfig, instance: string): AdminClient
+  createAdmin?(config: ResolvedKafkaConfig): AdminClient
 }
 
 export const isPositiveInteger = (value: number): boolean => Number.isSafeInteger(value) && value > 0

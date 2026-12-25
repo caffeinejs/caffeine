@@ -6,6 +6,7 @@ import {
   defaultProducerStreamOptions,
   kValidateOptions,
   noopSerializer,
+  producerSendsChannel,
   type ProduceOptions,
   type ProduceResult,
   ProducerStream,
@@ -25,7 +26,6 @@ import {
   withoutUnset,
 } from './config.js'
 import { ErrKafkaSend } from './errors.js'
-import { type KafkaSendContext, type KafkaSendRecord, sendChannel, traced } from './observability/observability.js'
 import type { KafkaRuntime } from './runtime.js'
 import { kSend, kSendBytes } from './symbols.js'
 
@@ -51,12 +51,26 @@ class BatchStream extends ProducerStream<string, unknown, string, KafkaHeaderVal
   }
 }
 
+// What the library's producer gets. A tracer writes its headers in place, only a plain object carries them, and
+// `@platformatic/kafka-opentelemetry` throws on a null key: under one, the producer gets copies, so the caller's
+// records and header objects stay as they were.
+function outbound(records: readonly KafkaOutboundMessage[]): KafkaOutboundMessage[] {
+  if (!producerSendsChannel.start.hasSubscribers) {
+    return [...records]
+  }
+  return records.map(record => ({
+    ...record,
+    key: record.key ?? undefined,
+    headers: record.headers instanceof Map ? Object.fromEntries(record.headers) : { ...record.headers },
+  }))
+}
+
 /**
  * A producer of one Kafka instance. It wraps the library's `Producer`, which it creates lazily on first send, so
  * constructing the `KafkaProducer` (which happens eagerly at container init) never opens a broker connection.
  *
- * Its sends take the instance's producer settings, each one overridable per send, run inside the `send` tracing
- * channel and fail as {@link ErrKafkaSend}. What it does not wrap is reached through {@link KafkaProducer.producer}.
+ * Its sends take the instance's producer settings, each one overridable per send, and fail as {@link ErrKafkaSend}.
+ * What it does not wrap is reached through {@link KafkaProducer.producer}.
  */
 export class KafkaProducer {
   readonly #runtime: KafkaRuntime
@@ -71,13 +85,13 @@ export class KafkaProducer {
   /**
    * The library's producer, created on first use, for what this `KafkaProducer` does not wrap: send planning,
    * metadata and client state. Its sends take the instance's producer settings, `acks` included, and are neither
-   * traced, nor wrapped in {@link ErrKafkaSend}, nor reported to `onSendError`.
+   * wrapped in {@link ErrKafkaSend} nor reported to `onSendError`.
    *
    * `beginTransaction()` is reachable here, and this package does not support transactions yet. Closing this producer
    * closes it for this `KafkaProducer` too.
    */
   producer(): LibraryProducer {
-    this.#producer ??= this.#runtime.clients.createProducer(this.#runtime.config, this.#runtime.name)
+    this.#producer ??= this.#runtime.clients.createProducer(this.#runtime.config)
     return this.#producer
   }
 
@@ -133,13 +147,12 @@ export class KafkaProducer {
 
   /**
    * The library's streaming send: a `Writable` that batches the records written to it and sends each batch with the
-   * given settings. Each batch is sent as {@link KafkaProducer.send} sends it: traced, and failing as
-   * {@link ErrKafkaSend}, which `onSendError` is told. It is sent in the async context the stream was opened in, not in
-   * a writer's: under `instrumentKafka()`, its span is a child of the span active there. Open a stream that several
-   * requests share outside all of them, or each record carries the trace and baggage of the one that opened it. A
-   * failed batch destroys the stream with that error and the records it still held are not sent, so listen for `error`
-   * or use `pipeline()`. {@link KafkaProducer.close} ends the streams still open; the stream is not counted in
-   * `producer().streamsCount`.
+   * given settings. A batch that fails does so as {@link ErrKafkaSend}, which `onSendError` is told. Each is sent in
+   * the async context the stream was opened in, not in a writer's: the send spans of its records are children of the
+   * span active there. Open a stream that several requests share outside all of them, or each record carries the trace
+   * and baggage of the one that opened it. A failed batch destroys the stream with its error and the records it still
+   * held are not sent, so listen for `error` or use `pipeline()`. {@link KafkaProducer.close} ends the streams still
+   * open; the stream is not counted in `producer().streamsCount`.
    *
    * @throws UserError (the library's) under `client.strict` for an option the library refuses.
    */
@@ -176,7 +189,7 @@ export class KafkaProducer {
   // Sends a record as given, unwrapped and unreported. Internal: the engine forwards a retry or dead letter this way
   // when it has no bytes to forward, and reports a failure itself.
   async [kSend](message: KafkaOutboundMessage): Promise<void> {
-    await this.#publish([message], messages => this.producer().send({ messages }))
+    await this.producer().send({ messages: outbound([message]) })
   }
 
   // A stream's batch goes through the producer the stream was opened on, anything else through the current one.
@@ -186,50 +199,12 @@ export class KafkaProducer {
     producer?: LibraryProducer,
   ): Promise<ProduceResult> {
     try {
-      return await this.#publish(records, messages => (producer ?? this.producer()).send({ messages, ...options }))
+      return await (producer ?? this.producer()).send({ messages: outbound(records), ...options })
     } catch (error) {
       const failure = new ErrKafkaSend(records, sendFailure(error), { cause: error })
       this.#report(failure)
       throw failure
     }
-  }
-
-  // Sends the records inside the `send` channel. A subscriber sees one view per record, which can read the record
-  // as given and add a header: the producer gets private copies, so the caller's records and header objects stay as
-  // they were.
-  async #publish(
-    records: readonly KafkaOutboundMessage[],
-    send: (records: KafkaOutboundMessage[]) => Promise<ProduceResult>,
-  ): Promise<ProduceResult> {
-    if (!sendChannel.hasSubscribers) {
-      return send([...records])
-    }
-    const copies = records.map(record => ({
-      ...record,
-      headers: new Map<string, KafkaHeaderValue | undefined>(
-        record.headers instanceof Map ? record.headers : Object.entries(record.headers ?? {}),
-      ),
-    }))
-    const views = copies.map((copy, index): KafkaSendRecord => {
-      const view = {
-        topic: copy.topic,
-        setHeader: (name: string, value: KafkaHeaderValue): void => {
-          copy.headers.set(name, typeof value === 'string' ? value : Buffer.from(value))
-        },
-      }
-      Object.defineProperty(view, 'message', { value: records[index], enumerable: false })
-      return Object.freeze(view) as KafkaSendRecord
-    })
-    const ctx: KafkaSendContext = { instance: this.#runtime.name, records: Object.freeze(views) }
-    let result: ProduceResult = {}
-    await traced(
-      sendChannel,
-      () => ctx,
-      async () => {
-        result = await send(copies)
-      },
-    )
-    return result
   }
 
   // The hook only observes: neither its throw nor its rejection reaches the caller or the process.
@@ -255,18 +230,14 @@ export class KafkaProducer {
     headers: Map<string, KafkaHeaderValue | undefined> | Record<string, KafkaHeaderValue>
   }): Promise<void> {
     const config = this.#runtime.config
-    this.#bytesProducer ??= this.#runtime.clients.createProducer(
-      {
-        ...config,
-        serializers: { ...config.serializers, key: noopSerializer, value: noopSerializer } as KafkaSerializers,
-      },
-      this.#runtime.name,
-    )
+    this.#bytesProducer ??= this.#runtime.clients.createProducer({
+      ...config,
+      serializers: { ...config.serializers, key: noopSerializer, value: noopSerializer } as KafkaSerializers,
+    })
     const producer = this.#bytesProducer
     // A tombstone reaches here as undefined, which the library's strict mode refuses; null writes the same bytes.
-    await this.#publish([{ ...message, value: message.value ?? null } as unknown as KafkaOutboundMessage], messages =>
-      producer.send({ messages }),
-    )
+    const record = { ...message, value: message.value ?? null } as unknown as KafkaOutboundMessage
+    await producer.send({ messages: outbound([record]) })
   }
 
   /**

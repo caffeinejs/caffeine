@@ -164,38 +164,17 @@ expectTypeOf<kafka.KafkaCompression>().toEqualTypeOf<'none' | 'gzip' | 'snappy' 
 type SchemaProducer = NonNullable<InferConfig<typeof KafkaConfigSchema>['producer']>
 expectTypeOf<NonNullable<SchemaProducer['compression']>>().toEqualTypeOf<kafka.KafkaCompression>()
 
-// The observability names are published with the entry, and none of the channels the package publishes on.
-expectTypeOf(kafka.KAFKA_CHANNELS).toEqualTypeOf<{
-  readonly send: 'caffeinejs:kafka:send'
-  readonly handle: 'caffeinejs:kafka:handle'
-  readonly failure: 'caffeinejs:kafka:failure'
-  readonly lag: 'caffeinejs:kafka:lag'
-}>()
+// What a hook gets is published with the entry.
 expectTypeOf<kafka.KafkaFailure['stage']>().toEqualTypeOf<kafka.KafkaFailureStage>()
 expectTypeOf<kafka.KafkaFailureStage>().toEqualTypeOf<'retry' | 'recover' | 'forward' | 'dead-letter' | 'recoverer'>()
 expectTypeOf<kafka.KafkaErrorDetail>().toEqualTypeOf<'minimal' | 'message' | 'debug'>()
-expectTypeOf<kafka.KafkaHandleContext>().toExtend<kafka.KafkaRecordEvent>()
 expectTypeOf<kafka.KafkaFailure>().toExtend<kafka.KafkaRecordEvent>()
-expectTypeOf<kafka.KafkaHandleContext['wrap']>().toEqualTypeOf<(runner: kafka.KafkaDeliveryRunner) => void>()
-expectTypeOf<kafka.KafkaDeliveryRunner>().toEqualTypeOf<<T>(fn: () => T) => T>()
-expectTypeOf<keyof kafka.KafkaSendRecord>().toEqualTypeOf<'topic' | 'message' | 'setHeader'>()
-expectTypeOf<kafka.KafkaSendContext['records']>().toEqualTypeOf<readonly kafka.KafkaSendRecord[]>()
-expectTypeOf<keyof kafka.KafkaPartitionLag>().toEqualTypeOf<'topic' | 'partition' | 'lag'>()
-expectTypeOf<kafka.KafkaLagMessage['partitions']>().toEqualTypeOf<readonly kafka.KafkaPartitionLag[]>()
 
-// @ts-expect-error — the channels are the package's own.
-// oxlint-disable-next-line import/namespace -- the name is not exported, which is what is tested
-void kafka.sendChannel
-
-// @ts-expect-error — nor is the helper that publishes on them.
-// oxlint-disable-next-line import/namespace -- the name is not exported, which is what is tested
-void kafka.traced
-
-// @ts-expect-error — nor is the error view the log lines use.
+// @ts-expect-error — the error view the log lines use is the package's own.
 // oxlint-disable-next-line import/namespace -- the name is not exported, which is what is tested
 void kafka.errorView
 
-// @ts-expect-error — nor is the tag the package puts on its clients.
+// @ts-expect-error — nor is the tag the package puts on its consumers.
 // oxlint-disable-next-line import/namespace -- the name is not exported, which is what is tested
 void kafka.KafkaClientOwner
 

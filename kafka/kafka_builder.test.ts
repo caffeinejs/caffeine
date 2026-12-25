@@ -28,7 +28,6 @@ import { ErrKafkaInvalidDuration } from './errors.js'
 import type { KafkaConfigurer } from './feature.js'
 import type { KafkaBuilder } from './kafka_builder.js'
 import { RecordingLogger } from './log.testkit.js'
-import { KafkaClientOwner } from './observability/observability.js'
 import { startRegistry } from './schema_registry.testkit.js'
 import { IKafkaAdmin, IKafkaProducer } from './symbols.js'
 
@@ -1583,7 +1582,7 @@ describe('admin client', () => {
     expect(admin).toBeInstanceOf(Admin)
   })
 
-  it("builds the admin from the instance's client id and tags it with the instance", async ({ onTestFinished }) => {
+  it("builds the admin from the instance's client id", async ({ onTestFinished }) => {
     const broker = new FakeBroker()
     const app = createApplication().install(
       KafkaWithClients(broker.clients(), k => k.brokers('b:9092').clientID('svc')),
@@ -1594,8 +1593,6 @@ describe('admin client', () => {
     const admin = app.container.get(KafkaAdmin)
 
     expect(admin.clientId).toBe('svc')
-    expect(admin.context).toBeInstanceOf(KafkaClientOwner)
-    expect(admin.context).toStrictEqual(new KafkaClientOwner('default'))
   })
 
   it("opens the admin's connections with the instance's client settings, on the first request only", async ({
@@ -1636,7 +1633,6 @@ describe('admin client', () => {
 
     expect(named).not.toBe(app.container.get(KafkaAdmin))
     expect(named.clientId).toBe('orders-svc')
-    expect(named.context).toStrictEqual(new KafkaClientOwner('orders'))
     expect(app.container.get(IKafkaAdmin('orders'))).toBe(named)
   })
 

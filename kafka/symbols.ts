@@ -64,3 +64,6 @@ export const kSendBytes = Symbol('@caffeinejs/kafka:send-bytes')
 
 /** Internal: sends a record as given, unwrapped and never reported to `onSendError`. The engine forwards with it. */
 export const kSend = Symbol('@caffeinejs/kafka:send')
+
+/** Internal: where `wrap` leaves, on the event it was given, a function that hears each failure of that delivery. */
+export const kOnFailure = Symbol('@caffeinejs/kafka:on-failure')

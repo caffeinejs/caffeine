@@ -319,33 +319,23 @@ describe('client options', () => {
     clientId: 'svc',
   })
 
-  it('tags the producer, each consumer and the admin client with their instance, and a consumer with its group', async () => {
+  it('tags each consumer with its instance and its group', async () => {
     const created: Array<{ type: string; instance: { context: unknown } }> = []
     const collect = (event: unknown): void => {
       created.push(event as (typeof created)[number])
     }
     subscribe(instancesChannel.name, collect)
     try {
-      const producer = defaultKafkaClients.createProducer(config, 'orders')
       const consumer = defaultKafkaClients.createConsumer(config, 'g1', 'orders')
-      const admin = defaultKafkaClients.createAdmin!(config, 'orders')
-      await producer.close(true)
       await consumer.close(true)
-      await admin.close()
     } finally {
       unsubscribe(instancesChannel.name, collect)
     }
 
-    const owners = (['producer', 'consumer', 'admin'] as const).map(type => {
-      const events = created.filter(event => event.type === type)
-      expect(events).toHaveLength(1)
-      return events[0]!.instance.context
-    })
-    for (const owner of owners) {
-      expect(owner).toBeInstanceOf(KafkaClientOwner)
-    }
-    expect(owners.map(owner => (owner as KafkaClientOwner).instance)).toEqual(['orders', 'orders', 'orders'])
-    expect(owners.map(owner => (owner as KafkaClientOwner).groupID)).toEqual([undefined, 'g1', undefined])
+    const consumers = created.filter(event => event.type === 'consumer')
+    expect(consumers).toHaveLength(1)
+    expect(consumers[0]!.instance.context).toBeInstanceOf(KafkaClientOwner)
+    expect(consumers[0]!.instance.context).toStrictEqual(new KafkaClientOwner('orders', 'g1'))
   })
 
   it('shares one connection shape across producer, consumer and admin', () => {
@@ -460,7 +450,7 @@ describe('client options', () => {
     'prints no secret from the producer the KafkaProducer exposes, even with console.dir, given %s',
     async (_name, tls, secrets) => {
       const keyed = resolve({ sasl: { mechanism: 'PLAIN', username: 'u', password: PASSWORD }, tls })
-      const producer = defaultKafkaClients.createProducer(keyed, 'default')
+      const producer = defaultKafkaClients.createProducer(keyed)
       try {
         for (const printed of [dir(producer), inspect(producer, { depth: Infinity, showHidden: true })]) {
           expect(printed).not.toContain(PASSWORD)
@@ -726,14 +716,14 @@ describe('client options', () => {
       },
     })
     const consumer = defaultKafkaClients.createConsumer(strict, 'g', 'default')
-    const admin = defaultKafkaClients.createAdmin!(strict, 'default')
+    const admin = defaultKafkaClients.createAdmin!(strict)
     await consumer.close(true)
     await admin.close()
 
     // Past the start-up check, only the library's strict mode refuses a client id with a space.
     const refused = { ...resolve({ client: { strict: true } }), clientId: 'two words' }
     expect(() => defaultKafkaClients.createConsumer(refused, 'g', 'default')).toThrow(UserError)
-    expect(() => defaultKafkaClients.createAdmin!(refused, 'default')).toThrow(UserError)
+    expect(() => defaultKafkaClients.createAdmin!(refused)).toThrow(UserError)
   })
 
   it('sends a record in strict mode, which refuses only one without a value', async () => {
@@ -745,7 +735,7 @@ describe('client options', () => {
       },
       { serializers: { key: stringSerializer, value: noopSerializer }, deserializers: defaultDeserializers },
     )
-    const producer = defaultKafkaClients.createProducer(strict, 'default')
+    const producer = defaultKafkaClients.createProducer(strict)
     const send = (value: Buffer | undefined) =>
       producer.send({ messages: [{ topic: 't', value, key: undefined, headers: undefined }], acks: 1 })
     try {
@@ -835,7 +825,6 @@ describe('client settings on a connection', () => {
         { producer: unretried, ...settings, brokers: broker },
         { serializers: defaultSerializers, deserializers: defaultDeserializers },
       ),
-      'default',
     )
     try {
       return await producer.send({ messages: [record], acks: 1 }).catch((error: unknown) => {
@@ -879,7 +868,6 @@ describe('client settings on a connection', () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       const producer = defaultKafkaClients.createProducer(
         resolve({ producer: { ...unretried, ...limit }, client: { requestTimeout: 2 * Second, socketFactory } }),
-        'default',
       )
       const send = () => producer.send({ messages: [record], acks: 1 }).catch((error: unknown) => error)
       try {
@@ -993,7 +981,7 @@ describe('client settings on a connection', () => {
       registry: { getSingleMetric: (name: string) => names.get(name) },
     } as unknown as NonNullable<KafkaClientOptions['metrics']>
     const measured = resolve({ client: { metrics, strict: true } })
-    const producers = [1, 2].map(() => defaultKafkaClients.createProducer(measured, 'default'))
+    const producers = [1, 2].map(() => defaultKafkaClients.createProducer(measured))
     const consumer = defaultKafkaClients.createConsumer(measured, 'g', 'default')
 
     expect(values.get('kafka_producers')).toBe(2)
@@ -1022,9 +1010,9 @@ describe('client settings on a connection', () => {
       },
       { serializers: defaultSerializers, deserializers: defaultDeserializers },
     )
-    const producer = defaultKafkaClients.createProducer(proxied, 'default')
+    const producer = defaultKafkaClients.createProducer(proxied)
     const consumer = defaultKafkaClients.createConsumer(proxied, 'g', 'default')
-    const admin = defaultKafkaClients.createAdmin!(proxied, 'default')
+    const admin = defaultKafkaClients.createAdmin!(proxied)
 
     for (const [use, close] of [
       [() => producer.send({ messages: [record], acks: 1 }), () => producer.close(true)],
@@ -1090,19 +1078,19 @@ describe('client settings on a connection', () => {
       }
     }
     for (const replicas of [undefined, 1]) {
-      const admin = defaultKafkaClients.createAdmin!(strict, 'default')
+      const admin = defaultKafkaClients.createAdmin!(strict)
       await reach(
         () => admin.createTopics([{ topic: 't', partitions: 1, replicas }]),
         () => admin.close(),
       )
     }
-    const admin = defaultKafkaClients.createAdmin!(strict, 'default')
+    const admin = defaultKafkaClients.createAdmin!(strict)
     await reach(
       () => admin.partitionCounts!(['t']),
       () => admin.close(),
     )
     // An idempotent producer asks for its id first, with the options of the send.
-    const producer = defaultKafkaClients.createProducer(resolve({ client: strict.client }), 'default')
+    const producer = defaultKafkaClients.createProducer(resolve({ client: strict.client }))
     await reach(
       () => producer.send({ messages: [{ ...record, headers: new Map([['h', undefined]]) }], acks: -1 }),
       () => producer.close(true),
@@ -1183,7 +1171,7 @@ describe('defaultKafkaClients admin', () => {
   const withAdmin = async (
     run: (admin: ReturnType<NonNullable<typeof defaultKafkaClients.createAdmin>>) => unknown,
   ) => {
-    const admin = defaultKafkaClients.createAdmin!(config, 'default')
+    const admin = defaultKafkaClients.createAdmin!(config)
     try {
       return await run(admin)
     } finally {

@@ -397,20 +397,6 @@ export class FakeBroker {
     }
   }
 
-  /** Fires `consumer:lag` with `{ groupID, detail: lag }` to the live consumers of `groupID` only. */
-  fireLag(groupID: string, lag: Map<string, bigint[]>): void {
-    for (const consumer of this.#liveConsumers) {
-      if (consumer.groupID !== groupID) {
-        continue
-      }
-      for (const [registered, listener] of consumer.listeners) {
-        if (registered === 'consumer:lag') {
-          listener({ groupID, detail: lag } as { groupID: string })
-        }
-      }
-    }
-  }
-
   /** Fires `lost` with `{ groupID, error }` to the live consumers of `groupID` only: their group membership is gone. */
   loseGroup(groupID: string, error: unknown): void {
     for (const consumer of this.#liveConsumers) {

@@ -13,7 +13,7 @@ import type { Duration } from '@caffeinejs/std/duration'
 import type { ConfluentSchemaRegistry } from '@platformatic/kafka'
 
 import { KafkaAdmin } from './admin.js'
-import { adminOptions, defaultDeserializers, defaultSerializers } from './clients.js'
+import { connectionOptions, defaultDeserializers, defaultSerializers } from './clients.js'
 import {
   type KafkaConsumerConfig,
   type KafkaProducerConfig,
@@ -405,8 +405,9 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * How often each main consumer of this instance reports its lag, on the `lag` channel. Unset: not monitored. Each run
-   * asks the broker for the topics' end offsets. Replaces any `lagInterval` the block sets.
+   * How often each main consumer of this instance reports its lag, to `observeLag` of `@caffeinejs/kafka/otel` and as
+   * the `consumer:lag` event of `KafkaListenerContainer`. Unset: not monitored. Each run asks the broker for the
+   * topics' end offsets. Replaces any `lagInterval` the block sets.
    */
   lagInterval(interval: Duration): this {
     this.#lagInterval = interval
@@ -424,9 +425,9 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Observes every failure of a record, once per failure and at every stage (`KafkaFailureStage`), with the
-   * failure channel's payload: for logs and metrics. It gets the original error, whatever `errorDetail` says. It cannot
-   * change the outcome, and it is not awaited: what it throws, or a promise it returns rejects with, is ignored.
+   * Observes every failure of a record, once per failure and at every stage (`KafkaFailureStage`): for logs and
+   * metrics. It gets the original error, whatever `errorDetail` says. It cannot change the outcome, and it is not
+   * awaited: what it throws, or a promise it returns rejects with, is ignored.
    *
    * A batch that fails as a whole is one call, and `failure.records` holds all its records.
    */
@@ -452,8 +453,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
    * `fn`. Everything the delivery starts runs inside it: the listeners, in-process retries and their backoffs, sends,
    * retry-topic forwards, the recoverer and the dead-letter publish. Reading the record runs outside, and so does
    * committing it, but for an `ack()` of a listener of single records under `ackMode: 'auto'`, which commits at once.
-   * It runs inside the runners of `handle` channel subscribers, so an active span is visible to it. A later call
-   * replaces an earlier one.
+   * A later call replaces an earlier one.
    *
    * For a batch, `event.record` is the first record only: what it says, such as a tenant in a header, may be wrong for
    * the others, which are in `event.records`.
@@ -540,7 +540,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     // Bound as a class, its constructor given the library's options. Built at start-up, which opens no connection, so
     // the container closes it even when it is first asked for in another component's destroy hook.
     const aKey = IKafkaAdmin(this.#name)
-    const adminOptionsOf = $i.just(adminOptions(config, this.#name))
+    const adminOptionsOf = $i.just(connectionOptions(config))
     if (this.#name === DEFAULT_INSTANCE) {
       kit.container.bind(KafkaAdmin, t =>
         t

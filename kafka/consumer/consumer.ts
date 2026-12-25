@@ -37,15 +37,9 @@ import {
 } from '../errors.js'
 import {
   errorView,
-  failureChannel,
-  handleChannel,
-  type KafkaDeliveryRunner,
   type KafkaFailure,
   type KafkaFailureStage,
-  type KafkaHandleContext,
-  lagChannel,
-  type KafkaLagMessage,
-  type KafkaPartitionLag,
+  type KafkaRecordEvent,
   recordEvent,
 } from '../observability/observability.js'
 import type { KafkaProducer } from '../producer.js'
@@ -69,7 +63,7 @@ import {
   type RetryStrategy,
 } from '../retry/retry.js'
 import type { KafkaRuntime } from '../runtime.js'
-import { kSend, kSendBytes, RetryHeaders } from '../symbols.js'
+import { kOnFailure, kSend, kSendBytes, RetryHeaders } from '../symbols.js'
 import { deliverBatch, type KafkaBatchContext, splitBatch } from './batch.js'
 import { KafkaContext, kSignals } from './context.js'
 import { extractDeserError, rawOf, wrapDeserializers } from './deser.js'
@@ -207,8 +201,6 @@ interface Worker {
   readonly run: Run
   readonly plan: ListenerPlan
   readonly groupID: string
-  /** Names this consumer in lag samples: its group id and its number among the run's consumers of that group. */
-  readonly label: string
   readonly topics: string[]
   readonly autocommit: boolean | Duration | undefined
   readonly deserializers: KafkaDeserializers // already wrapped
@@ -314,23 +306,11 @@ interface PendingCommit {
   capped?: boolean
   /** The error of the last failure reported for this delivery, so a loop failure with it is not logged twice. */
   reported?: { readonly error: unknown }
+  /** What the instance's `wrap` was given for this delivery, or for the part of the batch now delivered. */
+  event?: KafkaRecordEvent & { readonly [kOnFailure]?: (failure: KafkaFailure) => void }
 }
 
 const partitionKey = (message: KafkaMessage): string => `${message.topic}:${message.partition}`
-
-// The library's lag sample: per topic, the lag of each partition by index. `-1n` is a partition the consumer holds no
-// offset for, `-2n` one its options filtered out: both are left out.
-function lagPartitions(detail: unknown): KafkaPartitionLag[] {
-  const partitions: KafkaPartitionLag[] = []
-  for (const [topic, lags] of detail as Map<string, bigint[]>) {
-    for (const [partition, lag] of lags.entries()) {
-      if (lag >= 0n) {
-        partitions.push({ topic, partition, lag })
-      }
-    }
-  }
-  return partitions
-}
 
 function isThenable(value: unknown): value is PromiseLike<unknown> {
   return (
@@ -360,8 +340,6 @@ export class KafkaListenerContainer {
   #run?: Run
   #starting?: Promise<void>
   #stopping?: Promise<void>
-  // Whether a `wrap` runner that misbehaved was logged already: once per engine.
-  #runnerWarned = false
   // Whether the instance's `wrap` that misbehaved was logged already: once per engine.
   #wrapWarned = false
 
@@ -650,7 +628,6 @@ export class KafkaListenerContainer {
       run,
       plan,
       groupID,
-      label: `${groupID}#${run.workers.filter(other => other.groupID === groupID).length + 1}`,
       topics,
       autocommit,
       deserializers,
@@ -809,9 +786,6 @@ export class KafkaListenerContainer {
   // Applies one event of a worker's current consumer to the worker's state.
   #observe(event: KafkaConsumerEvent, payload: KafkaConsumerEventPayload, w: Worker): void {
     switch (event) {
-      case 'consumer:lag':
-        this.#publishLag(w, lagPartitions(payload.detail))
-        return
       case 'consumer:group:rebalance':
         w.rebalancing = true
         this.#runtime.log.info({ groupId: w.groupID }, 'Kafka consumer group rebalancing')
@@ -979,19 +953,6 @@ export class KafkaListenerContainer {
     return w.groupID === w.plan.groupID
   }
 
-  #publishLag(w: Worker, partitions: readonly KafkaPartitionLag[]): void {
-    if (!lagChannel.hasSubscribers) {
-      return
-    }
-    lagChannel.publish({
-      instance: this.name,
-      groupID: w.groupID,
-      consumer: w.label,
-      topics: w.topics,
-      partitions,
-    } satisfies KafkaLagMessage)
-  }
-
   async #closeWorker(w: Worker, force: boolean): Promise<void> {
     const { stream, consumer } = w
     w.stream = undefined
@@ -1000,10 +961,6 @@ export class KafkaListenerContainer {
     w.graceTimer = undefined
     w.down = false
     w.rebalancing = false
-    // The last message of a consumer that was monitored, so a gauge drops its points.
-    if (consumer !== undefined && this.#runtime.config.lagInterval !== undefined && this.#isMain(w)) {
-      this.#publishLag(w, [])
-    }
     // A record of a closed stream, or an ack saved from one, acts no more: its commit could only reach a closed stream.
     if (w.session !== undefined) {
       w.session.retired = true
@@ -1404,11 +1361,8 @@ export class KafkaListenerContainer {
   // session: the record stays uncommitted. Never rejects.
   async #handle(w: Worker, s: Session, message: KafkaMessage, refused?: Error): Promise<void> {
     const pending: PendingCommit = { requested: false, settled: false }
-    const { wrap } = this.#runtime.config
     try {
-      await (handleChannel.hasSubscribers || wrap !== undefined
-        ? this.#wrapDelivery(w, [message], () => this.#deliver(w, s, message, pending, refused))
-        : this.#deliver(w, s, message, pending, refused))
+      await this.#wrapDelivery(w, [message], pending, () => this.#deliver(w, s, message, pending, refused))
     } catch (error) {
       // A record a join detached fails nothing: the partition's new owner handles it.
       if (!this.#halted(w, s) && !s.lanes.holds(message)) {
@@ -1455,15 +1409,13 @@ export class KafkaListenerContainer {
 
   // Delivers one batch of a batch listener, part by part: a record that failed to deserialize, or whose value its schema
   // refused, is handled alone, in its place, and never reaches the listener. The schema runs before the parts are
-  // delivered, so outside the `handle` span and `wrap`. A rejection fails the session at the first record still running:
-  // that one and the ones after it stay uncommitted. Never rejects.
+  // delivered, so outside `wrap`. A rejection fails the session at the first record still running: that one and the ones
+  // after it stay uncommitted. Never rejects.
   async #handleBatch(w: Worker, s: Session, records: KafkaMessage[]): Promise<void> {
     const signal = s.lanes.signalOf(records[0])
     const pending: PendingCommit = { requested: false, settled: false }
-    // Settling starts the next batch, which must not inherit the context a `handle` subscriber or the instance's `wrap`
-    // runs this one in.
+    // Settling starts the next batch, which must not inherit the context the instance's `wrap` runs this one in.
     const outside = AsyncLocalStorage.snapshot()
-    const { wrap } = this.#runtime.config
     try {
       const route = w.plan.route
       // What the listener's schema made of each record, when it has one.
@@ -1499,7 +1451,7 @@ export class KafkaListenerContainer {
           continue
         }
         const deliver = (): Promise<void> => this.#deliverBatch(w, s, part, pending, signal, outside, checks?.views)
-        await (handleChannel.hasSubscribers || wrap !== undefined ? this.#wrapDelivery(w, part, deliver) : deliver())
+        await this.#wrapDelivery(w, part, pending, deliver)
       }
     } catch (error) {
       // None is held once a join revoked the partition: nothing failed, the new owner handles the records.
@@ -1618,90 +1570,35 @@ export class KafkaListenerContainer {
     })
   }
 
-  // Runs `delivery` of a record, or of a batch, inside the instance's `wrap`, and that inside the `handle` channel when
-  // it has subscribers: a subscriber's runner that is bypassed still leaves the delivery inside the instance's wrap.
-  #wrapDelivery(w: Worker, records: readonly KafkaMessage[], delivery: () => Promise<void>): Promise<void> {
-    const { wrap } = this.#runtime.config
-    let wrapped = delivery
-    if (wrap !== undefined) {
-      const event = recordEvent(this.name, w.groupID, records[0], records)
-      const runner: KafkaDeliveryRunner = fn => wrap(event, fn)
-      wrapped = () => this.#enterRunners([runner], delivery, error => this.#warnWrap(error))
-    }
-    return handleChannel.hasSubscribers ? this.#traceDelivery(w, records, wrapped) : wrapped()
-  }
-
-  // Runs `delivery` of a record, or of a batch, inside the `handle` channel. The `wrap` runners its `start` subscribers
-  // gave run around the delivery, the first outermost; whatever they do, it is delivered once and the delivery's own
-  // promise decides the outcome.
-  #traceDelivery(w: Worker, records: readonly KafkaMessage[], delivery: () => Promise<void>): Promise<void> {
-    const runners: KafkaDeliveryRunner[] = []
-    let open = true
-    const ctx = Object.assign(recordEvent(this.name, w.groupID, records[0], records), {
-      wrap: (runner: KafkaDeliveryRunner): void => {
-        if (open) {
-          runners.push(runner)
-        }
-      },
-    }) satisfies KafkaHandleContext
-    return handleChannel.tracePromise(() => {
-      // Runs right after the `start` subscribers: a later `wrap` is ignored.
-      open = false
-      return this.#enterRunners(runners, delivery, error => this.#warnRunner(error))
-    }, ctx)
-  }
-
-  // Runs `delivery` inside `runners`, the first outermost. Whatever a runner does, it is delivered once and the
-  // delivery's own promise decides the outcome. `warn` gets what a runner threw, or `undefined` when none called its
-  // function.
-  #enterRunners(
-    runners: readonly KafkaDeliveryRunner[],
+  // Runs `delivery` of a record, or of a batch, inside the instance's `wrap`, when it has one. Whatever the wrapper
+  // does, it is delivered once and the delivery's own promise decides the outcome.
+  #wrapDelivery(
+    w: Worker,
+    records: readonly KafkaMessage[],
+    pending: PendingCommit,
     delivery: () => Promise<void>,
-    warn: (error: unknown) => void,
   ): Promise<void> {
+    const { wrap } = this.#runtime.config
+    if (wrap === undefined) {
+      return delivery()
+    }
+    const event = recordEvent(this.name, w.groupID, records[0], records)
+    pending.event = event
     let result: Promise<void> | undefined
     const deliver = (): Promise<void> => (result ??= delivery())
-    // Runs runner `i` around the rest of the chain. Its `next` enters the rest once; a second call returns the first
-    // value.
-    const enter = (i: number): unknown => {
-      if (i === runners.length) {
-        return deliver()
-      }
-      let entered: { value: unknown } | undefined
-      const next = (): unknown => {
-        entered ??= { value: enter(i + 1) }
-        return entered.value
-      }
-      const returned = runners[i]!(next)
+    try {
+      const returned: unknown = wrap(event, deliver)
       if (returned !== result && isThenable(returned)) {
-        // The delivery's own promise decides the outcome: a runner's rejection is observed here and dropped.
+        // A rejection of what the wrapper returned is observed here and dropped.
         Promise.resolve(returned).catch(() => undefined)
       }
-      return returned
-    }
-    try {
-      enter(0)
     } catch (error) {
-      warn(error)
+      this.#warnWrap(error)
     }
     if (result === undefined) {
-      warn(undefined)
+      this.#warnWrap(undefined)
     }
     return result ?? deliver()
-  }
-
-  // A `wrap` runner threw (`error`), or returned without calling its function (`undefined`): logged once per engine.
-  #warnRunner(error: unknown): void {
-    if (this.#runnerWarned) {
-      return
-    }
-    this.#runnerWarned = true
-    const { log, config } = this.#runtime
-    if (error === undefined) {
-      log.warn('A Kafka handle subscriber wrap runner did not call its function: the record was delivered without it')
-    } else {
-      log.warn({ err: errorView(error, config.errorDetail) }, 'A Kafka handle subscriber wrap runner threw')
-    }
   }
 
   // The instance's `wrap` threw (`error`), or returned without calling its function (`undefined`): logged once per
@@ -2228,9 +2125,9 @@ export class KafkaListenerContainer {
     }
   }
 
-  // Reports one failure of a record, or of the `records` of a batch, `message` the first of them: the `failure` channel,
-  // `onFailure` and the log. The hook only observes: neither its throw nor its rejection reaches the record or the
-  // process.
+  // Reports one failure of a record, or of the `records` of a batch, `message` the first of them: what the instance's
+  // `wrap` left on its event, `onFailure` and the log. Both hooks only observe: neither a throw nor a rejection reaches
+  // the record or the process.
   #report(
     w: Worker,
     message: KafkaMessage,
@@ -2249,12 +2146,9 @@ export class KafkaListenerContainer {
       error,
       capped,
     }) satisfies KafkaFailure
-    if (failureChannel.hasSubscribers) {
-      failureChannel.publish(failure)
-    }
-    if (config.onFailure !== undefined) {
+    for (const hook of [pending.event?.[kOnFailure], config.onFailure]) {
       try {
-        const result: unknown = config.onFailure(failure)
+        const result: unknown = hook?.(failure)
         Promise.resolve(result).catch(() => undefined)
       } catch {
         // Ignored: see above.

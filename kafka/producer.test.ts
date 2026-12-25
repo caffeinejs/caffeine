@@ -1,13 +1,18 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { tracingChannel } from 'node:diagnostics_channel'
 import { once } from 'node:events'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 
 import { newNoopLogger } from '@caffeinejs/application/logger'
 import { Millisecond, Second } from '@caffeinejs/std/duration'
-import { type ProduceResult, instancesChannel, kValidateOptions, noopSerializer } from '@platformatic/kafka'
-import { describe, it, expect, vi } from 'vitest'
+import {
+  type ProduceResult,
+  instancesChannel,
+  kValidateOptions,
+  noopSerializer,
+  producerSendsChannel,
+} from '@platformatic/kafka'
+import { describe, it, expect, onTestFinished, vi } from 'vitest'
 
 import { FakeBroker } from './broker.testkit.js'
 import { defaultKafkaClients } from './clients.js'
@@ -20,7 +25,6 @@ import type {
 } from './config.js'
 import { resolveConnection } from './connection.js'
 import { ErrKafkaSend } from './errors.js'
-import { KAFKA_CHANNELS, type KafkaSendContext, type KafkaSendRecord } from './observability/observability.js'
 import { KafkaProducer } from './producer.js'
 import type { KafkaRuntime } from './runtime.js'
 import { kSend, kSendBytes } from './symbols.js'
@@ -150,27 +154,11 @@ async function sendError(sending: Promise<unknown>): Promise<ErrKafkaSend> {
   return outcome
 }
 
-const channel = tracingChannel<KafkaSendContext>(KAFKA_CHANNELS.send)
-
-// Subscribes `start` and `asyncEnd` for this test only, collecting each context they see.
-function observe(
-  onTestFinished: (fn: () => void) => void,
-  start: (ctx: KafkaSendContext) => void = () => undefined,
-): { started: KafkaSendContext[]; ended: KafkaSendContext[] } {
-  const started: KafkaSendContext[] = []
-  const ended: KafkaSendContext[] = []
-  const handlers = {
-    start: (ctx: KafkaSendContext) => {
-      started.push(ctx)
-      start(ctx)
-    },
-    asyncEnd: (ctx: KafkaSendContext) => {
-      ended.push(ctx)
-    },
-  }
-  channel.subscribe(handlers)
-  onTestFinished(() => channel.unsubscribe(handlers))
-  return { started, ended }
+// Has a tracer listen to the library's sends for this test only.
+function traceSends(): void {
+  const subscribers = { start: () => undefined }
+  producerSendsChannel.subscribe(subscribers as never)
+  onTestFinished(() => void producerSendsChannel.unsubscribe(subscribers as never))
 }
 
 describe('KafkaProducer', () => {
@@ -838,23 +826,6 @@ describe('KafkaProducer', () => {
       }
     })
 
-    it('a batch passes through the send channel', async ({ onTestFinished }) => {
-      const { runtime, sent } = fakeRuntime({ producer: instance })
-      const kafkaProducer = new KafkaProducer(runtime)
-      const { started } = observe(onTestFinished, ctx => ctx.records[0]!.setHeader('x-trace', 'a'))
-      const stream = kafkaProducer.asStream({ batchSize: 2 })
-
-      stream.write({ topic: 'a', value: 1 })
-      stream.write({ topic: 'b', value: 2 })
-      stream.write({ topic: 'c', value: 3 })
-      await stream.close()
-
-      expect(started.map(ctx => ctx.records.map(record => record.topic))).toEqual([['a', 'b'], ['c']])
-      expect(
-        sent.map(entry => entry.messages.map(message => (message as { headers: Map<string, string> }).headers)),
-      ).toEqual([[new Map([['x-trace', 'a']]), new Map()], [new Map([['x-trace', 'a']])]])
-    })
-
     it('a failed batch destroys the stream with ErrKafkaSend holding the batch, and reports it once', async () => {
       const boom = new Error('down')
       const seen: ErrKafkaSend[] = []
@@ -1030,9 +1001,7 @@ describe('KafkaProducer', () => {
       expect(sentIn).toEqual(['opener'])
     })
 
-    it('tells onSendError and the send channel of a batch in the context the stream was opened in', async ({
-      onTestFinished,
-    }) => {
+    it('tells onSendError of a batch in the context the stream was opened in', async () => {
       const contexts = new AsyncLocalStorage<string>()
       const seenIn: Array<string | undefined> = []
       const { runtime } = fakeRuntime({
@@ -1040,19 +1009,13 @@ describe('KafkaProducer', () => {
         sendError: () => new Error('down'),
         onSendError: () => seenIn.push(contexts.getStore()),
       })
-      const handlers = {
-        start: () => seenIn.push(contexts.getStore()),
-        asyncEnd: () => seenIn.push(contexts.getStore()),
-      }
-      channel.subscribe(handlers)
-      onTestFinished(() => channel.unsubscribe(handlers))
       const stream = contexts.run('opener', () => new KafkaProducer(runtime).asStream({ batchSize: 1 }))
       const failed = once(stream, 'error')
 
       contexts.run('writer', () => stream.write({ topic: 't', value: 1 }))
       await failed
 
-      expect(seenIn).toEqual(['opener', 'opener', 'opener'])
+      expect(seenIn).toEqual(['opener'])
     })
 
     it('close waits for a stream the application has ended and that still sends', async () => {
@@ -1203,166 +1166,80 @@ describe('KafkaProducer', () => {
   })
 })
 
-describe('send channel', () => {
-  it("lets a subscriber add a header to the record sent without touching the caller's headers", async ({
-    onTestFinished,
-  }) => {
-    const broker = new FakeBroker()
-    const kafkaProducer = new KafkaProducer(fakeRuntime({ clients: broker.clients() }).runtime)
-    const { started, ended } = observe(onTestFinished, ctx => ctx.records[0]!.setHeader('x-trace', 'a'))
-    const headers = { source: 'test' }
+describe('what the producer gets', () => {
+  it.each([
+    { headers: { source: 'app' }, kind: 'an object' },
+    { headers: new Map([['source', 'app']]), kind: 'a Map' },
+  ])('while a tracer listens, is a copy with plain headers, from $kind', async ({ headers }) => {
+    traceSends()
+    const { runtime, sent } = fakeRuntime()
+    const message = { topic: 'orders', key: 'k1', value: 'v', headers }
 
-    await kafkaProducer.send('orders', 'v', { headers })
+    await new KafkaProducer(runtime).sendMessage(message)
 
-    const [sent] = await broker.sentTo('orders', 1)
-    expect(sent!.headers).toEqual(
-      new Map<string, string>([
-        ['source', 'test'],
-        ['x-trace', 'a'],
-      ]),
-    )
-    expect(headers).toStrictEqual({ source: 'test' })
-    expect(started).toHaveLength(1)
-    expect(started[0]!.instance).toBe('test')
-    expect(started[0]!.records.map(record => record.topic)).toEqual(['orders'])
-    expect(ended).toEqual([started[0]])
-    expect(ended[0]!.error).toBe(undefined)
+    const [given] = sent[0]!.messages as KafkaOutboundMessage[]
+    expect(given).toStrictEqual({ topic: 'orders', key: 'k1', value: 'v', headers: { source: 'app' } })
+    // A tracer writes its headers into what the producer gets.
+    ;(given!.headers as Record<string, string>).traceparent = '00-a-b-01'
+    expect(message).toStrictEqual({ topic: 'orders', key: 'k1', value: 'v', headers })
+    expect([...(headers instanceof Map ? headers.keys() : Object.keys(headers))]).toEqual(['source'])
   })
 
-  it("resolves the producer's result to the caller and keeps it off the context", async ({ onTestFinished }) => {
-    const result = { offsets: [{ topic: 'orders', partition: 1, offset: 5n }] }
-    const { runtime } = fakeRuntime({ offsets: () => result })
-    const kafkaProducer = new KafkaProducer(runtime)
-    const { ended } = observe(onTestFinished)
+  it('while a tracer listens, has headers of its own for each record, also without any', async () => {
+    traceSends()
+    const { runtime, sent } = fakeRuntime()
+    const shared = { source: 'app' }
 
-    expect(await kafkaProducer.send('orders', 'v')).toBe(result)
-
-    expect(ended).toHaveLength(1)
-    expect((ended[0] as { result?: unknown }).result).toBe(undefined)
-  })
-
-  it('sends a header Buffer as it was when set, whatever the subscriber does to it afterwards', async ({
-    onTestFinished,
-  }) => {
-    const broker = new FakeBroker()
-    const kafkaProducer = new KafkaProducer(fakeRuntime({ clients: broker.clients() }).runtime)
-    const bytes = Buffer.from('abc')
-    observe(onTestFinished, ctx => {
-      ctx.records[0]!.setHeader('x-bytes', bytes)
-      bytes.write('xyz')
-    })
-
-    await kafkaProducer.send('orders', 'v')
-
-    const [sent] = await broker.sentTo('orders', 1)
-    expect((sent!.headers as Map<string, Buffer>).get('x-bytes')).toEqual(Buffer.from('abc'))
-  })
-
-  it('gives a subscriber frozen views whose enumerable keys are the topic and setHeader', async ({
-    onTestFinished,
-  }) => {
-    const broker = new FakeBroker()
-    const kafkaProducer = new KafkaProducer(fakeRuntime({ clients: broker.clients() }).runtime)
-    const thrown: unknown[] = []
-    let keys: string[] = []
-    observe(onTestFinished, ctx => {
-      const view = ctx.records[0]!
-      keys = Object.keys(view)
-      try {
-        ;(view as { topic: string }).topic = 'elsewhere'
-      } catch (error) {
-        thrown.push(error)
-      }
-      try {
-        ;(ctx.records as unknown[]).push({ topic: 'extra', setHeader: () => undefined })
-      } catch (error) {
-        thrown.push(error)
-      }
-    })
-
-    await kafkaProducer.sendBatch([
-      { topic: 'a', value: 1 },
-      { topic: 'b', value: 2 },
+    await new KafkaProducer(runtime).sendBatch([
+      { topic: 'a', value: 1, headers: shared },
+      { topic: 'b', value: 2, headers: shared },
+      { topic: 'c', value: 3 },
     ])
 
-    expect(keys).toEqual(['topic', 'setHeader'])
-    expect(thrown).toHaveLength(2)
-    expect(thrown.every(error => error instanceof TypeError)).toBe(true)
-    expect(broker.sent.map(message => message.topic)).toEqual(['a', 'b'])
+    const [first, second, third] = sent[0]!.messages as KafkaOutboundMessage[]
+    expect([first!.headers, second!.headers, third!.headers]).toEqual([shared, shared, {}])
+    expect(first!.headers).not.toBe(second!.headers)
   })
 
-  it('gives a subscriber each record of a batch as given, in order, not enumerable', async ({ onTestFinished }) => {
-    const kafkaProducer = new KafkaProducer(fakeRuntime().runtime)
-    let records: readonly KafkaSendRecord[] = []
-    observe(onTestFinished, ctx => {
-      records = ctx.records
+  // @platformatic/kafka-opentelemetry reads `key.toString()` of any key that is not undefined.
+  it('while a tracer listens, has no key for a record forwarded without one', async () => {
+    traceSends()
+    const { runtime, sent } = fakeRuntime()
+
+    await new KafkaProducer(runtime)[kSendBytes]({
+      topic: 'dlt',
+      key: null,
+      value: null,
+      headers: new Map([['a', 'b']]),
     })
-    const first = { topic: 'a', key: 'k1', value: { n: 1 } }
-    const second = { topic: 'a', key: 'k2', value: { n: 2 } }
 
-    await kafkaProducer.sendBatch([first, second])
-
-    expect(records).toHaveLength(2)
-    expect(records[0]!.message).toBe(first)
-    expect(records[1]!.message).toBe(second)
-    expect(Object.keys(records[0]!)).toEqual(['topic', 'setHeader'])
+    expect(sent[0]!.messages).toStrictEqual([{ topic: 'dlt', key: undefined, value: null, headers: { a: 'b' } }])
   })
 
-  it('creates the producer that forwards bytes with the name of its instance', async () => {
-    const base = new FakeBroker().clients()
-    const seen: string[] = []
-    const clients: KafkaClients = {
-      ...base,
-      createProducer: (config, instance) => {
-        seen.push(instance)
-        return base.createProducer(config, instance)
-      },
-    }
-    const kafkaProducer = new KafkaProducer(fakeRuntime({ clients }).runtime)
-
-    await kafkaProducer[kSendBytes]({ topic: 'dlt', key: null, value: null, headers: {} })
-
-    expect(seen).toEqual(['test'])
-  })
-
-  it('gives a subscriber the key and value of a forwarded record as bytes', async ({ onTestFinished }) => {
-    const kafkaProducer = new KafkaProducer(fakeRuntime().runtime)
-    let records: readonly KafkaSendRecord[] = []
-    observe(onTestFinished, ctx => {
-      records = ctx.records
+  it("while a tracer listens, is not what a failed send reports: that is the caller's own record", async () => {
+    traceSends()
+    const reported: ErrKafkaSend[] = []
+    const { runtime } = fakeRuntime({
+      sendError: () => new Error('down'),
+      onSendError: error => reported.push(error),
     })
-    const key = Buffer.from('k')
-    const value = Buffer.from([0xff, 0x00])
+    const message = { topic: 'orders', value: 'v', headers: new Map([['source', 'app']]) }
 
-    await kafkaProducer[kSendBytes]({ topic: 'dlt', key, value, headers: {} })
+    const error = await sendError(new KafkaProducer(runtime).sendMessage(message))
 
-    expect(records[0]!.message.key).toBe(key)
-    expect(records[0]!.message.value).toBe(value)
+    expect(error.records).toHaveLength(1)
+    expect(error.records[0]).toBe(message)
+    expect(reported).toHaveLength(1)
+    expect(reported[0]).toBe(error)
   })
 
-  it('sets the producer error on the context while the caller gets ErrKafkaSend with it as the cause', async ({
-    onTestFinished,
-  }) => {
-    const producerError = new Error('broker down')
-    const broker = new FakeBroker({ sendError: () => producerError })
-    const kafkaProducer = new KafkaProducer(fakeRuntime({ clients: broker.clients() }).runtime)
-    const { ended } = observe(onTestFinished)
+  it("is the caller's own record while no tracer listens", async () => {
+    const { runtime, sent } = fakeRuntime()
+    const message = { topic: 'orders', value: 'v', headers: new Map([['source', 'app']]) }
 
-    const error = await sendError(kafkaProducer.send('orders', 'v'))
+    await new KafkaProducer(runtime).sendMessage(message)
 
-    expect(ended).toHaveLength(1)
-    expect(ended[0]!.error).toBe(producerError)
-    expect(error.cause).toBe(producerError)
-  })
-
-  it("hands the producer the caller's own record when nothing subscribes", async () => {
-    const broker = new FakeBroker()
-    const kafkaProducer = new KafkaProducer(fakeRuntime({ clients: broker.clients() }).runtime)
-    const message = { topic: 'orders', value: 'v' }
-
-    await kafkaProducer.sendMessage(message)
-
-    expect(broker.sent).toHaveLength(1)
-    expect(broker.sent[0]).toBe(message)
+    expect(sent[0]!.messages).toHaveLength(1)
+    expect(sent[0]!.messages[0]).toBe(message)
   })
 })

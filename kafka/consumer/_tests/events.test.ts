@@ -109,6 +109,7 @@ describe('consumer lifecycle events + status', () => {
     'consumer:rejoin',
     'consumer:group:commit:skipped',
     'consumer:group:autocommit:error',
+    'consumer:lag',
     'consumer:lag:error',
     'offsetRecovered',
     'partitionError',

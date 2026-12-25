@@ -1,7 +1,6 @@
 import type { Duration } from '@caffeinejs/std/duration'
 import {
   Admin,
-  type AdminOptions,
   type BaseOptions,
   compatibilityPartitioner,
   Consumer,
@@ -142,11 +141,6 @@ export function connectionOptions(config: ResolvedKafkaConfig): BaseOptions {
     ...config.connection.options(),
     ...clientTuning(config.client),
   }
-}
-
-/** The options of an admin client of the instance: its connection settings, tagged with the instance. */
-export function adminOptions(config: ResolvedKafkaConfig, instance: string): AdminOptions {
-  return { ...connectionOptions(config), context: new KafkaClientOwner(instance) }
 }
 
 type KafkaPartitioner = NonNullable<
@@ -308,9 +302,8 @@ export function sendFailure(error: unknown): string {
  * place the vendor generics are pinned.
  */
 export const defaultKafkaClients: KafkaClients = {
-  createProducer(config: ResolvedKafkaConfig, instance: string): LibraryProducer {
-    const options = { ...producerOptions(config), context: new KafkaClientOwner(instance) }
-    return new Producer(options as never) as unknown as LibraryProducer
+  createProducer(config: ResolvedKafkaConfig): LibraryProducer {
+    return new Producer(producerOptions(config) as never) as unknown as LibraryProducer
   },
 
   createConsumer(config: ResolvedKafkaConfig, groupID: string, instance: string): ConsumerClient {
@@ -384,8 +377,8 @@ export const defaultKafkaClients: KafkaClients = {
     }
   },
 
-  createAdmin(config: ResolvedKafkaConfig, instance: string): AdminClient {
-    const admin = new Admin(adminOptions(config, instance))
+  createAdmin(config: ResolvedKafkaConfig): AdminClient {
+    const admin = new Admin(connectionOptions(config))
 
     return {
       async createTopics(topics: TopicSpec[]): Promise<void> {
