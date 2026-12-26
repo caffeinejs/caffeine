@@ -132,7 +132,7 @@ export class CaffeineIoC implements Container {
   private _compilation: Promise<void> | undefined
   // Bindings carrying conditions, waiting for them to be decided. A condition never sees its own binding.
   private _held: HeldBinding[] = []
-  // Bindings a profile, a condition, a rebind() or an override left out, reported once compile() is done.
+  // Bindings a profile, a condition or an override left out, reported once compile() is done.
   private _dropped: [InjectionToken, Binding][] = []
   private _sortedAsyncEntries: [InjectionToken, Binding][] = []
   private _aspectScopeCache: Set<NamedToken<Scope>> | null = null
@@ -797,7 +797,7 @@ export class CaffeineIoC implements Container {
 
     configure(spec)
 
-    this.declare(key as InjectionToken, spec[kBuildBinding](), false)
+    this.declare(key as InjectionToken, spec[kBuildBinding]())
 
     return this
   }
@@ -887,35 +887,6 @@ export class CaffeineIoC implements Container {
   }
 
   /**
-   * Replaces whatever answers to the given key with a new binding: the binding registered under it, however it was
-   * made, and the bindings answering to it through a name or a base, which stay registered under their own keys.
-   *
-   * It is meant for the framework and `@caffeinejs/testing`: an application fixes a duplicate binding at its source
-   * instead. Called before the container compiles, the replacement is applied once
-   * the decorated bindings, the ones bound by hand and the modules' are registered, so it replaces any of them. A key
-   * with no binding is simply bound.
-   *
-   * @param key - The key to rebind.
-   * @param configure - Describes the replacement binding on the {@link BindingSpec} it receives.
-   *
-   * @throws {@link ErrInvalidContainerState} if the container has already registered its bindings: {@link compile}
-   * or {@link init} has run
-   */
-  rebind<K extends InjectionToken<any>>(key: K, configure: (spec: BindingSpec<TokenValue<K>, K>) => void): this {
-    notNil(key)
-
-    this.assertNotRegistered('Cannot rebind')
-
-    const spec = new BindingSpec<TokenValue<K>, K>(key as InjectionToken<TokenValue<K>>, newBinding<TokenValue<K>>())
-
-    configure(spec)
-
-    this.declare(key as InjectionToken, spec[kBuildBinding](), true)
-
-    return this
-  }
-
-  /**
    * Registers an AOP {@link MethodAspect}.
    *
    * The aspect is a singleton, whatever the container's default scope is: the container refuses to compile one
@@ -947,7 +918,7 @@ export class CaffeineIoC implements Container {
 
     configure(spec)
 
-    this.declare(cls as InjectionToken, spec[kBuildBinding](), false)
+    this.declare(cls as InjectionToken, spec[kBuildBinding]())
 
     return this
   }
@@ -1014,18 +985,19 @@ export class CaffeineIoC implements Container {
   }
 
   /**
-   * Captures what the container was told to hold: the bindings declared with {@link bind}, {@link rebind} and
+   * Captures what the container was told to hold: the bindings declared with {@link bind} and
    * {@link aspect}, its modules, its profiles, whether it registers decorated bindings, the values bound with
    * {@link bindConfig} and the provider bound with {@link bindScopedConfig}. The container's own bindings
    * (`Refresher`, `Keys.kRequestScopeManager`, `ContextStorage`) are left out: every container binds its own.
+   * Steps added with {@link overrides} are left out too.
    *
    * Restored with {@link restore}, it gives the same bindings whether it was taken before or after {@link init}.
    * For testing purposes.
    */
   snapshot(): Snapshot {
     const declarations: Declaration[] = []
-    for (const { key, binding, rebind } of this.declared.slice(this.ownDeclarations)) {
-      declarations.push({ key, binding: copyBinding(binding), rebind })
+    for (const { key, binding } of this.declared.slice(this.ownDeclarations)) {
+      declarations.push({ key, binding: copyBinding(binding) })
     }
 
     return new Snapshot({
@@ -1048,8 +1020,8 @@ export class CaffeineIoC implements Container {
   restore(snap: Snapshot): void {
     this.assertOpen('Cannot restore')
 
-    for (const { key, binding, rebind } of snap.declarations()) {
-      this.declared.push({ key, binding: copyBinding(binding), rebind })
+    for (const { key, binding } of snap.declarations()) {
+      this.declared.push({ key, binding: copyBinding(binding) })
     }
 
     this.modules.push(...snap.modules)
@@ -1742,9 +1714,9 @@ export class CaffeineIoC implements Container {
    * Registers every binding and prepares it for resolution.
    *
    * In order: registers the decorated bindings when the `decorators` option is on, then the bindings declared with
-   * {@link bind} and {@link aspect}, runs the modules, applies the {@link rebind} calls, decides the conditions, runs
-   * the {@link overrides}, and then checks the graph and compiles the factories. Profiles are matched as each binding
-   * is registered. A key takes one binding.
+   * {@link bind} and {@link aspect}, runs the modules, decides the conditions, runs the {@link overrides}, and then
+   * checks the graph and compiles the factories. Profiles are matched as each binding is registered. A key takes one
+   * binding.
    *
    * May be called before {@link init} to pre-warm the container (e.g. for benchmarking), or instead of it to check, as
    * in a test, that every injection can be resolved: no instance is built.
@@ -1838,20 +1810,11 @@ export class CaffeineIoC implements Container {
       this.autoWire()
     }
 
-    const rebinds: Declaration[] = []
-    for (const declaration of this.declared) {
-      if (declaration.rebind) {
-        rebinds.push(declaration)
-      } else {
-        this.register(declaration.key, declaration.binding)
-      }
+    for (const { key, binding } of this.declared) {
+      this.register(key, binding)
     }
 
     await runModules(this.modules, this)
-
-    for (const { key, binding } of rebinds) {
-      this.replace(key, binding)
-    }
 
     this.decideConditions()
 
@@ -1903,17 +1866,13 @@ export class CaffeineIoC implements Container {
    * Keeps a binding declared before the container compiles, or registers it right away while it compiles: in a
    * module or an override.
    */
-  private declare(key: InjectionToken, binding: Binding, rebind: boolean): void {
+  private declare(key: InjectionToken, binding: Binding): void {
     if (!this._compiling) {
-      this.declared.push({ key, binding, rebind })
+      this.declared.push({ key, binding })
       return
     }
 
-    if (rebind) {
-      this.replace(key, binding)
-    } else {
-      this.register(key, binding)
-    }
+    this.register(key, binding)
   }
 
   /**
@@ -2004,7 +1963,6 @@ export class CaffeineIoC implements Container {
   private conditionOps(): ConditionOps {
     return {
       has: key => this.has(key),
-      isRegistered: key => this.registry.has(key),
       hasValues: () => this.hasValues,
       values: () => this.values,
       register: (key, binding) => this.configureBinding(key, binding),
@@ -2022,8 +1980,22 @@ export class CaffeineIoC implements Container {
       bind: (key, configure) => {
         this.bind(key, configure)
       },
-      rebind: (key, configure) => {
-        this.rebind(key, configure)
+      rebind: <K extends InjectionToken<any>>(
+        key: K,
+        configure: (spec: BindingSpec<TokenValue<K>, K>) => void,
+      ): void => {
+        notNil(key)
+
+        this.assertNotRegistered('Cannot rebind')
+
+        const spec = new BindingSpec<TokenValue<K>, K>(
+          key as InjectionToken<TokenValue<K>>,
+          newBinding<TokenValue<K>>(),
+        )
+
+        configure(spec)
+
+        this.replace(key as InjectionToken, spec[kBuildBinding]())
       },
       unbind: key => this.unbind(key),
     }

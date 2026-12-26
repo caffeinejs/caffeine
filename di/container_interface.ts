@@ -162,8 +162,6 @@ export interface Container extends AsyncDisposable {
 
   bindContextStorage(storage: ContextStorage): this
 
-  rebind<K extends InjectionToken<any>>(key: K, configure: (spec: BindingSpec<TokenValue<K>, K>) => void): this
-
   aspect<C extends Ctor<MethodAspect<any>>>(cls: C, configure: (spec: AspectSpec<InstanceType<C>, C>) => void): this
 
   addModules(module: Module | ModuleFn, ...rest: Array<Module | ModuleFn>): void
@@ -234,7 +232,6 @@ export type ContainerBindingOps = Pick<
   | 'hasValues'
   | 'bindScopedConfig'
   | 'hasScopedConfig'
-  | 'rebind'
   | 'aspect'
   | 'entries'
   | 'wrap'
@@ -253,8 +250,16 @@ export type ContainerBindingOps = Pick<
  * decided, before anything is resolved.
  */
 export interface OverrideOps extends Pick<Container, 'entries' | 'getBindings' | 'has'> {
+  /**
+   * Adds a binding beside the ones answering to `key` through a name or a base. When `key` has a binding of its own
+   * already and the new one registers too, the compilation fails with `ErrDuplicateBinding`: replace it with `rebind()`.
+   */
   bind<K extends InjectionToken<any>>(key: K, configure: (spec: BindingSpec<TokenValue<K>, K>) => void): void
 
+  /**
+   * Replaces everything that answers to `key`. Bindings answering to it through a name or a base stay registered under
+   * their own keys. What it replaces is gone even when a profile or a condition leaves the new binding out.
+   */
   rebind<K extends InjectionToken<any>>(key: K, configure: (spec: BindingSpec<TokenValue<K>, K>) => void): void
 
   /**

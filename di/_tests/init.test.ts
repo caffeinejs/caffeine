@@ -49,12 +49,4 @@ describe('Binding registration after init()', function () {
 
     expect(() => di.bind(Svc, t => t.toSelf())).toThrow(ErrInvalidContainerState)
   })
-
-  it('should throw when calling rebind() after init()', async function () {
-    const di = new CaffeineIoC({ decorators: false })
-    di.bind(Svc, t => t.toSelf())
-    await di.init()
-
-    expect(() => di.rebind(Svc, t => t.toSelf())).toThrow(ErrInvalidContainerState)
-  })
 })

@@ -147,9 +147,8 @@ conditions are then decided when the container compiles:
    `key`. So a default sees a conditional replacement whatever order the two were declared or bound in, and
    `present()` sees a binding a `missing()` default registers.
 4. A `@Provides` method is decided after its `@Configuration` class, and is dropped with it, whatever else binds the
-   class key. Once `rebind()` replaced the class, the method goes with the replacement instead. While the class waits
-   on a condition of step 3, the method's `env`, `config` and runtime conditions wait with it, and run only once the
-   class registered.
+   class key. While the class waits on a condition of step 3, the method's `env`, `config` and runtime conditions
+   wait with it, and run only once the class registered.
 
 Bindings that do not check each other keep the order they were declared in. A condition never sees its own binding,
 nor the `@Provides` that go with it, so a `@Configuration` class that provides a key when `missing()` finds it unbound
@@ -318,8 +317,8 @@ While the class waits on a `present()` or `missing()` condition, their `env`, `c
 with it.
 
 The methods go with the class, not with its key: a binding of the class key made by hand, with conditions or without,
-does not keep them when the class fails. `rebind()` replaces the class, conditions included. Its methods then go with
-the replacement, and are called on it.
+does not keep them when the class fails. An override that replaces the class runs once these are decided: the methods
+that registered stay, and are called on the replacement.
 
 ---
 

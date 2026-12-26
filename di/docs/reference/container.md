@@ -10,7 +10,6 @@
   - [wrapMany](#wrapmany)
 - [Binding](#binding)
   - [bind](#bind)
-  - [rebind](#rebind)
   - [bindConfig](#bindconfig)
   - [bindScopedConfig](#bindscopedconfig)
   - [bindContextStorage](#bindcontextstorage)
@@ -178,30 +177,9 @@ under its own key, or give one of them a profile or a condition.
 
 Decorators are not read: a decorated class bound here gets only what its binding declares.
 
-Once the container has registered its bindings — `compile()` or `init()` has run — `bind()`, `rebind()` and `aspect()` throw `ErrInvalidContainerState`: a binding
-declared then would miss its conditions, the overrides and the hooks.
-
-### rebind
-
-```ts
-rebind<K extends InjectionToken<any>>(key: K, configure: (spec: BindingSpec<TokenValue<K>, K>) => void): this
-```
-
-Replaces everything that answers to `key`: the binding registered under it, however it was
-made, and any binding named after it or extending it, whether or not it carries conditions.
-Those keep resolving under their own keys. `configure` receives the same `BindingSpec` that
-`bind()` provides.
-
-It is meant for the framework and `@caffeinejs/testing`: an application fixes a duplicate
-binding at its source instead. Called before the container compiles, the replacement
-is applied after the decorated bindings, the ones bound by hand and the modules' are
-registered, so it replaces any of them. A key with no binding is simply bound. Rebinding a
-`@Configuration` class replaces it, conditions included: the `@Provides` it declares stay,
-and are called on the replacement.
-
-```ts
-di.rebind(Logger, t => t.toClass(StructuredLogger))
-```
+Once the container has registered its bindings — `compile()` or `init()` has run — `bind()`
+and `aspect()` throw `ErrInvalidContainerState`: a binding declared then would miss its
+conditions, the overrides and the hooks.
 
 ### bindConfig
 
@@ -295,6 +273,13 @@ read the bindings, `bind()` and `rebind()` to add or replace one, and
 `unbind(key)` to remove the binding registered under `key`. A binding a step
 adds is decided right after it, profiles and conditions included. Throws
 `ErrInvalidContainerState` once the container has started compiling.
+
+`bind()` adds a binding beside the ones answering to `key` through a name or a base. When
+`key` has a binding of its own already and the new one registers too, the compilation fails
+with `ErrDuplicateBinding`: replace it with `rebind()`. `rebind()` replaces everything that
+answers to `key`. Bindings answering to it through a name or a base stay registered under
+their own keys. What it replaces is gone even when a profile or a condition leaves the new
+binding out.
 
 ```ts
 di.overrides(ops => {
@@ -397,9 +382,9 @@ compile(): Promise<void>
 
 Registers every binding and prepares it for resolution, without creating
 instances. In order: the decorated bindings, the bindings declared with `bind()`
-and `aspect()`, the modules' bindings, the `rebind()` replacements, the
-conditions, the `overrides()` steps, then the graph checks and the compilation of
-the factories. Profiles are matched as each binding is registered.
+and `aspect()`, the modules' bindings, the conditions, the `overrides()` steps,
+then the graph checks and the compilation of the factories. Profiles are matched
+as each binding is registered.
 
 `init()` runs it when it has not run yet. Every later call returns the same
 compilation, its failure included. Throws `ErrDuplicateBinding` when a key ends
@@ -515,11 +500,12 @@ snapshot(): Snapshot
 ```
 
 Captures what the container was told to hold, as a `Snapshot`: the bindings
-declared with `bind()`, `rebind()` and `aspect()`, its modules, its profiles,
-whether it registers decorated bindings, the values bound with
-`bindConfig()` and the provider bound with `bindScopedConfig()`. The container's own bindings (`Refresher`,
-`Keys.kRequestScopeManager`) are left out: every container binds its own. Does
-not include instance state.
+declared with `bind()` and `aspect()`, its modules, its profiles, whether it
+registers decorated bindings, the values bound with `bindConfig()` and the
+provider bound with `bindScopedConfig()`. The container's own bindings
+(`Refresher`, `Keys.kRequestScopeManager`) are left out: every container binds
+its own. Steps added with `overrides()` are left out too. Does not include
+instance state.
 
 It is not the registry. A container restored from it registers the decorated
 bindings, runs the modules and decides profiles and conditions itself, so a

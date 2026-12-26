@@ -4,15 +4,11 @@ import type { Module, ModuleFn } from './module.js'
 import type { Provider } from './provider.js'
 
 /**
- * A binding declared with `bind()`, `rebind()` or `aspect()` before the container compiled.
+ * A binding declared with `bind()` or `aspect()` before the container compiled.
  */
 export interface Declaration {
   readonly key: InjectionToken
   readonly binding: Binding
-  /**
-   * Whether it was declared with `rebind()`, which replaces whatever else ends up under the key.
-   */
-  readonly rebind: boolean
 }
 
 /**
