@@ -1,6 +1,8 @@
 // What the Redis backends share. It loads no Redis client, so each backend needs only its own.
 
-export interface RedisLockBackendOptions {
+import type { HolderNameOptions } from '../../holder.js'
+
+export interface RedisLockBackendOptions extends HolderNameOptions {
   /**
    * Put in front of every key this backend writes, as given: no separator is added. Defaults to `locks:`; `''` puts
    * nothing in front.

@@ -45,18 +45,18 @@ Details that the table does not carry:
 
 `Lock` is a lease this process currently holds:
 
-| Member                                     | Meaning                                                                                                                                                                                                                                     |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `key: string`                              | The key the lock was taken on.                                                                                                                                                                                                              |
-| `fencingToken: number`                     | Grows with every acquisition of the key. Send it with each write the lock protects.                                                                                                                                                         |
-| `holderID: string`                         | The secret this holder extends and releases the key with. It does not grow, so never fence a write with it.                                                                                                                                 |
-| `leaseID: number`                          | Identifies this lease in every event it produces.                                                                                                                                                                                           |
-| `expiresAt: number`                        | Epoch milliseconds the lease is good until, as the backend reported it.                                                                                                                                                                     |
-| `signal: AbortSignal`                      | Aborts with `ErrLockLost` when the lease is lost, and with the platform's `AbortError` when the lock is released.                                                                                                                           |
-| `lost: boolean`                            | Whether the lock no longer protects the work: the lease ran out, the backend refused to extend it, the lock was released, or the `once` function it was handed to ended.                                                                    |
-| `extend(ttl?: Duration): Promise<boolean>` | Extends the lease to at least `ttl` from now, or by the duration it has when `ttl` is omitted. `false` means the lock was already lost. Rejects with `ErrLockBackendTimeout`, and with `ErrDistLockConfiguration` for a `ttl` out of range. |
-| `release(): Promise<void>`                 | Releases the key while this holder still has it. Releasing twice is harmless. Rejects with `ErrLockBackendTimeout`.                                                                                                                         |
-| `[Symbol.asyncDispose](): Promise<void>`   | Calls `release()`, for `await using`.                                                                                                                                                                                                       |
+| Member                                     | Meaning                                                                                                                                                                                                                                                         |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `key: string`                              | The key the lock was taken on.                                                                                                                                                                                                                                  |
+| `fencingToken: number`                     | Grows with every acquisition of the key. Send it with each write the lock protects.                                                                                                                                                                             |
+| `holderID: string`                         | The secret this holder extends and releases the key with. It does not grow, so never fence a write with it.                                                                                                                                                     |
+| `leaseID: number`                          | Identifies this lease in every event it produces.                                                                                                                                                                                                               |
+| `expiresAt: number`                        | Epoch milliseconds the lease is good until, as the backend reported it.                                                                                                                                                                                         |
+| `signal: AbortSignal`                      | Aborts with `ErrLockLost` when the lease is lost, and with the platform's `AbortError` when the lock is released.                                                                                                                                               |
+| `lost: boolean`                            | Whether the lock no longer protects the work: the lease ran out, the backend refused to extend it, the lock was released, or the `once` function it was handed to ended.                                                                                        |
+| `extend(ttl?: Duration): Promise<boolean>` | Extends the lease to at least `ttl` from now, or by the duration it has when `ttl` is omitted. `false` means the lock was already lost. Rejects with `ErrLockBackendTimeout`, and with `ErrDistLockConfiguration` for a `ttl` out of range.                     |
+| `release(): Promise<boolean>`              | Releases the key while this holder still has it. `true` when this call freed the key, `false` when the lease had been lost, the lock was released already, or its `once` function has ended. Releasing twice is harmless. Rejects with `ErrLockBackendTimeout`. |
+| `[Symbol.asyncDispose](): Promise<void>`   | Calls `release()`, for `await using`.                                                                                                                                                                                                                           |
 
 `CaffeineDistLock` is the class behind the `DistLock` key. Construct one directly to use the package without an
 application. Its `options` are the defaults a call falls back to, and `newNoopLogger()` keeps it silent:
@@ -146,10 +146,9 @@ still counts: a grant moves the deadline later, a refusal ends the lease. An exp
 `backendTimeout`, the wait for the extension before it included, and no renewal goes out while it waits for its answer.
 So keep `backendTimeout` below a third of `ttl` when the work calls `lock.extend()` on a lock that renews.
 
-The logger writes one record per lock operation. Routine records are at `debug`, and `trace` for an attempt that found
+The logger writes a record for each lock operation. Routine records are at `debug`, and `trace` for an attempt that found
 the key held. A `warn` is written for each timed-out acquisition, each backend failure, each key granted after its lease
-ran out, each lost lease, each release after the lease lapsed, each `once` function that outlived its lease and each
-election callback that fails.
+ran out, each lost lease, each `once` function that outlived its lease and each election callback that fails.
 
 ### Configuration tree
 
@@ -199,7 +198,7 @@ has no prefix, `DISTLOCK__TTL=30s` sets the lease, and an underscore inside a se
 
 | Backend                                                                                     | Entry point                             | Keys live in                                         |
 | ------------------------------------------------------------------------------------------- | --------------------------------------- | ---------------------------------------------------- |
-| `new MemoryLockBackend(options?: { clock?: LockClock })`                                    | `@caffeinejs/distlock/backend/memory`   | One process, one instance                            |
+| `new MemoryLockBackend(options?: MemoryLockBackendOptions)`                                 | `@caffeinejs/distlock/backend/memory`   | One process, one instance                            |
 | `new RedisLockBackend(client: RedisLockClient, options?: RedisLockBackendOptions)`          | `@caffeinejs/distlock/backend/redis`    | One Redis or Valkey server                           |
 | `new BunRedisLockBackend(client: RedisClient, options?: RedisLockBackendOptions)`           | `@caffeinejs/distlock/backend/redisbun` | One Redis or Valkey server, through Bun's own client |
 | `new PostgresLockBackend(client: PostgresLockClient, options?: PostgresLockBackendOptions)` | `@caffeinejs/distlock/backend/postgres` | One table of a PostgreSQL database                   |
@@ -208,6 +207,8 @@ has no prefix, `DISTLOCK__TTL=30s` sets the lease, and an underscore inside a se
 store that kept the last token of an earlier process refuses the writes of the next while its numbers are lower. Its
 read-only `size` counts the keys it stores: those held, and those whose lease ran out that it has not dropped yet. It
 drops a lapsed key when that key is asked for, and every lapsed key once every 1000 `tryAcquire` calls.
+`MemoryLockBackendOptions` has two members: `clock`, where the backend reads the time, the runtime's by default, and
+[`holderName`](#holder-id).
 
 `RedisLockClient` is `Pick<RedisClientType, 'eval'>`: a client from `createClient()` in `@redis/client`, or in `redis`
 which re-exports it, satisfies it. `BunRedisLockBackend` takes a `RedisClient` from `bun`, built with
@@ -216,13 +217,14 @@ connected, and the backend never connects, closes or reconnects it. Provide it w
 guide's [Install](./distributed-locks.md#install), and it closes after the lock service. Both backends use the same keys
 and scripts, so instances on Node.js and on Bun exclude each other.
 
-`RedisLockBackendOptions` has one member, `prefix`, which is put in front of every key as given: no separator is added.
-It defaults to `'locks:'`, and `''` puts nothing in front. Both Redis entry points export the type.
+`RedisLockBackendOptions` has two members, `prefix` and [`holderName`](#holder-id). `prefix` is put in front of every key
+as given: no separator is added. It defaults to `'locks:'`, and `''` puts nothing in front. Both Redis entry points export
+the type.
 
-| Key               | Holds                                     | Example           |
-| ----------------- | ----------------------------------------- | ----------------- |
-| `<prefix>k:<key>` | The holder ID of one lock, with an expiry | `locks:k:order:1` |
-| `<prefix>f`       | The fencing counter, one for every key    | `locks:f`         |
+| Key               | Holds                                                   | Example           |
+| ----------------- | ------------------------------------------------------- | ----------------- |
+| `<prefix>k:<key>` | The [holder ID](#holder-id) of one lock, with an expiry | `locks:k:order:1` |
+| `<prefix>f`       | The fencing counter, one for every key                  | `locks:f`         |
 
 Backends with different prefixes share neither locks nor fencing tokens, unless one prefix begins with the other, as
 `locks:` and `locks:k:` do. A new prefix starts its counter at 1. On a Redis Cluster the prefix needs a hash tag, such as
@@ -232,19 +234,55 @@ Backends with different prefixes share neither locks nor fencing tokens, unless 
 `Pool` and a PGlite instance satisfy it. The client is the caller's, never connected or closed by the backend. Provide it
 with a `destroy` callback, and it closes after the lock service.
 
-`PostgresLockBackendOptions` has one member, `table`, an identifier of at most 63 characters, optionally schema-qualified. It defaults to
-`'distlock_locks'`. `PostgresLockBackend.schema(table?: string): readonly string[]` returns the statements that create
-the table, each of which can run again. The constructor and `schema` throw `ErrDistLockConfiguration` for a name that is
-not an identifier.
+`PostgresLockBackendOptions` has two members, `table` and [`holderName`](#holder-id). `table` is an identifier of at most
+63 characters, optionally schema-qualified, and defaults to `'distlock_locks'`.
+`PostgresLockBackend.schema(table?: string): readonly string[]` returns the statements that create the table, each of
+which can run again. The constructor and `schema` throw `ErrDistLockConfiguration` for a name that is not an identifier.
 
 | Column          | Type          | Holds                                                              |
 | --------------- | ------------- | ------------------------------------------------------------------ |
 | `key`           | `text`        | The lock's key. Primary key                                        |
-| `holder_id`     | `text`        | The holder ID, `NULL` once released                                |
+| `holder_id`     | `text`        | The [holder ID](#holder-id), `NULL` once released                  |
 | `fencing_token` | `bigint`      | The last fencing token of the key, from one sequence for the table |
 | `expires_at`    | `timestamptz` | When the lease runs out, on the database's clock                   |
 
 A row stays after its key is released. [Old rows](../README.md#old-rows) has the statement that deletes them.
+
+### Holder ID
+
+What a backend of this package keeps for a held key is its holder ID, `<name>:<random part>`. Read the key in Redis or the
+row in PostgreSQL to see who took it:
+
+```text
+api-7f9c:41:3f76bac3-0d5e-4c1b-9a55-0f6f3c1f2b7a
+```
+
+It says who took the key, not that the replica is still alive. In Redis the ID is gone once the key is released or its
+lease runs out. In PostgreSQL a row whose lease ran out keeps its ID until the key is released or taken again, or the row
+is deleted, so read `expires_at` with it. The format is for people to read and may change, so parse nothing from it.
+
+The name is the host name and the process ID, read once when the backend is created. The host name is cut to 63
+characters, and each of its characters other than an ASCII letter, a digit, `.`, `_` and `-` becomes `-`.
+
+`holderName: () => string` replaces the name. Every backend of this package takes it:
+
+```ts
+const backend = new RedisLockBackend(client, { holderName: () => 'billing' })
+```
+
+| What `holderName` does                                                         | Result                                                                                                                                |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Returns a character other than an ASCII letter, a digit, `.`, `_`, `-` and `:` | It becomes `-`.                                                                                                                       |
+| Returns more than 100 characters                                               | The name is cut to 100.                                                                                                               |
+| Returns `''`                                                                   | The ID is the random part alone.                                                                                                      |
+| Returns the same name for every lock                                           | Safe: the random part keeps the locks apart.                                                                                          |
+| Throws                                                                         | The call that asked for the lock rejects with that error and takes no key. It is logged as a backend failure, and `lead` tries again. |
+
+The function runs in the async context of the call that asks for the lock, so it can return the name of the job or the
+request from an `AsyncLocalStorage`. It can run for every attempt.
+
+Everybody who can read the store sees the name, so put no personal data in it. A backend of your own makes its own holder
+IDs.
 
 ### The store contract
 
@@ -255,7 +293,7 @@ retrying, backoff and jitter live in the lock service, so a backend is only ever
 | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `tryAcquire(key: string, ttl: Duration, signal?: AbortSignal): Promise<LockLease \| undefined>` | One attempt, no waiting: the lease, or `undefined` when the key is held. It draws the fencing token in the same atomic step that takes the key. `signal` aborts when the caller gives up or `backendTimeout` passes. Two keys that differ in any character, such as case, a space or Unicode form, are two keys, for keys of up to 500 characters. A `ttl` can be weeks, more milliseconds than a signed 32-bit number holds.                                                                                                                                                         |
 | `extend(lease: LockLease, ttl: Duration): Promise<number \| undefined>`                         | Sets the key's validity to at least `ttl` from now, only while the stored holder ID matches, and never shortens it. Resolves the new deadline, in the terms of `LockLease.expiresAt` and never earlier than the one passed in. `undefined` means the lease was lost. It is compare-and-expire, never a write that could put a lapsed or released key back. A call can arrive while an earlier one for the same lease is unanswered, and they can land in any order. `lease.expiresAt` can then be older than what is stored: the stored validity is what an extension never shortens. |
-| `release(lease: LockLease): Promise<void>`                                                      | Releases the key only while the lease's holder ID still matches.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `release(lease: LockLease): Promise<boolean>`                                                   | Releases the key only while the lease's holder ID still matches. Resolves `true` when this call freed the key, and `false` when the lease had run out, the key was gone or another holder has it. The lock service reports a holder that is told `false` as a lost lease.                                                                                                                                                                                                                                                                                                             |
 
 `LockLease` is what a backend hands out:
 
@@ -359,7 +397,7 @@ sub-event every call reaches, and by then the context carries its outcome.
 | `AcquireMode`    | `'try'`, `'wait'`, `'once'`                                 | Which call the acquisition came from. `try` is `tryAcquire` or one attempt of `lead`, `wait` is `acquire` or `withLock`, and `once` is the one inside `once`.           |
 | `AcquireOutcome` | `'acquired'`, `'held'`, `'timeout'`, `'aborted'`, `'error'` | `held` is a single attempt that found the key taken. `timeout` is `acquire` spending its whole `wait`. `aborted` is the caller's signal, or the service being disposed. |
 | `ExtendOutcome`  | `'extended'`, `'lost'`, `'error'`                           | `lost` means the backend no longer holds the key under this lease's holder ID.                                                                                          |
-| `LostReason`     | `'taken'`, `'lapsed'`                                       | `taken`: the backend refused to extend the lease. `lapsed`: it ran out with no renewal confirmed.                                                                       |
+| `LostReason`     | `'taken'`, `'lapsed'`                                       | `taken`: the backend refused to extend the lease, or no longer had the key for this holder at the release. `lapsed`: it ran out with no renewal confirmed.              |
 | `OnceOutcome`    | `'executed'`, `'skipped'`, `'failed'`                       | `failed` is any rejection: the function threw, or the acquisition itself did.                                                                                           |
 
 ### OpenTelemetry

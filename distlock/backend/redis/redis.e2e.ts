@@ -123,5 +123,19 @@ describe.each(targets)('distlock backend over $name', ({ name, url, up }) => {
 
       await admin.del(`${prefix}f`)
     })
+
+    it('keeps the name of the holder in the key', async () => {
+      const prefix = `caffeine:distlock:e2e:${RUN}:${name}:holder:`
+      const backend = backendOn(client, { prefix, holderName: () => 'büro 7' })
+
+      const lease = (await backend.tryAcquire('k', 5 * Second))!
+
+      expect(await admin.get(`${prefix}k:k`)).toBe(lease.holderID)
+      expect(lease.holderID.startsWith('b-ro-7:')).toBe(true)
+      expect(await backend.extend(lease, 5 * Second)).toBeTypeOf('number')
+      expect(await backend.release(lease)).toBe(true)
+
+      await admin.del(`${prefix}f`)
+    })
   })
 })

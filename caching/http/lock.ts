@@ -6,8 +6,11 @@ import { withStoreSignal } from './store_signal.js'
 
 /** A key taken, held until it is released or the lock lets it lapse. */
 export interface HTTPCacheLease {
-  /** Gives the key back. Must do nothing once the lease lapsed and another holder took the key. */
-  release(): Promise<void>
+  /**
+   * Gives the key back. Must do nothing once the lease lapsed and another holder took the key. What it resolves with is
+   * ignored.
+   */
+  release(): Promise<unknown>
 }
 
 /**
@@ -64,6 +67,6 @@ export function acquireLock(
 }
 
 /** Releases. Not bounded: the lock owns its timing, and nothing waits on it. */
-export function releaseLock(lease: HTTPCacheLease): Promise<void> {
+export function releaseLock(lease: HTTPCacheLease): Promise<unknown> {
   return Promise.try(() => lease.release())
 }

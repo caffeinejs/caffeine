@@ -28,8 +28,8 @@ explains each concept, and the [reference](./reference.md) holds the defaults an
     See [Fence a write](./distributed-locks.md#fence-a-write).
 12. Pass `lock.signal` to the work, so it stops when the lease is lost.
     See [Stop when the lease is lost](./distributed-locks.md#stop-when-the-lease-is-lost).
-13. Listen for the `lost` event, or alert on the `distlock.lease.lost` counter, to learn that a holder outlived its lease.
-    See [Observability](./reference.md#observability).
+13. Listen for the `lost` event, or alert on the `distlock.lease.lost` counter, to learn that a holder outlived its lease,
+    or that its key was already gone when it released it. See [Observability](./reference.md#observability).
 14. Pass `keyLabel` to `instrumentDistLock` to split metrics by a bounded label: they never carry the key itself, which
     may be unbounded. See [Observability](./reference.md#observability).
 15. Avoid step changes to a holder's wall clock: the holder checks the lease deadline against its own `Date.now()`, so

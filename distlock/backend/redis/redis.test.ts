@@ -1,6 +1,7 @@
 import { Millisecond, Second } from '@caffeinejs/std/duration'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { itNamesItsHolders } from '../../holder.testkit.js'
 import { RedisLockBackend, type RedisLockClient } from './index.js'
 
 // Answers as a server would, and records what it was sent.
@@ -38,6 +39,29 @@ describe('RedisLockBackend', () => {
     const client = stubClient({ eval: 0 })
 
     expect(await new RedisLockBackend(client).tryAcquire('k', TTL)).toBeUndefined()
+  })
+
+  it.each([
+    [1, true],
+    [0, false],
+  ])('answers a release the script answered with %i with %s', async (reply, freed) => {
+    const client = stubClient({ eval: reply })
+    const lease = { key: 'k', holderID: 'h', fencingToken: 3, expiresAt: 0 }
+
+    expect(await new RedisLockBackend(client).release(lease)).toBe(freed)
+  })
+
+  it('sends nothing to the server when the name function throws', async () => {
+    const client = stubClient()
+    const boom = new Error('boom')
+    const backend = new RedisLockBackend(client, {
+      holderName: () => {
+        throw boom
+      },
+    })
+
+    await expect(backend.tryAcquire('k', TTL)).rejects.toBe(boom)
+    expect(client.eval).not.toHaveBeenCalled()
   })
 
   it('asks nothing of the server once the signal has aborted', async () => {
@@ -90,4 +114,8 @@ describe('RedisLockBackend', () => {
       ['{app}:k:k'],
     ])
   })
+})
+
+describe('RedisLockBackend holder ids', () => {
+  itNamesItsHolders(options => new RedisLockBackend(stubClient(), options))
 })

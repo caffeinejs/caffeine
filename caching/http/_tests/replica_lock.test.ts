@@ -837,6 +837,29 @@ describe('a lock across replicas', () => {
     expect(ran.count).toBe(0)
   })
 
+  it('ignores a release that resolves false, as one that found its lease lost does', async () => {
+    const released = counter()
+    const lock: HTTPCacheLock = {
+      acquire: async () => ({
+        release: async () => {
+          released.tick()
+          return false
+        },
+      }),
+    }
+    const { app, rec } = await replica({ store: new LoggedStore([]), lock, handler: () => ({ ok: true }) })
+
+    const miss = await app.request('/data')
+    await released.reached(1)
+    await turn()
+    const hit = await app.request('/data')
+
+    expect(await miss.json()).toEqual({ ok: true })
+    expect(hit.headers.get('x-cache')).toBe('HIT')
+    expect(released.count).toBe(1)
+    expect(rec.errors).toEqual([])
+  })
+
   // The timeout fires right after the cache heard of the lease, before the request went on with it.
   it('gives back the lease and leaves the store alone when a handler timeout answers as the lock grants it', async () => {
     const attempts = counter()

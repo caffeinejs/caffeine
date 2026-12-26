@@ -1,6 +1,7 @@
 import { Minute, Second } from '@caffeinejs/std/duration'
 import { describe, expect, it } from 'vitest'
 
+import { itNamesItsHolders } from '../../holder.testkit.js'
 import { distLockBackendContract, ManualClock } from '../../testing/index.js'
 import { MemoryLockBackend } from './index.js'
 
@@ -158,6 +159,10 @@ describe('MemoryLockBackend on a clock it is given', () => {
 
     expect(backend.size).toBe(0)
   })
+})
+
+describe('MemoryLockBackend holder ids', () => {
+  itNamesItsHolders(options => new MemoryLockBackend(options))
 })
 
 describe('MemoryLockBackend contract', () => {

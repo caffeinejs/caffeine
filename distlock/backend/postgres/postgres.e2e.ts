@@ -143,6 +143,23 @@ describe.skipIf(!up)('PostgresLockBackend on PostgreSQL', { timeout: 60_000 }, (
     expect(rows).toEqual([{ kept: true }])
   })
 
+  // Until the extension commits, the release finds the row with its old expiry, already past. Skipped for that, the row
+  // would stay taken for the whole extended lease with nobody holding it.
+  it('frees the key for a release sent past the old expiry while an extension of the lease is still running', async () => {
+    const lease = await backend.tryAcquire('extended', 1 * Second)
+    let release: ReturnType<PostgresLockBackend['release']> | undefined
+
+    await inTransaction(async client => {
+      await new PostgresLockBackend(client, { table }).extend(lease!, 1 * Hour)
+      await answered(`SELECT 1 FROM ${table} WHERE key = $1 AND expires_at <= clock_timestamp()`, ['extended'])
+      release = backend.release(lease!)
+      await blocked()
+    })
+
+    expect(await release).toBe(true)
+    expect(await backend.tryAcquire('extended', 1 * Minute)).toBeDefined()
+  })
+
   // Replicas whose clocks disagree must still agree on when a key is free.
   for (const [label, skew] of [
     ['ahead', 1 * Hour],

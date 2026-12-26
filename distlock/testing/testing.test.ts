@@ -1,6 +1,6 @@
 import { AssertionError } from 'node:assert'
 
-import { Millisecond, Second, type Duration } from '@caffeinejs/std/duration'
+import { Millisecond, Minute, Second, type Duration } from '@caffeinejs/std/duration'
 import { describe, expect, it } from 'vitest'
 
 import type { DistLockBackend, LockLease } from '../backend.js'
@@ -288,8 +288,7 @@ describe('distLockBackendContract', () => {
         return Promise.resolve(expiresAt)
       },
       release: (lease: LockLease) => {
-        held.delete(lease.key)
-        return Promise.resolve()
+        return Promise.resolve(held.delete(lease.key))
       },
     }
     const cases = distLockBackendContract(() => ({ backend, elapse: d => clock.advance(d) }))
@@ -322,6 +321,51 @@ describe('distLockBackendContract against backends it must pass and fail', () =>
     }
   })
 
+  it.each([
+    [
+      'false when it freed the key',
+      (inner: MemoryLockBackend) => async (lease: LockLease) => {
+        await inner.release(lease)
+        return false
+      },
+    ],
+    [
+      'true when the key was released already',
+      (inner: MemoryLockBackend, clock: ManualClock) => async (lease: LockLease) =>
+        (await inner.release(lease)) || clock.now() < lease.expiresAt,
+    ],
+    [
+      'true when the lease ran out',
+      (inner: MemoryLockBackend, clock: ManualClock) => async (lease: LockLease) => {
+        const freed = await inner.release(lease)
+        if (freed) {
+          return true
+        }
+
+        const taken = (await inner.tryAcquire(lease.key, 1 * Minute)) === undefined
+        return !taken && clock.now() >= lease.expiresAt
+      },
+    ],
+    [
+      'true when another holder has the key',
+      (inner: MemoryLockBackend) => async (lease: LockLease) =>
+        (await inner.release(lease)) || (await inner.tryAcquire(lease.key, 1 * Minute)) === undefined,
+    ],
+  ])('fails a backend that answers a release with %s', async (_, answer) => {
+    const clock = new ManualClock(0)
+    const inner = new MemoryLockBackend({ clock })
+    const backend: DistLockBackend = {
+      tryAcquire: (key: string, ttl: Duration) => inner.tryAcquire(key, ttl),
+      extend: (lease: LockLease, ttl: Duration) => inner.extend(lease, ttl),
+      release: answer(inner, clock),
+    }
+    const cases = distLockBackendContract(() => ({ backend, elapse: d => clock.advance(d) }))
+
+    const answered = cases.find(c => c.name === 'answers a release with whether it freed the key for this holder')!
+
+    await expect(answered.run()).rejects.toBeInstanceOf(AssertionError)
+  })
+
   it('fails a backend that checks a key and takes it in two steps, when callers race', async () => {
     const clock = new ManualClock(0)
     const held = new Map<string, number>()
@@ -339,8 +383,7 @@ describe('distLockBackendContract against backends it must pass and fail', () =>
       },
       extend: () => Promise.resolve(undefined),
       release: (lease: LockLease) => {
-        held.delete(lease.key)
-        return Promise.resolve()
+        return Promise.resolve(held.delete(lease.key))
       },
     }
     const cases = distLockBackendContract(() => ({ backend, elapse: d => clock.advance(d) }))

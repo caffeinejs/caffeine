@@ -300,6 +300,22 @@ export function distLockBackendContract(
       await backend.release(next)
     }),
 
+    define('answers a release with whether it freed the key for this holder', async (h, key) => {
+      const { backend } = h
+      const held = granted(await backend.tryAcquire(`${key}:held`, long))
+      assert.equal(await backend.release(held), true)
+      assert.equal(await backend.release(held), false)
+
+      const lapsed = granted(await backend.tryAcquire(`${key}:lapsed`, short))
+      const first = granted(await backend.tryAcquire(`${key}:taken`, short))
+      await h.elapse(past)
+      const second = granted(await backend.tryAcquire(`${key}:taken`, long))
+
+      assert.equal(await backend.release(lapsed), false)
+      assert.equal(await backend.release(first), false)
+      assert.equal(await backend.release(second), true)
+    }),
+
     define('grants a free key with a fencing token that is a positive safe integer', async ({ backend }, key) => {
       const lease = granted(await backend.tryAcquire(key, long))
 
