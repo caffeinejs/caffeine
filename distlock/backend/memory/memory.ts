@@ -67,7 +67,7 @@ export class MemoryLockBackend implements DistLockBackend {
     return Promise.resolve(lease)
   }
 
-  extend(lease: LockLease, ttl: Duration): Promise<LockLease | undefined> {
+  extend(lease: LockLease, ttl: Duration): Promise<number | undefined> {
     const held = this.#live(lease.key)
     if (held === undefined || held.holderID !== lease.holderID) {
       return Promise.resolve(undefined)
@@ -75,12 +75,7 @@ export class MemoryLockBackend implements DistLockBackend {
 
     held.expiresAt = Math.max(held.expiresAt, this.#clock.now() + ttl)
 
-    return Promise.resolve({
-      key: lease.key,
-      holderID: lease.holderID,
-      fencingToken: lease.fencingToken,
-      expiresAt: held.expiresAt,
-    })
+    return Promise.resolve(held.expiresAt)
   }
 
   release(lease: LockLease): Promise<void> {

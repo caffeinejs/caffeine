@@ -29,7 +29,7 @@ class SpyBackend implements DistLockBackend {
     return this.#inner.tryAcquire(key, ttl)
   }
 
-  extend(lease: LockLease, ttl: Duration): Promise<LockLease | undefined> {
+  extend(lease: LockLease, ttl: Duration): Promise<number | undefined> {
     return this.#inner.extend(lease, ttl)
   }
 

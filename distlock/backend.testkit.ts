@@ -51,7 +51,7 @@ export class FaultyBackend implements DistLockBackend {
       )
   }
 
-  extend(lease: LockLease, ttl: Duration): Promise<LockLease | undefined> {
+  extend(lease: LockLease, ttl: Duration): Promise<number | undefined> {
     if (this.failExtend) {
       return Promise.reject(new Error('backend down'))
     }
@@ -70,7 +70,7 @@ export class FaultyBackend implements DistLockBackend {
 
 /**
  * Holds every call of an operation in `stalled` until the test answers it, then answers as the memory backend does.
- * Records what reached it, and can rotate the holder id on every extension or report the key taken.
+ * Records what reached it, and can report the key taken.
  */
 export class StalledBackend implements DistLockBackend {
   readonly stalled = new Set<LockBackendOperation>()
@@ -79,18 +79,13 @@ export class StalledBackend implements DistLockBackend {
   readonly signals: Array<AbortSignal | undefined> = []
   /** The `ttl` each `extend` got. */
   readonly ttls: Duration[] = []
-  /** The holder id each `extend` and `release` was sent with. */
-  readonly holderIDs: Record<'extend' | 'release', string[]> = { extend: [], release: [] }
   failRelease = false
-  /** Every extension answers with a new holder id: `<id>#1`, `<id>#2`, … */
-  rotate = false
   /** Every extension answers that the key is gone. */
   stolen = false
 
   readonly #inner = new MemoryLockBackend()
   readonly #gates: Record<LockBackendOperation, Array<() => void>> = { acquire: [], extend: [], release: [] }
   readonly #waiters: Record<LockBackendOperation, Array<() => void>> = { acquire: [], extend: [], release: [] }
-  #rotations = 0
 
   /** Answers every call of `operation` held so far. */
   answer(operation: LockBackendOperation): void {
@@ -116,32 +111,25 @@ export class StalledBackend implements DistLockBackend {
     return this.#inner.tryAcquire(key, ttl)
   }
 
-  async extend(lease: LockLease, ttl: Duration): Promise<LockLease | undefined> {
+  async extend(lease: LockLease, ttl: Duration): Promise<number | undefined> {
     this.ttls.push(ttl)
-    this.holderIDs.extend.push(lease.holderID)
     await this.#reach('extend')
 
     if (this.stolen) {
       return undefined
     }
 
-    const next = await this.#inner.extend({ ...lease, holderID: baseID(lease.holderID) }, ttl)
-    if (next === undefined || !this.rotate) {
-      return next
-    }
-
-    return { ...next, holderID: `${baseID(lease.holderID)}#${++this.#rotations}` }
+    return this.#inner.extend(lease, ttl)
   }
 
   async release(lease: LockLease): Promise<void> {
-    this.holderIDs.release.push(lease.holderID)
     await this.#reach('release')
 
     if (this.failRelease) {
       throw new Error('backend down')
     }
 
-    return this.#inner.release({ ...lease, holderID: baseID(lease.holderID) })
+    return this.#inner.release(lease)
   }
 
   // Counts the call, wakes whoever waits for it, then holds it when its operation is stalled.
@@ -158,8 +146,4 @@ export class StalledBackend implements DistLockBackend {
       })
     }
   }
-}
-
-function baseID(holderID: string): string {
-  return holderID.split('#', 1)[0]
 }

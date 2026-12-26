@@ -54,10 +54,9 @@ export class HeldLock implements Lock {
   #renews: boolean
   // One timer does both jobs: the next renewal while the lock renews, the lease's deadline otherwise.
   #timer: unknown
-  // The extension on the wire, renewal or explicit. It settles when the backend answers or fails, never at a timeout,
-  // and never rejects: `true` when the lease was extended. The next extension is sent only after it, so the backend
-  // never has two of this lock's at once.
-  #extension: Promise<boolean> | undefined
+  // The extension on the wire, renewal or explicit. It resolves when the backend answers or fails, or when its caller
+  // stops waiting, and never rejects. The next extension is sent only after it.
+  #extension: Promise<void> | undefined
 
   constructor(
     host: LockHost,
@@ -118,11 +117,11 @@ export class HeldLock implements Lock {
       return false
     }
 
-    // `#free` arms the timer for the new deadline and pace once the extension lands.
+    // `#send` arms the timer for the new deadline and pace once the extension lands.
     return traced(
       extendChannel,
       () => this.#extendContext(ttl ?? this.#ttl, false),
-      ctx => this.#bounded(signal => this.#extendWhenFree(ttl, signal, ctx), ctx),
+      ctx => this.#bounded(this.#host.options.backendTimeout, signal => this.#extendWhenFree(ttl, signal, ctx), ctx),
     )
   }
 
@@ -133,9 +132,8 @@ export class HeldLock implements Lock {
 
     this.#end()
 
-    // An extension already on the wire has to land first, or its write outlives the release and the key stays
-    // taken for another lease. Reading the lease afterwards is what makes that safe: it is the one the
-    // extension left behind. Waited for up to `backendTimeout`.
+    // An extension on the wire is waited for until it is answered or times out. One that lands after the release changes
+    // nothing: the key is no longer this holder's.
     await this.settled()
 
     await traced(
@@ -172,19 +170,10 @@ export class HeldLock implements Lock {
     this.#arm()
   }
 
-  // Resolves once no extension is on the wire, or after `backendTimeout`, whichever is first. Never rejects. An
-  // extension that already reached the backend cannot be called back, so disposal waits for it rather than leaving
-  // a write behind.
+  // Resolves once the extension on the wire is answered or times out. Never rejects. An extension that already reached
+  // the backend cannot be called back, so disposal waits for it rather than leaving a write behind.
   settled(): Promise<void> {
-    const slot = this.#extension
-    if (slot === undefined) {
-      return Promise.resolve()
-    }
-
-    return backendCall(this.#clock, 'extend', this.key, this.#host.options.backendTimeout, undefined, () => slot).then(
-      () => undefined,
-      () => undefined,
-    )
+    return this.#extension ?? Promise.resolve()
   }
 
   #end(): void {
@@ -208,14 +197,19 @@ export class HeldLock implements Lock {
     this.#detach()
   }
 
-  // Out of the set the service waits on at disposal, once the extension on the wire is waited for: it answered, or
-  // `backendTimeout` passed. One that never answers does not keep the lock in there.
+  // Out of the set the service waits on at disposal, once the extension on the wire is answered or times out. One that
+  // never answers does not keep the lock in there.
   #detach(): void {
     const live = this.#live
 
     if (live !== undefined) {
       void this.settled().then(() => live.delete(this))
     }
+  }
+
+  // A third of the lease between renewals, so two may fail before it lapses.
+  get #every(): Duration {
+    return Math.max(1, Math.floor(this.#ttl / 3))
   }
 
   #arm(): void {
@@ -232,9 +226,8 @@ export class HeldLock implements Lock {
     let delay = remaining
 
     if (this.#renews) {
-      // A third of the lease between renewals, so two may fail before it lapses. With one on the wire the timer only
-      // watches: the next beat, or the deadline when that comes first.
-      const every = Math.max(1, Math.floor(this.#ttl / 3))
+      // With an extension on the wire the timer only watches: the next beat, or the deadline when that comes first.
+      const every = this.#every
       delay = this.#extension === undefined ? Math.min(every, remaining - every) : Math.min(every, remaining)
     }
 
@@ -250,11 +243,13 @@ export class HeldLock implements Lock {
       return
     }
 
-    // One extension at a time: a slow backend skips beats rather than piling them up.
+    // One extension at a time: an explicit one still waiting for its answer takes this beat. A renewal does not: it is
+    // given up by the next one.
     if (this.#renews && this.#extension === undefined) {
       void this.#renew()
     }
 
+    // After `#renew`: when a renewal's limit and the next beat fall together, the timer set first frees the way.
     this.#arm()
   }
 
@@ -262,36 +257,37 @@ export class HeldLock implements Lock {
   // was: the timer already armed tries again, or announces the lapse at the deadline.
   #renew(): Promise<boolean> {
     const ttl = this.#ttl
+    // Never past the next beat, which one that nobody answers would otherwise hold back.
+    const limit = Math.min(this.#host.options.backendTimeout, this.#every)
 
     return traced(
       extendChannel,
       () => this.#extendContext(ttl, true),
-      ctx => this.#bounded(signal => this.#send(ttl, true, signal, ctx), ctx),
+      ctx => this.#bounded(limit, signal => this.#send(ttl, true, signal, ctx), ctx),
     ).catch(() => false)
   }
 
-  // Bounds one extension by `backendTimeout`. A timeout is the extension's failure for its caller; the call itself
-  // keeps the slot until the backend answers.
+  // Bounds one extension by `limit`. A timeout is the extension's failure for its caller, and lets the next one go; the
+  // answer still counts when it comes.
   #bounded(
+    limit: Duration,
     call: (signal: AbortSignal) => Promise<boolean>,
     ctx: Writable<ExtendContext> | undefined,
   ): Promise<boolean> {
-    return backendCall(this.#clock, 'extend', this.key, this.#host.options.backendTimeout, undefined, call).catch(
-      (error: unknown) => {
-        if (error instanceof ErrLockBackendTimeout) {
-          this.#host.log.warn(
-            { err: error, key: this.key, leaseID: this.leaseID, operation: 'extend' },
-            'lock backend failed',
-          )
+    return backendCall(this.#clock, 'extend', this.key, limit, undefined, call).catch((error: unknown) => {
+      if (error instanceof ErrLockBackendTimeout) {
+        this.#host.log.warn(
+          { err: error, key: this.key, leaseID: this.leaseID, operation: 'extend' },
+          'lock backend failed',
+        )
 
-          if (ctx !== undefined) {
-            ctx.outcome = 'error'
-          }
+        if (ctx !== undefined) {
+          ctx.outcome = 'error'
         }
+      }
 
-        throw error
-      },
-    )
+      throw error
+    })
   }
 
   // Waits for the extension on the wire, then sends this one. One whose caller stopped waiting never sends.
@@ -325,37 +321,37 @@ export class HeldLock implements Lock {
     return this.#send(span, false, signal, ctx)
   }
 
-  // Sends one extension and holds the slot until the backend answers or fails. Sets `#extension` before its first
-  // await, so a caller that arms the timer or releases right after sees it on the wire.
+  // Sends one extension and holds the slot until the backend answers or fails, or until `signal` aborts: a call nobody
+  // answers does not hold back the next one. Sets `#extension` before its first await, so a caller that arms the timer
+  // or releases right after sees it on the wire.
   #send(
     ttl: Duration,
     renewal: boolean,
     signal: AbortSignal,
     ctx: Writable<ExtendContext> | undefined,
   ): Promise<boolean> {
+    const { promise: slot, resolve } = Promise.withResolvers<void>()
+    const free = (): void => {
+      if (this.#extension === slot) {
+        this.#extension = undefined
+      }
+      resolve()
+    }
+
     const sent = this.#extendLease(ttl, renewal, signal, ctx)
-    const slot = sent.then(
-      extended => extended,
-      () => false,
-    )
     this.#extension = slot
-    void slot.then(extended => this.#free(slot, extended))
+    signal.addEventListener('abort', free, { once: true })
+    void sent.then(extended => {
+      free()
+      // Only an extension that landed in time arms the timer again, for its new deadline. After a failure or a late answer
+      // the timer `#tick` or the caller left armed keeps the pace: armed for an older deadline, it finds the later one
+      // when it fires.
+      if (extended && !signal.aborted) {
+        this.#arm()
+      }
+    }, free)
 
     return sent
-  }
-
-  // Frees the slot. Only an extension that landed arms the timer again, for its new deadline: after a failure the
-  // timer `#tick` or the caller left armed keeps the pace of retries.
-  #free(slot: Promise<boolean>, extended: boolean): void {
-    if (this.#extension !== slot) {
-      return
-    }
-
-    this.#extension = undefined
-
-    if (extended) {
-      this.#arm()
-    }
   }
 
   #extendContext(ttl: Duration, renewal: boolean): Writable<ExtendContext> {
@@ -371,9 +367,9 @@ export class HeldLock implements Lock {
     signal: AbortSignal,
     ctx: Writable<ExtendContext> | undefined,
   ): Promise<boolean> {
-    let next: LockLease | undefined
+    let expiresAt: number | undefined
     try {
-      next = await this.#host.backend.extend(this.#lease, ttl)
+      expiresAt = await this.#host.backend.extend(this.#lease, ttl)
     } catch (error) {
       this.#host.log.warn(
         { err: error, key: this.key, leaseID: this.leaseID, operation: 'extend' },
@@ -391,7 +387,7 @@ export class HeldLock implements Lock {
 
     const late = signal.aborted
 
-    if (next === undefined) {
+    if (expiresAt === undefined) {
       if (ctx !== undefined && !late) {
         ctx.outcome = 'lost'
       }
@@ -404,9 +400,10 @@ export class HeldLock implements Lock {
       return false
     }
 
-    // Assigned even when this lock was released or stopped mid-flight: a release waiting behind this
-    // renewal has to send the lease the renewal left behind, not the one it superseded.
-    this.#lease = next
+    // The later of the two: a late answer can come after the one of an extension sent later. Member by member, not
+    // spread: a backend's lease can have getters, which a spread leaves behind.
+    const { key, holderID, fencingToken } = this.#lease
+    this.#lease = { key, holderID, fencingToken, expiresAt: Math.max(this.#lease.expiresAt, expiresAt) }
 
     // Every renewal from here on runs on what an explicit extend asked for. A renewal leaves it alone: one
     // that left before an explicit extend landed would otherwise put the old duration back.
@@ -416,13 +413,13 @@ export class HeldLock implements Lock {
 
     if (ctx !== undefined && !late) {
       ctx.outcome = 'extended'
-      ctx.expiresAt = next.expiresAt
+      ctx.expiresAt = this.#lease.expiresAt
     }
 
     this.#host.log.debug({ key: this.key, leaseID: this.leaseID, ttlMs: ttl, renewal, late }, 'lock extended')
 
     // Not when the loss was announced while this call was on the wire: the holder was told to stop, and a late
-    // answer does not take that back. The lease above is kept, so a release sends the one the backend now holds.
+    // answer does not take that back.
     return !this.#lost
   }
 

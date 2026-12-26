@@ -25,7 +25,7 @@ class SlowRenewalBackend implements DistLockBackend {
     return this.#inner.tryAcquire(key, ttl)
   }
 
-  async extend(lease: LockLease, ttl: Duration): Promise<LockLease | undefined> {
+  async extend(lease: LockLease, ttl: Duration): Promise<number | undefined> {
     this.extensions += 1
     await sleep(50)
 
