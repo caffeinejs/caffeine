@@ -1,6 +1,6 @@
-import { createApplication, type Application } from '@caffeinejs/application'
+import { createApplication, ErrFeatureAlreadyInstalled, type Application } from '@caffeinejs/application'
 import { newNoopLogger, type Logger } from '@caffeinejs/application/logger'
-import { CaffeineIoC, Scopes, token } from '@caffeinejs/di'
+import { $i, CaffeineIoC, ContextStorage, Scopes, token } from '@caffeinejs/di'
 import { Byte } from '@caffeinejs/std/bytes'
 import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -8,15 +8,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Idempotent } from './aop/aop.js'
 import type { IdempotencyBuilder } from './builder.js'
 import { IdempotencyContext } from './context.js'
-import { ErrIdempotencyInFlight } from './errors.js'
+import { ErrIdempotencyConfiguration, ErrIdempotencyInFlight } from './errors.js'
 import { Idempotency } from './feature.js'
-import { IdempotencyService } from './idempotency.js'
+import { IdempotencyService, IIdempotencyService } from './idempotency.js'
 import { IdempotencyStore } from './store.js'
 import { MemoryIdempotencyStore } from './store/memory/memory.js'
 
 const opened: Application[] = []
 
 afterEach(async () => {
+  vi.useRealTimers()
   for (const app of opened.splice(0)) {
     await app.close()
   }
@@ -218,5 +219,198 @@ describe('Idempotency() and http', () => {
     )
 
     expect(requirements.map(r => r.declares)).toEqual(['idempotency'])
+  })
+})
+
+describe('Idempotency(name)', () => {
+  function plain(): Application {
+    const app = createApplication({ container: new CaffeineIoC({ decorators: false }) })
+    opened.push(app)
+    return app
+  }
+
+  it('keeps the records of each instance in its own store', async () => {
+    const app = plain()
+      .install(Idempotency(i => i.store(new MemoryIdempotencyStore())))
+      .install(Idempotency('payments', i => i.store(new MemoryIdempotencyStore())))
+    await app.bootstrap()
+    const main = app.container.get(IdempotencyService)
+    const payments = app.container.get(IIdempotencyService('payments'))
+
+    await main.run('k1', async () => 'main')
+
+    expect(await payments.run('k1', async () => 'payments')).toEqual({ value: 'payments', replayed: false })
+    expect(await payments.run('k1', async () => 'payments')).toEqual({ value: 'payments', replayed: true })
+  })
+
+  it('binds a named instance under its key alone', async () => {
+    const app = plain().install(Idempotency('payments', i => i.store(new MemoryIdempotencyStore())))
+    await app.bootstrap()
+
+    expect(app.container.has(IIdempotencyService('payments'))).toBe(true)
+    expect(app.container.has(IdempotencyService)).toBe(false)
+    expect(app.hasFeature('idempotency:payments')).toBe(true)
+    expect(app.hasFeature('idempotency')).toBe(false)
+  })
+
+  it('refuses a second instance under the same name, and takes default as the unnamed one', () => {
+    const configure = (i: IdempotencyBuilder) => void i.store(new MemoryIdempotencyStore())
+    const named = plain().install(Idempotency('payments', configure))
+    const unnamed = plain().install(Idempotency(configure))
+
+    expect(() => named.install(Idempotency('payments', configure))).toThrow(ErrFeatureAlreadyInstalled)
+    expect(() => unnamed.install(Idempotency('default', configure))).toThrow(ErrFeatureAlreadyInstalled)
+  })
+
+  // The message is the only place that says which install failed.
+  it('names a named instance in its configuration errors', async () => {
+    const kStore = token<IdempotencyStore>('test:idempotency-store')
+    const failures: Array<(i: IdempotencyBuilder) => void> = [
+      () => {},
+      i => i.store(kStore),
+      i => i.store(new MemoryIdempotencyStore()).lockTTL(0),
+    ]
+
+    for (const configure of failures) {
+      const error = await plain()
+        .install(Idempotency('payments', configure))
+        .bootstrap()
+        .catch((e: unknown) => e)
+
+      expect(error).toBeInstanceOf(ErrIdempotencyConfiguration)
+      expect((error as Error).message).toContain('"payments"')
+    }
+  })
+
+  it.each([
+    { installs: ['orders', 'payments'], decorators: true, byHand: false },
+    { installs: ['orders', 'payments', 'default'], decorators: true, byHand: false },
+    { installs: ['orders', 'payments', 'default'], decorators: false, byHand: false },
+    { installs: ['default', 'orders', 'payments'], decorators: false, byHand: false },
+    { installs: ['orders', 'payments'], decorators: false, byHand: true },
+  ])(
+    "hands every instance's calls to one IdempotencyContext, the innermost one ($installs, decorators: $decorators)",
+    async ({ installs, decorators, byHand }) => {
+      const keys: Array<string | undefined> = []
+      class Payments {
+        constructor(readonly context: IdempotencyContext) {}
+
+        @Idempotent({ instance: 'payments', name: 'payments.charge', key: (orderID: string) => orderID })
+        async charge(_orderID: string): Promise<void> {
+          keys.push(this.context.execution?.key)
+        }
+      }
+      class Orders {
+        constructor(
+          readonly context: IdempotencyContext,
+          readonly payments: Payments,
+        ) {}
+
+        @Idempotent({ instance: 'orders', name: 'orders.place', key: (orderID: string) => orderID })
+        async place(_orderID: string): Promise<void> {
+          keys.push(this.context.execution?.key)
+          await this.payments.charge('p1')
+          keys.push(this.context.execution?.key)
+        }
+      }
+      const app = createApplication({ container: new CaffeineIoC({ decorators }) })
+      for (const name of installs) {
+        app.install(Idempotency(name, i => i.store(new MemoryIdempotencyStore())))
+      }
+      if (byHand) {
+        app.container.bind(IdempotencyContext, t => t.toSelf([$i.optional(ContextStorage)]).lifetime(Scopes.SINGLETON))
+      }
+      app.container.bind(Payments, t => t.toSelf([IdempotencyContext]))
+      app.container.bind(Orders, t => t.toSelf([IdempotencyContext, Payments]))
+      opened.push(app)
+      await app.bootstrap()
+
+      const orders = app.container.get(Orders)
+
+      await orders.place('o1')
+
+      expect(keys).toEqual(['o1', 'p1', 'o1'])
+      expect(orders.payments.context).toBe(orders.context)
+    },
+  )
+
+  // Left running, the heartbeat would keep a closed application's leases from ever lapsing.
+  it('stops renewing the leases of a named instance once the application is closed', async () => {
+    const store = new MemoryIdempotencyStore()
+    const extend = vi.spyOn(store, 'extend')
+    const app = plain().install(Idempotency('payments', i => i.store(store)))
+    await app.bootstrap()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await app.container.get(IIdempotencyService('payments')).begin('k1')
+
+    await vi.advanceTimersByTimeAsync(10 * Second)
+    expect(extend).toHaveBeenCalledTimes(1)
+
+    await app.close()
+    await vi.advanceTimersByTimeAsync(60 * Second)
+    expect(extend).toHaveBeenCalledTimes(1)
+  })
+
+  it('names the log child of a named instance after it', async () => {
+    const names: string[] = []
+    const logger: Logger = {
+      ...newNoopLogger(),
+      child: bindings => {
+        names.push(String(bindings.name))
+        return logger
+      },
+    }
+    const app = createApplication({ container: new CaffeineIoC({ decorators: false }), logger })
+      .install(Idempotency(i => i.store(new MemoryIdempotencyStore())))
+      .install(Idempotency('payments', i => i.store(new MemoryIdempotencyStore())))
+    opened.push(app)
+
+    await app.bootstrap()
+
+    expect(names.filter(name => name.startsWith('idempotency')).sort()).toEqual(['idempotency', 'idempotency:payments'])
+  })
+
+  it('gives each instance the settings and listeners of its own install alone', async () => {
+    const seen: string[] = []
+    const app = plain()
+      .install(
+        Idempotency(i =>
+          i
+            .store(new MemoryIdempotencyStore())
+            .ttl(60 * Second)
+            .on('acquired', e => seen.push(`main:${e.key}`)),
+        ),
+      )
+      .install(
+        Idempotency('payments', i =>
+          i
+            .store(new MemoryIdempotencyStore())
+            .config({ ttl: 90 * Second, retryAfter: 7 * Second })
+            .on('acquired', e => seen.push(`payments:${e.key}`)),
+        ),
+      )
+    await app.bootstrap()
+    const main = app.container.get(IdempotencyService)
+    const payments = app.container.get(IIdempotencyService('payments'))
+
+    await payments.run('p1', async () => 1)
+    await main.run('m1', async () => 1)
+
+    expect(seen).toEqual(['payments:p1', 'main:m1'])
+    expect([main.options.ttl, payments.options.ttl]).toEqual([60 * Second, 90 * Second])
+    expect([main.options.retryAfter, payments.options.retryAfter]).toEqual([1 * Second, 7 * Second])
+  })
+
+  it('uses the IdempotencyContext the application binds itself beside the unnamed instance', async () => {
+    class OwnContext extends IdempotencyContext {
+      constructor() {
+        super()
+      }
+    }
+    const app = plain().install(Idempotency(i => i.store(new MemoryIdempotencyStore())))
+    app.container.bind(IdempotencyContext, t => t.toClass(OwnContext))
+    await app.bootstrap()
+
+    expect(app.container.get(IdempotencyContext)).toBeInstanceOf(OwnContext)
   })
 })

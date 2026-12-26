@@ -1,17 +1,21 @@
 import {
+  $aop,
   type Annotation,
   type AnyClass,
   createAnnotation,
   type JoinPoint,
   type MethodAspect,
+  type NamedToken,
+  type Pointcut,
   reflect,
+  token,
 } from '@caffeinejs/di'
 import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
 import type { IdempotencyCodec } from '../codec.js'
 import { ErrIdempotencyConfiguration } from '../errors.js'
-import { IdempotencyService, type IdempotentRunOptions } from '../idempotency.js'
+import { DEFAULT_INSTANCE, IdempotencyService, installSolution, type IdempotentRunOptions } from '../idempotency.js'
 import { scopeParts } from '../scope.js'
 
 /** What `@Idempotent` takes. `A` is the method's leading parameters the callbacks read; `R` what it resolves. */
@@ -36,6 +40,12 @@ export interface IdempotentOptions<A extends unknown[] = never[], R = unknown> {
   ttl?: Duration
   storeIf?: NonNullable<IdempotentRunOptions<R>['storeIf']>
   codec?: IdempotencyCodec<R>
+  /**
+   * The instance whose service runs the method, as named in `Idempotency(name, ...)`. Default: the unnamed one. When
+   * idempotency is installed and this instance is not, start-up fails with `ErrIdempotencyConfiguration` for a class the
+   * container builds.
+   */
+  instance?: string
 }
 
 // `A` and `R` come from the options, where the callbacks are written. The method is checked against them when the
@@ -53,7 +63,7 @@ type StoredIdempotentOptions = IdempotentOptions<unknown[], unknown>
 
 /**
  * Claims a key for each call of the method, so a later call with the key replays the stored outcome, through the
- * `IdempotencyService` that `Idempotency()` installs.
+ * `IdempotencyService` of its `instance`, which `Idempotency()` installs.
  *
  * The key, scope and fingerprint are read off the method's leading arguments; a method may take more. The record
  * key is scoped by `name`.
@@ -99,6 +109,47 @@ function checked(options: StoredIdempotentOptions): StoredIdempotentOptions {
   }
 
   return options
+}
+
+/** The name the aspect of an installed instance answers to. */
+export function idempotentAspectName(instance: string): NamedToken<IdempotentAspect> {
+  return token<IdempotentAspect>(Symbol.for(`@caffeinejs/idempotency:aspect:${instance}`))
+}
+
+/**
+ * Selects the methods that run on `instance`, so each instance weaves its own methods alone.
+ *
+ * Every install reads every class as the container compiles, before anything is built: a method of an instance that
+ * is not installed is refused there, since no aspect would weave it and it would run unprotected.
+ */
+export function idempotentPointcut(instance: string, isInstalled: (instance: string) => boolean): Pointcut {
+  const instanceOf = (options: StoredIdempotentOptions): string => options.instance ?? DEFAULT_INSTANCE
+
+  return $aop.pointcut(
+    (_descriptor, cls) => {
+      const methods = [...reflect.members(cls, Idempotent)]
+      for (const [member, options] of methods) {
+        if (!isInstalled(instanceOf(options))) {
+          throw notInstalled(`${cls.name}.${String(member)}`, instanceOf(options))
+        }
+      }
+
+      return methods.some(([, options]) => instanceOf(options) === instance)
+    },
+    (member, _descriptor, cls) => {
+      const options = reflect.effective(cls, Idempotent, member)
+      return options !== undefined && instanceOf(options) === instance
+    },
+  )
+}
+
+function notInstalled(method: string, instance: string): ErrIdempotencyConfiguration {
+  return new ErrIdempotencyConfiguration(
+    errMessage(`Cannot protect "${method}": no idempotency instance named "${instance}" is installed`)
+      .solutions(installSolution(instance), 'Or name an installed instance in the instance option of @Idempotent')
+      .reference('@caffeinejs/idempotency', ErrIdempotencyConfiguration)
+      .build(),
+  )
 }
 
 // What must match between two calls with one key: `undefined` leaves it to the key alone. Called on `options`, so a

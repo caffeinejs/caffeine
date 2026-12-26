@@ -1,14 +1,28 @@
-import { contextKey, type ContextStorage, ErrNoContextStorage } from '@caffeinejs/di'
+import {
+  $i,
+  Conditional,
+  contextKey,
+  ContextStorage,
+  ErrNoContextStorage,
+  Injectable,
+  Lifetime,
+  Scopes,
+  token,
+} from '@caffeinejs/di'
 
-import type { IdempotentExecution } from './idempotency.js'
+import type { IdempotencyService, IdempotentExecution } from './idempotency.js'
 
 /** The slot of the container's context storage that holds the execution the current code runs in. */
 export const kIdempotentExecution = contextKey<IdempotentExecution>('@caffeinejs/idempotency:execution')
 
+// The name every installed instance's service answers to.
+export const kIdempotencyInstances = token<IdempotencyService>(Symbol.for('@caffeinejs/idempotency:instances'))
+
 /**
  * The execution of the idempotent call the current code runs in, for code anywhere below it: a method annotated
  * with `@Idempotent`, or the function given to `IdempotencyService.run`, completes its record inside its own
- * transaction through it.
+ * transaction through it. One context serves every instance: it holds the innermost call's execution, whichever
+ * instance runs it.
  *
  * Inside an HTTP request protected by `idempotency()`, and outside every idempotent call it makes, it is `undefined`:
  * the request's own execution is `HTTPIdempotencyContext.execution`, from `@caffeinejs/idempotency/http`. Inside an
@@ -31,7 +45,14 @@ export const kIdempotentExecution = contextKey<IdempotentExecution>('@caffeinejs
  *   }
  * }
  * ```
+ *
+ * Bound by its decorator once any instance is installed. A container built with `decorators: false` that has no unnamed
+ * instance binds it by hand:
+ * `container.bind(IdempotencyContext, t => t.toSelf([$i.optional(ContextStorage)]).lifetime(Scopes.SINGLETON))`.
  */
+@Conditional(c => c.present(kIdempotencyInstances))
+@Injectable([$i.optional(ContextStorage)])
+@Lifetime(Scopes.SINGLETON)
 export class IdempotencyContext {
   readonly #storage: ContextStorage | undefined
 

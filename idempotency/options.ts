@@ -58,6 +58,7 @@ const TIMED = ['lockTTL', 'maxLockHold', 'storeTimeout'] as const
 export function resolveIdempotencyOptions(
   partial: Partial<IdempotencyOptions>,
   base: Readonly<IdempotencyOptions>,
+  subject = 'idempotency',
 ): Readonly<IdempotencyOptions> {
   const resolved: IdempotencyOptions = {
     ttl: partial.ttl ?? base.ttl,
@@ -72,7 +73,7 @@ export function resolveIdempotencyOptions(
     const value = resolved[name]
     if (!Number.isFinite(value) || value <= 0) {
       throw invalid(
-        `Cannot use idempotency option ${name}: "${formatDuration(value)}" is not a positive duration`,
+        `Cannot use ${subject} option ${name}: "${formatDuration(value)}" is not a positive duration`,
         'Pass a positive duration such as 30 * Second',
       )
     }
@@ -81,7 +82,7 @@ export function resolveIdempotencyOptions(
   for (const name of TIMED) {
     if (resolved[name] > MAX_TIMER_DELAY) {
       throw invalid(
-        `Cannot use idempotency option ${name}: "${formatDuration(resolved[name])}" is longer than a timer can wait ("${formatDuration(MAX_TIMER_DELAY)}")`,
+        `Cannot use ${subject} option ${name}: "${formatDuration(resolved[name])}" is longer than a timer can wait ("${formatDuration(MAX_TIMER_DELAY)}")`,
         'Pass a duration up to 24 * Day, such as 1 * Hour',
       )
     }
@@ -89,7 +90,7 @@ export function resolveIdempotencyOptions(
 
   if (!Number.isSafeInteger(resolved.maxOutcomeSize) || resolved.maxOutcomeSize < 1) {
     throw invalid(
-      `Cannot use idempotency option maxOutcomeSize: "${formatBytes(resolved.maxOutcomeSize)}" is not a positive whole number of bytes`,
+      `Cannot use ${subject} option maxOutcomeSize: "${formatBytes(resolved.maxOutcomeSize)}" is not a positive whole number of bytes`,
       'Pass a size such as 1 * MiB',
     )
   }
@@ -98,7 +99,7 @@ export function resolveIdempotencyOptions(
   // lockTTL / 3 + 2 * storeTimeout stays below lockTTL.
   if (resolved.storeTimeout * 3 >= resolved.lockTTL) {
     throw invalid(
-      `Cannot use idempotency option storeTimeout: "${formatDuration(resolved.storeTimeout)}" is not below a third of lockTTL "${formatDuration(resolved.lockTTL)}"`,
+      `Cannot use ${subject} option storeTimeout: "${formatDuration(resolved.storeTimeout)}" is not below a third of lockTTL "${formatDuration(resolved.lockTTL)}"`,
       'Keep storeTimeout below a third of lockTTL, such as storeTimeout 5 * Second with lockTTL 30 * Second',
     )
   }
