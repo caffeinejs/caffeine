@@ -7,7 +7,7 @@ import { backendCall } from './_backend_call.js'
 import { acquireChannel, onceChannel, publishContended, traced, withLockChannel, type Writable } from './_channels.js'
 import { requireDuration } from './_durations.js'
 import { HeldLock } from './_lock.js'
-import { sleep } from './_sleep.js'
+import { sleep, type Waiter } from './_sleep.js'
 import { type DistLockBackend, type LockLease } from './backend.js'
 import { systemClock, type LockClock } from './clock.js'
 import { kWithdraw, LeaseElection, type Election, type LeadOptions } from './election.js'
@@ -185,8 +185,9 @@ export interface DistLock {
   tryAcquire(key: string, options?: AcquireOptions): Promise<Lock | undefined>
 
   /**
-   * Retries until the key is taken. A lock on the same key that this service releases, or whose lease it loses, ends the
-   * pause at once, once the backend has answered the release.
+   * Retries until the key is taken. When a lock on the same key is released by this service, once the backend has
+   * answered, or loses its lease, one waiting caller tries again at once: the one that has waited longest among those in
+   * a pause. The others try again after their own pauses.
    *
    * It takes at most `wait` and one `backendTimeout`, and one more when the backend grants a key the service hands
    * back: one whose lease had run out, with an invalid fencing token, or granted while the service was being disposed.
@@ -299,8 +300,9 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
   readonly #windows = new Set<HeldLock>()
   // The hand-backs on the wire: disposal waits for them.
   readonly #handBacks = new Set<Promise<unknown>>()
-  // The pauses of the callers waiting for each key, so that a lock on it that ends here wakes them.
-  readonly #pauses = new Map<string, Set<() => void>>()
+  // The callers waiting for each key, the one that has waited longest first, so that a lock on it that ends here wakes
+  // that one.
+  readonly #waiters = new Map<string, Set<Waiter>>()
   // Aborts when disposal begins: nothing is granted from then on, and the callers waiting to try again wake.
   readonly #disposal = new AbortController()
   // Aborts when this service takes part in no more elections, which is before disposal under an application.
@@ -527,41 +529,45 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
     tally: { attempts: number },
   ): Promise<HeldLock | NotAcquired> {
     const longest = Math.max(retryDelay, MAX_RETRY_DELAY)
+    const waiter: Waiter = { wake: undefined }
     let pause = retryDelay
 
-    while (!this.#disposed) {
-      signal?.throwIfAborted()
+    try {
+      while (!this.#disposed) {
+        signal?.throwIfAborted()
 
-      tally.attempts += 1
-      const lock = await this.#attempt(key, ttl, signal, tally.attempts, renew, this.#held)
-      if (lock !== 'taken') {
-        return lock
-      }
+        tally.attempts += 1
+        const lock = await this.#attempt(key, ttl, signal, tally.attempts, renew, this.#held)
+        if (lock !== 'taken') {
+          return lock
+        }
 
-      const now = this.#clock.now()
-      if (now >= deadline) {
-        return 'taken'
-      }
+        const now = this.#clock.now()
+        if (now >= deadline) {
+          return 'taken'
+        }
 
-      const pauses = this.#pauses.get(key) ?? new Set<() => void>()
-      this.#pauses.set(key, pauses)
-      try {
+        // Adding it again after a later attempt leaves it where it is: the caller keeps its place.
+        const waiters = this.#waiters.get(key) ?? new Set<Waiter>()
+        this.#waiters.set(key, waiters.add(waiter))
         await sleep(
           this.#clock,
           Math.min(jittered(pause, this.options.retryJitter), deadline - now, MAX_TIMER_DELAY),
-          pauses,
+          waiter,
           this.#disposal.signal,
           signal,
         )
-      } finally {
-        if (pauses.size === 0) {
-          this.#pauses.delete(key)
-        }
+        pause = Math.min(pause * 2, longest)
       }
-      pause = Math.min(pause * 2, longest)
-    }
 
-    return 'shutdown'
+      return 'shutdown'
+    } finally {
+      const waiters = this.#waiters.get(key)
+      waiters?.delete(waiter)
+      if (waiters?.size === 0) {
+        this.#waiters.delete(key)
+      }
+    }
   }
 
   // The one place the backend is asked for a key.
@@ -623,10 +629,14 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
     return new HeldLock(this, this.#clock, lease, ttl, renew, live, () => this.#wake(key))
   }
 
-  // Ends the pauses of the callers waiting for `key`: a lock on it was released here, or its lease was lost.
+  // Ends the pause of one caller waiting for `key`: a lock on it was released here, or its lease was lost. One whose
+  // attempt is on the wire is passed over.
   #wake(key: string): void {
-    for (const wake of this.#pauses.get(key) ?? []) {
-      wake()
+    for (const { wake } of this.#waiters.get(key) ?? []) {
+      if (wake !== undefined) {
+        wake()
+        return
+      }
     }
   }
 

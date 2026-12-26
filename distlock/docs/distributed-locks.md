@@ -176,6 +176,17 @@ async reconcile(): Promise<void> {
 }
 ```
 
+When a lock service releases a key, or loses its lease, it wakes one of the callers waiting for that key on it: the one
+that has waited longest, among those in a pause. The others try again after their own pauses. So while a key passes
+between callers of one lock service, they are served roughly in the order they came, though a caller that asks at that
+moment can still take it first. A key that another replica releases wakes nobody here: each caller tries again after its
+own pause, in no set order.
+
+A lock belongs to the call that took it, not to the code running under it. `withLock('stock:reconcile', …)` called
+inside `withLock('stock:reconcile', …)` waits for itself: as long as the outer call keeps the key, the inner one cannot
+take it, and rejects with `ErrLockNotAcquired` once `wait` runs out. Pass the `Lock` to the code that needs it instead of
+taking the key again.
+
 `tryAcquire` makes one attempt and returns `undefined` when another holder has the key:
 
 ```ts
