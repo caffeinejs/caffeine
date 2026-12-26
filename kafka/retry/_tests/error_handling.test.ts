@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { FakeBroker } from '../../broker.testkit.js'
 import { type KafkaMessage, type KafkaSettings, resolveConfig } from '../../config.js'
 import { kRaw, type RawRecord } from '../../consumer/deser.js'
-import { KafkaTemplate } from '../../template.js'
+import { KafkaProducer } from '../../producer.js'
 import { deadLetterRecoverer } from '../error_handling.js'
 
 class ErrBad extends Error {
@@ -31,9 +31,9 @@ function withoutBytes(): KafkaMessage {
   }
 }
 
-function templateOn(broker: FakeBroker, settings: Partial<KafkaSettings> = {}): KafkaTemplate {
+function kafkaProducerOn(broker: FakeBroker, settings: Partial<KafkaSettings> = {}): KafkaProducer {
   const config = resolveConfig({ brokers: ['b'], ...settings }, { serializers: {}, deserializers: {} })
-  return new KafkaTemplate({
+  return new KafkaProducer({
     name: 'default',
     config,
     clients: broker.clients(),
@@ -46,9 +46,11 @@ describe('deadLetterRecoverer', () => {
     const boom = new Error('down')
     const seen: unknown[] = []
     const broker = new FakeBroker({ sendError: message => (message.topic === 'orders-g.DLT' ? boom : undefined) })
-    const template = templateOn(broker, { onSendError: e => seen.push(e) })
+    const kafkaProducer = kafkaProducerOn(broker, { onSendError: e => seen.push(e) })
 
-    await expect(deadLetterRecoverer(template)(withoutBytes(), new Error('handler failed'), context)).rejects.toBe(boom)
+    await expect(deadLetterRecoverer(kafkaProducer)(withoutBytes(), new Error('handler failed'), context)).rejects.toBe(
+      boom,
+    )
     expect(seen).toEqual([])
   })
 
@@ -57,18 +59,18 @@ describe('deadLetterRecoverer', () => {
     ['all', { acks: 'all' } as const, -1],
   ])('sends a dead letter without bytes with the configured acks %s', async (_acks, producer, expected) => {
     const broker = new FakeBroker()
-    const template = templateOn(broker, { producer })
+    const kafkaProducer = kafkaProducerOn(broker, { producer })
 
-    await deadLetterRecoverer(template)(withoutBytes(), new Error('handler failed'), context)
+    await deadLetterRecoverer(kafkaProducer)(withoutBytes(), new Error('handler failed'), context)
 
-    expect(broker.sendAcks).toEqual([expected])
+    expect(broker.producerAcks).toEqual([expected])
     expect(broker.sent.map(message => message.topic)).toEqual(['orders-g.DLT'])
   })
 
   it('publishes to ${sourceTopic}-${groupID}.DLT with exception + provenance headers', async () => {
     const broker = new FakeBroker()
-    const template = templateOn(broker)
-    const recover = deadLetterRecoverer(template)
+    const kafkaProducer = kafkaProducerOn(broker)
+    const recover = deadLetterRecoverer(kafkaProducer)
 
     await recover(withoutBytes(), new ErrBad('boom'), {
       attempt: 3,
@@ -95,8 +97,8 @@ describe('deadLetterRecoverer', () => {
 
   it('adds the stack trace only when asked', async () => {
     const broker = new FakeBroker()
-    const template = templateOn(broker)
-    const recover = deadLetterRecoverer(template, { stackTrace: true })
+    const kafkaProducer = kafkaProducerOn(broker)
+    const recover = deadLetterRecoverer(kafkaProducer, { stackTrace: true })
     const error = new ErrBad('boom')
 
     await recover(withoutBytes(), error, { attempt: 1, sourceTopic: 'orders', groupID: 'g', instance: 'default' })
@@ -106,8 +108,8 @@ describe('deadLetterRecoverer', () => {
 
   it('stamps the original coordinates a retry-topic record carries', async () => {
     const broker = new FakeBroker()
-    const template = templateOn(broker)
-    const recover = deadLetterRecoverer(template)
+    const kafkaProducer = kafkaProducerOn(broker)
+    const recover = deadLetterRecoverer(kafkaProducer)
     const record: KafkaMessage = {
       ...withoutBytes(),
       topic: 'orders-g-retry-0',
@@ -130,8 +132,8 @@ describe('deadLetterRecoverer', () => {
 
   it('stamps the record own coordinates on the source topic even when it carries original ones', async () => {
     const broker = new FakeBroker()
-    const template = templateOn(broker)
-    const recover = deadLetterRecoverer(template)
+    const kafkaProducer = kafkaProducerOn(broker)
+    const recover = deadLetterRecoverer(kafkaProducer)
     const record: KafkaMessage = {
       ...withoutBytes(),
       headers: new Map([
@@ -149,8 +151,8 @@ describe('deadLetterRecoverer', () => {
 
   it('stamps the timestamp of a source-topic record, over one its producer stamped', async () => {
     const broker = new FakeBroker()
-    const template = templateOn(broker)
-    const recover = deadLetterRecoverer(template)
+    const kafkaProducer = kafkaProducerOn(broker)
+    const recover = deadLetterRecoverer(kafkaProducer)
     const record: KafkaMessage = {
       ...withoutBytes(),
       timestamp: 1_700_000_000_000n,
@@ -165,8 +167,8 @@ describe('deadLetterRecoverer', () => {
 
   it('keeps the original timestamp a retry-topic record carries, not the time it was forwarded', async () => {
     const broker = new FakeBroker()
-    const template = templateOn(broker)
-    const recover = deadLetterRecoverer(template)
+    const kafkaProducer = kafkaProducerOn(broker)
+    const recover = deadLetterRecoverer(kafkaProducer)
     const record: KafkaMessage = {
       ...withoutBytes(),
       topic: 'orders-g-retry-0',
@@ -182,8 +184,8 @@ describe('deadLetterRecoverer', () => {
 
   it('sends the raw key and value bytes of a record that carries them', async () => {
     const broker = new FakeBroker()
-    const template = templateOn(broker)
-    const recover = deadLetterRecoverer(template)
+    const kafkaProducer = kafkaProducerOn(broker)
+    const recover = deadLetterRecoverer(kafkaProducer)
     const raw: RawRecord = { captured: true, orderKey: 'k1', key: Buffer.from('k1'), value: Buffer.from([0xff, 0x00]) }
     const record: KafkaMessage = { ...withoutBytes(), metadata: { [kRaw]: raw } }
 
@@ -202,8 +204,8 @@ describe('deadLetterRecoverer', () => {
   it('passes a Buffer from DeadLetterOptions.headers unchanged, with and without captured bytes', async () => {
     const bin = Buffer.from([0xff, 0x00, 0x80])
     const broker = new FakeBroker()
-    const template = templateOn(broker)
-    const recover = deadLetterRecoverer(template, { headers: () => ({ bin }) })
+    const kafkaProducer = kafkaProducerOn(broker)
+    const recover = deadLetterRecoverer(kafkaProducer, { headers: () => ({ bin }) })
     const raw: RawRecord = { captured: true, key: Buffer.from('k1'), value: Buffer.from('v') }
 
     await recover(withoutBytes(), new ErrBad('boom'), context)
@@ -215,8 +217,8 @@ describe('deadLetterRecoverer', () => {
 
   it('sends a captured null value as null', async () => {
     const broker = new FakeBroker()
-    const template = templateOn(broker)
-    const recover = deadLetterRecoverer(template)
+    const kafkaProducer = kafkaProducerOn(broker)
+    const recover = deadLetterRecoverer(kafkaProducer)
     const raw: RawRecord = { captured: true, key: Buffer.from('k1'), value: null }
     const record: KafkaMessage = { ...withoutBytes(), value: undefined, metadata: { [kRaw]: raw } }
 
@@ -227,8 +229,8 @@ describe('deadLetterRecoverer', () => {
 
   it('sends the deserialized key and value when the record kept no bytes', async () => {
     const broker = new FakeBroker()
-    const template = templateOn(broker)
-    const recover = deadLetterRecoverer(template)
+    const kafkaProducer = kafkaProducerOn(broker)
+    const recover = deadLetterRecoverer(kafkaProducer)
     const raw: RawRecord = { captured: false, orderKey: 'k1' }
     const record: KafkaMessage = { ...withoutBytes(), metadata: { [kRaw]: raw } }
 
@@ -241,8 +243,8 @@ describe('deadLetterRecoverer', () => {
 
   it('supports a custom topic', async () => {
     const broker = new FakeBroker()
-    const template = templateOn(broker)
-    const recover = deadLetterRecoverer(template, { topic: record => `dead.${record.topic}` })
+    const kafkaProducer = kafkaProducerOn(broker)
+    const recover = deadLetterRecoverer(kafkaProducer, { topic: record => `dead.${record.topic}` })
 
     await recover(withoutBytes(), new Error('x'), {
       attempt: 1,
@@ -257,7 +259,7 @@ describe('deadLetterRecoverer', () => {
   it('describes a thrown value that is not an Error by its text', async () => {
     const broker = new FakeBroker()
 
-    await deadLetterRecoverer(templateOn(broker))(withoutBytes(), 'out of stock', context)
+    await deadLetterRecoverer(kafkaProducerOn(broker))(withoutBytes(), 'out of stock', context)
 
     expect(broker.sent[0]!.headers).toMatchObject({
       'x-exception-class': 'Error',

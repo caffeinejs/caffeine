@@ -1,6 +1,11 @@
 import type { Feature } from '@caffeinejs/application'
 import type { Duration } from '@caffeinejs/std/duration'
-import type { BeforeDeserializationHook } from '@platformatic/kafka'
+import {
+  type BeforeDeserializationHook,
+  kValidateOptions,
+  type ProduceResult,
+  type TopicWithPartitionAndOffset,
+} from '@platformatic/kafka'
 
 import type {
   AdminClient,
@@ -13,7 +18,7 @@ import type {
   KafkaFallbackMode,
   KafkaMessage,
   KafkaOutboundMessage,
-  KafkaSendResult,
+  LibraryProducer,
   TopicSpec,
 } from './config.js'
 import { kRaw } from './consumer/deser.js'
@@ -328,8 +333,8 @@ export class FakeBroker {
   readonly committed: KafkaMessage[] = []
   readonly lateCommits: KafkaMessage[] = []
   readonly sent: KafkaOutboundMessage[] = []
-  /** The `acks` of each send, in order. */
-  readonly sendAcks: Array<number | undefined> = []
+  /** The `acks` each producer was built with, in creation order. */
+  readonly producerAcks: number[] = []
   readonly createdTopics: TopicSpec[] = []
   readonly consumes: ConsumeCall[] = []
   readonly created: CreatedConsumer[] = []
@@ -387,20 +392,6 @@ export class FakeBroker {
       for (const [registered, listener] of consumer.listeners) {
         if (registered === event) {
           listener({ groupID, detail } as { groupID: string })
-        }
-      }
-    }
-  }
-
-  /** Fires `consumer:lag` with `{ groupID, detail: lag }` to the live consumers of `groupID` only. */
-  fireLag(groupID: string, lag: Map<string, bigint[]>): void {
-    for (const consumer of this.#liveConsumers) {
-      if (consumer.groupID !== groupID) {
-        continue
-      }
-      for (const [registered, listener] of consumer.listeners) {
-        if (registered === 'consumer:lag') {
-          listener({ groupID, detail: lag } as { groupID: string })
         }
       }
     }
@@ -520,7 +511,7 @@ export class FakeBroker {
   }
 
   // A producer's send: rejects with the first error `sendError` gives for its messages, else records and delivers them.
-  #send(messages: KafkaOutboundMessage[], acks: number | undefined): Promise<{ offsets?: KafkaSendResult[] }> {
+  #send(messages: KafkaOutboundMessage[], acks: number): Promise<ProduceResult> {
     const failure = messages
       .map(message => {
         const attempt = (this.#sendsTo.get(message.topic) ?? 0) + 1
@@ -531,8 +522,7 @@ export class FakeBroker {
     if (failure !== undefined) {
       return Promise.reject(failure)
     }
-    this.sendAcks.push(acks)
-    const written = new Map<string, KafkaSendResult>()
+    const written = new Map<string, TopicWithPartitionAndOffset>()
     for (const message of messages) {
       this.sent.push(message)
       const partition = message.partition ?? 0
@@ -542,26 +532,31 @@ export class FakeBroker {
         written.set(key, { topic: message.topic, partition, offset })
       }
     }
-    return Promise.resolve(acks === 0 ? {} : { offsets: [...written.values()] })
+    return Promise.resolve(acks === 0 ? { unwritableNodes: [] } : { offsets: [...written.values()] })
   }
 
   clients(): KafkaClients {
     return {
-      createProducer: () => {
+      createProducer: config => {
         this.openProducers++
+        this.producerAcks.push(config.producer.acks)
+        // The library's own fallback: an idempotent producer sends with `all`, any other with its `acks`.
+        const effectiveAcks = (acks: number | undefined): number =>
+          acks ?? (config.producer.idempotent ? -1 : config.producer.acks)
         return {
-          send: (options: { messages: KafkaOutboundMessage[]; acks?: number }) => {
+          send: (options: { messages: KafkaOutboundMessage[]; acks?: number } & Record<string, unknown>) => {
             if (this.#sendGate !== undefined) {
               const messages = [...options.messages]
-              return this.#sendGate.then(() => this.#send(messages, options.acks))
+              return this.#sendGate.then(() => this.#send(messages, effectiveAcks(options.acks)))
             }
-            return this.#send(options.messages, options.acks)
+            return this.#send(options.messages, effectiveAcks(options.acks))
           },
+          [kValidateOptions]: () => null,
           close: () => {
             this.openProducers--
             return Promise.resolve()
           },
-        }
+        } as unknown as LibraryProducer
       },
       createConsumer: (config, groupID): ConsumerClient => {
         this.created.push({ groupID, settings: config.consumer })

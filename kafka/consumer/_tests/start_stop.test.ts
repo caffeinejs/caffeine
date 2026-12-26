@@ -13,9 +13,9 @@ import { ErrKafkaAuthentication } from '../../errors.js'
 import type { KafkaBuilder } from '../../kafka_builder.js'
 import { RecordingLogger } from '../../log.testkit.js'
 import type { KafkaFailure } from '../../observability/observability.js'
+import { KafkaProducer } from '../../producer.js'
 import { retryTopics } from '../../retry/retry.js'
 import { IKafkaListenerContainer } from '../../symbols.js'
-import { KafkaTemplate } from '../../template.js'
 import type { KafkaListenerContainer } from '../consumer.js'
 import type { KafkaContext } from '../context.js'
 
@@ -756,7 +756,7 @@ describe('start and stop', () => {
     await app.run()
     await engineOf(app).stop()
 
-    await app.container.get<KafkaTemplate>(KafkaTemplate).send('ss-a', 1)
+    await app.container.get<KafkaProducer>(KafkaProducer).send('ss-a', 1)
     await app.close()
 
     expect(broker.openProducers).toBe(0)

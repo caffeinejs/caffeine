@@ -2,12 +2,12 @@ import { createApplication } from '@caffeinejs/application'
 import { describe, it, expect } from 'vitest'
 
 import { KafkaWithClients } from '../../broker.testkit.js'
-import type { ConsumerClient, KafkaClients, KafkaMessage, KafkaOutboundMessage } from '../../config.js'
+import type { ConsumerClient, KafkaClients, KafkaMessage, KafkaOutboundMessage, LibraryProducer } from '../../config.js'
 import { KafkaHandler } from '../../decorators/kafka_handler.js'
 import { KafkaListener } from '../../decorators/kafka_listener.js'
 import { KafkaParams } from '../../decorators/kafka_params.js'
 import type { KafkaFailure } from '../../observability/observability.js'
-import { KafkaTemplate } from '../../template.js'
+import { KafkaProducer } from '../../producer.js'
 import { $k } from '../pickers.js'
 
 // --- a minimal in-memory broker: producer sends are delivered to consumer streams by topic -----------------
@@ -80,20 +80,21 @@ class FakeBroker {
 
   clients(): KafkaClients {
     return {
-      createProducer: () => ({
-        send: (options: { messages: KafkaOutboundMessage[] }) => {
-          for (const message of options.messages) {
-            const km = toMessage(message)
-            for (const stream of this.streams) {
-              if (stream.topics.has(message.topic)) {
-                stream.deliver(km)
+      createProducer: () =>
+        ({
+          send: (options: { messages: KafkaOutboundMessage[]; acks?: number } & Record<string, unknown>) => {
+            for (const message of options.messages) {
+              const km = toMessage(message)
+              for (const stream of this.streams) {
+                if (stream.topics.has(message.topic)) {
+                  stream.deliver(km)
+                }
               }
             }
-          }
-          return Promise.resolve({})
-        },
-        close: () => Promise.resolve(),
-      }),
+            return Promise.resolve({})
+          },
+          close: () => Promise.resolve(),
+        }) as unknown as LibraryProducer,
       createConsumer: (): ConsumerClient => ({
         consume: (options: { topics: string[] }) => {
           const stream = new FakeStream(options.topics)
@@ -172,7 +173,7 @@ describe('KafkaListenerContainer', () => {
     const built = app
     await built.run()
 
-    await built.container.get<KafkaTemplate>(KafkaTemplate).send('kt-orders', { id: 7 })
+    await built.container.get<KafkaProducer>(KafkaProducer).send('kt-orders', { id: 7 })
 
     const message = await singletonReceived.promise
     expect(message.topic).toBe('kt-orders')
@@ -195,7 +196,7 @@ describe('KafkaListenerContainer', () => {
     const built = app
     await built.run()
 
-    await built.container.get<KafkaTemplate>(KafkaTemplate).send('kt-err', 'x')
+    await built.container.get<KafkaProducer>(KafkaProducer).send('kt-err', 'x')
 
     const failure = await failureSeen.promise
     expect(failure.error).toBe(ktThrown)
@@ -219,7 +220,7 @@ describe('KafkaListenerContainer', () => {
     const built = app
     await built.run()
 
-    await built.container.get<KafkaTemplate>(KafkaTemplate).send('kt-params', { n: 1 }, { key: 'kk' })
+    await built.container.get<KafkaProducer>(KafkaProducer).send('kt-params', { n: 1 }, { key: 'kk' })
 
     const received = await paramsReceived.promise
     expect(received).toEqual({ value: { n: 1 }, key: 'kk' })
@@ -234,7 +235,7 @@ describe('KafkaListenerContainer', () => {
     )
     await built.run()
 
-    await built.container.get<KafkaTemplate>(KafkaTemplate).send('kt-picks', { n: 1 }, { key: 'kk' })
+    await built.container.get<KafkaProducer>(KafkaProducer).send('kt-picks', { n: 1 }, { key: 'kk' })
 
     expect(await pickReceived.promise).toEqual(['kk', { n: 1 }])
 

@@ -30,7 +30,7 @@ export interface RetryTopic {
 
 /**
  * One record's journey through a retry strategy, handed to {@link RetryStrategy.dispatch}. The listener
- * container implements it, closing over the route, message, ack mode, and template; a strategy only orchestrates
+ * container implements it, closing over the route, message, ack mode, and `KafkaProducer`; a strategy only orchestrates
  * the primitives (invoke → classify → forward/recover → commit) without touching the engine internals.
  */
 export interface RetryDelivery {

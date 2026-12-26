@@ -1,5 +1,4 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { tracingChannel } from 'node:diagnostics_channel'
 
 import { createApplication } from '@caffeinejs/application'
 import type { AnySchema } from '@caffeinejs/application/schema'
@@ -16,7 +15,7 @@ import { KafkaRetry } from '../../decorators/kafka_retry.js'
 import { ErrKafkaBatchRecord, ErrKafkaInvalidOption, ErrKafkaInvalidValue } from '../../errors.js'
 import type { KafkaBuilder } from '../../kafka_builder.js'
 import { RecordingLogger } from '../../log.testkit.js'
-import { KAFKA_CHANNELS, type KafkaFailure, type KafkaHandleContext } from '../../observability/observability.js'
+import type { KafkaFailure } from '../../observability/observability.js'
 import type { RetryPolicy } from '../../retry/error_handling.js'
 import { blockingRetry, type RetryStrategy, retryTopics } from '../../retry/retry.js'
 import { IKafkaListenerContainer } from '../../symbols.js'
@@ -542,31 +541,35 @@ describe('batch listeners', () => {
       ).toEqual([['0', '2', 3]])
     })
 
-    it('recovers and commits every record whatever the subscribers do to the records they get', async () => {
+    it('recovers and commits every record whatever the hooks do to the records they get', async () => {
       const empty = (event: { records: readonly KafkaMessage[] }): void => {
         ;(event.records as KafkaMessage[]).splice(0)
       }
-      const subscribers = {
-        start: (ctx: KafkaHandleContext) => {
-          expect(() => empty(ctx)).toThrow(TypeError)
-        },
-      }
-      tracingChannel<KafkaHandleContext>(KAFKA_CHANNELS.handle).subscribe(subscribers as never)
+      const refused: unknown[] = []
       script.listener = () => {
         throw new ErrBoom('all')
       }
 
-      try {
-        const { broker, topic, dlt } = await boot('b-ten', {
-          configure: k => k.deadLetter().onFailure(empty),
-          backlog: numbered(3),
-        })
+      const { broker, topic, dlt } = await boot('b-ten', {
+        configure: k =>
+          k
+            .deadLetter()
+            .onFailure(empty)
+            .wrap((event, fn) => {
+              try {
+                empty(event)
+              } catch (error) {
+                refused.push(error)
+              }
+              return fn()
+            }),
+        backlog: numbered(3),
+      })
 
-        expect((await broker.sentTo(dlt, 3)).map(m => m.value)).toEqual(numbered(3))
-        await committedTo(broker, topic, 2n)
-      } finally {
-        tracingChannel<KafkaHandleContext>(KAFKA_CHANNELS.handle).unsubscribe(subscribers as never)
-      }
+      expect((await broker.sentTo(dlt, 3)).map(m => m.value)).toEqual(numbered(3))
+      await committedTo(broker, topic, 2n)
+      expect(refused).toHaveLength(1)
+      expect(refused[0]).toBeInstanceOf(TypeError)
     })
 
     it('redelivers from the record whose recovery rejected', async () => {
@@ -1082,25 +1085,21 @@ describe('batch listeners', () => {
     expect(engine.status()).toBe('running')
   })
 
-  it('starts a batch outside the context a subscriber ran the one before it in', async () => {
+  it('starts a batch outside the context the wrap ran the one before it in', async () => {
     const store = new AsyncLocalStorage<string>()
     const seen: Array<string | undefined> = []
     const inside: Array<string | undefined> = []
-    const subscribers = {
-      start: (ctx: KafkaHandleContext) => {
-        seen.push(store.getStore())
-        ctx.wrap(fn => store.run('batch', fn))
-      },
-    }
     script.listener = () => void inside.push(store.getStore())
-    tracingChannel<KafkaHandleContext>(KAFKA_CHANNELS.handle).subscribe(subscribers as never)
 
-    try {
-      await boot('b-ten', { backlog: numbered(25) })
-      await script.called(3)
-    } finally {
-      tracingChannel<KafkaHandleContext>(KAFKA_CHANNELS.handle).unsubscribe(subscribers as never)
-    }
+    await boot('b-ten', {
+      configure: k =>
+        k.wrap((_event, fn) => {
+          seen.push(store.getStore())
+          return store.run('batch', fn)
+        }),
+      backlog: numbered(25),
+    })
+    await script.called(3)
 
     expect(seen).toEqual([undefined, undefined, undefined])
     expect(inside).toEqual(['batch', 'batch', 'batch'])

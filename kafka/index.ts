@@ -16,11 +16,11 @@ export type {
   KafkaKeepAlive,
   KafkaMessage,
   KafkaOutboundMessage,
+  KafkaProduceOptions,
   KafkaProducerAcks,
   KafkaProducerConfig,
-  KafkaSendResult,
+  KafkaProducerStreamOptions,
   KafkaSerializers,
-  ProducerClient,
   TopicProvisioning,
 } from './config.js'
 export type {
@@ -36,7 +36,7 @@ export * from './errors.js'
 export type { KafkaHealthOptions } from './health.js'
 export type { KafkaBuilder } from './kafka_builder.js'
 export { Kafka, type KafkaConfigurer } from './feature.js'
-export * from './observability/index.js'
+export type * from './observability/index.js'
 export * from './retry/index.js'
-export { IKafkaAdmin, IKafkaListenerContainer, IKafkaTemplate, RetryHeaders } from './symbols.js'
-export { KafkaTemplate, type SendOptions } from './template.js'
+export { IKafkaAdmin, IKafkaListenerContainer, IKafkaProducer, RetryHeaders } from './symbols.js'
+export { KafkaProducer, type SendOptions } from './producer.js'

@@ -4,8 +4,8 @@ import { type Duration, MAX_TIMER_DELAY } from '@caffeinejs/std/duration'
 import type { KafkaHeaderValue, KafkaMessage } from '../config.js'
 import { rawOf } from '../consumer/deser.js'
 import { ErrKafkaInvalidDuration } from '../errors.js'
+import type { KafkaProducer } from '../producer.js'
 import { kSend, kSendBytes } from '../symbols.js'
-import type { KafkaTemplate } from '../template.js'
 
 /** Backoff strategy between retry attempts. */
 export type BackOff =
@@ -160,9 +160,9 @@ export interface DeadLetterOptions {
 
 /**
  * A recoverer that republishes the failed record to a dead-letter topic (default `${sourceTopic}-${groupID}.DLT`) via the
- * instance's {@link KafkaTemplate}, stamping exception + provenance headers.
+ * instance's {@link KafkaProducer}, stamping exception + provenance headers.
  */
-export function deadLetterRecoverer(template: KafkaTemplate, options: DeadLetterOptions = {}): KafkaRecoverer {
+export function deadLetterRecoverer(producer: KafkaProducer, options: DeadLetterOptions = {}): KafkaRecoverer {
   return async (record, error, ctx) => {
     // On a retry topic the record's own topic is the group's retry topic; the dead-letter topic and provenance track
     // the source topic, not the last retry tier, and the coordinates and the timestamp are those the first forward
@@ -187,9 +187,9 @@ export function deadLetterRecoverer(template: KafkaTemplate, options: DeadLetter
     // The bytes the broker sent when the record kept them, else its deserialized key and value.
     const raw = rawOf(record)
     if (raw?.captured) {
-      await template[kSendBytes]({ topic, key: raw.key, value: raw.value, headers })
+      await producer[kSendBytes]({ topic, key: raw.key, value: raw.value, headers })
     } else {
-      await template[kSend]({ topic, key: record.key, value: record.value, headers })
+      await producer[kSend]({ topic, key: record.key, value: record.value, headers })
     }
   }
 }

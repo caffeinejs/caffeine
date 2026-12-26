@@ -12,6 +12,8 @@ import {
   type Message,
   type MessageToProduce,
   ProduceAcks,
+  type Producer,
+  type ProducerStreamReportModeValue,
   type Serializers,
 } from '@platformatic/kafka'
 
@@ -98,7 +100,7 @@ export interface TopicProvisioning {
   replicas?: number
 }
 
-/** A record accepted by the producer/template. */
+/** A record accepted by the `KafkaProducer`. */
 export interface KafkaOutboundMessage<Value = unknown> extends Omit<
   MessageToProduce<string, Value, string, KafkaHeaderValue | undefined>,
   'metadata'
@@ -165,7 +167,8 @@ export interface KafkaProducerConfig {
   /**
    * Lets the broker create a topic a send names and that does not exist, when the broker allows it
    * (`auto.create.topics.enable`), with the broker's own partition and replica defaults. Applies to every send of the
-   * instance, retry and dead-letter forwards included. Default `false`: such a send rejects.
+   * instance, retry and dead-letter forwards included, unless a send's own setting says otherwise. Default `false`:
+   * such a send rejects.
    */
   autocreateTopics?: boolean
   /** Sends a record again after refreshing the metadata when its partition moved to another broker. Default `true`. */
@@ -480,21 +483,45 @@ export type KafkaSettings = Omit<KafkaConfig, 'deadLetter' | 'tls' | 'client'> &
     >
   >
 
-/**
- * Where a send wrote: a topic's partition, and the offset of the send's first record in it. `offset` is `-1n` when the
- * broker assigned none.
- */
-export interface KafkaSendResult {
-  topic: string
-  partition: number
-  offset: bigint
+/** Internal: the library's producer, with the generics the package pins. */
+export type LibraryProducer = Producer<string, unknown, string, KafkaHeaderValue | undefined>
+
+/** Settings of one send. Each one left unset keeps the instance's producer setting of the same name. */
+export interface KafkaProduceOptions {
+  /** How many replicas acknowledge the send. `leader` and `none` need `idempotent: false`. */
+  acks?: KafkaProducerConfig['acks']
+  /**
+   * Gives the send a producer id and sequence numbers, so a request the producer retries is not written twice. On a
+   * producer that is not idempotent it keeps that producer's `retries` and in-flight requests. Needs `acks: 'all'`.
+   */
+  idempotent?: boolean
+  /** The codec the send's records are compressed with. */
+  compression?: KafkaProducerConfig['compression']
+  /**
+   * How long the send may take before it rejects. A positive duration: 0 or less times the send out at once, unless
+   * `client.strict` refuses it, and its records may still be written.
+   */
+  sendTimeout?: Duration
+  /** Lets the broker create a topic the send names and that does not exist, when the broker allows it. */
+  autocreateTopics?: boolean
+  /** Sends a record again after refreshing the metadata when its partition moved to another broker. */
+  repeatOnStaleMetadata?: boolean
 }
 
-/** The producer surface the integration depends on (a narrow view of the platformatic `Producer`). */
-export interface ProducerClient {
-  /** Resolves one offset per partition written, that of the call's first record there; none when `acks` is `0`. */
-  send(options: { messages: KafkaOutboundMessage[]; acks?: number }): Promise<{ offsets?: KafkaSendResult[] }>
-  close(force?: boolean): Promise<void>
+/** What {@link KafkaProducer.asStream} takes: the settings of each batch's send, and how the stream batches. */
+export interface KafkaProducerStreamOptions extends KafkaProduceOptions {
+  /** Records the stream holds before a write waits. Default `batchSize`, so a piped source can fill a batch. */
+  highWaterMark?: number
+  /**
+   * Most records in one batch. Default 100. It counts records, not bytes: the broker refuses a batch whose records for
+   * one partition, once compressed, are larger than the topic's `max.message.bytes`. A send that fails destroys the
+   * stream.
+   */
+  batchSize?: number
+  /** How long a batch waits for more records. Default 10 milliseconds. */
+  batchTime?: Duration
+  /** Which `delivery-report` events the stream emits: none, one per batch, or one per record. Default `none`. */
+  reportMode?: ProducerStreamReportModeValue
 }
 
 /** A consumed-message stream: async-iterable with an explicit `close` (matches platformatic `MessagesStream`). */
@@ -590,12 +617,14 @@ export interface AdminClient {
  * to drive the integration without a broker.
  */
 export interface KafkaClients {
-  /** `instance` is the name of the Kafka instance the client belongs to. */
-  createProducer(config: ResolvedKafkaConfig, instance: string): ProducerClient
-  /** `config.consumer` holds the settings of the consumer to create: its listener's, over the instance's. */
+  createProducer(config: ResolvedKafkaConfig): LibraryProducer
+  /**
+   * `config.consumer` holds the settings of the consumer to create: its listener's, over the instance's. `instance` is
+   * the name of the Kafka instance it belongs to.
+   */
   createConsumer(config: ResolvedKafkaConfig, groupID: string, instance: string): ConsumerClient
   /** Creates an admin client for topic provisioning. Optional — fakes/minimal setups may omit it. */
-  createAdmin?(config: ResolvedKafkaConfig, instance: string): AdminClient
+  createAdmin?(config: ResolvedKafkaConfig): AdminClient
 }
 
 export const isPositiveInteger = (value: number): boolean => Number.isSafeInteger(value) && value > 0
@@ -610,7 +639,7 @@ const INT16 = 32_767
 const INT32 = 2_147_483_647
 const POSITIVE_TIMER = 'is not a positive duration of at most 2147483647ms'
 const TIMER = 'is not a duration from 0ms to 2147483647ms'
-const ACKS: Record<KafkaProducerAcks, number> = {
+export const ACKS: Record<KafkaProducerAcks, number> = {
   all: ProduceAcks.ALL,
   leader: ProduceAcks.LEADER,
   none: ProduceAcks.NO_RESPONSE,

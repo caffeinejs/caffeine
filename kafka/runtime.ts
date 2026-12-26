@@ -4,7 +4,7 @@ import type { KafkaClients, ResolvedKafkaConfig } from './config.js'
 
 /**
  * Internal runtime seam bound per instance. It carries everything the DI-managed
- * beans (`KafkaTemplate`, `KafkaListenerContainer`) need: the instance name (to correlate handlers), the resolved
+ * beans (`KafkaProducer`, `KafkaListenerContainer`) need: the instance name (to correlate handlers), the resolved
  * config, and the client factory (real platformatic clients in production, fakes in tests).
  */
 export interface KafkaRuntime {

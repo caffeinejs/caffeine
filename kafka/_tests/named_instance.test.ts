@@ -3,14 +3,14 @@ import { Profile } from '@caffeinejs/di'
 import { describe, it, expect } from 'vitest'
 
 import { deferred, FakeBroker as KitBroker, KafkaWithClients } from '../broker.testkit.js'
-import type { ConsumerClient, KafkaClients, KafkaMessage, KafkaOutboundMessage } from '../config.js'
+import type { ConsumerClient, KafkaClients, KafkaMessage, KafkaOutboundMessage, LibraryProducer } from '../config.js'
 import { KafkaListenerContainer } from '../consumer/consumer.js'
 import { KafkaHandler } from '../decorators/kafka_handler.js'
 import { KafkaListener } from '../decorators/kafka_listener.js'
 import type { KafkaConfigurer } from '../feature.js'
 import { IKafkaListenerContainer } from '../index.js'
-import { IKafkaTemplate } from '../symbols.js'
-import { KafkaTemplate } from '../template.js'
+import { KafkaProducer } from '../producer.js'
+import { IKafkaProducer } from '../symbols.js'
 
 // A minimal in-memory broker delivering producer sends to consumer streams by topic (isolated per file).
 function toMessage(out: KafkaOutboundMessage): KafkaMessage {
@@ -81,20 +81,21 @@ class FakeBroker {
 
   clients(): KafkaClients {
     return {
-      createProducer: () => ({
-        send: (options: { messages: KafkaOutboundMessage[] }) => {
-          for (const message of options.messages) {
-            const km = toMessage(message)
-            for (const stream of this.streams) {
-              if (stream.topics.has(message.topic)) {
-                stream.deliver(km)
+      createProducer: () =>
+        ({
+          send: (options: { messages: KafkaOutboundMessage[]; acks?: number } & Record<string, unknown>) => {
+            for (const message of options.messages) {
+              const km = toMessage(message)
+              for (const stream of this.streams) {
+                if (stream.topics.has(message.topic)) {
+                  stream.deliver(km)
+                }
               }
             }
-          }
-          return Promise.resolve({})
-        },
-        close: () => Promise.resolve(),
-      }),
+            return Promise.resolve({})
+          },
+          close: () => Promise.resolve(),
+        }) as unknown as LibraryProducer,
       createConsumer: (): ConsumerClient => ({
         consume: (options: { topics: string[] }) => {
           const stream = new FakeStream(options.topics)
@@ -168,7 +169,7 @@ describe('named kafka instances', () => {
     expect(await pausedSeen.promise).toBe('o')
   })
 
-  it('routes to a named handler through the named instance and its own template', async () => {
+  it('routes to a named handler through the named instance and its own KafkaProducer', async () => {
     const broker = new FakeBroker()
     const kfk = <C>(configure?: KafkaConfigurer<C>, i?: string) =>
       i === undefined ? KafkaWithClients(broker.clients(), configure) : KafkaWithClients(broker.clients(), i, configure)
@@ -180,8 +181,8 @@ describe('named kafka instances', () => {
     await built.run()
     expect(built.container.get(IKafkaListenerContainer('orders'))).not.toBe(built.container.get(KafkaListenerContainer))
 
-    const def = built.container.get<KafkaTemplate>(KafkaTemplate)
-    const orders = built.container.get<KafkaTemplate>(IKafkaTemplate('orders'))
+    const def = built.container.get<KafkaProducer>(KafkaProducer)
+    const orders = built.container.get<KafkaProducer>(IKafkaProducer('orders'))
     expect(def).not.toBe(orders)
 
     await orders.send('kt-named', { from: 'orders' })
@@ -192,17 +193,13 @@ describe('named kafka instances', () => {
     await built.close()
   })
 
-  it('hands the producer and consumer factories the name of their instance', async ({ onTestFinished }) => {
+  it('hands the consumer factory the name of its instance', async ({ onTestFinished }) => {
     const base = new KitBroker().clients()
     const seen: string[] = []
     const wrapped: KafkaClients = {
       ...base,
-      createProducer: (config, instance) => {
-        seen.push(`producer:${instance}`)
-        return base.createProducer(config, instance)
-      },
       createConsumer: (config, groupID, instance) => {
-        seen.push(`consumer:${instance}`)
+        seen.push(instance)
         return base.createConsumer(config, groupID, instance)
       },
     }
@@ -212,8 +209,6 @@ describe('named kafka instances', () => {
     onTestFinished(() => app.close())
     await app.run()
 
-    await app.container.get<KafkaTemplate>(IKafkaTemplate('orders')).send('ni-factory', 'x')
-
-    expect(new Set(seen)).toEqual(new Set(['consumer:orders', 'producer:orders']))
+    expect(seen).toEqual(['orders'])
   })
 })

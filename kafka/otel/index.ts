@@ -1,1 +1,1 @@
-export { instrumentKafka, type KafkaInstrumentationOptions } from './otel.js'
+export { observeLag, traceDelivery } from './otel.js'
