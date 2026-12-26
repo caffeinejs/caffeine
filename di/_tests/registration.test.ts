@@ -1,16 +1,22 @@
 import { describe, it, expect } from 'vitest'
 
 import { CaffeineIoC } from '../container.js'
+import type { OverrideOps } from '../container_interface.js'
 import { Conditional } from '../decorators/conditional.js'
 import { Injectable } from '../decorators/injectable.js'
 import { Profile } from '../decorators/profile.js'
-import { ErrDuplicateBinding, ErrInvalidContainerState, ErrUnresolvableDependencies } from '../errors.js'
+import {
+  ErrDuplicateBinding,
+  ErrInvalidContainerState,
+  ErrNoValuesProvider,
+  ErrUnresolvableDependencies,
+} from '../errors.js'
 import { token } from '../key.js'
 import { mod } from '../module.js'
 import { always, never } from './_conditional.js'
 
 // Every binding goes through one registration when the container compiles, however it was made: decorated, bound by
-// hand or bound by a module. A key takes one binding; rebind() and overrides() are the ways to replace one.
+// hand or bound by a module. A key takes one binding; overrides() is the way to replace one.
 
 describe('registration', function () {
   describe('decorated bindings', function () {
@@ -105,29 +111,17 @@ describe('registration', function () {
     })
   })
 
-  describe('rebind()', function () {
-    it('replaces a decorated binding', async function () {
-      @Injectable()
-      @Profile('reg-rebind-decorated')
-      class Mailer {
-        send(): string {
-          return 'real'
-        }
-      }
-
-      const di = new CaffeineIoC({ profiles: ['reg-rebind-decorated'] })
-      di.rebind(Mailer, t => t.toValue({ send: () => 'fake' }))
-      await di.init()
-
-      expect(di.get(Mailer).send()).toBe('fake')
+  describe('rebind() in an override', function () {
+    it('is the only way to replace: the container has none of its own', function () {
+      expect(new CaffeineIoC({ decorators: false })).not.toHaveProperty('rebind')
     })
 
-    it('replaces a module binding, although the module runs after the rebind() call', async function () {
+    it('replaces a module binding', async function () {
       const kKey = token<string>(Symbol('reg-rebind-module'))
 
       const di = new CaffeineIoC({ decorators: false })
       di.addModules(mod('rebind', c => c.bind(kKey, t => t.toValue('module'))))
-      di.rebind(kKey, t => t.toValue('replaced'))
+      di.overrides(ops => ops.rebind(kKey, t => t.toValue('replaced')))
       await di.init()
 
       expect(di.get(kKey)).toBe('replaced')
@@ -138,8 +132,10 @@ describe('registration', function () {
       const kOther = token<string>(Symbol('reg-rebind-other'))
 
       const di = new CaffeineIoC({ decorators: false })
-      di.bind(kOther, t => t.toValue('other').conditional(always))
-      di.rebind(kKey, t => t.toValue('replaced'))
+      di.overrides(ops => {
+        ops.bind(kOther, t => t.toValue('other').conditional(always))
+        ops.rebind(kKey, t => t.toValue('replaced'))
+      })
       await di.init()
 
       expect(di.get(kOther)).toBe('other')
@@ -167,8 +163,10 @@ describe('registration', function () {
 
       it('leaves the replacement alone under a base it extends', async function () {
         const di = new CaffeineIoC({ decorators: false })
-        di.bind(SqlStore, t => t.toSelf().extends(Store).conditional(always))
-        di.rebind(Store, t => t.toClass(MemoryStore))
+        di.overrides(ops => {
+          ops.bind(SqlStore, t => t.toSelf().extends(Store).conditional(always))
+          ops.rebind(Store, t => t.toClass(MemoryStore))
+        })
         await di.init()
 
         expect(di.getMany(Store).map(store => store.kind())).toEqual(['memory'])
@@ -179,8 +177,10 @@ describe('registration', function () {
         const kStore = token<Store>(Symbol('reg-rebind-named-store'))
 
         const di = new CaffeineIoC({ decorators: false })
-        di.bind(SqlStore, t => t.toSelf().names(kStore).conditional(always))
-        di.rebind(kStore, t => t.toClass(MemoryStore))
+        di.overrides(ops => {
+          ops.bind(SqlStore, t => t.toSelf().names(kStore).conditional(always))
+          ops.rebind(kStore, t => t.toClass(MemoryStore))
+        })
         await di.init()
 
         expect(di.getMany(kStore).map(store => store.kind())).toEqual(['memory'])
@@ -282,11 +282,16 @@ describe('registration', function () {
     it('refuses a binding declared after it has run', async function () {
       const kKey = token<string>(Symbol('reg-after-compile'))
 
+      const kept: OverrideOps[] = []
+
       const di = new CaffeineIoC({ decorators: false })
+      di.overrides(ops => {
+        kept.push(ops)
+      })
       await di.compile()
 
       expect(() => di.bind(kKey, t => t.toValue('late').conditional(always))).toThrow(ErrInvalidContainerState)
-      expect(() => di.rebind(kKey, t => t.toValue('late'))).toThrow(ErrInvalidContainerState)
+      expect(() => kept[0]!.rebind(kKey, t => t.toValue('late'))).toThrow(ErrInvalidContainerState)
     })
   })
 
@@ -329,6 +334,41 @@ describe('registration', function () {
       expect(seen).toEqual([false])
     })
 
+    it('adds a key no present() condition of the declared bindings sees', async function () {
+      const kKey = token<string>(Symbol('reg-override-unseen'))
+      const kFollower = token<string>(Symbol('reg-override-follower'))
+
+      const di = new CaffeineIoC({ decorators: false })
+      di.bind(kFollower, t => t.toValue('follower').conditional(c => c.present(kKey)))
+      di.overrides(ops => ops.rebind(kKey, t => t.toValue('added')))
+      await di.init()
+
+      expect(di.get(kKey)).toBe('added')
+      expect(di.has(kFollower)).toBe(false)
+    })
+
+    it('does not settle two bindings of the key it replaces', async function () {
+      const kKey = token<string>(Symbol('reg-override-twice'))
+
+      const di = new CaffeineIoC({ decorators: false })
+      di.bind(kKey, t => t.toValue('first'))
+      di.bind(kKey, t => t.toValue('second').conditional(always))
+      di.overrides(ops => ops.rebind(kKey, t => t.toValue('replaced')))
+
+      await expect(di.compile()).rejects.toThrow(ErrDuplicateBinding)
+    })
+
+    it('does not spare the binding it replaces its config condition', async function () {
+      const kKey = token<string>(Symbol('reg-override-config'))
+
+      // No values are bound, so deciding the condition fails the compilation.
+      const di = new CaffeineIoC({ decorators: false })
+      di.bind(kKey, t => t.toValue('declared').conditional(c => c.config(() => true)))
+      di.overrides(ops => ops.rebind(kKey, t => t.toValue('replaced')))
+
+      await expect(di.compile()).rejects.toThrow(ErrNoValuesProvider)
+    })
+
     it('decides the conditions of a binding it adds', async function () {
       const kKey = token<string>(Symbol('reg-override-added'))
 
@@ -368,6 +408,63 @@ describe('registration', function () {
       await di.init()
 
       expect(di.get(kKey)).toBe('second')
+    })
+
+    it('fails when bind() adds a second binding of a key', async function () {
+      const kKey = token<string>(Symbol('reg-override-second'))
+
+      const di = new CaffeineIoC({ decorators: false })
+      di.bind(kKey, t => t.toValue('declared'))
+      di.overrides(ops => ops.bind(kKey, t => t.toValue('added')))
+
+      await expect(di.compile()).rejects.toThrow(ErrDuplicateBinding)
+    })
+
+    it('keeps the bindings extending a key beside the one bind() adds', async function () {
+      abstract class Store {
+        abstract kind(): string
+      }
+
+      class SqlStore extends Store {
+        kind(): string {
+          return 'sql'
+        }
+      }
+
+      class MemoryStore extends Store {
+        kind(): string {
+          return 'memory'
+        }
+      }
+
+      const di = new CaffeineIoC({ decorators: false })
+      di.bind(SqlStore, t => t.toSelf().extends(Store))
+      di.overrides(ops => ops.bind(Store, t => t.toClass(MemoryStore)))
+      await di.init()
+
+      expect(di.getMany(Store).map(store => store.kind())).toEqual(['sql', 'memory'])
+    })
+
+    it('leaves the key unbound when the condition of a rebind() fails', async function () {
+      const kKey = token<string>(Symbol('reg-override-unbound'))
+
+      const di = new CaffeineIoC({ decorators: false })
+      di.bind(kKey, t => t.toValue('declared'))
+      di.overrides(ops => ops.rebind(kKey, t => t.toValue('replaced').conditional(never)))
+      await di.init()
+
+      expect(di.has(kKey)).toBe(false)
+    })
+
+    it('leaves the key unbound when the profile of a rebind() is not active', async function () {
+      const kKey = token<string>(Symbol('reg-override-profile'))
+
+      const di = new CaffeineIoC({ decorators: false })
+      di.bind(kKey, t => t.toValue('declared'))
+      di.overrides(ops => ops.rebind(kKey, t => t.toValue('replaced').profiles('reg-override-inactive')))
+      await di.init()
+
+      expect(di.has(kKey)).toBe(false)
     })
   })
 })

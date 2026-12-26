@@ -12,6 +12,7 @@ import { Provides } from '../decorators/provides.js'
 import { DeferredCtor } from '../deferred_ctor.js'
 import {
   ErrCircularCondition,
+  ErrConfigurationBindingNotFound,
   ErrDuplicateBinding,
   ErrInvalidBinding,
   ErrInvalidContainerState,
@@ -621,10 +622,12 @@ describe('Conditionals', function () {
         await expect(di.init()).rejects.toThrow(ErrDuplicateBinding)
       })
 
-      it('should be discarded by a rebind() of its key', async function () {
+      it('should be discarded by an override of its key', async function () {
         const di = new CaffeineIoC({ decorators: false })
-        di.bind(Hasher, t => t.toClass(ScryptHasher).conditional(always))
-        di.rebind(Hasher, t => t.toClass(ArgonHasher))
+        di.overrides(ops => {
+          ops.bind(Hasher, t => t.toClass(ScryptHasher).conditional(always))
+          ops.rebind(Hasher, t => t.toClass(ArgonHasher))
+        })
         await di.init()
 
         expect(di.get(Hasher).kind()).toBe('argon')
@@ -1376,28 +1379,6 @@ describe('Conditionals', function () {
         expect(test).not.toHaveBeenCalled()
       })
 
-      it('should call the @Provides on what rebind() replaced the class with, whatever its conditions', async function () {
-        const fake = Object.assign(new Gated(), { out: () => 'from-fake' })
-
-        const di = new CaffeineIoC({ profiles: ['cond-follow'] })
-        di.bindConfig({})
-        di.rebind(Gated, t => t.toValue(fake))
-        await di.init()
-
-        expect(di.get(Gated)).toBe(fake)
-        expect(di.get(kOut)).toBe('from-fake')
-      })
-
-      it('should drop the @Provides, deciding none of their conditions, when the rebind() replacement is dropped', async function () {
-        const di = new CaffeineIoC({ profiles: ['cond-follow'] })
-        di.rebind(Gated, t => t.toValue(new Gated()).profiles('cond-follow-off'))
-        await di.init()
-
-        expect(di.has(Gated)).toBe(false)
-        expect(di.has(kOut)).toBe(false)
-        expect(test).not.toHaveBeenCalled()
-      })
-
       describe('when the class fails a present() or missing() condition', function () {
         const kOpen = token<string>(Symbol('cond-follow-open'))
         const kYielded = token<string>(Symbol('cond-follow-yielded'))
@@ -1475,17 +1456,9 @@ describe('Conditionals', function () {
 
           expect(di.get(kProvided)).toBe('provided')
         })
-
-        it('should not wait for each other when rebind() made it', async function () {
-          const di = new CaffeineIoC({ profiles: ['cond-follow-held'] })
-          di.rebind(HeldProvider, t => t.toClass(HeldProvider).conditional(c => c.missing(kProvided)))
-          await di.init()
-
-          expect(di.get(kProvided)).toBe('provided')
-        })
       })
 
-      describe('made by a conditional rebind() of a class without conditions', function () {
+      describe('of a class an override replaced', function () {
         const kGreeting = token<string>(Symbol('cond-follow-greeting'))
 
         @Configuration()
@@ -1498,32 +1471,23 @@ describe('Conditionals', function () {
           }
         }
 
-        const bindReplacement = (di: CaffeineIoC) =>
-          di.rebind(Greetings, t =>
-            t
-              .toValue(Object.assign(new Greetings(), { greeting: () => 'from-replacement' }))
-              .conditional(c => c.env('CAFFEINE_COND_FOLLOW_REPLACED')),
-          )
-
-        it('should register the @Provides on the replacement once it registers', async function () {
-          vi.stubEnv('CAFFEINE_COND_FOLLOW_REPLACED', 'on')
-
+        it('should call the @Provides on the replacement', async function () {
           const di = new CaffeineIoC({ profiles: ['cond-follow-replaced'] })
-          bindReplacement(di)
+          di.overrides(ops =>
+            ops.rebind(Greetings, t =>
+              t.toValue(Object.assign(new Greetings(), { greeting: () => 'from-replacement' })),
+            ),
+          )
           await di.init()
 
           expect(di.get(kGreeting)).toBe('from-replacement')
         })
 
-        it('should drop the @Provides when the replacement is dropped', async function () {
-          vi.stubEnv('CAFFEINE_COND_FOLLOW_REPLACED', undefined)
-
+        it('should keep the @Provides, and fail to compile, when the replacement fails its condition', async function () {
           const di = new CaffeineIoC({ profiles: ['cond-follow-replaced'] })
-          bindReplacement(di)
-          await di.init()
+          di.overrides(ops => ops.rebind(Greetings, t => t.toValue(new Greetings()).conditional(never)))
 
-          expect(di.has(Greetings)).toBe(false)
-          expect(di.has(kGreeting)).toBe(false)
+          await expect(di.compile()).rejects.toThrow(ErrConfigurationBindingNotFound)
         })
       })
     })
@@ -1594,34 +1558,6 @@ describe('Conditionals', function () {
           expect(test).toHaveBeenCalledTimes(1)
           expect(di.has(CacheDefaults)).toBe(true)
           expect(di.has(kPool)).toBe(false)
-        })
-      })
-
-      describe('made by rebind()', function () {
-        const kTaken = token<string>(Symbol('cond-defer-taken'))
-        const kReplaced = token<string>(Symbol('cond-defer-replaced'))
-
-        @Configuration()
-        @Profile('cond-defer-rebind')
-        @Conditional(always)
-        class ReplacedDefaults {
-          @Provides(kReplaced)
-          @Conditional(c => c.config(test))
-          replaced(): string {
-            return 'replaced'
-          }
-        }
-
-        it('should decide none of the conditions of the @Provides when the replacement yields', async function () {
-          // No values are bound, so a config test that ran would fail the compilation.
-          const di = new CaffeineIoC({ profiles: ['cond-defer-rebind'] })
-          di.bind(kTaken, t => t.toValue('taken').conditional(always))
-          di.rebind(ReplacedDefaults, t => t.toClass(ReplacedDefaults).conditional(c => c.missing(kTaken)))
-          await di.init()
-
-          expect(test).not.toHaveBeenCalled()
-          expect(di.has(ReplacedDefaults)).toBe(false)
-          expect(di.has(kReplaced)).toBe(false)
         })
       })
 

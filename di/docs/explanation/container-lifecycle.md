@@ -17,10 +17,9 @@ During construction, and until `init()` starts:
 
 - Modules in `options.modules` and `addModules()` are queued. They are not
   executed yet.
-- `bind()`, `rebind()` and `aspect()` record what they declare. Nothing is
-  registered yet, so `has()`, `getBindings()` and `entries()` see nothing.
-- Profiles can still be added with `addProfiles()`, and overrides with
-  `overrides()`.
+- `bind()` and `aspect()` record what they declare. Nothing is registered yet,
+  so `has()`, `getBindings()` and `entries()` see nothing.
+- Profiles can still be added with `addProfiles()`.
 - No instances are created.
 - The container is not usable for resolution yet.
 
@@ -46,9 +45,7 @@ During init, the container does all its heavy lifting. The first steps are
 3. **Module graph** — collect reachable modules from `Options.modules` /
    `addModules()`, then run each module `fn` once. A module's `bind()`
    registers right away.
-4. **Rebinds** — what `rebind()` recorded replaces whatever is registered under
-   its key, a module's binding included.
-5. **Profiles and conditions** — every binding goes through the same
+4. **Profiles and conditions** — every binding goes through the same
    registration, however it was made: one whose profiles are not active is
    dropped, and one carrying conditions waits until everything else is
    registered and is then kept only if they pass. A `present()` or `missing()`
@@ -57,18 +54,19 @@ During init, the container does all its heavy lifting. The first steps are
    `present()` or `missing()` condition is decided after every binding that
    could answer to its key. A key takes one binding: a second one fails with
    `ErrDuplicateBinding`.
-6. **Overrides** — the steps added with `overrides()` run, in order, over the
-   bindings that are left.
-7. **Circular dependency detection** — the graph is checked for cycles.
-8. **Scope validation** — the container checks that no binding violates the
+5. **Test replacements** — in a container built with
+   [`TestContainer`](../guides/testing.md), what the test replaces or removes is
+   applied to the bindings that are left.
+6. **Circular dependency detection** — the graph is checked for cycles.
+7. **Scope validation** — the container checks that no binding violates the
    configured scope rules (e.g. singleton depending on transient).
-9. **Injection resolver compilation** — the container compiles the injection
+8. **Injection resolver compilation** — the container compiles the injection
    strategy for each binding so resolution is fast.
-10. **Eager instantiation** — all non-lazy singleton bindings are created. Async
-    factories are awaited in dependency order.
-11. **PostConstruct hooks** — `@PostConstruct` (and `.postConstruct()`) callbacks
+9. **Eager instantiation** — all non-lazy singleton bindings are created. Async
+   factories are awaited in dependency order.
+10. **PostConstruct hooks** — `@PostConstruct` (and `.postConstruct()`) callbacks
     run after each instance is created.
-12. **Bootstrap hooks** — once every binding is resolved, `OnBootstrap` classes
+11. **Bootstrap hooks** — once every binding is resolved, `OnBootstrap` classes
     (and `@OnLifecycle` `bootstrap` / `.bootstrap()` callbacks) run in dependency
     order, each awaited before the next. Singleton bindings only.
 

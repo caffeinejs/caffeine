@@ -68,7 +68,7 @@ describe('B4: toFactory() returning null — null is a valid resolved value', fu
   })
 })
 
-describe('B5: Binding the same key twice — refused; rebind() replaces', function () {
+describe('B5: Binding the same key twice — refused; an override replaces', function () {
   class EC_B5Key {}
   class EC_B5First {
     readonly value = 'first'
@@ -90,7 +90,7 @@ describe('B5: Binding the same key twice — refused; rebind() replaces', functi
     const di = new CaffeineIoC({ decorators: false })
 
     di.bind(EC_B5Key, t => t.toClass(EC_B5First))
-    di.rebind(EC_B5Key, t => t.toClass(EC_B5Second))
+    di.overrides(ops => ops.rebind(EC_B5Key, t => t.toClass(EC_B5Second)))
     await di.init()
     const result = di.get(EC_B5Key) as EC_B5Second
     expect(result.value).toBe('second')
