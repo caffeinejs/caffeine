@@ -304,6 +304,20 @@ describe('Hooks', function () {
       expect(disposed).toHaveBeenCalledOnce()
     })
 
+    it('should report once a binding an override replaced as left out', async function () {
+      const kReplaced = token<string>(Symbol('hooks-replaced'))
+      const kDeclared = Symbol('hooks-declared')
+      const dropped: unknown[] = []
+
+      const di = new CaffeineIoC({ decorators: false })
+      di.bind(kReplaced, t => t.toValue('declared').labels(kDeclared))
+      di.overrides(ops => ops.rebind(kReplaced, t => t.toValue('replaced')))
+      di.hooks.on('onBindingNotRegistered', ({ key, binding }) => dropped.push([key, binding.labels]))
+      await di.init()
+
+      expect(dropped).toEqual([[kReplaced, [kDeclared]]])
+    })
+
     // The registration hooks fire once every binding is registered and decided, so a binding a listener makes would
     // miss its conditions: one with conditions was accepted and then never decided nor reported.
     it('should refuse a binding a registration listener makes, with conditions or not', async function () {

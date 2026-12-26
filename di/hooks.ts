@@ -19,7 +19,7 @@ interface Hooks {
   onBindingRegistered: { key: InjectionToken; binding: Binding }
 
   /**
-   * A binding was dropped by a profile, a condition, a `rebind()` or an override. Fires when the container compiles.
+   * A binding was dropped by a profile, a condition or an override. Fires when the container compiles.
    */
   onBindingNotRegistered: { key: InjectionToken; binding: Binding }
 
