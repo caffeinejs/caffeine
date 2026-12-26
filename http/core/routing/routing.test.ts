@@ -122,9 +122,8 @@ describe('route hooks', () => {
     }
 
     const [compiled] = buildRouting([source(declaredGroup)], await context()).select(() => true)
-    const hooks = compiled.routes[0].hooks!.onRequest
-    for (const hook of hooks) {
-      await hook('req', 'ctx' as never)
+    for (const hook of [...compiled.hooks!.onRequest!, ...compiled.routes[0].hooks!.onRequest!]) {
+      await hook('ctx' as never)
     }
 
     expect(order).toEqual(['group', 'route:ctx'])

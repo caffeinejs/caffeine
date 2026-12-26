@@ -15,11 +15,14 @@ import type { RequestHookMethods, RequestHookName, RequestHooks } from './lifecy
 /** Request hooks as written, by point, in the order they were added. */
 export type AuthoredHooks = { readonly [K in RequestHookName]?: readonly RequestHooks[K][] }
 
+/** A hook or a guard as {@link RouteDefinition.trace} is handed it: `arg` is what a hook's point hands beside the context. */
+export type HookRun = (ctx: IContext, arg?: unknown) => unknown
+
 /**
  * One route as an `onRoute` hook sees it and writes it.
  *
  * The server reads `methods`, `url`, `handler`, `schema`, `bodyLimit`, `timeout`, `accept`, `contentType`, `header`,
- * `statusCode`, `bodyAs` and `detail` once the last `onRoute` hook for this route returns: the last write wins.
+ * `statusCode`, `bodyAs`, `detail` and `trace` once the last `onRoute` hook for this route returns: the last write wins.
  * `name`, `group`, `parameters`, `guards` and `authorization` are read-only. The router registers the route under the
  * constraints it declared, whatever a hook writes to `options.constraints`. The limits `multipart()` writes are read as
  * the server serves a request, to leave a multipart body unread. What a hook adds for this route alone goes through its
@@ -43,6 +46,12 @@ export interface RouteDefinition<R = unknown> extends Route<R>, RequestHookMetho
   detail?: RouteDetail
   /** What serves the route: the one it compiled, until a hook writes another. */
   handler: (ctx: IContext) => unknown
+  /**
+   * Wraps this route's hooks and guards, to time them: called once for each while the server builds the route, and what
+   * it returns runs in place of `run` on every request. It must run `run` and return what `run` returned, or a promise of
+   * it. `name` is that of the function, the controller's method, or the class or token of the guard, or `anonymous`.
+   */
+  trace?: (point: RequestHookName | 'guard', name: string, run: HookRun) => HookRun
   /**
    * What the route and its groups declared with `config(...)` or `@RouteOptions(...)`, and what `onRoute` hooks wrote
    * for this route on this server. A plugin writes keys of its own, and a later hook sees what an earlier one wrote.

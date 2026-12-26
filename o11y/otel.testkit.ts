@@ -15,6 +15,8 @@ export interface TelemetryHarness {
   readonly meterProvider: MeterProvider
   /** Every span ended so far, in the order they ended. */
   readonly ended: readonly ReadableSpan[]
+  /** Every span ended so far that was set aside, in the order they ended. */
+  readonly aside: readonly ReadableSpan[]
   /** Resolves with {@link ended} once at least `count` spans have ended. */
   spans(count: number): Promise<readonly ReadableSpan[]>
   /** The data points of one metric, collected now. */
@@ -32,14 +34,20 @@ interface Waiter {
   readonly resolve: (spans: readonly ReadableSpan[]) => void
 }
 
-// Real SDK providers over in-memory sinks: spans are latched as they end, metrics collected on demand.
-export function telemetryHarness(): TelemetryHarness {
+// Real SDK providers over in-memory sinks: spans are latched as they end, metrics collected on demand. Those `setAside`
+// picks are kept apart, for a suite that is not about them.
+export function telemetryHarness(setAside: (span: ReadableSpan) => boolean = () => false): TelemetryHarness {
   const ended: ReadableSpan[] = []
+  const aside: ReadableSpan[] = []
   let waiters: Waiter[] = []
 
   const latch: SpanProcessor = {
     onStart: () => undefined,
     onEnd: span => {
+      if (setAside(span)) {
+        aside.push(span)
+        return
+      }
       ended.push(span)
       const ready = waiters.filter(waiter => ended.length >= waiter.count)
       waiters = waiters.filter(waiter => ended.length < waiter.count)
@@ -65,6 +73,7 @@ export function telemetryHarness(): TelemetryHarness {
     tracerProvider,
     meterProvider,
     ended,
+    aside,
     spans: count => {
       if (ended.length >= count) {
         return Promise.resolve(ended)

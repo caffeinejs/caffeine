@@ -185,7 +185,7 @@ function csrfProtection(name: string, options: CSRFOptions): HTTPPlugin {
       }
     })
 
-    context.server.onRequest(ctx => {
+    context.server.onRequest(function csrf(ctx) {
       const route = ctx.route
       if (SAFE_METHODS.has(ctx.req.method) || route === undefined || exempt.has(route)) {
         return

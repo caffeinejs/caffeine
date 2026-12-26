@@ -6,7 +6,7 @@ import type { Duration } from '@caffeinejs/std/duration'
 import type { IContext } from '../../context.js'
 import type { ErrorHandler } from '../error/handler.js'
 import type { Guard } from '../guards/guard.js'
-import type { SendPayload } from '../lifecycle/lifecycle.js'
+import type { AuthoredHooks } from '../lifecycle/route_definition.js'
 import { AuthzRouteService } from '../security/authz/index.js'
 import type { RouteDetail, RouteGroupDetail } from './detail.js'
 import type { RouteOptions } from './options.js'
@@ -40,6 +40,13 @@ export interface IRouteGroup<R = unknown> {
    * invoked on, for one — and left undefined by every source that does not.
    */
   onRequest?: RouteGroupHook<R, unknown>
+  /** The hooks of the group and of the groups it is nested in, outermost first: ahead of {@link methodHooks}. */
+  hooks?: AuthoredHooks
+  /**
+   * A controller's hook methods: ahead of each route's own hooks. They run on the instance {@link onRequest} resolved,
+   * so not for a request that was answered, or failed, before it.
+   */
+  methodHooks?: AuthoredHooks
   /**
    * The group's own error handling, if it has any: a `@Catch` method on the controller, or whatever the
    * equivalent is for the source that built the group. Runs after the `@CatchWith` handlers of the route and
@@ -120,11 +127,8 @@ export interface IRoute<R = unknown> {
   vars?: readonly VarsEntry[]
   guards?: readonly CompiledGuard<Guard>[]
   authorization: RouteAuthorization
-  /**
-   * The route's hooks: its groups', outermost first, then a controller's hook methods, then its own. `undefined` when
-   * none declared one.
-   */
-  hooks?: CompiledHooks<R>
+  /** The route's own hooks: after its group's. */
+  hooks?: AuthoredHooks
 }
 
 /**
@@ -177,26 +181,6 @@ export interface Route<R = unknown> {
    * for it on this server. The same object on `ctx.route` and on the route's registry entry.
    */
   readonly options: Readonly<Partial<RouteOptions>>
-}
-
-/**
- * Hooks as a route carries them: handed the request the route is compiled against and the context, as
- * {@link RouteGroupErrorHandler} is, so a source that keeps per-request state on the request reaches it.
- */
-export interface CompiledHooks<R = unknown> {
-  readonly onRequest: readonly ((req: R, ctx: IContext) => void | PromiseLike<void>)[]
-  readonly onBeforeValidation: readonly ((req: R, ctx: IContext, body: unknown) => unknown)[]
-  readonly onBeforeHandler: readonly ((req: R, ctx: IContext) => void | PromiseLike<void>)[]
-  readonly onAfterHandler: readonly ((req: R, ctx: IContext, value: unknown) => unknown)[]
-  readonly onSend: readonly ((
-    req: R,
-    ctx: IContext,
-    payload: SendPayload,
-  ) => SendPayload | void | PromiseLike<SendPayload | void>)[]
-  readonly onResponse: readonly ((req: R, ctx: IContext) => void | PromiseLike<void>)[]
-  readonly onError: readonly ((req: R, ctx: IContext, err: Error) => void | PromiseLike<void>)[]
-  readonly onRequestAborted: readonly ((req: R, ctx: IContext) => void | PromiseLike<void>)[]
-  readonly onRequestEnd: readonly ((req: R, ctx: IContext) => void | PromiseLike<void>)[]
 }
 
 export interface RouteAuthorization {

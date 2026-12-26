@@ -212,7 +212,7 @@ function corsPolicy(config: CORSConfig): HTTPPlugin {
       }
     })
 
-    context.server.onRequest(ctx => {
+    context.server.onRequest(function cors(ctx) {
       if (!isPreflight(ctx)) {
         return
       }
@@ -248,7 +248,7 @@ function corsPolicy(config: CORSConfig): HTTPPlugin {
       ctx.status(204).body()
     })
 
-    context.server.onSend(ctx => {
+    context.server.onSend(function cors(ctx) {
       // A granted preflight has its headers; one not granted gets none.
       if (isPreflight(ctx)) {
         return

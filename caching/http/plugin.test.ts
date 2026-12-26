@@ -8,6 +8,7 @@ import {
   Controller,
   Get,
   Identity,
+  Post,
   Principal,
   UseGuards,
   authentication,
@@ -21,7 +22,7 @@ import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { MemoryHTTPCacheStore } from '../store/memory/index.js'
-import { CacheControl, HTTPCaching } from './index.js'
+import { CacheControl, CacheInvalidate, HTTPCaching } from './index.js'
 
 // Signs in a request carrying a `session` cookie and no other.
 class SessionCookieHandler extends BaseAuthenticationHandler<object> {
@@ -161,4 +162,69 @@ describe('the cache on a protected route', () => {
     expect(await bob.json()).toEqual({ n: 1 })
     expect(staffCalls).toBe(1)
   })
+})
+
+@Controller('/cache-traced')
+class TracedController {
+  @CacheControl({ ttl: 60 * Second })
+  @Get('/')
+  list() {
+    return []
+  }
+
+  @CacheControl(false)
+  @Get('/live')
+  live() {
+    return []
+  }
+
+  @CacheInvalidate({ tags: () => ['pets'] })
+  @Post('/')
+  add() {
+    return {}
+  }
+
+  @CacheInvalidate({ tags: ['pets'] })
+  @Post('/all')
+  addAll() {
+    return {}
+  }
+}
+void [TracedController]
+
+// A trace names each hook after its function: one with no name says nothing about what was slow.
+it('names the hooks it adds after the decorator that asked for them', async () => {
+  const asked: Record<string, string[]> = {}
+  const app = createWebApplication({ adapter: node() })
+    .install(Authentication(auth => auth.addStrategy('session', new SessionCookieHandler()).default('session')))
+    .use(authentication())
+    .use(
+      HTTPCaching(b =>
+        b.store(new MemoryHTTPCacheStore()).lock({ acquire: async () => ({ release: async () => undefined }) }),
+      ),
+    )
+    .onRoute(route => {
+      if (route.url.startsWith('/cache-traced')) {
+        const names: string[] = (asked[`${route.methods[0]} ${route.url}`] = [])
+        route.trace = (point, name, run) => {
+          if (name !== 'authentication') {
+            names.push(`${point} ${name}`)
+          }
+          return run
+        }
+      }
+    })
+
+  try {
+    await app.bootstrap()
+
+    expect(asked).toEqual({
+      'GET /cache-traced': ['onBeforeValidation cacheControl', 'onSend cacheControl', 'onRequestEnd cacheControl'],
+      'GET /cache-traced/live': ['onSend cacheControl'],
+      'POST /cache-traced': ['onBeforeHandler cacheInvalidate', 'onSend cacheInvalidate'],
+      'POST /cache-traced/all': ['onSend cacheInvalidate'],
+    })
+  } finally {
+    await app.close()
+  }
 })
