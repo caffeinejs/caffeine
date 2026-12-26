@@ -23,6 +23,7 @@ export {
 export { Idempotency, type IdempotencyConfigurer } from './feature.js'
 export {
   IdempotencyService,
+  IIdempotencyService,
   type IdempotentAttempt,
   type IdempotentCallOptions,
   type IdempotentCompleteOptions,

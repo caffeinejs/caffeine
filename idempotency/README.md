@@ -12,15 +12,15 @@ npm install -E @caffeinejs/idempotency
 Install every `@caffeinejs/*` package at the same exact version:
 [Versioning](https://github.com/caffeinejs/caffeine/blob/main/docs/versioning.md).
 
-| Import                                    | What it holds                                                           |
-| ----------------------------------------- | ----------------------------------------------------------------------- |
-| `@caffeinejs/idempotency`                 | `Idempotency()`, `IdempotencyService`, `IdempotencyContext`, types      |
-| `@caffeinejs/idempotency/http`            | The `idempotency()` plugin, `@HTTPIdempotent`, `HTTPIdempotencyContext` |
-| `@caffeinejs/idempotency/aop`             | `@Idempotent` for any service method                                    |
-| `@caffeinejs/idempotency/store/postgres`  | `PostgresIdempotencyStore`, the reference store, for instances to share |
-| `@caffeinejs/idempotency/store/memory`    | `MemoryIdempotencyStore`, for one process: development and tests        |
-| `@caffeinejs/idempotency/store/encrypted` | `EncryptedIdempotencyStore`, which seals what another store keeps       |
-| `@caffeinejs/idempotency/testing`         | `idempotencyStoreContract`, the checks a custom store must pass         |
+| Import                                    | What it holds                                                                             |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `@caffeinejs/idempotency`                 | `Idempotency()`, `IdempotencyService`, `IIdempotencyService`, `IdempotencyContext`, types |
+| `@caffeinejs/idempotency/http`            | The `idempotency()` plugin, `@HTTPIdempotent`, `HTTPIdempotencyContext`                   |
+| `@caffeinejs/idempotency/aop`             | `@Idempotent` for any service method                                                      |
+| `@caffeinejs/idempotency/store/postgres`  | `PostgresIdempotencyStore`, the reference store, for instances to share                   |
+| `@caffeinejs/idempotency/store/memory`    | `MemoryIdempotencyStore`, for one process: development and tests                          |
+| `@caffeinejs/idempotency/store/encrypted` | `EncryptedIdempotencyStore`, which seals what another store keeps                         |
+| `@caffeinejs/idempotency/testing`         | `idempotencyStoreContract`, the checks a custom store must pass                           |
 
 ## HTTP
 
@@ -318,6 +318,90 @@ transaction `fail` rejects there, since nothing would be stored.
 
 A setter beats the same key handed through `.config(...)`. Only `ttl` can also be set on one route, method or call.
 Record keys are SHA-256 hashes: neither the key nor the scope reaches the store.
+
+## Named instances
+
+An application can install idempotency several times, each with its own store and settings. At most one goes without a name:
+
+```ts
+import { token } from '@caffeinejs/di'
+import { createWebApplication } from '@caffeinejs/http'
+import { node } from '@caffeinejs/http-node'
+import { Idempotency, IdempotencyStore } from '@caffeinejs/idempotency'
+import { idempotency } from '@caffeinejs/idempotency/http'
+import { Day } from '@caffeinejs/std/duration'
+
+const kPaymentsStore = token<IdempotencyStore>('payments.idempotency-store')
+
+const app = createWebApplication({ adapter: node() })
+  .install(Idempotency(i => i.store(IdempotencyStore)))
+  .install(Idempotency('payments', i => i.store(kPaymentsStore).ttl(7 * Day)))
+  .use(idempotency(i => i.scope(ctx => ctx.user.findFirst('sub')?.value as string | undefined)))
+```
+
+Provide both stores as [HTTP](#http) provides `IdempotencyStore`. A route names its instance:
+
+```ts
+import { Controller, Post, Status } from '@caffeinejs/http'
+import { HTTPIdempotent } from '@caffeinejs/idempotency/http'
+
+@Controller('/payments', [Payments])
+class PaymentsController {
+  constructor(private readonly payments: Payments) {}
+
+  @HTTPIdempotent({ instance: 'payments' })
+  @Status(201)
+  @Post('/', p => [p.body()])
+  async create(body: PaymentRequest): Promise<Payment> {
+    return this.payments.charge(body)
+  }
+}
+```
+
+So does a service method:
+
+```ts
+import { Injectable } from '@caffeinejs/di'
+import { Idempotent } from '@caffeinejs/idempotency/aop'
+
+@Injectable([PaymentProvider])
+class Refunds {
+  constructor(private readonly provider: PaymentProvider) {}
+
+  @Idempotent({ instance: 'payments', name: 'refunds.refund', key: (refundID: string) => refundID })
+  async refund(refundID: string, amount: number): Promise<Receipt> {
+    return this.provider.refund(refundID, amount)
+  }
+}
+```
+
+And a class injects the instance's service:
+
+```ts
+import { Injectable } from '@caffeinejs/di'
+import { IIdempotencyService } from '@caffeinejs/idempotency'
+
+@Injectable([IIdempotencyService('payments'), PaymentProvider])
+class Charges {
+  constructor(
+    private readonly idempotency: IIdempotencyService,
+    private readonly provider: PaymentProvider,
+  ) {}
+
+  async charge(orderID: string, amount: number): Promise<Receipt> {
+    const { value } = await this.idempotency.run(orderID, () => this.provider.charge(orderID, amount))
+    return value
+  }
+}
+```
+
+- `idempotency('payments', ...)` makes that instance the default of the routes it covers. One route still takes one
+  plugin.
+- Naming an instance that is not installed fails start-up.
+- `IdempotencyContext` serves every instance: it holds the innermost idempotent call's execution.
+- Two instances on one store share its records.
+- Moving a route or a method to another instance changes its store, so a retry of a call recorded in the old one runs
+  again.
 
 ## Encryption at rest
 

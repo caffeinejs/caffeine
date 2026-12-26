@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { channel } from 'node:diagnostics_channel'
 
 import { newNoopLogger, type Logger } from '@caffeinejs/application/logger'
-import { ExecutionContext, type ContextStorage, type OnDestroy } from '@caffeinejs/di'
+import { ExecutionContext, token, type ContextStorage, type InjectionToken, type OnDestroy } from '@caffeinejs/di'
 import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
@@ -443,6 +443,34 @@ export class IdempotencyService implements OnDestroy {
       )
     }
   }
+}
+
+/** The instance name an install carries when the application does not name one. Not exported from the barrel. */
+export const DEFAULT_INSTANCE = 'default'
+
+export type IIdempotencyService = IdempotencyService
+
+/**
+ * The key of an instance's service, the unnamed instance's when left out:
+ * `@Injectable([IIdempotencyService('payments')])`, for an `IIdempotencyService` parameter.
+ *
+ * The unnamed instance is bound under {@link IdempotencyService}, so `IIdempotencyService()` is that class.
+ */
+export function IIdempotencyService(name: string = DEFAULT_INSTANCE): InjectionToken<IdempotencyService> {
+  return name === DEFAULT_INSTANCE
+    ? IdempotencyService
+    : token<IdempotencyService>(Symbol.for(`@caffeinejs/idempotency:service:${name}`))
+}
+
+// The name an instance's feature is installed under, and its log records carry.
+export function idempotencyFeatureName(instance: string): string {
+  return instance === DEFAULT_INSTANCE ? 'idempotency' : `idempotency:${instance}`
+}
+
+// The fix for an instance that is not installed.
+export function installSolution(instance: string): string {
+  const name = instance === DEFAULT_INSTANCE ? '' : `'${instance}', `
+  return `Install it on the application: ".install(Idempotency(${name}i => i.store(...)))"`
 }
 
 // Logging never decides how a record is settled: a logger that cannot format what it is handed is ignored.

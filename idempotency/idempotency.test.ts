@@ -3,7 +3,7 @@ import { Millisecond, Second, type Duration } from '@caffeinejs/std/duration'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ErrIdempotencyInFlight, ErrIdempotencyStore, ErrIdempotentOperationFailed } from './errors.js'
-import { IdempotencyService, type IdempotentExecution } from './idempotency.js'
+import { IdempotencyService, IIdempotencyService, type IdempotentExecution } from './idempotency.js'
 import type {
   IdempotencyAcquireResult,
   IdempotencyClaim,
@@ -1640,5 +1640,18 @@ describe('IdempotencyExecution with two transactional writes', () => {
 
     expect(error.code).toBe('ERR_IDEMPOTENCY_LEASE_LOST')
     expect(lost).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('IIdempotencyService', () => {
+  it('is the class for the unnamed instance', () => {
+    expect(IIdempotencyService()).toBe(IdempotencyService)
+    expect(IIdempotencyService('default')).toBe(IdempotencyService)
+  })
+
+  it('is one key per named instance', () => {
+    expect(IIdempotencyService('payments')).toBe(IIdempotencyService('payments'))
+    expect(IIdempotencyService('payments')).not.toBe(IIdempotencyService('orders'))
+    expect(IIdempotencyService('payments')).not.toBe(IIdempotencyService())
   })
 })
