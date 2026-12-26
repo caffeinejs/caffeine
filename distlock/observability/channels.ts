@@ -39,8 +39,9 @@ export type AcquireOutcome = 'acquired' | 'held' | 'timeout' | 'aborted' | 'erro
 export type ExtendOutcome = 'extended' | 'lost' | 'error'
 
 /**
- * How a holder found out its lease was gone. `taken`: the backend refused to extend it, so the key is under another
- * holder or free. `lapsed`: the lease ran out with no renewal confirmed.
+ * How a holder found out its lease was gone. `taken`: the backend refused to extend it, or no longer had it for this
+ * holder at the release, so the key is under another holder or free. `lapsed`: the lease ran out with no renewal
+ * confirmed.
  */
 export type LostReason = 'taken' | 'lapsed'
 
@@ -91,8 +92,8 @@ export interface WithLockContext extends LockEventBase, TracedFailure {
   /** From the key being taken to the action returning or throwing, also when the lock was released before that. */
   readonly held?: Duration
   /**
-   * Whether the lease ran out, or the backend refused to extend it, before the action ended. A lock released in time
-   * did not lapse.
+   * Whether the lease was found lost by the time this call settled: it ran out, or the backend no longer had the key. A
+   * lock released in time did not lapse.
    */
   readonly lapsed?: boolean
 }
@@ -102,8 +103,8 @@ export interface OnceContext extends LockEventBase, TracedFailure {
   readonly outcome?: OnceOutcome
   readonly leaseID?: number
   /**
-   * Whether the lease ran out, or the backend refused to extend it, before the action ended. A lock released in time
-   * did not lapse.
+   * Whether the lease was found lost by the time this call settled: it ran out, or the backend no longer had the key. A
+   * lock released in time did not lapse.
    */
   readonly lapsed?: boolean
 }
@@ -138,7 +139,10 @@ export interface LostMessage extends LockEventBase {
   readonly leaseID: number
   readonly fencingToken: number
   readonly reason: LostReason
-  /** `true` when a background renewal found the key taken; `false` for an explicit `Lock.extend` and for a lease that ran out. */
+  /**
+   * `true` when a background renewal found the key taken; `false` for an explicit `Lock.extend`, for a release and for
+   * a lease that ran out.
+   */
   readonly renewal: boolean
 }
 

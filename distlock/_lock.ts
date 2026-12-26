@@ -96,8 +96,8 @@ export class HeldLock implements Lock {
     return this.#ended || this.#lost || this.#clock.now() >= this.#lease.expiresAt
   }
 
-  // Whether the lease was gone before the hold ended: it ran out, or the backend refused to extend it. Unlike `lost`, a
-  // release in time does not count.
+  // Whether the lease was gone before the hold ended: it ran out, or the backend refused to extend it or no longer had
+  // it at the release. Unlike `lost`, a release in time does not count.
   get lapsed(): boolean {
     return this.#lost || (this.#ended ? this.#ranOut : this.#clock.now() >= this.#lease.expiresAt)
   }
@@ -125,9 +125,9 @@ export class HeldLock implements Lock {
     )
   }
 
-  async release(): Promise<void> {
+  async release(): Promise<boolean> {
     if (this.#ended) {
-      return
+      return false
     }
 
     this.#end()
@@ -136,7 +136,7 @@ export class HeldLock implements Lock {
     // nothing: the key is no longer this holder's.
     await this.settled()
 
-    await traced(
+    const freed = await traced(
       releaseChannel,
       (): Writable<ReleaseContext> => ({
         service: this.#host,
@@ -151,10 +151,12 @@ export class HeldLock implements Lock {
     if (!this.#lost) {
       this.#freed()
     }
+
+    return freed
   }
 
-  [Symbol.asyncDispose](): Promise<void> {
-    return this.release()
+  async [Symbol.asyncDispose](): Promise<void> {
+    await this.release()
   }
 
   // Ends the hold and leaves the key standing: what `once` does with its window.
@@ -440,21 +442,21 @@ export class HeldLock implements Lock {
     this.#freed()
   }
 
-  async #releaseLease(ctx: Writable<ReleaseContext> | undefined): Promise<void> {
+  async #releaseLease(ctx: Writable<ReleaseContext> | undefined): Promise<boolean> {
     const held = this.#clock.now() - this.acquiredAt
     const lapsed = this.#lost || this.#clock.now() >= this.#lease.expiresAt
-    const unreported = lapsed && !this.#lost
 
     if (ctx !== undefined) {
       ctx.held = held
       ctx.lapsed = lapsed
     }
 
+    let freed: boolean
     try {
       // Sent even when the lease looks lapsed by the local clock: the backend compares holder ids, so it is the
       // one that decides, and a release that arrives late is a no-op rather than a key taken from its new
       // holder.
-      await backendCall(this.#clock, 'release', this.key, this.#host.options.backendTimeout, undefined, () =>
+      freed = await backendCall(this.#clock, 'release', this.key, this.#host.options.backendTimeout, undefined, () =>
         this.#host.backend.release(this.#lease),
       )
     } catch (error) {
@@ -465,11 +467,17 @@ export class HeldLock implements Lock {
       throw error
     }
 
-    const fields = { key: this.key, leaseID: this.leaseID, heldMs: held }
-    if (unreported) {
-      this.#host.log.warn(fields, 'lock released after its lease lapsed')
-    } else {
-      this.#host.log.debug({ ...fields, lapsed }, 'lock released')
+    // After the answer: a loss wakes the callers waiting for the key.
+    if (lapsed || !freed) {
+      this.#lose(lapsed ? 'lapsed' : 'taken', false)
     }
+
+    if (ctx !== undefined) {
+      ctx.lapsed = this.#lost
+    }
+
+    this.#host.log.debug({ key: this.key, leaseID: this.leaseID, heldMs: held, lapsed: this.#lost }, 'lock released')
+
+    return freed
   }
 }

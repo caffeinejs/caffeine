@@ -90,10 +90,14 @@ export interface Lock {
    * took is left alone. Does nothing once the `once` action this lock was handed to has ended. Releasing twice is
    * harmless.
    *
+   * It resolves `true` when this call freed the key, and `false` otherwise: the lease had been lost, the lock was
+   * released already, or the `once` action it was handed to has ended. A loss that the release is the first to find is
+   * reported as a `lost` event.
+   *
    * @throws ErrLockBackendTimeout when the backend does not answer within `backendTimeout`. The key may or may not
    *   have been released.
    */
-  release(): Promise<void>
+  release(): Promise<boolean>
 
   [Symbol.asyncDispose](): Promise<void>
 }
@@ -200,7 +204,8 @@ export interface DistLock {
 
   /**
    * Acquires the key, runs the action, and releases in a `finally`, on success and on throw alike. A release that
-   * fails is logged and does not change what the call resolves or rejects with.
+   * fails is logged and does not change what the call resolves or rejects with, and neither does one that finds the key
+   * gone, which is reported as a `lost` event.
    *
    * @throws ErrDistLockConfiguration when the key is empty, `ttl` is not a finite duration above 0, `wait` or
    *   `retryDelay` is negative or not finite, or `retryDelay` is longer than a timer can wait.
@@ -673,9 +678,10 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
     try {
       return await fn(lock)
     } finally {
-      settleHold(ctx, lock, this.#clock.now())
+      const ended = this.#clock.now()
       // What the action did is what the caller asked about, its result or its failure. A release that fails was logged.
       await lock.release().catch(() => undefined)
+      settleHold(ctx, lock, ended)
     }
   }
 
@@ -716,7 +722,6 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
     try {
       result = await fn(lock)
     } catch (error) {
-      const lapsed = lock.lapsed
       const keep = options.releaseOnError === false
       // A release reports a lapse of its own; only a key left standing needs this call to say so.
       const warn = keep && lock.lapsedUnreported
@@ -727,7 +732,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
         await lock.release().catch(() => undefined)
       }
 
-      this.#settleOnce(ctx, key, 'failed', lock, lapsed, warn)
+      this.#settleOnce(ctx, key, 'failed', lock, lock.lapsed, warn)
       throw error
     }
 

@@ -1,10 +1,9 @@
-import { randomUUID } from 'node:crypto'
-
 import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
 import type { DistLockBackend, LockLease } from '../../backend.js'
 import { ErrDistLockConfiguration } from '../../errors.js'
+import { holderIDs, type HolderNameOptions } from '../../holder.js'
 
 /**
  * What this backend calls. A `pg` `Pool` and a PGlite instance fit as they are.
@@ -16,7 +15,7 @@ export interface PostgresLockClient {
   query(text: string, values?: unknown[]): Promise<{ rows: unknown[] }>
 }
 
-export interface PostgresLockBackendOptions {
+export interface PostgresLockBackendOptions extends HolderNameOptions {
   /**
    * Default `distlock_locks`. An identifier of at most 63 characters, optionally schema-qualified: `billing.locks`.
    */
@@ -51,11 +50,13 @@ const IDENTIFIER = /^[A-Za-z_]\w{0,62}(\.[A-Za-z_]\w{0,62})?$/
 export class PostgresLockBackend implements DistLockBackend {
   readonly #client: PostgresLockClient
   readonly #sql: ReturnType<typeof statements>
+  readonly #newHolderID: () => string
 
   /** @throws {@link ErrDistLockConfiguration} when `table` is not an identifier. */
   constructor(client: PostgresLockClient, options?: PostgresLockBackendOptions) {
     this.#client = client
     this.#sql = statements(checkedTable(options?.table ?? DEFAULT_TABLE))
+    this.#newHolderID = holderIDs(options)
   }
 
   /**
@@ -78,7 +79,7 @@ export class PostgresLockBackend implements DistLockBackend {
   }
 
   async tryAcquire(key: string, ttl: Duration): Promise<LockLease | undefined> {
-    const holderID = randomUUID()
+    const holderID = this.#newHolderID()
     const start = Date.now()
     const { rows } = await this.#client.query(this.#sql.acquire, [key, holderID, ttl])
     const row = rows[0] as { fencing_token: unknown } | undefined
@@ -101,8 +102,11 @@ export class PostgresLockBackend implements DistLockBackend {
     return Math.max(lease.expiresAt, start + ttl)
   }
 
-  async release(lease: LockLease): Promise<void> {
-    await this.#client.query(this.#sql.release, [lease.key, lease.holderID])
+  async release(lease: LockLease): Promise<boolean> {
+    const { rows } = await this.#client.query(this.#sql.release, [lease.key, lease.holderID])
+    const row = rows[0] as { state: unknown } | undefined
+
+    return row?.state === 'live'
   }
 }
 
@@ -126,8 +130,11 @@ RETURNING fencing_token`,
 UPDATE ${t} AS l SET expires_at = greatest(l.expires_at, ${later})
 FROM held WHERE l.key = held.key AND held.expires_at > clock_timestamp()
 RETURNING 1`,
-    // The row stays: with it deleted, an insert that drew its token earlier could take the key with a lower one.
-    release: `UPDATE ${t} SET holder_id = NULL WHERE key = $1 AND holder_id = $2`,
+    // The row stays: with it deleted, an insert that drew its token earlier could take the key with a lower one. The
+    // expiry is compared once the row is locked, so an extension that landed meanwhile counts. The answer is a word: a
+    // library may resolve a boolean as text.
+    release: `UPDATE ${t} SET holder_id = NULL WHERE key = $1 AND holder_id = $2
+RETURNING CASE WHEN expires_at > clock_timestamp() THEN 'live' ELSE 'expired' END AS state`,
   }
 }
 

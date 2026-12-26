@@ -1,9 +1,8 @@
-import { randomUUID } from 'node:crypto'
-
 import type { Duration } from '@caffeinejs/std/duration'
 import type { RedisClientType } from '@redis/client'
 
 import type { DistLockBackend, LockLease } from '../../backend.js'
+import { holderIDs } from '../../holder.js'
 import {
   ACQUIRE,
   counterKey,
@@ -35,11 +34,13 @@ export class RedisLockBackend implements DistLockBackend {
   readonly #client: RedisLockClient
   readonly #prefix: string
   readonly #counter: string
+  readonly #newHolderID: () => string
 
   constructor(client: RedisLockClient, options?: RedisLockBackendOptions) {
     this.#client = client
     this.#prefix = options?.prefix ?? DEFAULT_PREFIX
     this.#counter = counterKey(this.#prefix)
+    this.#newHolderID = holderIDs(options)
   }
 
   async tryAcquire(key: string, ttl: Duration, signal?: AbortSignal): Promise<LockLease | undefined> {
@@ -47,7 +48,7 @@ export class RedisLockBackend implements DistLockBackend {
 
     // `PX` takes whole milliseconds.
     const px = Math.ceil(ttl)
-    const holderID = randomUUID()
+    const holderID = this.#newHolderID()
     const start = Date.now()
     const reply = await this.#client.eval(ACQUIRE, {
       keys: [lockKey(this.#prefix, key), this.#counter],
@@ -76,7 +77,12 @@ export class RedisLockBackend implements DistLockBackend {
     return Math.max(lease.expiresAt, start + px)
   }
 
-  async release(lease: LockLease): Promise<void> {
-    await this.#client.eval(RELEASE, { keys: [lockKey(this.#prefix, lease.key)], arguments: [lease.holderID] })
+  async release(lease: LockLease): Promise<boolean> {
+    const reply = await this.#client.eval(RELEASE, {
+      keys: [lockKey(this.#prefix, lease.key)],
+      arguments: [lease.holderID],
+    })
+
+    return reply === 1
   }
 }

@@ -3,6 +3,7 @@ import { PGlite } from '@electric-sql/pglite'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import type { LockLease } from '../../backend.js'
+import { itNamesItsHolders } from '../../holder.testkit.js'
 import { distLockBackendContract } from '../../testing/index.js'
 import { PostgresLockBackend, type PostgresLockClient } from './index.js'
 
@@ -64,6 +65,10 @@ describe('PostgresLockBackend', { timeout: 60_000 }, () => {
     for (const c of cases) {
       it(c.name, () => c.run())
     }
+  })
+
+  describe('holder ids', () => {
+    itNamesItsHolders(async options => new PostgresLockBackend(db, { ...options, table: await newTable() }))
   })
 
   // PostgreSQL folds an unquoted name and cuts one at 63 bytes: the sequence must still be found on a takeover.
