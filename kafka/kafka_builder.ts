@@ -79,6 +79,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   #ackMode?: KafkaAckMode
   #drainTimeout?: Duration
   #fallbackMode?: KafkaFallbackMode
+  #fallbackDuration?: Duration
   #retry?: RetryPolicy
   #retryStrategy?: RetryStrategy
   #topicProvisioning?: TopicProvisioning
@@ -230,9 +231,10 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
    *
    * Any other failure to read a schema, such as a registry that is down or a schema that does not compile, says nothing
    * about the record: the consumer closes, and reopens after a backoff from the group's committed offset, or by
-   * `fallbackMode` when the group has none (`latest` then skips the record). Under `ackMode: 'auto'` the library may
-   * already have committed it. `timeout` of the registry object is for one attempt, at most `retries` + 1 of them with
-   * `retryDelay` in between; more retries ride out a longer outage without leaving the group.
+   * `fallbackMode` when the group has none (`latest` then skips the record, and `duration` one that grew too old).
+   * Under `ackMode: 'auto'` the library may already have committed it. `timeout` of the registry object is for one
+   * attempt, at most `retries` + 1 of them with `retryDelay` in between; more retries ride out a longer outage without
+   * leaving the group.
    *
    * Protobuf needs `protobufTypeMapper` on the registry object, to name the message of a schema. Protobuf imports are not
    * supported, `google/protobuf/timestamp.proto` and the like included: each value of a message that uses an imported type
@@ -267,11 +269,22 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Where a consumer group with no committed offset starts reading. Default `earliest`. Retry consumers fall back to
-   * `earliest` regardless.
+   * Where a consumer group with no committed offset starts reading, as {@link KafkaFallbackMode} says. Default
+   * `earliest`. Retry consumers fall back to `earliest` regardless. Replaces any `fallbackMode` and `fallbackDuration`
+   * the block sets.
    */
-  fallbackMode(mode: KafkaFallbackMode): this {
+  fallbackMode(mode: Exclude<KafkaFallbackMode, 'duration'>): this
+  /**
+   * Starts a partition with no committed offset at its first record not older than `duration`, or at its end when
+   * there is none. Retry consumers fall back to `earliest` regardless.
+   *
+   * @example
+   * k.fallbackMode('duration', 7 * Day)
+   */
+  fallbackMode(mode: 'duration', duration: Duration): this
+  fallbackMode(mode: KafkaFallbackMode, duration?: Duration): this {
     this.#fallbackMode = mode
+    this.#fallbackDuration = duration
     return this
   }
 
@@ -354,8 +367,8 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
    *
    * Under the `record` and `manual` ack modes, when it rejects, until `maxRecoveryFailures` is reached, the record
    * stays uncommitted, the consume loop fails, and the reopened consumer reads again from the group's committed offset,
-   * or by `fallbackMode` when the group has none (`latest` then skips the record). Under `auto` the library may already
-   * have committed the record, so it may not be redelivered.
+   * or by `fallbackMode` when the group has none (`latest` then skips the record, and `duration` one that grew too
+   * old). Under `auto` the library may already have committed the record, so it may not be redelivered.
    */
   recoverer(recoverer: KafkaRecoverer): this {
     this.#recoverer = recoverer
@@ -649,6 +662,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
         ackMode: this.#ackMode ?? this.#config?.ackMode,
         drainTimeout: this.#drainTimeout ?? this.#config?.drainTimeout,
         fallbackMode: this.#fallbackMode ?? this.#config?.fallbackMode,
+        fallbackDuration: this.#fallbackMode === undefined ? this.#config?.fallbackDuration : this.#fallbackDuration,
         retry: this.#retry ?? this.#config?.retry,
         topicProvisioning: this.#topicProvisioning ?? this.#config?.topicProvisioning,
         deadLetter:

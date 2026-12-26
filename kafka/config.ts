@@ -78,10 +78,12 @@ export type KafkaAckMode = 'auto' | 'record' | 'manual'
  * Where a consumer group starts reading a partition that has no committed offset, or whose committed offset is out
  * of range. `earliest` reads it from the start. `latest` reads only what arrives after the consumer positions itself:
  * records produced before that are skipped, and so are records not yet committed when a failed consumer reopens and
- * positions itself again. `fail` fails the consumer, and fails it again on every restart, until an offset is
- * committed.
+ * positions itself again. `duration` starts at the first record whose timestamp is not older than `fallbackDuration`,
+ * or at the end when there is none. The age is measured when the partition is positioned: one positioned again before
+ * a commit, as when a failed consumer reopens, may start past records that grew too old. `fail` fails the consumer, and
+ * fails it again on every restart, until an offset is committed.
  */
-export type KafkaFallbackMode = 'earliest' | 'latest' | 'fail'
+export type KafkaFallbackMode = 'earliest' | 'latest' | 'duration' | 'fail'
 
 /**
  * Controls auto-creation of the retry/dead-letter topics a non-blocking retry strategy declares. Blocking retry
@@ -200,7 +202,10 @@ export interface KafkaProducerConfig {
 export interface KafkaConsumerConfig {
   /** How long the group waits for a heartbeat before it drops the consumer. Default 60 seconds. */
   sessionTimeout?: Duration
-  /** How long the group waits for every member to rejoin during a rebalance. Default 102 seconds. */
+  /**
+   * How long the group waits for every member to rejoin during a rebalance. Default 102 seconds, or `sessionTimeout`
+   * with `waitForPendingCommitsOnRebalance`.
+   */
   rebalanceTimeout?: Duration
   /** How often the consumer sends a heartbeat; shorter than both timeouts. Default 3 seconds. */
   heartbeatInterval?: Duration
@@ -236,6 +241,38 @@ export interface KafkaConsumerConfig {
   isolationLevel?: 'read_committed' | 'read_uncommitted'
   /** Records the library's stream holds read and not yet taken, ahead of `maxBuffered`. Default 1024. */
   highWaterMark?: number
+  /**
+   * How long a commit waits for others, so that one request sends them together. Default 0: a commit is sent once no
+   * other is in flight. Those waiting are sent at once when a rebalance starts and when the consumer closes. A stop,
+   * and a failed consumer before it reopens, waits for them first, up to `drainTimeout`. While 1024 commits of a
+   * consumer wait, it starts no record: a long wait slows a fast listener.
+   *
+   * Unused with autocommit. Under `ackMode: 'auto'` it applies to a listener that sets `autocommit: false`, where an
+   * awaited `ctx.ack()` resolves once the request that carries its commit is answered.
+   */
+  commitLinger?: Duration
+  /**
+   * Reads a partition the consumer keeps through a rebalance on from its position. Default `false`: a partition with a
+   * committed offset goes back to it, and the records read and not committed yet are fetched again. The listener is
+   * not called again for them either way. With it, a consumer its group dropped and took back may handle again what
+   * another consumer handled meanwhile.
+   */
+  keepPositionsOnRebalance?: boolean
+  /**
+   * Has a rebalance wait until the records already read are committed, so that the next owner of a partition does not
+   * handle them again. Default `false`. The consumers of retry topics never wait, and neither does one with autocommit.
+   *
+   * A consumer waits for at most `rebalanceTimeout` less two `heartbeatInterval`s, and the rest of the group waits for
+   * it, an application that is starting included. Left unset, `rebalanceTimeout` is then `sessionTimeout`. Set well
+   * above it, a listener call longer than `sessionTimeout` has the group drop the consumer, and its record is handled
+   * again.
+   *
+   * A record not committed in time makes every rebalance wait that long: one a `manual` listener never acks, with none
+   * acked after it, one in a long retry backoff, one of a paused group. A smaller `highWaterMark` and `maxBuffered`
+   * leave fewer records to wait for. A `commitLinger` adds to the wait, and a commit it still holds when the wait ends
+   * may not be sent.
+   */
+  waitForPendingCommitsOnRebalance?: boolean
   /**
    * How long a consumer's heartbeats may go unanswered before it reports `consumer:heartbeat:stalled`. Default: the
    * rebalance timeout. At 0 a heartbeat that is not answered at once counts as a stall. One stall is reported once,
@@ -357,6 +394,10 @@ export interface KafkaConfig {
   /** Where a consumer group with no committed offset starts reading; defaults to `earliest`. */
   fallbackMode?: KafkaFallbackMode
   /**
+   * How old the first record read may be under `fallbackMode: 'duration'`, which needs it. Refused with another mode.
+   */
+  fallbackDuration?: Duration
+  /**
    * How long `stop()` waits for in-flight records and their commits before closing the consumers. After it, the
    * container issues nothing more of its own: records still running stay uncommitted and are redelivered. Closing can
    * still wait for a commit already in flight. Under `ackMode: 'auto'`, the library may already have committed records
@@ -438,6 +479,7 @@ export interface ResolvedKafkaConfig {
   registry?: RegistrySerde
   ackMode: KafkaAckMode
   fallbackMode: KafkaFallbackMode
+  fallbackDuration?: Duration
   drainTimeout: Duration
   retry?: RetryPolicy
   retryStrategy?: RetryStrategy
@@ -686,6 +728,29 @@ function checkAge(option: string, value: Duration | undefined, solution: string)
   }
 }
 
+// The library refuses the same two, but only once a consumer joined its group.
+function checkFallback(mode: KafkaFallbackMode, duration: Duration | undefined): void {
+  if (mode === 'duration' && duration === undefined) {
+    throw new ErrKafkaInvalidOption(
+      'fallbackMode',
+      '"duration"',
+      'needs a fallbackDuration',
+      'Give the duration with the mode, such as k.fallbackMode("duration", 7 * Day)',
+      'Or set "fallbackDuration" in the configuration block handed to k.config(...)',
+    )
+  }
+  if (mode !== 'duration' && duration !== undefined) {
+    throw new ErrKafkaInvalidOption(
+      'fallbackDuration',
+      `${duration}ms`,
+      `does not apply to fallbackMode "${mode}"`,
+      'Remove fallbackDuration from the configuration block',
+      'Or set fallbackMode to "duration"',
+    )
+  }
+  checkAge('fallbackDuration', duration, 'Set fallbackDuration to a duration such as 7 * Day')
+}
+
 // In strict mode the library refuses this when it creates a client, which for the producer is at the first send. It
 // sees whole milliseconds, rounded up.
 function checkStrictKeepAlive(option: string, value: Duration | undefined): void {
@@ -731,11 +796,22 @@ export function checkPartitions(option: string, value: number | undefined, solut
   }
 }
 
+/**
+ * Internal: the `rebalanceTimeout` a consumer is created with; `undefined` leaves the library's default. The library
+ * sends no heartbeat while a rebalance waits for commits, so unset, the wait is kept within the session.
+ */
+export function rebalanceTimeoutOf(consumer: KafkaConsumerConfig): Duration | undefined {
+  if (consumer.rebalanceTimeout !== undefined || consumer.waitForPendingCommitsOnRebalance !== true) {
+    return consumer.rebalanceTimeout
+  }
+  return consumer.sessionTimeout ?? defaultConsumerOptions.sessionTimeout
+}
+
 // The library checks the group timeouts against each other in the consumer constructor, on whole milliseconds, with
 // its own defaults for what is unset: the same check here fails start-up with an Err class instead.
 function checkGroupTimeouts(consumer: KafkaConsumerConfig, at: string): void {
   const session = Math.ceil(consumer.sessionTimeout ?? defaultConsumerOptions.sessionTimeout)
-  const rebalance = Math.ceil(consumer.rebalanceTimeout ?? defaultConsumerOptions.rebalanceTimeout)
+  const rebalance = Math.ceil(rebalanceTimeoutOf(consumer) ?? defaultConsumerOptions.rebalanceTimeout)
   const heartbeat = Math.ceil(consumer.heartbeatInterval ?? defaultConsumerOptions.heartbeatInterval)
   if (rebalance < session) {
     throw new ErrKafkaInvalidDuration(
@@ -864,6 +940,12 @@ function resolveConsumer(consumer: KafkaConsumerConfig = {}, at = 'consumer'): K
     consumer.leaveGroupTimeout,
     0,
     `Set ${at}.leaveGroupTimeout to a duration such as 5 * Second`,
+  )
+  checkDuration(
+    `${at}.commitLinger`,
+    consumer.commitLinger,
+    0,
+    `Set ${at}.commitLinger to a duration such as 100 * Millisecond`,
   )
   checkGroupTimeouts(consumer, at)
 
@@ -1000,7 +1082,8 @@ function resolveRegistry(config: KafkaSettings): RegistrySerde | undefined {
  *
  * @throws ErrKafkaInvalidDuration when a duration is out of its range, or the consumer's timeouts are out of order.
  * @throws ErrKafkaInvalidSize when a size is out of its range.
- * @throws ErrKafkaInvalidOption when a count is out of its range.
+ * @throws ErrKafkaInvalidOption when a count is out of its range, or `fallbackMode` and `fallbackDuration` do not go
+ * together.
  * @throws ErrKafkaIdempotentAcks when the producer is idempotent and `acks` is not `all`.
  * @throws ErrKafkaInvalidTLS when a TLS value and its file are both set, or a file cannot be read.
  * @throws ErrKafkaSchemaRegistryConflict when a schema registry and a value serializer or deserializer are both set.
@@ -1076,6 +1159,8 @@ export function resolveConfig(
     tlsServerName: config.tlsServerName,
   })
   const registry = resolveRegistry(config)
+  const fallbackMode = config.fallbackMode ?? 'earliest'
+  checkFallback(fallbackMode, config.fallbackDuration)
 
   return {
     brokers,
@@ -1097,7 +1182,8 @@ export function resolveConfig(
     },
     registry,
     ackMode: config.ackMode ?? 'record',
-    fallbackMode: config.fallbackMode ?? 'earliest',
+    fallbackMode,
+    fallbackDuration: config.fallbackDuration,
     drainTimeout,
     retry: config.retry,
     retryStrategy: config.retryStrategy,

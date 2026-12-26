@@ -31,6 +31,7 @@ import {
   type KafkaProduceOptions,
   type KafkaSerializers,
   type LibraryProducer,
+  rebalanceTimeoutOf,
   type ResolvedKafkaConfig,
   STREAM_EVENTS,
   type TopicSpec,
@@ -224,7 +225,7 @@ export function consumerOptions(
     }
   }
   set('sessionTimeout', consumer.sessionTimeout === undefined ? undefined : Math.ceil(consumer.sessionTimeout))
-  set('rebalanceTimeout', consumer.rebalanceTimeout === undefined ? undefined : Math.ceil(consumer.rebalanceTimeout))
+  set('rebalanceTimeout', millis(rebalanceTimeoutOf(consumer)))
   set('heartbeatInterval', consumer.heartbeatInterval === undefined ? undefined : Math.ceil(consumer.heartbeatInterval))
   set('maxWaitTime', consumer.fetchMaxWait === undefined ? undefined : Math.ceil(consumer.fetchMaxWait))
   set('minBytes', consumer.fetchMinSize)
@@ -243,6 +244,8 @@ export function consumerOptions(
       checkCrcs: consumer.checkCrcs,
       autocreateTopics: consumer.autocreateTopics,
       recoverFetchErrors: consumer.recoverFetchErrors,
+      keepPositionsOnRebalance: consumer.keepPositionsOnRebalance,
+      waitForPendingCommitsOnRebalance: consumer.waitForPendingCommitsOnRebalance,
       isolationLevel: consumer.isolationLevel === undefined ? undefined : ISOLATION_LEVELS[consumer.isolationLevel],
     }),
   }
@@ -321,6 +324,12 @@ export const defaultKafkaClients: KafkaClients = {
           autocommit: typeof options.autocommit === 'number' ? Math.ceil(options.autocommit) : options.autocommit,
           mode: MessagesStreamModes.COMMITTED,
           fallbackMode,
+          // Set whenever the mode is `duration`: `resolveConfig` checked it.
+          ...(fallbackMode === 'duration' ? { fallbackDuration: millis(config.fallbackDuration) } : {}),
+          // Only for commits made one by one: with autocommit, it would have a rebalance commit records nobody handled.
+          ...(options.autocommit === false && config.consumer.commitLinger !== undefined
+            ? { commitLinger: millis(config.consumer.commitLinger) }
+            : {}),
           // Header keys are text and values bytes, whatever key and value deserializers the listener uses.
           deserializers: {
             ...options.deserializers,

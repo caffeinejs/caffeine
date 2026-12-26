@@ -27,7 +27,7 @@ import {
   retryTopics,
 } from '@caffeinejs/kafka'
 import { observeLag, traceDelivery } from '@caffeinejs/kafka/otel'
-import { Millisecond, Second } from '@caffeinejs/std/duration'
+import { Hour, Millisecond, Minute, Second } from '@caffeinejs/std/duration'
 import { testTLS, testTLSCertificate } from '@caffeinejs/testing/tls'
 import { type Attributes, context as otelContext, propagation } from '@opentelemetry/api'
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
@@ -84,10 +84,14 @@ const MIDBATCH = `caffeine-e2e-delivery-midbatch-${RUN}`
 const START = `caffeine-e2e-delivery-start-${RUN}`
 const DRAIN = `caffeine-e2e-delivery-drain-${RUN}`
 const PAUSE = `caffeine-e2e-delivery-pause-${RUN}`
+const START_AGE = `caffeine-e2e-delivery-start-age-${RUN}`
+const LINGER = `caffeine-e2e-delivery-linger-${RUN}`
 const DESER = `caffeine-e2e-deser-${RUN}`
 const PARTS = `caffeine-e2e-concurrency-parts-${RUN}`
 const KEYS = `caffeine-e2e-concurrency-keys-${RUN}`
 const SPLIT = `caffeine-e2e-concurrency-split-${RUN}`
+const KEPT = `caffeine-e2e-rebalance-kept-${RUN}`
+const WAITED = `caffeine-e2e-rebalance-waited-${RUN}`
 const PAIR_A = `caffeine-e2e-pair-a-${RUN}`
 const PAIR_B = `caffeine-e2e-pair-b-${RUN}`
 const PAIR_SHARED = `caffeine-e2e-pair-shared-${RUN}`
@@ -239,7 +243,7 @@ const recorder = new Recorder()
 @KafkaHandler()
 @Profile('kafka-delivery')
 class DeliveryConsumer {
-  @KafkaListener({ topics: [ROUNDTRIP, RESTART, MIDBATCH, START, DRAIN, PAUSE] })
+  @KafkaListener({ topics: [ROUNDTRIP, RESTART, MIDBATCH, START, DRAIN, PAUSE, START_AGE, LINGER] })
   @KafkaParams(k => [k.context()])
   onRecord(ctx: KafkaContext): Promise<void> {
     return recorder.record(this, ctx.topic, ctx.value as string)
@@ -289,6 +293,26 @@ class KeysConsumer {
 @Profile('kafka-split')
 class SplitConsumer {
   @KafkaListener({ topics: SPLIT })
+  @KafkaParams(k => [k.context()])
+  onRecord(ctx: KafkaContext): Promise<void> {
+    return recorder.record(this, ctx.topic, ctx.value as string, ctx.partition)
+  }
+}
+
+@KafkaHandler()
+@Profile('kafka-kept')
+class KeptConsumer {
+  @KafkaListener({ topics: KEPT })
+  @KafkaParams(k => [k.context()])
+  onRecord(ctx: KafkaContext): Promise<void> {
+    return recorder.record(this, ctx.topic, ctx.value as string, ctx.partition)
+  }
+}
+
+@KafkaHandler()
+@Profile('kafka-waited')
+class WaitedConsumer {
+  @KafkaListener({ topics: WAITED })
   @KafkaParams(k => [k.context()])
   onRecord(ctx: KafkaContext): Promise<void> {
     return recorder.record(this, ctx.topic, ctx.value as string, ctx.partition)
@@ -552,8 +576,8 @@ describe.skipIf(!up)('kafka', () => {
   beforeAll(async () => {
     await createTopics([SENT], 1)
     await createTopics([SOURCE], 3)
-    await createTopics([ROUNDTRIP, RESTART, MIDBATCH, START, DRAIN, PAUSE, DESER], 1)
-    await createTopics([PARTS], 2)
+    await createTopics([ROUNDTRIP, RESTART, MIDBATCH, START, DRAIN, PAUSE, START_AGE, LINGER, DESER], 1)
+    await createTopics([PARTS, KEPT, WAITED], 2)
     await createTopics([SPLIT], 4)
     await createTopics([PAIR_A, PAIR_B, PAIR_SHARED], 2)
     await createTopics([KEYS, INPLACE, TIERS, BYTES, FATAL, RECOVER, ISOLATION], 1)
@@ -766,6 +790,35 @@ describe.skipIf(!up)('kafka', () => {
       expect(failing.engine.status()).toBe('failed')
     })
 
+    it('starts a new group at the first record not older than the fallback duration', async context => {
+      await sendMessages([
+        { topic: START_AGE, value: 'old', timestamp: BigInt(Date.now() - 2 * Hour) },
+        { topic: START_AGE, value: 'recent', timestamp: BigInt(Date.now() - 10 * Minute) },
+      ])
+
+      const { handler } = await startDelivery(context, `caffeine-e2e-start-age-${RUN}`, k =>
+        k.fallbackMode('duration', 1 * Hour),
+      )
+      await send(START_AGE, 'new')
+
+      expect(await recorder.received(handler!, START_AGE, 2)).toEqual(['recent', 'new'])
+    })
+
+    it('holds commits for commitLinger, and commits what waits when it stops', async context => {
+      const group = `caffeine-e2e-linger-${RUN}`
+      const { handler, engine } = await startDelivery(context, group, k =>
+        k.consumer({ commitLinger: 1 * Hour }).drainTimeout(1 * Second),
+      )
+
+      await send(LINGER, 'l1', 'l2', 'l3')
+      await recorder.received(handler!, LINGER, 3)
+      expect(await committedOffset(group, LINGER)).toBe(-1n)
+
+      await engine.stop()
+
+      expect(await committedOffset(group, LINGER)).toBe(3n)
+    })
+
     it('drains an in-flight record when the application closes, and commits it', async context => {
       const group = `caffeine-e2e-drain-${RUN}`
       const { app: delivery, handler, engine } = await startDelivery(context, group)
@@ -867,6 +920,90 @@ describe.skipIf(!up)('kafka', () => {
       expect(byFirst).not.toEqual([])
       expect(bySecond).not.toEqual([])
       expect(byFirst.filter(partition => bySecond.includes(partition))).toEqual([])
+    })
+  })
+
+  describe('rebalance', { timeout: 90_000 }, () => {
+    it('reads a partition it keeps on from its position, with keepPositionsOnRebalance', async context => {
+      const group = `caffeine-e2e-kept-${RUN}`
+      // Every value the first application reads off the wire: a record fetched again shows twice.
+      const read: string[] = []
+      const first = await startDelivery(
+        context,
+        group,
+        k =>
+          k.consumer({ keepPositionsOnRebalance: true }).deserializers({
+            value: data => {
+              const value = jsonDeserializer(data) as string
+              read.push(value)
+              return value
+            },
+          }),
+        'kafka-kept',
+      )
+      const firstHandler = first.app.container.get(KeptConsumer)
+
+      // A partition without a commit keeps its position anyway.
+      await sendMessages([0, 1].map(partition => ({ topic: KEPT, value: `k${partition}-first`, partition })))
+      await expect.poll(() => committedOffset(group, KEPT, [0, 1]), { timeout: 10_000, interval: 100 }).toBe(2n)
+
+      const holds = [recorder.hold('k0', context), recorder.hold('k1', context)]
+      await sendMessages([0, 1].map(partition => ({ topic: KEPT, value: `k${partition}`, partition })))
+      await Promise.all(holds.map(hold => hold.started))
+
+      const split = assigned(first.engine, group, 2, [0, 1], AbortSignal.timeout(60_000))
+      const [second] = await Promise.all([startDelivery(context, group, k => k, 'kafka-kept'), split])
+      const secondHandler = second.app.container.get(KeptConsumer)
+      for (const hold of holds) {
+        hold.release()
+      }
+
+      const next = [0, 1].map(partition => ({ topic: KEPT, value: `k${partition}-next`, partition }))
+      await sendMessages(next)
+      await recorder.receivedDistinct([firstHandler, secondHandler], KEPT, 6)
+
+      const kept = recorder.partitions(
+        firstHandler,
+        KEPT,
+        next.map(message => message.value),
+      )
+      expect(kept).toHaveLength(1)
+      // Fetched again, it would have come before the partition's next record.
+      expect(read.filter(value => value === `k${kept[0]}`)).toHaveLength(1)
+    })
+
+    it('hands a partition over only once the records read from it are committed, with waitForPendingCommitsOnRebalance', async context => {
+      const group = `caffeine-e2e-waited-${RUN}`
+      const wait = (k: KafkaBuilder): KafkaBuilder => k.consumer({ waitForPendingCommitsOnRebalance: true })
+      const first = await startDelivery(context, group, wait, 'kafka-waited')
+      const firstHandler = first.app.container.get(WaitedConsumer)
+
+      const holds = [recorder.hold('w0', context), recorder.hold('w1', context)]
+      await sendMessages([0, 1].map(partition => ({ topic: WAITED, value: `w${partition}`, partition })))
+      await Promise.all(holds.map(hold => hold.started))
+
+      const rebalancing = Promise.withResolvers<void>()
+      first.engine.on('consumer:group:rebalance', () => rebalancing.resolve())
+      // Not awaited yet: it joins the group only once the first application lets its records go.
+      const starting = startDelivery(context, group, wait, 'kafka-waited')
+      // A second application that fails to start fails the test here.
+      await Promise.race([rebalancing.promise, starting])
+      for (const hold of holds) {
+        hold.release()
+      }
+      const second = await starting
+      const secondHandler = second.app.container.get(WaitedConsumer)
+      await assigned(first.engine, group, 2, [0, 1], AbortSignal.timeout(60_000))
+
+      await sendMessages([0, 1].map(partition => ({ topic: WAITED, value: `w${partition}-next`, partition })))
+      await recorder.receivedDistinct([firstHandler, secondHandler], WAITED, 4)
+
+      expect([...recorder.values(firstHandler, WAITED), ...recorder.values(secondHandler, WAITED)].sort()).toEqual([
+        'w0',
+        'w0-next',
+        'w1',
+        'w1-next',
+      ])
     })
   })
 

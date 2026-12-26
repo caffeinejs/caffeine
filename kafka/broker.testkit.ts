@@ -647,8 +647,8 @@ export class FakeBroker {
   }
 
   // Replays each subscribed partition from the group's position. A partition without a position follows the
-  // fallback mode: `earliest` replays it all, `latest` (and the library default, `undefined`) nothing, `fail` fails
-  // the stream.
+  // fallback mode: `earliest` replays it all, `latest`, `duration` (the fake keeps no clock) and the library default,
+  // `undefined`, nothing, `fail` fails the stream.
   #replay(stream: FakeStream, groupID: string, topics: string[], fallbackMode: KafkaFallbackMode | undefined): void {
     const positions = this.#positions.get(groupID)
     for (const topic of topics) {

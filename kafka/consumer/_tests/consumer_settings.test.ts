@@ -1,6 +1,6 @@
 import { createApplication } from '@caffeinejs/application'
 import { Profile } from '@caffeinejs/di'
-import { Millisecond, Second } from '@caffeinejs/std/duration'
+import { Millisecond, Minute, Second } from '@caffeinejs/std/duration'
 import { describe, expect, it } from 'vitest'
 
 import { FakeBroker, KafkaWithClients } from '../../broker.testkit.js'
@@ -174,6 +174,22 @@ describe("a listener's consumer settings", () => {
     const retryConsumers = broker.created.filter(c => c.groupID.startsWith('cs-retry.'))
     expect(retryConsumers).toHaveLength(1)
     expect(retryConsumers[0]?.settings).toEqual({ fetchMaxWait: 900 * Millisecond, checkCrcs: true, highWaterMark: 16 })
+
+    await app.close()
+  })
+
+  it('has a rebalance wait for the commits of a listener, and not for those of its retry topics', async () => {
+    const { broker, app } = await boot('cs-retry', k =>
+      k.retryTopics({ attempts: 2 }).consumer({ sessionTimeout: 2 * Minute, waitForPendingCommitsOnRebalance: true }),
+    )
+
+    const own = settingsOf(broker, 'cs-retry')
+    const retry = broker.created.filter(c => c.groupID.startsWith('cs-retry.')).map(c => c.settings)
+    expect(own).toHaveLength(1)
+    expect(own[0]?.waitForPendingCommitsOnRebalance).toBe(true)
+    expect(retry).toHaveLength(1)
+    expect(retry[0]?.waitForPendingCommitsOnRebalance).toBeUndefined()
+    expect(retry[0]?.rebalanceTimeout).toBe(2 * Minute)
 
     await app.close()
   })

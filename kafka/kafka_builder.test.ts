@@ -316,6 +316,22 @@ describe('kafka configuration', () => {
     await app.close()
   })
 
+  it('reads the duration fallback mode and its duration from the environment', async () => {
+    const conf = newConfiguration(rootSchema)
+      .source(env({ KAFKA__DEFAULT__FALLBACK_MODE: 'duration', KAFKA__DEFAULT__FALLBACK_DURATION: '7d' }))
+      .build().config
+    const app = createApplication({ config: conf }).install(
+      KafkaWithClients(noopClients(), (k, { config }) => k.config(config.kafka.default).brokers('b:9092')),
+    )
+    await app.bootstrap()
+
+    const config = configOf(app.container, 'default')
+    expect(config.fallbackMode).toBe('duration')
+    expect(config.fallbackDuration).toBe(7 * Day)
+
+    await app.close()
+  })
+
   it('reads backoff durations from text in configuration', async () => {
     const conf = newConfiguration(rootSchema)
       .source(
@@ -793,6 +809,11 @@ describe('connection and producer options', () => {
     ['consumer.heartbeatStallTimeout', { consumer: { heartbeatStallTimeout: MAX_TIMER_DELAY + 1 } }],
     ['consumer.leaveGroupTimeout', { consumer: { leaveGroupTimeout: -1 } }],
     ['consumer.leaveGroupTimeout', { consumer: { leaveGroupTimeout: MAX_TIMER_DELAY + 1 } }],
+    ['consumer.commitLinger', { consumer: { commitLinger: -1 } }],
+    ['consumer.commitLinger', { consumer: { commitLinger: MAX_TIMER_DELAY + 1 } }],
+    ['fallbackDuration', { fallbackMode: 'duration' as const, fallbackDuration: -1 }],
+    ['fallbackDuration', { fallbackMode: 'duration' as const, fallbackDuration: Number.NaN }],
+    ['fallbackDuration', { fallbackMode: 'duration' as const, fallbackDuration: Number.POSITIVE_INFINITY }],
     ['client.timeout', { client: { timeout: 0 } }],
     ['client.connectTimeout', { client: { connectTimeout: 0 } }],
     ['client.requestTimeout', { client: { requestTimeout: MAX_TIMER_DELAY + 1 } }],
@@ -921,6 +942,9 @@ describe('connection and producer options', () => {
           KAFKA__DEFAULT__CONSUMER__HIGH_WATER_MARK: '256',
           KAFKA__DEFAULT__CONSUMER__HEARTBEAT_STALL_TIMEOUT: '30s',
           KAFKA__DEFAULT__CONSUMER__LEAVE_GROUP_TIMEOUT: '5s',
+          KAFKA__DEFAULT__CONSUMER__COMMIT_LINGER: '100ms',
+          KAFKA__DEFAULT__CONSUMER__KEEP_POSITIONS_ON_REBALANCE: 'true',
+          KAFKA__DEFAULT__CONSUMER__WAIT_FOR_PENDING_COMMITS_ON_REBALANCE: 'true',
           KAFKA__DEFAULT__CLIENT__RETRIES: '5',
           KAFKA__DEFAULT__CLIENT__RETRY_DELAY: '2s',
         }),
@@ -940,6 +964,9 @@ describe('connection and producer options', () => {
       highWaterMark: 256,
       heartbeatStallTimeout: 30 * Second,
       leaveGroupTimeout: 5 * Second,
+      commitLinger: 100 * Millisecond,
+      keepPositionsOnRebalance: true,
+      waitForPendingCommitsOnRebalance: true,
     })
     expect(config.client).toEqual({ retries: 5, retryDelay: 2 * Second })
 
@@ -1084,12 +1111,79 @@ describe('connection and producer options', () => {
     expect(config.consumer.fetchMaxWait).toBe(0)
   })
 
-  it('accepts 0 for the fetch backoff, the stall timeout and the leave timeout', async () => {
+  it('accepts 0 for the fetch backoff, the stall timeout, the leave timeout and the commit linger', async () => {
     const config = await resolveWith(k =>
-      k.brokers('b').consumer({ fetchErrorBackoff: 0, heartbeatStallTimeout: 0, leaveGroupTimeout: 0 }),
+      k
+        .brokers('b')
+        .consumer({ fetchErrorBackoff: 0, heartbeatStallTimeout: 0, leaveGroupTimeout: 0, commitLinger: 0 }),
     )
 
-    expect(config.consumer).toEqual({ fetchErrorBackoff: 0, heartbeatStallTimeout: 0, leaveGroupTimeout: 0 })
+    expect(config.consumer).toEqual({
+      fetchErrorBackoff: 0,
+      heartbeatStallTimeout: 0,
+      leaveGroupTimeout: 0,
+      commitLinger: 0,
+    })
+  })
+
+  it('refuses fallbackMode duration without a duration, before any consumer joins', async () => {
+    const error = await refusalOf(k => k.brokers('b').config({ fallbackMode: 'duration' }))
+
+    expect(error).toMatchObject({ code: 'ERR_KAFKA_INVALID_OPTION' })
+  })
+
+  it('refuses a fallbackDuration under another mode', async () => {
+    const error = await refusalOf(k => k.brokers('b').config({ fallbackMode: 'latest', fallbackDuration: 7 * Day }))
+
+    expect(error).toMatchObject({ code: 'ERR_KAFKA_INVALID_OPTION' })
+  })
+
+  it('accepts a fallback duration past the longest timer', async () => {
+    const config = await resolveWith(k => k.brokers('b').fallbackMode('duration', 60 * Day))
+
+    expect(config.fallbackDuration).toBe(60 * Day)
+  })
+
+  it('takes the fallback mode and its duration from the same place', async () => {
+    const block = { fallbackMode: 'duration' as const, fallbackDuration: 7 * Day }
+
+    const latest = await resolveWith(k => k.brokers('b').config(block).fallbackMode('latest'))
+    const shorter = await resolveWith(k =>
+      k
+        .brokers('b')
+        .config(block)
+        .fallbackMode('duration', 1 * Day),
+    )
+
+    expect(latest.fallbackMode).toBe('latest')
+    expect(latest.fallbackDuration).toBeUndefined()
+    expect(shorter.fallbackDuration).toBe(1 * Day)
+  })
+
+  it('drops the duration of an earlier fallbackMode call when a later one sets another mode', async () => {
+    const config = await resolveWith(k =>
+      k
+        .brokers('b')
+        .fallbackMode('duration', 7 * Day)
+        .fallbackMode('latest'),
+    )
+
+    expect(config.fallbackMode).toBe('latest')
+    expect(config.fallbackDuration).toBeUndefined()
+  })
+
+  it('accepts a session longer than the default rebalance timeout when a rebalance waits for commits', async () => {
+    const consumer = { sessionTimeout: 2 * Minute, waitForPendingCommitsOnRebalance: true }
+
+    const config = await resolveWith(k => k.brokers('b').consumer(consumer))
+
+    expect(config.consumer).toEqual(consumer)
+  })
+
+  it('refuses a session longer than the default rebalance timeout when a rebalance does not wait', async () => {
+    const error = await refusalOf(k => k.brokers('b').consumer({ sessionTimeout: 2 * Minute }))
+
+    expect(error).toMatchObject({ code: 'ERR_KAFKA_INVALID_DURATION' })
   })
 
   it.each([0, MAX_TIMER_DELAY])('accepts client.retryDelay %s', async retryDelay => {
@@ -1104,6 +1198,7 @@ describe('connection and producer options', () => {
     ['fetchErrorBackoff', { fetchErrorBackoff: MAX_TIMER_DELAY }],
     ['heartbeatStallTimeout', { heartbeatStallTimeout: MAX_TIMER_DELAY }],
     ['leaveGroupTimeout', { leaveGroupTimeout: MAX_TIMER_DELAY }],
+    ['commitLinger', { commitLinger: MAX_TIMER_DELAY }],
   ])('accepts %s up to the longest timer', async (_option, consumer) => {
     const config = await resolveWith(k => k.brokers('b').consumer(consumer))
 
