@@ -1,6 +1,6 @@
 import { $i, type Provider } from '@caffeinejs/di'
 
-import { IKafkaTemplate, KafkaHandler, KafkaListenerContainer, KafkaTemplate } from '../index.js'
+import { IKafkaProducer, KafkaHandler, KafkaListenerContainer, KafkaProducer } from '../index.js'
 
 class Repository {
   readonly rows: string[] = []
@@ -17,9 +17,9 @@ class ByClass {
   constructor(readonly repository: Repository) {}
 }
 
-@KafkaHandler([IKafkaTemplate('orders')])
+@KafkaHandler([IKafkaProducer('orders')])
 class ByToken {
-  constructor(readonly template: KafkaTemplate) {}
+  constructor(readonly kafkaProducer: KafkaProducer) {}
 }
 
 @KafkaHandler([$i.provide(KafkaListenerContainer), Repository], { instance: 'orders' })
@@ -37,7 +37,7 @@ class Forgotten {
 }
 
 // @ts-expect-error — the dependency is not of the parameter's type.
-@KafkaHandler([KafkaTemplate])
+@KafkaHandler([KafkaProducer])
 class Mismatched {
   constructor(readonly repository: Repository) {}
 }

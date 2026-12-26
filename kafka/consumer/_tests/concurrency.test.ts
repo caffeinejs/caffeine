@@ -1,9 +1,7 @@
-import { subscribe, unsubscribe } from 'node:diagnostics_channel'
-
 import { type Application, createApplication } from '@caffeinejs/application'
 import { Profile } from '@caffeinejs/di'
 import { Millisecond, Second } from '@caffeinejs/std/duration'
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { FakeBroker, type FakeBrokerOptions, KafkaWithClients } from '../../broker.testkit.js'
 import type { KafkaConsumerEventPayload } from '../../config.js'
@@ -13,7 +11,7 @@ import { KafkaParams } from '../../decorators/kafka_params.js'
 import { KafkaRetry } from '../../decorators/kafka_retry.js'
 import type { KafkaBuilder } from '../../kafka_builder.js'
 import { RecordingLogger } from '../../log.testkit.js'
-import { KAFKA_CHANNELS, type KafkaFailure } from '../../observability/observability.js'
+import type { KafkaFailure } from '../../observability/observability.js'
 import type { RetryStrategy } from '../../retry/retry.js'
 import { IKafkaListenerContainer } from '../../symbols.js'
 import type { KafkaListenerContainer } from '../consumer.js'
@@ -358,26 +356,21 @@ async function start(
   return { app, broker, engine, errors, errored: first.promise }
 }
 
-// Watches the three places a record's failure is reported to: `stages` gives the stage of each report, per place.
+// Watches the two places a record's failure is reported to: `stages` gives the stage of each report, per place.
 function observeReports() {
   const hook: KafkaFailure[] = []
-  const channel: KafkaFailure[] = []
   const log = new RecordingLogger()
-  const onMessage = (message: unknown): void => void channel.push(message as KafkaFailure)
-  subscribe(KAFKA_CHANNELS.failure, onMessage)
-  onTestFinished(() => void unsubscribe(KAFKA_CHANNELS.failure, onMessage))
   return {
     hook,
     configure: (k: KafkaBuilder): KafkaBuilder => k.logger(log).onFailure(failure => void hook.push(failure)),
     stages: () => ({
       hook: hook.map(failure => failure.stage),
-      channel: channel.map(failure => failure.stage),
       log: log.records.flatMap(record => ('stage' in record.fields ? [record.fields.stage] : [])),
     }),
   }
 }
 
-const UNREPORTED = { hook: [], channel: [], log: [] }
+const UNREPORTED = { hook: [], log: [] }
 
 const offsetsOf = (broker: FakeBroker, topic: string, partition = 0): bigint[] =>
   broker.committed.filter(m => m.topic === topic && m.partition === partition).map(m => m.offset)
@@ -746,7 +739,7 @@ describe('the pump', () => {
     await stopping
 
     expect(script.handled).toEqual(['x'])
-    expect(reports.stages()).toEqual({ hook: ['retry'], channel: ['retry'], log: ['retry'] })
+    expect(reports.stages()).toEqual({ hook: ['retry'], log: ['retry'] })
     expect(reports.hook[0]!.error).toBe(boom)
     expect(offsetsOf(broker, 'prr')).toEqual([])
   })

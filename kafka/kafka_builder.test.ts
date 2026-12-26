@@ -20,7 +20,7 @@ import { KafkaConfigSchema } from './_spectypes/index.js'
 import { KafkaAdmin } from './admin.js'
 import { deferred, FakeBroker, KafkaWithClients } from './broker.testkit.js'
 import { defaultDeserializers, defaultSerializers } from './clients.js'
-import type { ConsumerClient, KafkaClients, KafkaConfig, ProducerClient, ResolvedKafkaConfig } from './config.js'
+import type { ConsumerClient, KafkaClients, KafkaConfig, LibraryProducer, ResolvedKafkaConfig } from './config.js'
 import { KafkaListenerContainer } from './consumer/consumer.js'
 import { KafkaHandler } from './decorators/kafka_handler.js'
 import { KafkaListener } from './decorators/kafka_listener.js'
@@ -28,9 +28,8 @@ import { ErrKafkaInvalidDuration } from './errors.js'
 import type { KafkaConfigurer } from './feature.js'
 import type { KafkaBuilder } from './kafka_builder.js'
 import { RecordingLogger } from './log.testkit.js'
-import { KafkaClientOwner } from './observability/observability.js'
 import { startRegistry } from './schema_registry.testkit.js'
-import { IKafkaAdmin, IKafkaTemplate } from './symbols.js'
+import { IKafkaAdmin, IKafkaProducer } from './symbols.js'
 
 // The application owns the schema: it declares one block per kafka instance — by importing the feature's own
 // schema rather than restating it — and each `.extend` points its instance at the matching block.
@@ -41,7 +40,7 @@ const rootSchema = $t.Object({
 })
 
 // The configuration each producer was created with.
-const configs = new WeakMap<ProducerClient, ResolvedKafkaConfig>()
+const configs = new WeakMap<LibraryProducer, ResolvedKafkaConfig>()
 
 function noopClients(): KafkaClients {
   const consumer: ConsumerClient = {
@@ -51,7 +50,7 @@ function noopClients(): KafkaClients {
   }
   return {
     createProducer: config => {
-      const producer: ProducerClient = { send: () => Promise.resolve({}), close: () => Promise.resolve() }
+      const producer = { send: () => Promise.resolve({}), close: () => Promise.resolve() } as unknown as LibraryProducer
       configs.set(producer, config)
       return producer
     },
@@ -60,7 +59,7 @@ function noopClients(): KafkaClients {
 }
 
 function configOf(container: Container, instance: string): ResolvedKafkaConfig {
-  return configs.get(container.get(IKafkaTemplate(instance)).producer())!
+  return configs.get(container.get(IKafkaProducer(instance)).producer())!
 }
 
 const env = (values: Record<string, string>) => new EnvConfigSource({ env: values })
@@ -296,7 +295,7 @@ describe('kafka configuration', () => {
     const built = app
     await built.bootstrap()
 
-    expect(built.container.getOptional(IKafkaTemplate('ghost'))).toBeUndefined()
+    expect(built.container.getOptional(IKafkaProducer('ghost'))).toBeUndefined()
 
     await built.close()
   })
@@ -1583,7 +1582,7 @@ describe('admin client', () => {
     expect(admin).toBeInstanceOf(Admin)
   })
 
-  it("builds the admin from the instance's client id and tags it with the instance", async ({ onTestFinished }) => {
+  it("builds the admin from the instance's client id", async ({ onTestFinished }) => {
     const broker = new FakeBroker()
     const app = createApplication().install(
       KafkaWithClients(broker.clients(), k => k.brokers('b:9092').clientID('svc')),
@@ -1594,8 +1593,6 @@ describe('admin client', () => {
     const admin = app.container.get(KafkaAdmin)
 
     expect(admin.clientId).toBe('svc')
-    expect(admin.context).toBeInstanceOf(KafkaClientOwner)
-    expect(admin.context).toStrictEqual(new KafkaClientOwner('default'))
   })
 
   it("opens the admin's connections with the instance's client settings, on the first request only", async ({
@@ -1636,7 +1633,6 @@ describe('admin client', () => {
 
     expect(named).not.toBe(app.container.get(KafkaAdmin))
     expect(named.clientId).toBe('orders-svc')
-    expect(named.context).toStrictEqual(new KafkaClientOwner('orders'))
     expect(app.container.get(IKafkaAdmin('orders'))).toBe(named)
   })
 

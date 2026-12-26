@@ -4,8 +4,8 @@ import { expectTypeOf } from 'vitest'
 
 import type { KafkaAdmin } from './admin.js'
 import type { KafkaListenerContainer } from './consumer/consumer.js'
-import { IKafkaAdmin, IKafkaListenerContainer, IKafkaTemplate } from './symbols.js'
-import type { KafkaTemplate } from './template.js'
+import type { KafkaProducer } from './producer.js'
+import { IKafkaAdmin, IKafkaListenerContainer, IKafkaProducer } from './symbols.js'
 
 /**
  * Each key injects into a parameter of its own type and into no other. Only the types check it, so
@@ -13,8 +13,8 @@ import type { KafkaTemplate } from './template.js'
  */
 
 @Injectable([
-  IKafkaTemplate(),
-  IKafkaTemplate('orders'),
+  IKafkaProducer(),
+  IKafkaProducer('orders'),
   IKafkaListenerContainer(),
   IKafkaListenerContainer('orders'),
   IKafkaAdmin(),
@@ -22,8 +22,8 @@ import type { KafkaTemplate } from './template.js'
 ])
 class Orders {
   constructor(
-    readonly template: IKafkaTemplate,
-    readonly orders: IKafkaTemplate,
+    readonly kafkaProducer: IKafkaProducer,
+    readonly orders: IKafkaProducer,
     readonly container: IKafkaListenerContainer,
     readonly ordersContainer: IKafkaListenerContainer,
     readonly admin: IKafkaAdmin,
@@ -32,21 +32,21 @@ class Orders {
 }
 void Orders
 
-expectTypeOf<IKafkaTemplate>().toEqualTypeOf<KafkaTemplate>()
+expectTypeOf<IKafkaProducer>().toEqualTypeOf<KafkaProducer>()
 expectTypeOf<IKafkaListenerContainer>().toEqualTypeOf<KafkaListenerContainer>()
 expectTypeOf<IKafkaAdmin>().toEqualTypeOf<KafkaAdmin>()
 expectTypeOf<KafkaAdmin>().toExtend<Admin>()
 
-// @ts-expect-error — a listener container is not a template.
+// @ts-expect-error — a listener container is not a KafkaProducer.
 @Injectable([IKafkaListenerContainer()])
 class WrongKey {
-  constructor(readonly template: IKafkaTemplate) {}
+  constructor(readonly kafkaProducer: IKafkaProducer) {}
 }
 void WrongKey
 
-// @ts-expect-error — an admin is not a template.
+// @ts-expect-error — an admin is not a KafkaProducer.
 @Injectable([IKafkaAdmin()])
-class AdminForTemplate {
-  constructor(readonly template: IKafkaTemplate) {}
+class AdminForProducer {
+  constructor(readonly kafkaProducer: IKafkaProducer) {}
 }
-void AdminForTemplate
+void AdminForProducer

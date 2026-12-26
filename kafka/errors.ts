@@ -403,8 +403,9 @@ function quotedTopic(topic: string): string {
 }
 
 /**
- * Thrown by `KafkaTemplate.send`, `sendMessage` and `sendBatch`, and so by `KafkaContext.send`, when a send fails.
- * `records` are the records as given, before serialization; the cause is the error the send failed with.
+ * Thrown by `KafkaProducer.send`, `sendMessage` and `sendBatch`, and so by `KafkaContext.send`, when a send fails, and
+ * destroys a `KafkaProducer.asStream()` stream whose batch fails. `records` are the records as given, before
+ * serialization; the cause is the error the send failed with.
  *
  * A record of a batch may have been written even so: the producer sends each partition leader's records in its own
  * request. `records` is not enumerable, so a logger that serializes the error leaves the record values out.

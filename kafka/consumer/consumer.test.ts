@@ -4,8 +4,8 @@ import { describe, expect, it } from 'vitest'
 import { FakeBroker } from '../broker.testkit.js'
 import { defaultDeserializers, defaultSerializers } from '../clients.js'
 import { resolveConfig } from '../config.js'
+import { KafkaProducer } from '../producer.js'
 import type { KafkaRuntime } from '../runtime.js'
-import { KafkaTemplate } from '../template.js'
 import { KafkaListenerContainer } from './consumer.js'
 import { Handlers } from './handlers.js'
 
@@ -20,7 +20,7 @@ describe('KafkaListenerContainer', () => {
     }
     const engine = new KafkaListenerContainer(
       runtime,
-      new KafkaTemplate(runtime),
+      new KafkaProducer(runtime),
       new Handlers('default', {}, () => []),
     )
 

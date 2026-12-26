@@ -13,7 +13,7 @@ import type { Duration } from '@caffeinejs/std/duration'
 import type { ConfluentSchemaRegistry } from '@platformatic/kafka'
 
 import { KafkaAdmin } from './admin.js'
-import { adminOptions, defaultDeserializers, defaultSerializers } from './clients.js'
+import { connectionOptions, defaultDeserializers, defaultSerializers } from './clients.js'
 import {
   type KafkaConsumerConfig,
   type KafkaProducerConfig,
@@ -34,6 +34,7 @@ import { assertHandlers, findHandlers, Handlers } from './consumer/handlers.js'
 import { type ErrKafkaSend, ErrKafkaMissingBrokers } from './errors.js'
 import { KafkaHealthIndicator, type KafkaHealthOptions } from './health.js'
 import type { KafkaErrorDetail, KafkaFailure, KafkaRecordEvent } from './observability/observability.js'
+import { KafkaProducer } from './producer.js'
 import type { DeadLetterOptions, ErrorClassifier, KafkaRecoverer, RetryPolicy } from './retry/error_handling.js'
 import { retryTopics, type RetryStrategy, type RetryTopicOptions } from './retry/retry.js'
 import type { KafkaRuntime } from './runtime.js'
@@ -41,15 +42,14 @@ import {
   DEFAULT_INSTANCE,
   IKafkaAdmin,
   IKafkaListenerContainer,
-  IKafkaTemplate,
+  IKafkaProducer,
   kListenerContainer,
 } from './symbols.js'
-import { KafkaTemplate } from './template.js'
 
 /**
  * Fluent configuration for one (optionally named) Kafka integration. Follows the repo feature-builder
  * convention (`.install(Kafka(k => k.brokers(...).groupID(...)))`): it accumulates settings, then at `bootstrap()`
- * time its `configure()` binds this instance's runtime, `KafkaTemplate`, `KafkaListenerContainer` and `KafkaAdmin`
+ * time its `configure()` binds this instance's runtime, `KafkaProducer`, `KafkaListenerContainer` and `KafkaAdmin`
  * into the container under per-instance keys. A second integration is `.install(Kafka('orders', k => ...))`.
  *
  * A fluent method is the last word: the block {@link config} is handed fills in only what the fluent methods leave
@@ -250,7 +250,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
    * @example
    * k.schemaRegistry(new ConfluentSchemaRegistry({ url: 'http://localhost:8081' }))
    *
-   * template.sendMessage({ topic: 'orders', key: 'o-1', value: order, metadata: { schemas: { value: 42 } } })
+   * kafkaProducer.sendMessage({ topic: 'orders', key: 'o-1', value: order, metadata: { schemas: { value: 42 } } })
    */
   schemaRegistry(registry: ConfluentSchemaRegistry<any, any, any, any>): this {
     this.#schemaRegistry = registry
@@ -405,8 +405,9 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * How often each main consumer of this instance reports its lag, on the `lag` channel. Unset: not monitored. Each run
-   * asks the broker for the topics' end offsets. Replaces any `lagInterval` the block sets.
+   * How often each main consumer of this instance reports its lag, to `observeLag` of `@caffeinejs/kafka/otel` and as
+   * the `consumer:lag` event of `KafkaListenerContainer`. Unset: not monitored. Each run asks the broker for the
+   * topics' end offsets. Replaces any `lagInterval` the block sets.
    */
   lagInterval(interval: Duration): this {
     this.#lagInterval = interval
@@ -424,9 +425,9 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Observes every failure of a record, once per failure and at every stage (`KafkaFailureStage`), with the
-   * failure channel's payload: for logs and metrics. It gets the original error, whatever `errorDetail` says. It cannot
-   * change the outcome, and it is not awaited: what it throws, or a promise it returns rejects with, is ignored.
+   * Observes every failure of a record, once per failure and at every stage (`KafkaFailureStage`): for logs and
+   * metrics. It gets the original error, whatever `errorDetail` says. It cannot change the outcome, and it is not
+   * awaited: what it throws, or a promise it returns rejects with, is ignored.
    *
    * A batch that fails as a whole is one call, and `failure.records` holds all its records.
    */
@@ -436,8 +437,8 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Observes every send of `KafkaTemplate.send`, `sendMessage` and `sendBatch` (and so of `KafkaContext.send`) that
-   * rejects with {@link ErrKafkaSend}, with that error: for logs and metrics. It cannot change the outcome, and it is not
+   * Observes every send of `KafkaProducer.send`, `sendMessage` and `sendBatch` (and so of `KafkaContext.send`), and
+   * each batch of `KafkaProducer.asStream()`, that fails with {@link ErrKafkaSend}, with that error: for logs and metrics. It cannot change the outcome, and it is not
    * awaited: what it throws, or a promise it returns rejects with, is ignored. Handle a failed send, a fallback
    * included, where the send is awaited. Retry and dead-letter forwards and `producer()` do not reach it.
    */
@@ -452,8 +453,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
    * `fn`. Everything the delivery starts runs inside it: the listeners, in-process retries and their backoffs, sends,
    * retry-topic forwards, the recoverer and the dead-letter publish. Reading the record runs outside, and so does
    * committing it, but for an `ack()` of a listener of single records under `ackMode: 'auto'`, which commits at once.
-   * It runs inside the runners of `handle` channel subscribers, so an active span is visible to it. A later call
-   * replaces an earlier one.
+   * A later call replaces an earlier one.
    *
    * For a batch, `event.record` is the first record only: what it says, such as a tenant in a header, may be wrong for
    * the others, which are in `event.records`.
@@ -501,7 +501,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     const config = this.#resolve()
     const rKey = token<KafkaRuntime>(Symbol(`@caffeinejs/kafka:runtime:${this.#name}`))
     const logger = this.#logger
-    const tKey = IKafkaTemplate(this.#name)
+    const tKey = IKafkaProducer(this.#name)
 
     // Every binding here names its scope: each is one per instance, whatever the container's default scope.
     kit.container.bind(rKey, t =>
@@ -518,29 +518,29 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
         .lifetime(Scopes.SINGLETON),
     )
 
-    // The default instance's template is bound under the KafkaTemplate class (so it can be injected by
+    // The default instance's KafkaProducer is bound under the KafkaProducer class (so it can be injected by
     // type), carrying tKey as a name alias. Named instances bind under their name key only.
     if (this.#name === DEFAULT_INSTANCE) {
-      kit.container.bind(KafkaTemplate, t =>
+      kit.container.bind(KafkaProducer, t =>
         t
-          .toClass(KafkaTemplate, [rKey])
+          .toClass(KafkaProducer, [rKey])
           .names(tKey)
           .lifetime(Scopes.SINGLETON)
-          .preDestroy(template => template.close()),
+          .preDestroy(kafkaProducer => kafkaProducer.close()),
       )
     } else {
       kit.container.bind(tKey, t =>
         t
-          .toClass(KafkaTemplate, [rKey])
+          .toClass(KafkaProducer, [rKey])
           .lifetime(Scopes.SINGLETON)
-          .preDestroy(template => template.close()),
+          .preDestroy(kafkaProducer => kafkaProducer.close()),
       )
     }
 
     // Bound as a class, its constructor given the library's options. Built at start-up, which opens no connection, so
     // the container closes it even when it is first asked for in another component's destroy hook.
     const aKey = IKafkaAdmin(this.#name)
-    const adminOptionsOf = $i.just(adminOptions(config, this.#name))
+    const adminOptionsOf = $i.just(connectionOptions(config))
     if (this.#name === DEFAULT_INSTANCE) {
       kit.container.bind(KafkaAdmin, t =>
         t

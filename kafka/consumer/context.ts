@@ -1,13 +1,14 @@
 import type { Duration } from '@caffeinejs/std/duration'
+import type { ProduceResult } from '@platformatic/kafka'
 
 import {
   checkDuration,
   type ConsumerClient,
   type ConsumerStream,
   type KafkaMessage,
-  type KafkaSendResult,
+  type KafkaOutboundMessage,
 } from '../config.js'
-import type { KafkaTemplate, SendOptions } from '../template.js'
+import type { KafkaProducer } from '../producer.js'
 
 /**
  * Internal key for the engine-facing ack/nack/attempt state carried on a `KafkaContext`. Kept off the
@@ -32,7 +33,7 @@ export interface KafkaContextInit {
   instance: string
   consumer: ConsumerClient
   stream: ConsumerStream
-  template: KafkaTemplate
+  producer: KafkaProducer
   /** The topic this record originated on (differs from `message.topic` on retry topics). */
   sourceTopic?: string
   /** The 1-based attempt this delivery starts at (from the retry headers, or 1 on the main topic). */
@@ -50,7 +51,7 @@ export class KafkaContext<Value = unknown> {
   readonly #instance: string
   readonly #consumer: ConsumerClient
   readonly #stream: ConsumerStream
-  readonly #template: KafkaTemplate
+  readonly #producer: KafkaProducer
   readonly #sourceTopic: string
 
   /** Engine-facing signal bag; not part of the documented surface (symbol-keyed). */
@@ -62,7 +63,7 @@ export class KafkaContext<Value = unknown> {
     this.#instance = init.instance
     this.#consumer = init.consumer
     this.#stream = init.stream
-    this.#template = init.template
+    this.#producer = init.producer
     this.#sourceTopic = init.sourceTopic ?? init.message.topic
     this[kSignals].attempt = init.attempt ?? 1
   }
@@ -161,11 +162,16 @@ export class KafkaContext<Value = unknown> {
   }
 
   /**
-   * Produces a message through this instance's `KafkaTemplate`, and resolves as its `send` does.
+   * Produces a message through this instance's `KafkaProducer`, and resolves as its `send` does.
    *
    * @throws ErrKafkaSend when the send fails.
    */
-  send<T = unknown>(topic: string, value: T, options?: SendOptions): Promise<KafkaSendResult | undefined> {
-    return this.#template.send(topic, value, options)
+  send<T = unknown>(
+    topic: string,
+    value: T,
+    options?: Omit<KafkaOutboundMessage, 'topic' | 'value'>,
+  ): Promise<ProduceResult> {
+    const { key, headers, partition, timestamp, metadata } = options ?? {}
+    return this.#producer.send(topic, value, { key, headers, partition, timestamp, metadata })
   }
 }

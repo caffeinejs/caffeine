@@ -26,15 +26,6 @@ class ExplicitConsumer {
   onEvent(): void {}
 }
 
-// A named instance's listener with retry topics, so that instance provisions and creates an admin client.
-@KafkaHandler({ instance: 'orders' })
-@Profile('prov-named')
-class NamedProvConsumer {
-  @KafkaListener({ topics: 'prov-named' })
-  @KafkaRetry(retryTopics({ attempts: 2 }))
-  onEvent(): void {}
-}
-
 // A group id Kafka refuses in a topic name (a space), on a listener whose retry topics carry it.
 @KafkaHandler()
 @Profile('bad-group')
@@ -307,8 +298,8 @@ describe('retry topic provisioning', () => {
     const createAdmin = clients.createAdmin!
     const withoutCounts: KafkaClients = {
       ...clients,
-      createAdmin: (config, instance) => {
-        const { partitionCounts: _counts, ...admin } = createAdmin(config, instance)
+      createAdmin: config => {
+        const { partitionCounts: _counts, ...admin } = createAdmin(config)
         return admin
       },
     }
@@ -317,27 +308,6 @@ describe('retry topic provisioning', () => {
     await app.run()
 
     expect(partitionsOf(broker, 'prov-g-retry-0')).toBe(1)
-    await app.close()
-  })
-
-  it('creates the admin client with the name of its instance', async () => {
-    const clients = new FakeBroker().clients()
-    const createAdmin = clients.createAdmin!
-    const recorded: string[] = []
-    const recording: KafkaClients = {
-      ...clients,
-      createAdmin: (config, instance) => {
-        recorded.push(instance)
-        return createAdmin(config, instance)
-      },
-    }
-    const app = createApplication({ profiles: ['prov-named'] })
-      .install(KafkaWithClients(new FakeBroker().clients(), k => k.brokers('b').groupID('g')))
-      .install(KafkaWithClients(recording, 'orders', k => k.brokers('b').groupID('g')))
-
-    await app.run()
-
-    expect(recorded).toEqual(['orders'])
     await app.close()
   })
 

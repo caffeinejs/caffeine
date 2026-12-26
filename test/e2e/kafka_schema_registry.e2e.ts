@@ -17,7 +17,7 @@ import {
   type KafkaMessage,
   KafkaParams,
   type KafkaRecoverer,
-  KafkaTemplate,
+  KafkaProducer,
   type KafkaOutboundMessage,
 } from '@caffeinejs/kafka'
 import { Millisecond, Second } from '@caffeinejs/std/duration'
@@ -73,6 +73,7 @@ const DOCUMENTS = topic('documents')
 const RECEIPTS = topic('receipts')
 const INVOICES_OUT = topic('invoices-out')
 const INVOICES_IN = topic('invoices-in')
+const STREAM_REGISTRY = topic('stream-registry')
 
 const FORMATS: SchemaFormat[] = ['avro', 'protobuf', 'json-schema']
 const roundtripTopic = (format: SchemaFormat): string => topic(`roundtrip-${format}`)
@@ -341,7 +342,7 @@ describe.skipIf(!up || !registryUp)('kafka schema registry', () => {
         .schemaRegistry(newRegistry()),
     ),
   )
-  const template = (): KafkaTemplate => app.container.get<KafkaTemplate>(KafkaTemplate)
+  const kafkaProducer = (): KafkaProducer => app.container.get<KafkaProducer>(KafkaProducer)
   const suite = (): SuiteConsumer => app.container.get(SuiteConsumer)
 
   beforeAll(async () => {
@@ -360,6 +361,7 @@ describe.skipIf(!up || !registryUp)('kafka schema registry', () => {
         RECEIPTS,
         INVOICES_OUT,
         INVOICES_IN,
+        STREAM_REGISTRY,
       ],
       1,
     )
@@ -465,7 +467,7 @@ describe.skipIf(!up || !registryUp)('kafka schema registry', () => {
         const written = SCHEMAS_WRITTEN[format]
         const id = await registerSchema(`${to}-value`, written.schema, written.type)
 
-        await template().sendMessage({
+        await kafkaProducer().sendMessage({
           topic: to,
           key: 'o-1',
           value: { id: 'o-1', amount: 5 },
@@ -485,8 +487,26 @@ describe.skipIf(!up || !registryUp)('kafka schema registry', () => {
       },
     )
 
+    it('asStream writes a value with the schema its metadata names, in the registry wire format', async context => {
+      const id = await registerSchema(`${STREAM_REGISTRY}-value`, ORDER_AVRO)
+      const stream = kafkaProducer().asStream({ batchSize: 2 })
+
+      stream.write({
+        topic: STREAM_REGISTRY,
+        key: 'o-1',
+        value: { id: 'o-1', amount: 5 },
+        metadata: { schemas: { value: id } },
+      })
+      await stream.close()
+      const [stored] = await readRecords(STREAM_REGISTRY, 1, context)
+
+      const prefix = Buffer.alloc(5)
+      prefix.writeInt32BE(id, 1)
+      expect(stored?.value.subarray(0, 5).toString('hex')).toBe(prefix.toString('hex'))
+    })
+
     it('reads a tombstone as undefined, as a plain consumer reads it', async context => {
-      await template().sendMessage({ topic: TOMBSTONE, key: 'o-1', value: null })
+      await kafkaProducer().sendMessage({ topic: TOMBSTONE, key: 'o-1', value: null })
       const [record] = await arrived(TOMBSTONE, 1)
       const [stored] = await readRecords(TOMBSTONE, 1, context)
 
@@ -498,7 +518,7 @@ describe.skipIf(!up || !registryUp)('kafka schema registry', () => {
     it('writes nothing when a send or one record of a batch names an unknown schema, or a value does not fit its schema', async () => {
       const id = await registerSchema(`${FAILED_SEND}-value`, ORDER_AVRO)
 
-      const unknown = await template()
+      const unknown = await kafkaProducer()
         .sendMessage({
           topic: FAILED_SEND,
           key: 'o-1',
@@ -506,7 +526,7 @@ describe.skipIf(!up || !registryUp)('kafka schema registry', () => {
           metadata: { schemas: { value: UNREGISTERED_ID } },
         })
         .catch((error: unknown) => error)
-      const misfit = await template()
+      const misfit = await kafkaProducer()
         .sendMessage({
           topic: FAILED_SEND,
           key: 'o-2',
@@ -515,7 +535,7 @@ describe.skipIf(!up || !registryUp)('kafka schema registry', () => {
         })
         .catch((error: unknown) => error)
 
-      const batch = await template()
+      const batch = await kafkaProducer()
         .sendBatch(
           [id, UNREGISTERED_ID, id].map((schemaID, index) => ({
             topic: FAILED_SEND,
@@ -539,7 +559,7 @@ describe.skipIf(!up || !registryUp)('kafka schema registry', () => {
       const v1 = await registerSchema(`${EVOLUTION}-v1`, EVOLUTION_V1, 'JSON')
       const v2 = await registerSchema(`${EVOLUTION}-v2`, EVOLUTION_V2, 'JSON')
 
-      await template().sendBatch([
+      await kafkaProducer().sendBatch([
         { topic: EVOLUTION, key: 'o-1', value: { id: 'o-1', amount: 5 }, metadata: { schemas: { value: v1 } } },
         {
           topic: EVOLUTION,
@@ -568,7 +588,7 @@ describe.skipIf(!up || !registryUp)('kafka schema registry', () => {
         const id = await registerSchema(`${PLAIN_WRITES}-value`, ORDER_AVRO)
         await registerSchema(`${PLAIN_READS}-value`, ORDER_AVRO)
 
-        await template().sendMessage({
+        await kafkaProducer().sendMessage({
           topic: PLAIN_READS,
           key: 'o-1',
           value: order,
@@ -629,7 +649,7 @@ describe.skipIf(!up || !registryUp)('kafka schema registry', () => {
       const written = SCHEMAS_WRITTEN[format]
       const id = await registerSchema(`${to}-value`, written.schema, written.type)
 
-      await template().sendMessage({
+      await kafkaProducer().sendMessage({
         topic: to,
         key: 'o-1',
         value: { id: 'o-1', amount: 5 },
@@ -689,7 +709,7 @@ describe.skipIf(!up || !registryUp)('kafka schema registry', () => {
         const id = await registerSchema(`${INVOICES_OUT}-value`, INVOICE_AVRO)
 
         // Sent without its currency: the schema's default goes out.
-        await template().sendMessage({
+        await kafkaProducer().sendMessage({
           topic: INVOICES_OUT,
           key: 'i-1',
           value: invoice,
@@ -718,7 +738,7 @@ describe.skipIf(!up || !registryUp)('kafka schema registry', () => {
         const id = await registerSchema(`${DOCUMENTS}-value`, '"bytes"')
 
         for (const [key, { file, content }] of documents) {
-          await template().sendMessage({
+          await kafkaProducer().sendMessage({
             topic: DOCUMENTS,
             key,
             value: content,
@@ -855,7 +875,7 @@ describe.skipIf(!up || !registryUp)('kafka schema registry', () => {
               return deadLetter!(record, error, ctx)
             }),
         )
-        deadLetter = deadLetterRecoverer(payments.container.get(KafkaTemplate))
+        deadLetter = deadLetterRecoverer(payments.container.get(KafkaProducer))
         payments.container.get(KafkaListenerContainer).on('error', ({ error }) => errors.push(error))
         const ledger = payments.container.get(PaymentsConsumer)
         const checkout = await startApp(context, 'kafka-sr-checkout', `caffeine-e2e-sr-checkout-${RUN}`, k =>
@@ -865,7 +885,7 @@ describe.skipIf(!up || !registryUp)('kafka schema registry', () => {
           k.schemaRegistry(newRegistry()),
         )
         const sends = async (application: typeof checkout, orders: Order[], schemaID: number): Promise<void> => {
-          await application.container.get<KafkaTemplate>(KafkaTemplate).sendBatch(
+          await application.container.get<KafkaProducer>(KafkaProducer).sendBatch(
             orders.map((order): KafkaOutboundMessage => ({
               topic: ORDERS_PIPELINE,
               key: order.id,

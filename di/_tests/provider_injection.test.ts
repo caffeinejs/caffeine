@@ -526,7 +526,7 @@ describe('$i.provide() — binding lookup happens at compile time', function () 
     const di = new CaffeineIoC({ decorators: false })
     di.bind(Original, t => t.toSelf())
     di.bind(Holder, t => t.toSelf([$i.provide(Original)]))
-    di.rebind(Original, t => t.toClass(Replacement))
+    di.overrides(ops => ops.rebind(Original, t => t.toClass(Replacement)))
     await di.init()
 
     expect(di.get(Holder).dep.get().tag()).toEqual('replacement')
