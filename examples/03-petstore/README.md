@@ -45,7 +45,7 @@ src/app.config.ts                  the entire configuration schema, its token, a
 src/app.log.ts                     the pino logger handed to the application
 src/app.telemetry.ts               the OpenTelemetry SDK, exporting OTLP over HTTP
 src/app.container.ts               createContainer(...modules)
-src/root.gen.mod.ts                generated module graph (committed; `npm run generate` refreshes it)
+src/root.mod.gen.ts                generated module graph (committed; `npm run generate` refreshes it)
 
 src/<feature>/<feature>.schemas.ts every $t schema the feature declares, and the types inferred from them
 src/<feature>/<feature>.repository.ts  @Injectable([PrismaClient]) — data access and the row → DTO mapper
@@ -379,7 +379,7 @@ npm run db:seed -w @caffeinejs/example-petstore
 npm start -w @caffeinejs/example-petstore
 ```
 
-The generated module graph (`src/**/*.gen.mod.ts`) is **committed**, so a clone builds without running the CLI.
+The generated module graph (`src/**/*.mod.gen.ts`) is **committed**, so a clone builds without running the CLI.
 Re-run `npm run generate -w @caffeinejs/example-petstore` after adding, moving or removing a file that declares an
 injectable, and commit what changes.
 

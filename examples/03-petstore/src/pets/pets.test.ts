@@ -7,7 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { type PetstoreApp, buildApp } from '../app.js'
 import { sessionHeader, signInWithGithub, stubGithub } from '../util/testing/github.js'
 import { PetsController } from './pets.controller.js'
-import { petsModule } from './pets.gen.mod.js'
+import { petsModule } from './pets.mod.gen.js'
 import { PetsRepository } from './pets.repository.js'
 import type { CreatePetDTO, PetCollection, PetDTO, PetFilters, UpdatePetDTO } from './pets.schemas.js'
 

@@ -4,7 +4,7 @@ import { instrumentRegistry } from '@caffeinejs/resilience/otel'
 import { kConfig } from './app.config.js'
 import { createContainer } from './app.container.js'
 import { buildApp } from './app.js'
-import { rootModule } from './root.gen.mod.js'
+import { rootModule } from './root.mod.gen.js'
 
 // The generated module graph is imported here rather than inside createContainer, so nothing but the entry point
 // depends on generated code.

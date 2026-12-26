@@ -20,7 +20,7 @@
     "di/_tests/deno/**",
     "benchmarks/fetchy/generated/**",
     "examples/03-petstore/generated/**",
-    "**/*.gen.mod.ts"
+    "**/*.mod.gen.ts"
   ],
   "rules": {
     "curly": ["error", "all"],

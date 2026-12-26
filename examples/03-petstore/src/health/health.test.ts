@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { createContainer } from '../app.container.js'
 import { type PetstoreApp, buildApp } from '../app.js'
-import { rootModule } from '../root.gen.mod.js'
+import { rootModule } from '../root.mod.gen.js'
 import { DatabaseHealth } from './db.health.js'
 
 class FakeDatabaseHealth extends HealthIndicator {

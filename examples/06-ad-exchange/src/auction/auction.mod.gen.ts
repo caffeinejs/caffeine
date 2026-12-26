@@ -2,8 +2,8 @@
 // Regenerate: caffeine generate modules
 
 import { mod, type Module } from '@caffeinejs/di'
-import { dspsModule } from '../dsps/dsps.gen.mod.js'
-import { winsModule } from '../wins/wins.gen.mod.js'
+import { dspsModule } from '../dsps/dsps.mod.gen.js'
+import { winsModule } from '../wins/wins.mod.gen.js'
 import { AuctionController } from './auction.controller.js'
 import { Auctioneer } from './auctioneer.js'
 

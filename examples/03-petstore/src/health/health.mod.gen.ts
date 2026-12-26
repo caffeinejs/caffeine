@@ -2,7 +2,7 @@
 // Regenerate: caffeine generate modules
 
 import { mod, type Module } from '@caffeinejs/di'
-import { utilModule } from '../util/util.gen.mod.js'
+import { utilModule } from '../util/util.mod.gen.js'
 import { DatabaseHealth } from './db.health.js'
 
 export const healthModule: Module = mod({
