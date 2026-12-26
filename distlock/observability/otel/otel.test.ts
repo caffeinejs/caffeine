@@ -314,6 +314,25 @@ describe('instrumentDistLock metrics', () => {
     ])
   })
 
+  it('counts a release that finds the key taken as a lost lease', async () => {
+    const backend = new FaultyBackend()
+    const lock = await newLock(backend)
+    const otel = instrument({ service: lock })
+
+    const held = await lock.acquire('a', { ttl: 1 * Minute })
+    backend.stolen = true
+    await held.release()
+
+    expect(await otel.points('distlock.lease.lost')).toEqual([
+      expect.objectContaining({ attributes: { 'distlock.reason': 'taken', 'distlock.renewal': false }, value: 1 }),
+    ])
+    expect(await otel.points('distlock.hold.duration')).toEqual([
+      expect.objectContaining({ attributes: { 'distlock.lapsed': true } }),
+    ])
+    const release = otel.spans().find(span => span.name === 'distlock.release')!
+    expect(release.status.code).toBe(SpanStatusCode.ERROR)
+  })
+
   it('counts a lease that ran out as lapsed', async () => {
     const lock = await newLock()
     const otel = instrument({ service: lock })

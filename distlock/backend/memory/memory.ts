@@ -1,16 +1,15 @@
-import { randomUUID } from 'node:crypto'
-
 import type { Duration } from '@caffeinejs/std/duration'
 
 import type { DistLockBackend, LockLease } from '../../backend.js'
 import { systemClock, type LockClock } from '../../clock.js'
+import { holderIDs, type HolderNameOptions } from '../../holder.js'
 
 interface Held {
   holderID: string
   expiresAt: number
 }
 
-export interface MemoryLockBackendOptions {
+export interface MemoryLockBackendOptions extends HolderNameOptions {
   /** Where the backend reads the time. Defaults to the runtime's. In a test, pass the lock service's. */
   clock?: LockClock
 }
@@ -32,11 +31,13 @@ const SWEEP_EVERY = 1000
 export class MemoryLockBackend implements DistLockBackend {
   readonly #held = new Map<string, Held>()
   readonly #clock: LockClock
+  readonly #newHolderID: () => string
   #fencingToken = 0
   #acquisitions = 0
 
   constructor(options?: MemoryLockBackendOptions) {
     this.#clock = options?.clock ?? systemClock
+    this.#newHolderID = holderIDs(options)
   }
 
   /**
@@ -47,24 +48,26 @@ export class MemoryLockBackend implements DistLockBackend {
     return this.#held.size
   }
 
-  tryAcquire(key: string, ttl: Duration): Promise<LockLease | undefined> {
+  async tryAcquire(key: string, ttl: Duration): Promise<LockLease | undefined> {
+    const holderID = this.#newHolderID()
+
     if (++this.#acquisitions % SWEEP_EVERY === 0) {
       this.#sweep()
     }
 
     if (this.#live(key) !== undefined) {
-      return Promise.resolve(undefined)
+      return undefined
     }
 
     const lease = {
       key,
-      holderID: randomUUID(),
+      holderID,
       fencingToken: ++this.#fencingToken,
       expiresAt: this.#clock.now() + ttl,
     }
     this.#held.set(key, { holderID: lease.holderID, expiresAt: lease.expiresAt })
 
-    return Promise.resolve(lease)
+    return lease
   }
 
   extend(lease: LockLease, ttl: Duration): Promise<number | undefined> {
@@ -78,13 +81,15 @@ export class MemoryLockBackend implements DistLockBackend {
     return Promise.resolve(held.expiresAt)
   }
 
-  release(lease: LockLease): Promise<void> {
+  release(lease: LockLease): Promise<boolean> {
     const held = this.#live(lease.key)
-    if (held !== undefined && held.holderID === lease.holderID) {
-      this.#held.delete(lease.key)
+    if (held === undefined || held.holderID !== lease.holderID) {
+      return Promise.resolve(false)
     }
 
-    return Promise.resolve()
+    this.#held.delete(lease.key)
+
+    return Promise.resolve(true)
   }
 
   // Expiry is lazy: a lapsed key is indistinguishable from a free one. It is dropped when it is asked for, and every

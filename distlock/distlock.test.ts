@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+
 import { createApplication } from '@caffeinejs/application'
 import { CaffeineIoC } from '@caffeinejs/di'
 import { MAX_TIMER_DELAY, Millisecond, Minute, Second, type Duration } from '@caffeinejs/std/duration'
@@ -37,7 +39,7 @@ class RecordingBackend implements DistLockBackend {
     return this.#inner.extend(lease, ttl)
   }
 
-  release(lease: LockLease): Promise<void> {
+  release(lease: LockLease): Promise<boolean> {
     return this.#inner.release(lease)
   }
 }
@@ -84,7 +86,7 @@ class GatedBackend implements DistLockBackend {
     ])
   }
 
-  release(lease: LockLease): Promise<void> {
+  release(lease: LockLease): Promise<boolean> {
     return this.#inner.release(lease)
   }
 }
@@ -111,7 +113,7 @@ class LateGrantBackend implements DistLockBackend {
     return this.#inner.extend(lease, ttl)
   }
 
-  release(lease: LockLease): Promise<void> {
+  release(lease: LockLease): Promise<boolean> {
     return this.failRelease ? Promise.reject(new Error('backend down')) : this.#inner.release(lease)
   }
 }
@@ -130,7 +132,7 @@ class GetterLeaseBackend implements DistLockBackend {
     return this.#inner.extend(lease, ttl)
   }
 
-  release(lease: LockLease): Promise<void> {
+  release(lease: LockLease): Promise<boolean> {
     return this.#inner.release(lease)
   }
 }
@@ -653,6 +655,25 @@ describe('distributed lock', () => {
     await lock.acquire('orders:rebuild', { ttl: 1 * Minute })
 
     await expect(lock.acquire('orders:rebuild', { wait: 0 })).rejects.toBeInstanceOf(ErrLockNotAcquired)
+  })
+
+  it('names each caller waiting for a key after its own async context', async () => {
+    const jobs = new AsyncLocalStorage<string>()
+    const backend = new MemoryLockBackend({ holderName: () => jobs.getStore() ?? '' })
+    const service = new CaffeineDistLock(backend, DEFAULT_DIST_LOCK_OPTIONS, new RecordingLogger())
+    close = () => service.onDestroy()
+    const contended = Promise.withResolvers<void>()
+    service.events.on('contended', () => contended.resolve())
+
+    const a = await jobs.run('job-a', () => service.acquire('k'))
+    // A pause far longer than the test: only the release ends it.
+    const waiting = jobs.run('job-b', () => service.acquire('k', { wait: 1 * Minute, retryDelay: 1 * Minute }))
+    await contended.promise
+    await a.release()
+    const b = await waiting
+
+    expect(a.holderID.startsWith('job-a:')).toBe(true)
+    expect(b.holderID.startsWith('job-b:')).toBe(true)
   })
 
   // A caller waiting in this process need not sit out its pause once the key is free: the service knows when it is.
@@ -1828,7 +1849,7 @@ describe('backend timeout', () => {
 
     await to(100 + T)
 
-    expect(releasing).toEqual({ settled: true, value: undefined })
+    expect(releasing).toEqual({ settled: true, value: true })
     expect(backend.sent.release).toBe(1)
   })
 
@@ -1871,7 +1892,7 @@ describe('backend timeout', () => {
     const releasing = track(held.release())
     await to(170)
 
-    expect(releasing).toEqual({ settled: true, value: undefined })
+    expect(releasing).toEqual({ settled: true, value: true })
     expect(backend.sent.release).toBe(1)
   })
 
@@ -1897,7 +1918,7 @@ describe('backend timeout', () => {
     const releasing = track(held.release())
     await to(100 + T)
 
-    expect(releasing).toEqual({ settled: true, value: undefined })
+    expect(releasing).toEqual({ settled: true, value: true })
 
     const disposal = track(service.onDestroy())
     await to(100 + T)
@@ -1915,7 +1936,7 @@ describe('backend timeout', () => {
     const releasing = track(held.release())
     await to(100 + T)
 
-    expect(releasing).toEqual({ settled: true, value: undefined })
+    expect(releasing).toEqual({ settled: true, value: true })
 
     backend.answer('extend')
     await to(100 + T)
@@ -1960,6 +1981,110 @@ describe('withLock release', () => {
     await to(T)
 
     expect(running.value).toBe('done')
+  })
+})
+
+describe('what a release answers', () => {
+  it('resolves true from the release that frees the key and false at once from a second one', async () => {
+    const { backend, service, to } = stalledService(['release'])
+    const held = (await service.tryAcquire('k', { ttl: 1 * Minute, renew: false }))!
+    const reached = backend.nextCall('release')
+    const first = track(held.release())
+    await reached
+
+    expect(await held.release()).toBe(false)
+    expect(first.settled).toBe(false)
+    expect(backend.sent.release).toBe(1)
+
+    backend.answer('release')
+    await to(0)
+
+    expect(first).toEqual({ settled: true, value: true })
+    expect(await held.release()).toBe(false)
+  })
+
+  it('resolves false from the release that finds the key taken', async () => {
+    const backend = new FaultyBackend()
+    const service = new CaffeineDistLock(backend, DEFAULT_DIST_LOCK_OPTIONS, new RecordingLogger())
+    const held = (await service.tryAcquire('k'))!
+    backend.stolen = true
+
+    expect(await held.release()).toBe(false)
+  })
+
+  it('resolves true from a late release that still freed the key, and reports the lapse', async () => {
+    const { start } = fakeClock()
+    // The backend's clock stands still, so the key is still this holder's when the holder's clock says it ran out.
+    const backend = new MemoryLockBackend({ clock: new ManualClock() })
+    const service = new CaffeineDistLock(backend, DEFAULT_DIST_LOCK_OPTIONS, new RecordingLogger())
+    const lost: LostMessage[] = []
+    service.events.on('lost', message => void lost.push(message))
+    const held = (await service.tryAcquire('k', { ttl: 20 * Millisecond, renew: false }))!
+    vi.setSystemTime(start + 40)
+
+    expect(await held.release()).toBe(true)
+    expect(lost.map(message => message.reason)).toEqual(['lapsed'])
+  })
+
+  it('resolves true from a release that freed the key after its loss was announced, and announces nothing more', async () => {
+    const { to } = fakeClock()
+    // The backend's clock stands still, so the key is still this holder's when the holder's timer finds it lapsed.
+    const backend = new MemoryLockBackend({ clock: new ManualClock() })
+    const service = new CaffeineDistLock(backend, DEFAULT_DIST_LOCK_OPTIONS, new RecordingLogger())
+    const lost: LostMessage[] = []
+    service.events.on('lost', message => void lost.push(message))
+    const held = (await service.tryAcquire('k', { ttl: 20 * Millisecond, renew: false }))!
+    await to(20)
+    expect(lost.map(message => message.reason)).toEqual(['lapsed'])
+
+    expect(await held.release()).toBe(true)
+    expect(lost).toHaveLength(1)
+  })
+
+  it('resolves false from a lock whose once action has ended', async () => {
+    const lock = await newLock()
+    const ran = await lock.once('job', held => held, { ttl: 1 * Minute })
+    const kept = ran.result!
+
+    expect(await kept.release()).toBe(false)
+    expect(await lock.tryAcquire('job')).toBeUndefined()
+  })
+
+  it("returns the action's result from withLock when the release finds the key taken", async () => {
+    const backend = new FaultyBackend()
+    const service = new CaffeineDistLock(backend, DEFAULT_DIST_LOCK_OPTIONS, new RecordingLogger())
+
+    await expect(
+      service.withLock('k', () => {
+        backend.stolen = true
+        return 'done'
+      }),
+    ).resolves.toBe('done')
+  })
+
+  // The store dropped the key, so it is free: the caller waiting in this process need not sit out its pause.
+  it('wakes a caller waiting for a key when the release finds that the store lost it', async () => {
+    const { to } = fakeClock()
+    let store = new MemoryLockBackend()
+    const service = new CaffeineDistLock(
+      {
+        tryAcquire: (key, ttl) => store.tryAcquire(key, ttl),
+        extend: (lease, ttl) => store.extend(lease, ttl),
+        release: lease => store.release(lease),
+      },
+      DEFAULT_DIST_LOCK_OPTIONS,
+      new RecordingLogger(),
+    )
+    close = () => service.onDestroy()
+    const holder = (await service.tryAcquire('k', { ttl: 1 * Minute, renew: false }))!
+    const waiting = track(service.acquire('k', { wait: 1 * Minute, retryDelay: 1 * Minute }))
+    await to(50)
+    store = new MemoryLockBackend()
+
+    expect(await holder.release()).toBe(false)
+    await to(50)
+
+    expect(waiting.value?.key).toBe('k')
   })
 })
 
@@ -2033,7 +2158,7 @@ describe('one extension at a time', () => {
     backend.answer('extend')
     await to(0)
 
-    expect(releasing).toEqual({ settled: true, value: undefined })
+    expect(releasing).toEqual({ settled: true, value: true })
     expect(backend.sent.release).toBe(1)
   })
 
@@ -2428,7 +2553,7 @@ describe('disposal', () => {
     await to(100)
 
     expect(disposal).toEqual({ settled: true, value: undefined })
-    expect(releasing).toEqual({ settled: true, value: undefined })
+    expect(releasing).toEqual({ settled: true, value: true })
   })
 
   it('aborts the signals of every held lock at once, while the backend answers nothing', async () => {

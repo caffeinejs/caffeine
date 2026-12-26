@@ -73,8 +73,11 @@ export interface DistLockBackend {
    */
   extend(lease: LockLease, ttl: Duration): Promise<number | undefined>
 
-  /** Releases the key only while the lease's holder id still matches. */
-  release(lease: LockLease): Promise<void>
+  /**
+   * Releases the key only while the lease's holder id still matches. It resolves `true` when this call freed the key,
+   * and `false` when the lease had run out, the key was gone or another holder has it.
+   */
+  release(lease: LockLease): Promise<boolean>
 }
 
 /**

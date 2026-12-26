@@ -59,12 +59,13 @@ export class FaultyBackend implements DistLockBackend {
     return this.stolen ? Promise.resolve(undefined) : this.#inner.extend(lease, ttl)
   }
 
-  release(lease: LockLease): Promise<void> {
+  release(lease: LockLease): Promise<boolean> {
     if (this.failRelease) {
       return Promise.reject(new Error('backend down'))
     }
 
-    return this.#inner.release(lease)
+    // A key taken behind the holder's back stays with its new holder.
+    return this.stolen ? Promise.resolve(false) : this.#inner.release(lease)
   }
 }
 
@@ -122,7 +123,7 @@ export class StalledBackend implements DistLockBackend {
     return this.#inner.extend(lease, ttl)
   }
 
-  async release(lease: LockLease): Promise<void> {
+  async release(lease: LockLease): Promise<boolean> {
     await this.#reach('release')
 
     if (this.failRelease) {

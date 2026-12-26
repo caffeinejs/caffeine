@@ -426,6 +426,10 @@ The signal aborts with an `ErrLockLost` whose `reason` is `'taken'` when the bac
 because the lock service is disposed. A timer notices a lease that runs out, so code that blocks the event loop past
 the deadline is told once it yields. Read `lock.lost` to poll instead of listening to the signal.
 
+A loss can also show only at the release. When the work ends before the lock's first renewal, the release is the first call
+to learn that the store lost the key. The work is done by then, so `withLock` still returns what its function returned, and
+`lock.release()` resolves `false` when you call it yourself. The `lost` event reports it like any other loss.
+
 `withLock` does not stop its function when the lease is lost: the function stops only if the calls it makes take the
 signal. To react in one place, listen for the `lost` event where the lock service is installed:
 

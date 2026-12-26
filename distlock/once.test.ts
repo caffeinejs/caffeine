@@ -35,7 +35,7 @@ class SlowRenewalBackend implements DistLockBackend {
     return next
   }
 
-  release(lease: LockLease): Promise<void> {
+  release(lease: LockLease): Promise<boolean> {
     return this.#inner.release(lease)
   }
 }

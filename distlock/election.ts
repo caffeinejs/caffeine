@@ -63,7 +63,7 @@ export class LeaseElection implements Election {
 
   #lock: Lock | undefined
   // The last release this election sent. Never rejects.
-  #released: Promise<void> | undefined
+  #released: Promise<unknown> | undefined
 
   constructor(service: CaffeineDistLock, clock: LockClock, key: string, options: LeadOptions, withdrawal: AbortSignal) {
     this.#service = service
