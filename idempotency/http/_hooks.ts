@@ -141,7 +141,7 @@ export function attachIdempotencyHooks(
 
   // Last, so every access check a plugin adds runs before a replay answers, and a request one refuses claims nothing.
   route.onBeforeHandler(
-    async ctx => {
+    async function idempotency(ctx) {
       if (!protectedMethods.has(ctx.req.method)) {
         return
       }
@@ -255,7 +255,7 @@ export function attachIdempotencyHooks(
   // First among the onSend hooks: the response as the handler answered it, before any transform, so a replay runs
   // every transform once, and compression codes it for each request.
   route.onSend(
-    (ctx, payload) => {
+    function idempotency(ctx, payload) {
       const state = stateOf(ctx)
       if (state === undefined || state.replayed) {
         return undefined
@@ -305,7 +305,7 @@ export function attachIdempotencyHooks(
   // Last among the onSend hooks: the record is written only once every other hook took the response, so one that
   // fails after it cannot leave a stored response the client never received.
   route.onSend(
-    async ctx => {
+    async function idempotency(ctx) {
       const state = stateOf(ctx)
       if (state !== undefined) {
         state.sendRan = true
@@ -330,7 +330,7 @@ export function attachIdempotencyHooks(
   // was answered; `storeIf` answering false releases the key only for a request nothing cut off. A request nothing
   // answered was cut by a forced shutdown: its work may still be running, so the record is left to the lease, which
   // lapses once the service is destroyed, and another instance runs it.
-  route.onRequestEnd(async ctx => {
+  route.onRequestEnd(async function idempotency(ctx) {
     const state = stateOf(ctx)
     const execution = unsettledOf(ctx)
     if (state === undefined || execution === undefined || state.sendRan || !ctx.sent) {

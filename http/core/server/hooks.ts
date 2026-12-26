@@ -1,6 +1,5 @@
 import { runGuards, type CompiledGuard } from '@caffeinejs/application/framework'
 
-import type { IContext } from '../../context.js'
 import { httpGuardDenial, type Guard, type GuardTarget } from '../guards/guard.js'
 import type { HookBatch } from '../lifecycle/batch.js'
 import {
@@ -12,9 +11,9 @@ import {
   type SendEntry,
   type ValueEntry,
 } from '../lifecycle/lifecycle.js'
-import type { AuthoredHooks } from '../lifecycle/route_definition.js'
+import type { AuthoredHooks, HookRun, RouteDefinition } from '../lifecycle/route_definition.js'
 import type { VarsEntry } from '../routing/programmatic/vars.js'
-import type { CompiledHooks, IRouteGroup } from '../routing/route.js'
+import type { IRouteGroup } from '../routing/route.js'
 import type { Context } from './context.js'
 
 /** One flat array per request point: what a route runs. */
@@ -39,10 +38,7 @@ export function compileLevel(batches: readonly HookBatch[]): StoreHooks {
 
   for (const batch of batches) {
     for (const point of REQUEST_HOOK_NAMES) {
-      const fns = batch.request[point] as readonly ((...args: never[]) => unknown)[]
-      if (fns.length > 0) {
-        push(hooks, point, fns)
-      }
+      push(hooks, point, batch.request[point])
     }
   }
 
@@ -51,9 +47,10 @@ export function compileLevel(batches: readonly HookBatch[]): StoreHooks {
 
 /**
  * A route's hooks in the program's fixed order: the server's root level, each scope outermost first, the group's own
- * `onRequest`, the route's compiled hooks, then what `onRoute` added, then what it added at position `'last'`. What fills
- * `ctx.vars`, then the guards, sit at `onBeforeValidation`, between the scopes and the compiled hooks. What `onRoute`
- * added at `'first'` runs ahead of every other `onSend` entry.
+ * `onRequest`, the group's hooks, its controller's hook methods, the route's own, then what `onRoute` added, then what it
+ * added at position `'last'`. What fills `ctx.vars`, then the guards, sit at `onBeforeValidation`, between the scopes and
+ * the group's hooks. What `onRoute` added at `'first'` runs ahead of every other `onSend` entry. `trace` wraps each hook
+ * and guard where it stands.
  */
 export function composeRouteHooks(input: {
   readonly root: StoreHooks
@@ -62,12 +59,14 @@ export function composeRouteHooks(input: {
   readonly vars: readonly VarsEntry[] | undefined
   readonly guards: readonly CompiledGuard<Guard>[] | undefined
   readonly target: GuardTarget
-  readonly compiled: CompiledHooks<Context> | undefined
+  /** The route's own hooks. */
+  readonly own: AuthoredHooks | undefined
   readonly added: AuthoredHooks
   readonly first: AuthoredHooks
   readonly last: AuthoredHooks
+  readonly trace?: RouteDefinition['trace']
 }): StoreHooks {
-  const { added, first, last } = input
+  const { group, own, added, first, last, trace } = input
 
   // Nothing of the route's own: it runs the server's hooks, shared rather than copied.
   if (ownsNoHooks(input)) {
@@ -76,13 +75,15 @@ export function composeRouteHooks(input: {
 
   const hooks = empty()
 
+  push(hooks, 'onSend', first.onSend, trace)
+
   for (const level of [input.root, ...input.scopes]) {
     for (const point of REQUEST_HOOK_NAMES) {
-      ;(hooks[point] as unknown[]).push(...level[point])
+      push(hooks, point, level[point], trace)
     }
   }
 
-  const groupHook = input.group.onRequest
+  const groupHook = group.onRequest
   if (groupHook !== undefined) {
     hooks.onRequest.push(callbackEntry<Context>((ctx, done) => groupHook(ctx, ctx, done)))
   }
@@ -92,47 +93,62 @@ export function composeRouteHooks(input: {
   const guards = input.guards
   if (guards !== undefined && guards.length > 0) {
     const target = input.target
+    const chain = trace === undefined ? guards : guards.map(guard => tracedGuard(guard, target, trace))
 
     hooks.onBeforeValidation.push(
       callbackEntry<Context>((ctx, done) =>
         // A guard that settles after the route timeout expired the request hands on to no other: the stages after
         // this one stop on the expiry too.
-        runGuards(guards, { kind: 'http', context: ctx, target }, httpGuardDenial, done, () => !ctx.expired),
+        runGuards(chain, { kind: 'http', context: ctx, target }, httpGuardDenial, done, () => !ctx.expired),
       ),
     )
   }
 
-  const compiled = input.compiled
-  if (compiled !== undefined) {
-    for (const point of REQUEST_HOOK_NAMES) {
-      // The engine's context is also the request the route is compiled against.
-      for (const entry of compiled[point] as readonly ((req: Context, ctx: IContext, arg: unknown) => unknown)[]) {
-        ;(hooks[point] as unknown[]).push((ctx: Context, arg: unknown) => entry(ctx, ctx, arg))
-      }
-    }
-  }
-
   for (const point of REQUEST_HOOK_NAMES) {
-    push(hooks, point, (added[point] ?? []) as readonly ((...args: never[]) => unknown)[])
-    push(hooks, point, (last[point] ?? []) as readonly ((...args: never[]) => unknown)[])
-  }
-
-  const placedFirst = first.onSend ?? []
-  if (placedFirst.length > 0) {
-    ;(hooks.onSend as unknown[]).splice(0, 0, ...placedFirst)
+    push(hooks, point, group.hooks?.[point], trace)
+    // A request answered, or failed, before the group's `onRequest` reached no controller: its methods do not run.
+    const methods = traced(point, group.methodHooks?.[point], trace)
+    push(
+      hooks,
+      point,
+      methods.map(run => (ctx: Context, arg: unknown) => (ctx.routeTarget === null ? undefined : run(ctx, arg))),
+    )
+    push(hooks, point, own?.[point], trace)
+    push(hooks, point, added[point], trace)
+    push(hooks, point, last[point], trace)
   }
 
   return hooks
 }
 
+// Resolved as it runs, as the chain does: a guard of the request's scope has no instance before.
+function tracedGuard(
+  guard: CompiledGuard<Guard>,
+  target: GuardTarget,
+  trace: NonNullable<RouteDefinition['trace']>,
+): CompiledGuard<Guard> {
+  const run = trace('guard', guard.name || ANONYMOUS, ctx =>
+    (guard.kind === 'instance' ? guard.instance : guard.provider.get()).guard({ kind: 'http', context: ctx, target }),
+  )
+  return {
+    kind: 'instance',
+    name: guard.name,
+    instance: { guard: input => run(input.context) as ReturnType<Guard['guard']> },
+  }
+}
+
+const ANONYMOUS = 'anonymous'
+
 function ownsNoHooks(input: Parameters<typeof composeRouteHooks>[0]): boolean {
   const { added, first, last } = input
   return (
+    input.trace === undefined &&
     input.scopes.every(level => REQUEST_HOOK_NAMES.every(point => level[point].length === 0)) &&
     input.group.onRequest === undefined &&
     !input.vars?.length &&
     !input.guards?.length &&
-    input.compiled === undefined &&
+    input.group.hooks === undefined &&
+    input.own === undefined &&
     REQUEST_HOOK_NAMES.every(point => !added[point]?.length && !first[point]?.length && !last[point]?.length)
   )
 }
@@ -153,7 +169,14 @@ function empty(): Mutable {
   }
 }
 
+type Written = readonly ((...args: never[]) => unknown)[]
+
 // Hooks written against `IContext`, called with the engine's context.
-function push(hooks: Mutable, point: RequestHookName, fns: readonly ((...args: never[]) => unknown)[]): void {
-  ;(hooks[point] as unknown[]).push(...fns)
+function push(hooks: Mutable, point: RequestHookName, fns?: Written, trace?: RouteDefinition['trace']): void {
+  ;(hooks[point] as unknown[]).push(...traced(point, fns, trace))
+}
+
+function traced(point: RequestHookName, fns: Written = [], trace?: RouteDefinition['trace']): readonly HookRun[] {
+  const runs = fns as readonly HookRun[]
+  return trace === undefined ? runs : runs.map(run => trace(point, run.name || ANONYMOUS, run))
 }

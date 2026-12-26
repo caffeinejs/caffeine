@@ -157,10 +157,12 @@ describe('telemetry', () => {
     expect(res.status).toBe(204)
     // A span is exported once the SDK has detected its resource, which may be after it ended.
     await processor.forceFlush()
-    const span = spans.getFinishedSpans().find(({ name }) => name === 'Auctioneer.run')
+    const finished = spans.getFinishedSpans()
+    const span = finished.find(({ name }) => name === 'Auctioneer.run')
+    const handler = finished.find(({ name }) => name === 'handler')
     expect(span?.spanContext().traceId).toBe('0af7651916cd43dd8448eb211c80319c')
-    // The server span's id, not the caller's: the auction runs inside the request's own span.
-    expect(span?.parentSpanContext?.spanId).toMatch(/^[0-9a-f]{16}$/)
-    expect(span?.parentSpanContext?.spanId).not.toBe('b7ad6b7169203331')
+    // The handler's span, not the caller's: the auction runs inside the request.
+    expect(handler?.spanContext().spanId).toMatch(/^[0-9a-f]{16}$/)
+    expect(span?.parentSpanContext?.spanId).toBe(handler?.spanContext().spanId)
   })
 })

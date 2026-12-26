@@ -152,7 +152,7 @@ export function multipart<C = unknown>(configure?: HTTPPluginConfigurer<Multipar
       if (!hooked) {
         // After every onRequest hook, decompression()'s decoder included, and before the handler: a bad boundary or
         // a declared length over the limit is refused here.
-        route.onBeforeHandler(ctx => {
+        route.onBeforeHandler(function multipart(ctx) {
           const req = (ctx as unknown as Context).req
           if (BODY_METHODS.has(req.method) && isMultipartOn(req, req.wireHeader('content-type'))) {
             multipartBody(ctx)

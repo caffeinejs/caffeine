@@ -205,7 +205,9 @@ function compressionPlugin(config: CompressionConfig): HTTPPlugin {
 
       const policy = routePolicy(route.options.compression, own, options, where)
       if (policy !== undefined) {
-        route.onSend((ctx, payload) => encode(ctx, payload, policy))
+        route.onSend(function compression(ctx, payload) {
+          return encode(ctx, payload, policy)
+        })
       }
     })
   }

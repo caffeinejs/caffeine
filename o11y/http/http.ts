@@ -2,8 +2,10 @@ import { ErrFeatureNotInstalled } from '@caffeinejs/application'
 import { contextKey, ContextStorage, type ExecutionContext } from '@caffeinejs/di'
 import {
   ErrConfiguration,
+  ErrHTTP,
   RouteOptions,
   type CorrelationIDFunction,
+  type HookRun,
   type HTTPPlugin,
   type HTTPPluginConfigurer,
   type HTTPSetupContext,
@@ -64,6 +66,8 @@ export interface TelemetryRouteConfig {
   tracing?: boolean
   /** One `http.server.request.duration` measurement per request, unless an SDK instrumentation records it. */
   metrics?: boolean
+  /** One span per hook and guard of a traced request, under its span. The handler has one whatever this says. */
+  hooks?: boolean
 }
 
 const kPolicy: unique symbol = Symbol('caffeine.o11y.http.policy')
@@ -75,6 +79,8 @@ const kRequestMark = createContextKey('caffeine.o11y.http.request')
 /** In each frame of a request: the context it runs in. The server empties the request from its frames, not this. */
 const kFrameContext = contextKey<Context>('@caffeinejs/o11y:context')
 const kUnwrap: unique symbol = Symbol('caffeine.o11y.http.unwrap')
+/** On each hook an `o11y()` adds to do its work, which gets no span from any of them. */
+const kOwnHook: unique symbol = Symbol('caffeine.o11y.http.own_hook')
 const METHODS: ReadonlySet<string> = new Set([
   'CONNECT',
   'DELETE',
@@ -87,7 +93,7 @@ const METHODS: ReadonlySet<string> = new Set([
   'QUERY',
   'TRACE',
 ])
-const MEMBERS: ReadonlySet<string> = new Set(['tracing', 'metrics'])
+const MEMBERS: ReadonlySet<string> = new Set(['tracing', 'metrics', 'hooks'])
 const TURN_OFF = 'Turn request tracing off with o11y(o => o.tracing(false))'
 
 const HEADERS: TextMapGetter<IRequest> = {
@@ -126,6 +132,7 @@ interface RequestState {
 export class O11yHTTPBuilder {
   #tracing = true
   #metrics = true
+  #hooks = true
   #durationBuckets: readonly Duration[] = DURATION_BUCKETS
 
   /**
@@ -143,6 +150,15 @@ export class O11yHTTPBuilder {
    */
   metrics(enabled = true): this {
     this.#metrics = enabled
+    return this
+  }
+
+  /**
+   * One span per hook and guard of a traced request, under its span: `onRequest cors`, `guard TenantGuard`. On unless a
+   * route says otherwise. The handler has a span whatever this says.
+   */
+  hooks(enabled = true): this {
+    this.#hooks = enabled
     return this
   }
 
@@ -168,7 +184,10 @@ export class O11yHTTPBuilder {
   }
 
   [kBuild](): HTTPSettings {
-    return { own: { tracing: this.#tracing, metrics: this.#metrics }, durationBuckets: this.#durationBuckets }
+    return {
+      own: { tracing: this.#tracing, metrics: this.#metrics, hooks: this.#hooks },
+      durationBuckets: this.#durationBuckets,
+    }
   }
 }
 
@@ -191,13 +210,14 @@ function report(point: string, error: unknown): void {
 
 // Optional, so it fits a point that hands no second argument: `onError` and `onSend` always hand theirs.
 function guarded<T>(point: string, fn: (ctx: IContext, arg: T) => void): (ctx: IContext, arg?: T) => void {
-  return (ctx, arg) => {
+  const run = (ctx: IContext, arg?: T): void => {
     try {
       fn(ctx, arg as T)
     } catch (error) {
       report(point, error)
     }
   }
+  return Object.assign(run, { [kOwnHook]: true })
 }
 
 // Entering a frame of a request also makes that request's OpenTelemetry context the active one, through whichever context
@@ -223,24 +243,7 @@ function traceFrames(storage: ContextStorage, contextOf: (frame: ExecutionContex
     const own = held ?? (frame === undefined ? undefined : contextIn?.(frame))
     const entering = own === undefined || held !== undefined ? frame : frame?.with(kFrameContext, own)
     const run = (): R => enter(entering, fn, ...args)
-    if (own === undefined || derivesFrom(own)) {
-      return run()
-    }
-
-    let entered = false
-    try {
-      return otelContext.with(own, () => {
-        entered = true
-        return run()
-      })
-    } catch (error) {
-      if (entered) {
-        throw error
-      }
-      // A context manager that fails before it runs the work costs the context, never the work.
-      report('context', error)
-      return run()
-    }
+    return own === undefined || derivesFrom(own) ? run() : runWithin(own, run)
   }
   // Removes this wrapper, once it is stopped and the outermost one. Whether it did.
   const unwrap = (): boolean => {
@@ -264,6 +267,28 @@ function traceFrames(storage: ContextStorage, contextOf: (frame: ExecutionContex
       // Each turn removes one.
     }
   }
+}
+
+// Runs `run` with `active` as the active context. A context manager that fails before it runs the work costs the context,
+// never the work.
+function runWithin<R>(active: Context, run: () => R): R {
+  let entered = false
+  try {
+    return otelContext.with(active, () => {
+      entered = true
+      return run()
+    })
+  } catch (error) {
+    if (entered) {
+      throw error
+    }
+    report('context', error)
+    return run()
+  }
+}
+
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return typeof (value as { then?: unknown } | null | undefined)?.then === 'function'
 }
 
 // Whether the active context is `own` or derives from it. One that cannot be read is replaced.
@@ -343,25 +368,26 @@ function resolveSetting(where: string, value: unknown, own: OwnSettings): OwnSet
     return own
   }
   if (typeof value === 'boolean') {
-    return { tracing: value, metrics: value }
+    return { tracing: value, metrics: value, hooks: value }
   }
   if (typeof value === 'object' && value !== null && [Object.prototype, null].includes(Object.getPrototypeOf(value))) {
     const unknown = Object.keys(value).find(key => !MEMBERS.has(key))
     if (unknown !== undefined) {
-      throw refusal(`Cannot serve "${where}": "${unknown}" is not a telemetry setting`, 'Use tracing or metrics')
+      throw refusal(`Cannot serve "${where}": "${unknown}" is not a telemetry setting`, 'Use tracing, metrics or hooks')
     }
 
-    const { tracing, metrics } = value as Record<string, unknown>
+    const { tracing, metrics, hooks } = value as Record<string, unknown>
     if (
       (tracing === undefined || typeof tracing === 'boolean') &&
-      (metrics === undefined || typeof metrics === 'boolean')
+      (metrics === undefined || typeof metrics === 'boolean') &&
+      (hooks === undefined || typeof hooks === 'boolean')
     ) {
-      return { tracing: tracing ?? own.tracing, metrics: metrics ?? own.metrics }
+      return { tracing: tracing ?? own.tracing, metrics: metrics ?? own.metrics, hooks: hooks ?? own.hooks }
     }
   }
 
   throw refusal(
-    `Cannot serve "${where}": its telemetry setting must be a boolean or an object of "tracing" and "metrics" booleans`,
+    `Cannot serve "${where}": its telemetry setting must be a boolean or an object of "tracing", "metrics" and "hooks" booleans`,
     'Write .config({ telemetry: false }) or .config({ telemetry: { tracing: false } }) on a route or a router',
     'Write @RouteTelemetry(false) or @RouteTelemetry({ tracing: false }) on a controller or a method',
   )
@@ -419,6 +445,59 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
     requireManager()
   }
 
+  // `run` in a span of its own, named `name`, that is the active one while it runs. Its parent is the request's span,
+  // whatever is active: a handler that answers through the context sends the answer inside its own call.
+  const spanned =
+    (name: string, run: HookRun): HookRun =>
+    (ctx, arg) => {
+      const parent = stateIn(ctx)?.span === undefined ? undefined : ctx.vars[kRequestContext]
+      if (parent === undefined) {
+        return run(ctx, arg)
+      }
+
+      let span: Span
+      try {
+        span = tracer.startSpan(name, { startTime: performance.now() }, parent)
+      } catch (error) {
+        report(name, error)
+        return run(ctx, arg)
+      }
+
+      const end = (): void => attempt(name, () => span.end(performance.now()))
+      // A refusal, such as a 403, is no error, as it is none on the request's span, which also has the exception.
+      const fail = (error: unknown): never => {
+        attempt(name, () => {
+          span.setAttribute('error.type', errorType(error))
+          if (!(error instanceof ErrHTTP && error.statusCode < 500)) {
+            span.setStatus({ code: SpanStatusCode.ERROR })
+          }
+        })
+        end()
+        throw error
+      }
+
+      let result: unknown
+      try {
+        // Over the active context, not the parent's: a plugin may have set baggage around the handler.
+        result = runWithin(trace.setSpan(activeContext(name), span), () => {
+          const returned = run(ctx, arg)
+          // Subscribed to here, once: lazy work the handler returns, such as a query, starts under its span.
+          return isThenable(returned) ? Promise.resolve(returned) : returned
+        })
+      } catch (error) {
+        return fail(error)
+      }
+
+      if (result instanceof Promise) {
+        return result.then(value => {
+          end()
+          return value
+        }, fail)
+      }
+      end()
+      return result
+    }
+
   // Of two registrations over one route, the first registered records it.
   context.server.onRoute(route => {
     if (route.options[kPolicy] !== undefined) {
@@ -430,6 +509,12 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
       requireManager()
     }
     route.options[kPolicy] = { ...setting, route: route.url, owner }
+    if (setting.tracing) {
+      route.handler = spanned('handler', route.handler)
+      if (setting.hooks) {
+        route.trace = (point, name, run) => (kOwnHook in run ? run : spanned(`${point} ${name}`, run))
+      }
+    }
 
     // With its own settings recording nothing, only a route that records needs the hooks that end a request: other
     // routes, and requests no route matched, run none, and the server watches no client for them.
@@ -612,7 +697,8 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
 
 /**
  * Records HTTP telemetry for the scope it is used in: one `SERVER` span and one `http.server.request.duration`
- * measurement, in seconds, per request, both on by default.
+ * measurement, in seconds, per request, both on by default. Under the span of the request, the handler has a span, and
+ * so have each hook and guard unless `hooks(false)` leaves them out.
  *
  * Beside an SDK instrumentation of incoming HTTP requests (`@opentelemetry/instrumentation-http`), the SDK's span takes
  * the route. Under it, this span is an `INTERNAL` child, or a `SERVER` span when the SDK hands an invalid or remote one
@@ -627,10 +713,18 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
  * measurement cover the same interval when both are this plugin's. The measurement carries the method, the
  * route, the scheme and the status. The query string, headers and bodies are never recorded.
  *
- * The span is the active one in the whole request, from `onRequest` on, the hooks of plugins registered before this one
- * included, and in all work the request started, after its answer has gone too. An incoming trace context is continued through the propagator
- * the SDK registered. A context active where the server was called, such as around `app.request()` or where it started
- * listening, is not: only an SDK instrumentation's server span is. A route that is not traced runs in whatever context was active there. A 5xx sets status `ERROR`, records `error.type` and the error thrown; a 4xx does not.
+ * The spans under it are named `handler`, and `onRequest cors` or `guard TenantGuard` after the function, the
+ * controller method, or the class or token of the guard, `anonymous` for a function with no name. Each is the active
+ * one while its hook, guard or handler runs: an attribute set on the active span there goes on it, and a span started
+ * there is its child, in work left running after the answer has gone too. The span of the request is the active one
+ * everywhere else, from `onRequest` on, such as in a generator the handler returned; which one is active in the `pull`
+ * of a `ReadableStream` is not fixed. What a hook, a guard or the handler throws puts `error.type` on its span and
+ * sets status `ERROR`, but for an `ErrHTTP` below 500.
+ *
+ * An incoming trace context is continued through the propagator the SDK registered. A context active where the server
+ * was called, such as around `app.request()` or where it started listening, is not: only an SDK instrumentation's
+ * server span is. A route that is not traced runs in whatever context was active there. A 5xx sets status `ERROR`,
+ * records `error.type` and the error thrown; a 4xx does not.
  * A traced answer carries a `traceresponse` header.
  *
  * A request aborted before its answer left whole is recorded with `error.type` `aborted`, and with the status only when

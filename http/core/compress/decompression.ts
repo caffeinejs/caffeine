@@ -106,7 +106,9 @@ function decompressionPlugin(config: DecompressionConfig): HTTPPlugin {
       const codings = decoding === undefined ? own : routeCodings(decoding, own, where)
       // A route that takes no body never decodes one.
       if (codings.length > 0 && route.methods.some(method => BODY_METHODS.has(method))) {
-        route.onRequest(ctx => decodeRequest(ctx, codings))
+        route.onRequest(function decompression(ctx) {
+          return decodeRequest(ctx, codings)
+        })
       }
     })
   }

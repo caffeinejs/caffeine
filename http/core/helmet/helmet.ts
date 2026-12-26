@@ -337,22 +337,32 @@ export function helmet<C = unknown>(configure?: HTTPPluginConfigurer<HelmetBuild
       // First of the route's send hooks, right after the handler: a nonce it took keeps the answer out of a
       // response cache, whose hook decides what to store before the last ones run.
       if (policy.csp?.hasNonce === true) {
-        route.onSend(keepOutOfCaches, { position: 'first' })
+        route.onSend(
+          function helmet(ctx) {
+            keepOutOfCaches(ctx)
+          },
+          { position: 'first' },
+        )
       }
       // Last of the route's send hooks: the status, the nonce and the headers are final only once every other hook,
       // a response cache's included, has run.
-      route.onSend(writeRouteHeaders, { position: 'last' })
+      route.onSend(
+        function helmet(ctx) {
+          writeRouteHeaders(ctx)
+        },
+        { position: 'last' },
+      )
     })
 
     // A request no route matches runs the server's own hooks alone. The policy is told to it as early as it can be,
     // for `cspNonce`, and its answer is written from the policy itself, whatever hook ran or did not.
     if (global && isServerScope(context.server)) {
-      context.server.onRequest(ctx => {
+      context.server.onRequest(function helmet(ctx) {
         if (ctx.route === undefined) {
           ctx.vars.set(kUnmatchedPolicy, own)
         }
       })
-      context.server.onSend(ctx => {
+      context.server.onSend(function helmet(ctx) {
         if (ctx.route === undefined) {
           writeHeaders(ctx, own)
         }

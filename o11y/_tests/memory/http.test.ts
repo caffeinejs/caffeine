@@ -45,7 +45,8 @@ describe('o11y() memory', { timeout: 30_000 }, () => {
     try {
       const res = await app.request('/s')
       expect(await res.text()).toBe('ok')
-      await h.spans(1)
+      // The handler's span, then the request's.
+      await h.spans(2)
 
       expect(await collected(request!)).toBe(true)
       expect(held?.aborted).toBe(false)

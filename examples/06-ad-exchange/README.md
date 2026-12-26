@@ -127,12 +127,13 @@ It never answers a 5xx for a DSP's failure.
 | `@InFlightCounted(...)` | `Auctioneer.run`     | `exchange.active_auctions`: the auctions running now                             |
 | `@InFlightCounted(...)` | `DSPFleet.bid`       | `exchange.active_bids`: the bids auctions are waiting for now, by DSP            |
 | `@Timed(...)`           | `Auctioneer.run`     | `exchange.auction.duration`, with buckets around the 80ms deadline               |
-| `@Traced()`             | `Auctioneer.run`     | a child span of the request's                                                    |
+| `@Traced()`             | `Auctioneer.run`     | a child span of the handler's                                                    |
 | `@Counted(...)`         | `WinNotifier.send`   | `exchange.sold_auctions`, by the DSP that won                                    |
 | `@Counted(...)`         | `WinNotifier.notify` | `exchange.win_notice.attempts`, by DSP: beside `@Resilient`, each attempt counts |
 
 A decorator reaches only classes the container builds. `DSPFleet` builds each `DSP` itself, so the bids are counted on
-the fleet. `o11y()` adds a span and a duration per request, in the same buckets as the auction's, and
+the fleet. `o11y()` adds a span per request, one under it for each hook and guard and for the handler, and a duration, in the same
+buckets as the auction's, and
 `instrumentRegistry(...)` in [`src/main.ts`](src/main.ts) adds the state of every policy: breaker states, refused calls,
 timeouts.
 
