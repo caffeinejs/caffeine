@@ -57,7 +57,7 @@ export class BunRedisLockBackend implements DistLockBackend {
     return { key, holderID, fencingToken: reply as number, expiresAt: start + px }
   }
 
-  async extend(lease: LockLease, ttl: Duration): Promise<LockLease | undefined> {
+  async extend(lease: LockLease, ttl: Duration): Promise<number | undefined> {
     const px = Math.ceil(ttl)
     const start = Date.now()
     const reply: unknown = await this.#client.eval(EXTEND, 1, lockKey(this.#prefix, lease.key), lease.holderID, px)
@@ -66,12 +66,7 @@ export class BunRedisLockBackend implements DistLockBackend {
     }
 
     // The script never shortens the key's validity, so the lease keeps a later deadline it already had.
-    return {
-      key: lease.key,
-      holderID: lease.holderID,
-      fencingToken: lease.fencingToken,
-      expiresAt: Math.max(lease.expiresAt, start + px),
-    }
+    return Math.max(lease.expiresAt, start + px)
   }
 
   async release(lease: LockLease): Promise<void> {

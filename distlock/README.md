@@ -135,7 +135,8 @@ What the backend needs:
   the locks loses the lock.
 - Three timeouts. `backendTimeout` (5 seconds by default) ends the wait for a statement, not the statement. Keep
   `connectionTimeoutMillis` and `statement_timeout` together below it, and `query_timeout` above it and well below the
-  lease: a lock sends no other renewal until the one on the wire is answered.
+  lease: a statement that is never answered keeps its connection until then, and each renewal that is not answered takes
+  one more from the pool.
 - A client outside any transaction, under `READ COMMITTED`, PostgreSQL's default. Other replicas see a lock only once its
   statement commits.
 - When a role other than the table's owner takes the locks: `SELECT`, `INSERT` and `UPDATE` on the table, `USAGE` on its

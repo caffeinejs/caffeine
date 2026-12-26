@@ -146,8 +146,8 @@ describe('PostgresLockBackend', { timeout: 60_000 }, () => {
     expect(lease.expiresAt).toBeLessThanOrEqual(await stored())
 
     const extended = await backend.extend(lease, 10 * Second)
-    expect(extended!.expiresAt).toBeGreaterThan(lease.expiresAt)
-    expect(extended!.expiresAt).toBeLessThanOrEqual(await stored())
+    expect(extended).toBeGreaterThan(lease.expiresAt)
+    expect(extended).toBeLessThanOrEqual(await stored())
   })
 
   // A restore or a copy can bring the rows along and leave the sequence behind.

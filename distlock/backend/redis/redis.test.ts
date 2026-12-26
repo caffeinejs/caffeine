@@ -55,7 +55,7 @@ describe('RedisLockBackend', () => {
     const extended = await new RedisLockBackend(client).extend(lease, TTL)
 
     expect(client.eval.mock.calls[0][1]).toEqual({ keys: ['locks:k:k'], arguments: ['h', '1001'] })
-    expect(extended).toEqual({ key: 'k', holderID: 'h', fencingToken: 3, expiresAt: start + 1001 })
+    expect(extended).toBe(start + 1001)
   })
 
   it('keeps the deadline of a lease with more time left than asked', async () => {
@@ -65,7 +65,7 @@ describe('RedisLockBackend', () => {
 
     const extended = await new RedisLockBackend(client).extend(lease, TTL)
 
-    expect(extended?.expiresAt).toBe(start + 10_000)
+    expect(extended).toBe(start + 10_000)
   })
 
   it('extends nothing once another holder has the key', async () => {
@@ -81,8 +81,8 @@ describe('RedisLockBackend', () => {
     const backend = new RedisLockBackend(client, { prefix: '{app}:' })
 
     const lease = (await backend.tryAcquire('k', 5 * Second))!
-    const extended = (await backend.extend(lease, 5 * Second))!
-    await backend.release(extended)
+    await backend.extend(lease, 5 * Second)
+    await backend.release(lease)
 
     expect(client.eval.mock.calls.map(call => (call[1] as { keys: string[] }).keys)).toEqual([
       ['{app}:k:k', '{app}:f'],

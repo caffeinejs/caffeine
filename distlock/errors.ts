@@ -114,8 +114,9 @@ export class ErrLockLost extends ErrDistLock {
 export type LockBackendOperation = 'acquire' | 'extend' | 'release'
 
 /**
- * Thrown when a backend call takes longer than `backendTimeout`. For an extension that includes the wait for the one
- * before it, so it may never have been sent.
+ * Thrown when a backend call takes longer than its limit: `backendTimeout`, or for a background renewal a third of the
+ * lease when that is shorter. `timeout` is the limit that passed. For an extension that includes the wait for the one
+ * before it, so it may have been sent only as it timed out, or never.
  *
  * A call that was sent may still take effect. A key granted after the timeout is handed back, or left to its lease
  * once the lock service is disposed. An extension that answers late is applied.

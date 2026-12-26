@@ -357,8 +357,13 @@ every third of `ttl`. A holder that is working keeps the key however long the wo
 stops renewing, so `ttl` is how soon another replica takes the key over after a crash. It is not a limit on how long
 the work may run.
 
-A renewal that times out is logged, and renewal goes on once the backend answers, while the lease is still good. Keep `backendTimeout` below a third of `ttl`, so a timed-out renewal
-leaves room for another before the lease runs out.
+A background renewal is given the shorter of `backendTimeout` and a third of the lease. One that takes longer is logged
+as a backend failure, and the next one goes out at its time, a third of the lease after the last. An answer that comes
+late still counts: a grant moves the deadline later, a refusal ends the lease.
+
+An explicit `lock.extend()` is given `backendTimeout`, the wait for the extension before it included. While it waits for
+its answer no renewal goes out, so keep `backendTimeout` below a third of `ttl` when the work calls `lock.extend()` on a
+lock that renews.
 
 `renew: false` lets the lease run out `ttl` after it was taken or last extended, whatever the holder is doing. Use it
 when the work must stop at `ttl`, and call `lock.extend()` to push the deadline out:

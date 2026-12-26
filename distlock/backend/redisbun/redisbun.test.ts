@@ -58,7 +58,7 @@ describe('BunRedisLockBackend', () => {
     const extended = await new BunRedisLockBackend(client).extend(lease, TTL)
 
     expect(evaluate.mock.calls).toEqual([[expect.any(String), 1, 'locks:k:k', 'h', 1001]])
-    expect(extended).toEqual({ key: 'k', holderID: 'h', fencingToken: 3, expiresAt: start + 1001 })
+    expect(extended).toBe(start + 1001)
   })
 
   it('keeps the deadline of a lease with more time left than asked', async () => {
@@ -68,7 +68,7 @@ describe('BunRedisLockBackend', () => {
 
     const extended = await new BunRedisLockBackend(client).extend(lease, TTL)
 
-    expect(extended?.expiresAt).toBe(start + 10_000)
+    expect(extended).toBe(start + 10_000)
   })
 
   it('extends nothing once another holder has the key', async () => {
@@ -93,8 +93,8 @@ describe('BunRedisLockBackend', () => {
     const backend = new BunRedisLockBackend(client, { prefix: '{app}:' })
 
     const lease = (await backend.tryAcquire('k', 5 * Second))!
-    const extended = (await backend.extend(lease, 5 * Second))!
-    await backend.release(extended)
+    await backend.extend(lease, 5 * Second)
+    await backend.release(lease)
 
     expect(evaluate.mock.calls).toEqual([
       [expect.any(String), 2, '{app}:k:k', '{app}:f', lease.holderID, 5000],

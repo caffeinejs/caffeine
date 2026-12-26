@@ -21,8 +21,8 @@ explains each concept, and the [reference](./reference.md) holds the defaults an
    awaits it does not start. See [Redis in the README](../README.md#redis).
 8. Set `ttl` longer than the pause the work must survive: it is how soon another replica takes a key over after a crash.
    See [Renewal](./distributed-locks.md#renewal).
-9. Keep `backendTimeout` below `ttl / 3`, so a renewal that times out leaves room for another before the lease runs out.
-   See [Configuration](./reference.md#configuration).
+9. When the work calls `lock.extend()` on a lock that renews, keep `backendTimeout` below `ttl / 3`: no renewal goes out
+   while that call waits for its answer. See [Configuration](./reference.md#configuration).
 10. Leave renewal on unless the work must stop at `ttl`. See [Renewal](./distributed-locks.md#renewal).
 11. Fence every protected write with `lock.fencingToken`: a lease alone does not stop a paused holder.
     See [Fence a write](./distributed-locks.md#fence-a-write).
@@ -44,7 +44,8 @@ explains each concept, and the [reference](./reference.md) holds the defaults an
 19. On PostgreSQL, give the backend a pool of its own, so a renewal never waits for a connection the work under the lock
     holds. See [PostgreSQL in the README](../README.md#postgresql).
 20. On PostgreSQL, set `connectionTimeoutMillis` and `statement_timeout` that together stay below `backendTimeout`, and
-    a `query_timeout` above it and well below `ttl`, and attach an `error` listener to the pool.
+    a `query_timeout` above it and well below `ttl`: a statement that is never answered keeps its connection until then,
+    and each renewal that is not answered takes one more from the pool. Attach an `error` listener to the pool.
     See [PostgreSQL in the README](../README.md#postgresql).
 21. On PostgreSQL, schedule the `DELETE` of old rows: a released key keeps its row, and `once` with a key per item adds
     one per item. See [Old rows](../README.md#old-rows).

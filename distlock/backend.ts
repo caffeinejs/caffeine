@@ -20,10 +20,9 @@ export interface LockLease {
    * A whole number of at least 1, greater than every one this backend handed out for the key before, however the key
    * was freed: by a release or by its lease running out.
    *
-   * {@link DistLockBackend.tryAcquire} draws it in the same atomic step that takes the key, and
-   * {@link DistLockBackend.extend} returns it unchanged. It keeps growing for as long as the backend's store keeps
-   * its state. A backend documents what loses that state, because a number handed out twice lets a store that
-   * compares them accept a stale write.
+   * {@link DistLockBackend.tryAcquire} draws it in the same atomic step that takes the key. It keeps growing for as
+   * long as the backend's store keeps its state. A backend documents what loses that state, because a number handed
+   * out twice lets a store that compares them accept a stale write.
    */
   readonly fencingToken: number
 
@@ -54,23 +53,25 @@ export interface DistLockBackend {
   /**
    * One attempt, no waiting: the lease, or `undefined` when the key is already held. `signal` aborts when the caller
    * gives up or when the lock service's `backendTimeout` passes.
+   *
+   * Two keys that differ in any character, such as case, a space or Unicode form, are two keys, for keys of up to 500
+   * characters. A `ttl` can be weeks, more milliseconds than a signed 32-bit number holds.
    */
   tryAcquire(key: string, ttl: Duration, signal?: AbortSignal): Promise<LockLease | undefined>
 
   /**
    * Sets the key's validity to at least `ttl` from now, only while its holder id still matches: a key with more time
-   * left keeps it. `undefined` means the lease was lost.
+   * left keeps it. It resolves the new deadline, in the terms of {@link LockLease.expiresAt} and never earlier than the
+   * one passed in. `undefined` means the lease was lost.
    *
    * It is compare-and-expire, never a write that could put the key back: a key that lapsed or was released
    * stays gone, and this reports the loss instead. A renewal can be in flight when its holder releases, and
    * one that recreated the key would leave it taken for a whole further lease with nobody holding it.
    *
-   * It never shortens a lease: the returned `expiresAt` is never earlier than the one passed in.
-   *
-   * The returned lease supersedes the one passed in. A backend may rotate the holder id here; the holder carries
-   * the new one from then on, release included. The fencing token stays the one the lease was acquired with.
+   * A call can arrive while an earlier one for the same lease is unanswered, and they can land in any order.
+   * `lease.expiresAt` can then be older than what is stored: the stored validity is what an extension never shortens.
    */
-  extend(lease: LockLease, ttl: Duration): Promise<LockLease | undefined>
+  extend(lease: LockLease, ttl: Duration): Promise<number | undefined>
 
   /** Releases the key only while the lease's holder id still matches. */
   release(lease: LockLease): Promise<void>

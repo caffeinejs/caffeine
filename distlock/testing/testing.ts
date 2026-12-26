@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 
-import { Millisecond, Second, type Duration } from '@caffeinejs/std/duration'
+import { Day, Millisecond, Second, type Duration } from '@caffeinejs/std/duration'
 
 import type { DistLockBackend, LockLease } from '../backend.js'
 import type { LockClock } from '../clock.js'
@@ -96,10 +96,10 @@ export interface DistLockBackendContractCase {
   run(): Promise<void>
 }
 
-function granted(lease: LockLease | undefined): LockLease {
-  assert.ok(lease !== undefined)
+function granted<T>(value: T | undefined): T {
+  assert.ok(value !== undefined)
 
-  return lease
+  return value
 }
 
 /**
@@ -189,39 +189,91 @@ export function distLockBackendContract(
     }),
 
     define(
-      'keeps a lease its holder extends past its first deadline, under the same key and fencing token',
-      async (h, key) => {
-        const { backend } = h
-        const lease = granted(await backend.tryAcquire(key, short))
-        const ext = granted(await backend.extend(lease, long))
+      'keeps keys apart that differ only in case, spaces, Unicode form or the last of 500 characters',
+      async ({ backend }, key) => {
+        const filled = key.padEnd(499, '中')
+        const keys = [
+          `${key}:k`,
+          `${key}:K`,
+          `${key}:k `,
+          ` ${key}:k`,
+          `${key}:\u00e9`,
+          `${key}:e\u0301`,
+          `${filled}a`,
+          `${filled}b`,
+        ]
+        const leases: LockLease[] = []
+        for (const k of keys) {
+          const lease = granted(await backend.tryAcquire(k, long))
+          assert.equal(lease.key, k)
+          leases.push(lease)
+        }
 
-        assert.equal(ext.key, key)
-        assert.equal(ext.fencingToken, lease.fencingToken)
-        assert.ok(Number.isFinite(ext.expiresAt))
-        // The acquisition was sent no later than `lease.expiresAt - short`, so a deadline the holder can rely on through
-        // the wait below lies past `past - short` after it. A backend may keep back a drift budget from the rest.
-        assert.ok(ext.expiresAt - lease.expiresAt > past - short)
+        for (const k of keys) {
+          assert.equal(await backend.tryAcquire(k, long), undefined)
+        }
 
-        await h.elapse(past)
-        assert.equal(await backend.tryAcquire(key, long), undefined)
-
-        await backend.release(ext)
-        const next = granted(await backend.tryAcquire(key, long))
-
-        await backend.release(next)
+        for (const lease of leases) {
+          await backend.release(lease)
+        }
       },
     ),
+
+    define('grants and extends a lease of 30 days', async (h, key) => {
+      const { backend } = h
+      const brief = granted(await backend.tryAcquire(`${key}:brief`, short))
+      const expiresAt = granted(await backend.extend(brief, 30 * Day))
+      const month = granted(await backend.tryAcquire(key, 30 * Day))
+
+      assert.ok(Number.isFinite(month.expiresAt))
+      assert.ok(Number.isFinite(expiresAt))
+      // A signed 32-bit number of milliseconds ends before 25 days; the rest of the 30 leaves room for a drift budget.
+      assert.ok(month.expiresAt - brief.expiresAt > 25 * Day)
+      assert.ok(expiresAt - brief.expiresAt > 25 * Day)
+
+      await h.elapse(past)
+      assert.equal(await backend.tryAcquire(key, long), undefined)
+      assert.equal(await backend.tryAcquire(`${key}:brief`, long), undefined)
+
+      await backend.release(month)
+      await backend.release(brief)
+    }),
+
+    define('keeps a lease its holder extends past its first deadline', async (h, key) => {
+      const { backend } = h
+      const lease = granted(await backend.tryAcquire(key, short))
+      const expiresAt = granted(await backend.extend(lease, long))
+
+      assert.ok(Number.isFinite(expiresAt))
+      // The acquisition was sent no later than `lease.expiresAt - short`, so a deadline the holder can rely on through
+      // the wait below lies past `past - short` after it. A backend may keep back a drift budget from the rest.
+      assert.ok(expiresAt - lease.expiresAt > past - short)
+
+      await h.elapse(past)
+      assert.equal(await backend.tryAcquire(key, long), undefined)
+
+      await backend.release(lease)
+      const next = granted(await backend.tryAcquire(key, long))
+
+      await backend.release(next)
+    }),
 
     define('does not shorten a lease it is asked to extend for less than it has left', async (h, key) => {
       const { backend } = h
       const lease = granted(await backend.tryAcquire(key, long))
-      const extended = granted(await backend.extend(lease, short))
+      const expiresAt = granted(await backend.extend(lease, short))
+      // An older extension that lands last carries the lease as first granted.
+      const stale = granted(await backend.tryAcquire(`${key}:stale`, short))
+      granted(await backend.extend(stale, long))
+      granted(await backend.extend(stale, short))
       await h.elapse(past)
 
-      assert.ok(extended.expiresAt >= lease.expiresAt)
+      assert.ok(expiresAt >= lease.expiresAt)
       assert.equal(await backend.tryAcquire(key, long), undefined)
+      assert.equal(await backend.tryAcquire(`${key}:stale`, long), undefined)
 
-      await backend.release(extended)
+      await backend.release(lease)
+      await backend.release(stale)
     }),
 
     define('refuses to extend or release for a holder whose lease ran out and was taken over', async (h, key) => {
@@ -266,15 +318,6 @@ export function distLockBackendContract(
       assert.ok(second.fencingToken > first.fencingToken)
 
       await backend.release(second)
-    }),
-
-    define('keeps the fencing token a lease was acquired with when it extends', async ({ backend }, key) => {
-      const lease = granted(await backend.tryAcquire(key, long))
-      const extended = granted(await backend.extend(lease, long))
-
-      assert.equal(extended.fencingToken, lease.fencingToken)
-
-      await backend.release(extended)
     }),
 
     define('gives the holder that takes over a lapsed key a greater fencing token', async (h, key) => {
