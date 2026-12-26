@@ -74,7 +74,7 @@ scoped.get('/rethrown').catchBy([Rethrowing]).handler(throwing(new ErrRouteLevel
 const plain = new Router('/p')
 plain.get('/conflict-body').handler(throwing(new ErrHTTPConflict('taken', { body: { taken: true } })))
 plain.get('/forbidden-response').handler(throwing(new ErrHTTPForbidden('no', { body: new Response('denied') })))
-plain.get('/teapot').handler(throwing(Object.assign(new Error('short and stout'), { statusCode: 418 })))
+plain.get('/teapot').handler(throwing(Object.assign(new Error('short and stout'), { statusCode: 418, expose: true })))
 plain.get('/internal').handler(throwing(new Error('db password is hunter2')))
 plain.get('/public').handler(
   throwing(
@@ -86,9 +86,32 @@ plain.get('/public').handler(
   ),
 )
 
+plain.get('/status-only').handler(throwing(Object.assign(new Error('no order 7'), { status: 404, expose: true })))
+plain.get('/public-exposed').handler(
+  throwing(
+    Object.assign(new Error('no row in orders_eu'), {
+      statusCode: 404,
+      expose: true,
+      code: 'ERR_ORDER',
+      publicMessage: 'No such order',
+    }),
+  ),
+)
+
+// What a failed call to another service carries is that service's: no answer of this application.
+const failedCall = (fields: object) => throwing(Object.assign(new Error('GET http://10.0.0.5/users/7 failed'), fields))
+const upstream = new Router('/u')
+upstream.get('/status').handler(failedCall({ status: 404, code: 'ERR_FETCHY_HTTP' }))
+upstream.get('/headers').handler(failedCall({ statusCode: 401, headers: { 'set-cookie': 'sid=upstream' } }))
+upstream.get('/hidden').handler(failedCall({ statusCode: 404, expose: false }))
+upstream.get('/truthy').handler(failedCall({ statusCode: 404, expose: 'true' }))
+upstream
+  .get('/exposed-5xx')
+  .handler(failedCall({ statusCode: 503, expose: true, headers: { 'set-cookie': 'sid=upstream' } }))
+
 const app = createWebApplication()
   .errorHandling(e => e.globalHandlers(GlobalHandler))
-  .mount(scoped, plain)
+  .mount(scoped, plain, upstream)
 
 beforeAll(async () => {
   await app.bootstrap()
@@ -101,6 +124,27 @@ afterAll(async () => {
 async function json(path: string): Promise<{ status: number; body: Record<string, unknown> }> {
   const res = await app.request(path)
   return { status: res.status, body: (await res.json()) as Record<string, unknown> }
+}
+
+/** The answer to a request whose handler throws `err`, and the level of each line that logged it. */
+async function logged(err: Error): Promise<{ status: number; body: Record<string, unknown>; levels: string[] }> {
+  const levels: string[] = []
+  const at = (level: string) => (fields: unknown) => {
+    if ((fields as { err?: unknown }).err === err) {
+      levels.push(level)
+    }
+  }
+  const logging = createWebApplication()
+    .logger(b => b.use({ ...newNoopLogger(), info: at('info'), error: at('error') }))
+    .mount(new Router('/orders').get('/').handler(throwing(err)))
+  await logging.bootstrap()
+
+  try {
+    const res = await logging.request('/orders')
+    return { status: res.status, body: (await res.json()) as Record<string, unknown>, levels }
+  } finally {
+    await logging.close()
+  }
 }
 
 describe('answerError', () => {
@@ -136,15 +180,40 @@ describe('answerError', () => {
     expect(await res.text()).toBe('denied')
   })
 
-  it('answers a 4xx error with its message, under the code of its status', async () => {
+  it('answers a 4xx error that exposes its message with that message, under the code of its status', async () => {
     const { status, body } = await json('/p/teapot')
 
     expect(status).toBe(418)
     expect(body).toMatchObject({ code: 'ERR_HTTP_IM_A_TEAPOT', detail: 'short and stout' })
   })
 
+  it('answers a 4xx error that exposes its message under its `status` when it has no `statusCode`', async () => {
+    const { status, body } = await json('/p/status-only')
+
+    expect(status).toBe(404)
+    expect(body).toMatchObject({ code: 'ERR_HTTP_NOT_FOUND', detail: 'no order 7' })
+  })
+
+  // The constructors of http-errors, such as NotFound, put the three fields on their prototype.
+  it("answers an http-errors class as the caller's mistake, and logs it as information", async () => {
+    class NotFoundError extends Error {}
+    Object.assign(NotFoundError.prototype, { status: 404, statusCode: 404, expose: true })
+
+    const { status, body, levels } = await logged(new NotFoundError('no order 7'))
+
+    expect(status).toBe(404)
+    expect(body).toMatchObject({ code: 'ERR_HTTP_NOT_FOUND', detail: 'no order 7' })
+    expect(levels).toEqual(['info'])
+  })
+
+  it("logs the 4xx of a failed call as a fault, not as the caller's mistake", async () => {
+    const { levels } = await logged(Object.assign(new Error('GET http://10.0.0.5/users/7 failed'), { status: 404 }))
+
+    expect(levels).toEqual(['error'])
+  })
+
   // The message was written for the log, not for whoever sent the request.
-  it('answers a 5xx error with its status alone', async () => {
+  it('answers 500 for an error with no status, and nothing of its message', async () => {
     const { status, body } = await json('/p/internal')
 
     expect(status).toBe(500)
@@ -152,12 +221,33 @@ describe('answerError', () => {
     expect(JSON.stringify(body)).not.toContain('hunter2')
   })
 
+  it.each(['/u/status', '/u/headers', '/u/hidden', '/u/truthy', '/u/exposed-5xx'])(
+    'answers 500, and nothing the error carries, when it was not made to be answered: %s',
+    async path => {
+      const res = await app.request(path)
+      const text = await res.text()
+
+      expect(res.status).toBe(500)
+      expect(res.headers.get('set-cookie')).toBe(null)
+      expect(JSON.parse(text)).toMatchObject({ status: 500, code: 'ERR_INTERNAL' })
+      expect(text).not.toContain('10.0.0.5')
+    },
+  )
+
   it('answers an error with a public message with that message, never the logged one', async () => {
     const { status, body } = await json('/p/public')
 
     expect(status).toBe(502)
     expect(body).toMatchObject({ code: 'ERR_IDP', detail: 'Sign-in is unavailable' })
     expect(JSON.stringify(body)).not.toContain('idp.internal')
+  })
+
+  it('answers an error with a public message with that message, though it also exposes its own', async () => {
+    const { status, body } = await json('/p/public-exposed')
+
+    expect(status).toBe(404)
+    expect(body).toMatchObject({ code: 'ERR_ORDER', detail: 'No such order' })
+    expect(JSON.stringify(body)).not.toContain('orders_eu')
   })
 })
 

@@ -77,7 +77,7 @@ export function hasPublicMessage(err: Error): err is ErrorWithPublicMessage {
   )
 }
 
-// The status an error answers with: `statusCode`, then `status`, and only a value that is already an error and that a
+// The status an error carries: `statusCode`, then `status`, and only a value that is already an error and that a
 // runtime sends, an integer from 400 to 599; 500 otherwise.
 export function errorStatus(err: Error): number {
   const candidate = err as Partial<{ statusCode: number; status: number }>
