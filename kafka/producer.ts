@@ -11,7 +11,6 @@ import {
   type ProduceResult,
   ProducerStream,
   producerStreamOptionsValidator,
-  type ProducerStreamOptions,
   type SendOptions as LibrarySendOptions,
 } from '@platformatic/kafka'
 
@@ -34,22 +33,6 @@ export type SendOptions = Omit<KafkaOutboundMessage, 'topic' | 'value'> & KafkaP
 
 type LibraryProduceOptions = ProduceOptions<string, unknown, string, KafkaHeaderValue | undefined>
 type LibraryStream = ProducerStream<string, unknown, string, KafkaHeaderValue | undefined>
-type LibraryStreamOptions = ProducerStreamOptions<string, unknown, string, KafkaHeaderValue | undefined>
-type BatchSend = (
-  options: LibrarySendOptions<string, unknown, string, KafkaHeaderValue | undefined>,
-  callback: CallbackWithPromise<ProduceResult>,
-) => void
-
-// The library's stream, sending each batch through `send` while `producer` is the library producer it was opened on.
-class BatchStream extends ProducerStream<string, unknown, string, KafkaHeaderValue | undefined> {
-  constructor(producer: LibraryProducer, send: BatchSend, options: LibraryStreamOptions) {
-    super({ send, producer } as unknown as LibraryProducer, options)
-  }
-
-  override get producer(): LibraryProducer {
-    return (super.producer as unknown as { producer: LibraryProducer }).producer
-  }
-}
 
 // What the library's producer gets. A tracer writes its headers in place, only a plain object carries them, and
 // `@platformatic/kafka-opentelemetry` throws on a null key: under one, the producer gets copies, so the caller's
@@ -170,17 +153,18 @@ export class KafkaProducer {
     producer[kValidateOptions](converted, producerStreamOptionsValidator, '/options')
     // The library sends a batch from whichever write or timer flushes it: each runs where the stream was opened instead.
     const opened = AsyncLocalStorage.snapshot()
-    const stream = new BatchStream(
-      producer,
-      (sendOptions, callback) => {
-        const { messages, ...rest } = sendOptions
-        opened(() => this.#send(messages as KafkaOutboundMessage[], rest, producer)).then(
-          result => callback(null, result),
-          (error: Error) => callback(error),
-        )
-      },
-      converted,
-    )
+    const send = (
+      { messages, ...rest }: LibrarySendOptions<string, unknown, string, KafkaHeaderValue | undefined>,
+      callback: CallbackWithPromise<ProduceResult>,
+    ): void => {
+      opened(() => this.#send(messages as KafkaOutboundMessage[], rest, producer)).then(
+        result => callback(null, result),
+        (error: Error) => callback(error),
+      )
+    }
+    // The library's stream only calls `send` on its producer, so it gets ours. `stream.producer` is still the real one.
+    const stream = new ProducerStream({ send } as unknown as LibraryProducer, converted)
+    Object.defineProperty(stream, 'producer', { value: producer })
     this.#streams.add(stream)
     stream.once('close', () => this.#streams.delete(stream))
     return stream

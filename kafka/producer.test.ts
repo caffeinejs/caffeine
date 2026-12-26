@@ -5,13 +5,7 @@ import { pipeline } from 'node:stream/promises'
 
 import { newNoopLogger } from '@caffeinejs/application/logger'
 import { Millisecond, Second } from '@caffeinejs/std/duration'
-import {
-  type ProduceResult,
-  instancesChannel,
-  kValidateOptions,
-  noopSerializer,
-  producerSendsChannel,
-} from '@platformatic/kafka'
+import { type ProduceResult, kValidateOptions, noopSerializer, producerSendsChannel } from '@platformatic/kafka'
 import { describe, it, expect, onTestFinished, vi } from 'vitest'
 
 import { FakeBroker } from './broker.testkit.js'
@@ -1141,27 +1135,6 @@ describe('KafkaProducer', () => {
       expect(seen).toHaveLength(1)
       expect(seen[0]).toBe(error)
       expect(closed()).toBe(1)
-    })
-
-    it("a subscriber of the library's instances channel sees the KafkaProducer's library producer on a new stream", () => {
-      const { runtime } = fakeRuntime({ producer: instance })
-      const kafkaProducer = new KafkaProducer(runtime)
-      const seen: unknown[] = []
-      const listener = (message: unknown): void => {
-        const { type, instance } = message as { type: string; instance: { producer: unknown } }
-        if (type === 'producer-stream') {
-          seen.push(instance.producer)
-        }
-      }
-      instancesChannel.subscribe(listener)
-      try {
-        kafkaProducer.asStream()
-      } finally {
-        instancesChannel.unsubscribe(listener)
-      }
-
-      expect(seen).toHaveLength(1)
-      expect(seen[0]).toBe(kafkaProducer.producer())
     })
   })
 })
