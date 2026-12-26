@@ -3,7 +3,7 @@ import { HealthIndicator, type HealthReport, up } from '@caffeinejs/application/
 import { describe, expect, it } from 'vitest'
 
 import { KafkaWithClients } from './broker.testkit.js'
-import type { ConsumerClient, KafkaClients, ProducerClient } from './config.js'
+import type { ConsumerClient, KafkaClients, LibraryProducer } from './config.js'
 import type { KafkaContainerStatus } from './consumer/consumer.js'
 import { KafkaHealthIndicator } from './health.js'
 import { IKafkaListenerContainer } from './symbols.js'
@@ -55,7 +55,7 @@ describe('KafkaHealthIndicator', () => {
 })
 
 function noopClients(): KafkaClients {
-  const producer: ProducerClient = { send: () => Promise.resolve({}), close: () => Promise.resolve() }
+  const producer = { send: () => Promise.resolve({}), close: () => Promise.resolve() } as unknown as LibraryProducer
   const consumer: ConsumerClient = {
     consume: () =>
       Promise.resolve(Object.assign({ async *[Symbol.asyncIterator]() {} }, { close: () => Promise.resolve() })),

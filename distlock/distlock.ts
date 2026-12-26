@@ -71,10 +71,10 @@ export interface Lock {
 
   /**
    * Extends the lease to at least `ttl` from now; a lease with more time left keeps it. Without `ttl`, the lease's
-   * duration when the extension is sent: the one it was acquired with, or the last an explicit extend asked for. To
-   * give the key up early, `release()` it.
+   * duration when the extension is sent: the one it was acquired with, or that of the explicit extend that landed last.
+   * To give the key up early, `release()` it.
    *
-   * Waits for an extension already on the wire before it sends.
+   * Waits for an extension already on the wire to be answered or to time out before it sends.
    *
    * `false` means the lock was already `lost`, so whatever the critical section is doing is no longer
    * protected.
@@ -90,10 +90,14 @@ export interface Lock {
    * took is left alone. Does nothing once the `once` action this lock was handed to has ended. Releasing twice is
    * harmless.
    *
+   * It resolves `true` when this call freed the key, and `false` otherwise: the lease had been lost, the lock was
+   * released already, or the `once` action it was handed to has ended. A loss that the release is the first to find is
+   * reported as a `lost` event.
+   *
    * @throws ErrLockBackendTimeout when the backend does not answer within `backendTimeout`. The key may or may not
    *   have been released.
    */
-  release(): Promise<void>
+  release(): Promise<boolean>
 
   [Symbol.asyncDispose](): Promise<void>
 }
@@ -200,7 +204,8 @@ export interface DistLock {
 
   /**
    * Acquires the key, runs the action, and releases in a `finally`, on success and on throw alike. A release that
-   * fails is logged and does not change what the call resolves or rejects with.
+   * fails is logged and does not change what the call resolves or rejects with, and neither does one that finds the key
+   * gone, which is reported as a `lost` event.
    *
    * @throws ErrDistLockConfiguration when the key is empty, `ttl` is not a finite duration above 0, `wait` or
    *   `retryDelay` is negative or not finite, or `retryDelay` is longer than a timer can wait.
@@ -323,9 +328,10 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
    * A `once` window is left standing, or the next replica up would redo the work. It is no longer renewed, and an
    * action still running under it is told when its lease runs out: its signal aborts at the deadline.
    *
-   * It waits for the releases it sends, and for the extensions and the hand-backs on the wire, for at most twice
-   * `backendTimeout`. It does not wait for a release a holder had already sent, nor for an extension of a `once` window
-   * that does not renew. A release that fails is logged, and its key is left to its lease.
+   * It waits for the releases it sends, for the extensions on the wire that have not timed out, and for the hand-backs
+   * on the wire, for at most twice `backendTimeout`. It does not wait for a release a holder had already sent, nor for
+   * an extension of a `once` window that does not renew. A release that fails is logged, and its key is left to its
+   * lease.
    *
    * Once this resolves the service starts no write of its own, except to hand back a key the backend grants to an
    * attempt still on the wire. What a `once` action still running does goes out too: its own `extend()` or `release()`,
@@ -672,9 +678,10 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
     try {
       return await fn(lock)
     } finally {
-      settleHold(ctx, lock, this.#clock.now())
+      const ended = this.#clock.now()
       // What the action did is what the caller asked about, its result or its failure. A release that fails was logged.
       await lock.release().catch(() => undefined)
+      settleHold(ctx, lock, ended)
     }
   }
 
@@ -715,7 +722,6 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
     try {
       result = await fn(lock)
     } catch (error) {
-      const lapsed = lock.lapsed
       const keep = options.releaseOnError === false
       // A release reports a lapse of its own; only a key left standing needs this call to say so.
       const warn = keep && lock.lapsedUnreported
@@ -726,7 +732,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
         await lock.release().catch(() => undefined)
       }
 
-      this.#settleOnce(ctx, key, 'failed', lock, lapsed, warn)
+      this.#settleOnce(ctx, key, 'failed', lock, lock.lapsed, warn)
       throw error
     }
 

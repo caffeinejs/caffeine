@@ -126,6 +126,7 @@ routes.get('/stream-number').handler(
   () =>
     new ReadableStream({
       start(controller) {
+        controller.enqueue('ok')
         controller.enqueue(1)
         controller.close()
       },
@@ -1081,6 +1082,7 @@ describe('a Node stream answer read as web bytes', () => {
   const sources: Readable[] = []
   const source = (): Readable => {
     const stream = new Readable({ read() {} })
+    stream.push('first')
     sources.push(stream)
     return stream
   }
@@ -1537,7 +1539,7 @@ describe('an iterable answer, sent chunk by chunk', () => {
     await released.promise
   })
 
-  it('sends a generator given to ctx.body under the declared type, or octet-stream, without reading ahead', async () => {
+  it('sends a generator given to ctx.body under the declared type, or octet-stream', async () => {
     const res = await get('/ctx-body-gen')
 
     expect(res.headers.get('content-type')).toBe(OCTET)
@@ -1565,24 +1567,30 @@ describe('an iterable answer, sent chunk by chunk', () => {
     expect(await res.text()).toBe('ab')
   })
 
-  it('answers through ctx.body before the source has its first chunk', async () => {
-    // Its first chunk exists only once the test lets it go: a `ctx.body` that read ahead would hold the head until then.
+  it('waits for the first chunk of a source given to ctx.body, and takes no content type from it', async () => {
+    const reading = Promise.withResolvers<void>()
     const held = Promise.withResolvers<void>()
     const router = new Router('/s')
     router.get('/ctx-body-held').handler(ctx => {
       ctx.body(
         (async function* () {
+          reading.resolve()
           await held.promise
           yield 'a'
         })(),
       )
     })
     const { request } = await serve(router)
+    let answered = false
 
-    const res = await request('/s/ctx-body-held')
+    const pending = Promise.resolve(request('/s/ctx-body-held')).finally(() => (answered = true))
+    await reading.promise
+    await new Promise(resolve => setImmediate(resolve))
+    expect(answered).toBe(false)
+    held.resolve()
+    const res = await pending
 
     expect(res.headers.get('content-type')).toBe(OCTET)
-    held.resolve()
     expect(await res.text()).toBe('a')
   })
 
@@ -1607,7 +1615,7 @@ describe('an iterable answer, sent chunk by chunk', () => {
     expect(cursor!.reads).toBe(1)
   })
 
-  it('releases a cursor given to ctx.body when an onSend hook answers in its place, without reading it', async () => {
+  it('releases a cursor given to ctx.body when an onSend hook answers in its place, read to its first chunk', async () => {
     const released = Promise.withResolvers<void>()
     let cursor: SelfCursor | undefined
     const router = new Router('/s')
@@ -1623,10 +1631,10 @@ describe('an iterable answer, sent chunk by chunk', () => {
 
     expect(await res.text()).toBe('replaced')
     await released.promise
-    expect(cursor!.reads).toBe(0)
+    expect(cursor!.reads).toBe(1)
   })
 
-  it('never opens an iterable given to ctx.body when an onSend hook answers in its place', async () => {
+  it('opens an iterable given to ctx.body once, though an onSend hook answers in its place', async () => {
     let opened = 0
     const router = new Router('/s')
     router
@@ -1645,7 +1653,7 @@ describe('an iterable answer, sent chunk by chunk', () => {
     const res = await request('/s/ctx-body-iterable-replaced')
 
     expect(await res.text()).toBe('replaced')
-    expect(opened).toBe(0)
+    expect(opened).toBe(1)
   })
 
   it('closes a stream it waits on for the first chunk when the client leaves', async () => {
@@ -2313,7 +2321,7 @@ describe('an iterable answer, sent chunk by chunk', () => {
 
     const res = await request('/s/ctx-body-no-open')
 
-    await expect(res.text()).rejects.toThrow()
+    expect(res.status).toBe(500)
     await returned.promise
   })
 
@@ -2411,7 +2419,7 @@ describe('an iterable answer, sent chunk by chunk', () => {
 
     const res = await request('/s/ctx-body-closed')
 
-    await expect(res.text()).rejects.toThrow()
+    expect(res.status).toBe(500)
     expect(logged).toHaveBeenCalledWith(
       expect.objectContaining({ err: expect.objectContaining({ message: 'closed' }) }),
       'Cannot finish the response body: its source failed',

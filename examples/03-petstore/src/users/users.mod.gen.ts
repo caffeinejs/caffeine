@@ -2,7 +2,7 @@
 // Regenerate: caffeine generate modules
 
 import { mod, type Module } from '@caffeinejs/di'
-import { utilModule } from '../util/util.gen.mod.js'
+import { utilModule } from '../util/util.mod.gen.js'
 import { UsersController } from './users.controller.js'
 import { UsersRepository } from './users.repository.js'
 

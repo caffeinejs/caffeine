@@ -9,8 +9,8 @@ import { KafkaHandler } from '../../decorators/kafka_handler.js'
 import { KafkaListener } from '../../decorators/kafka_listener.js'
 import { KafkaParams } from '../../decorators/kafka_params.js'
 import { KafkaRetry } from '../../decorators/kafka_retry.js'
+import { KafkaProducer } from '../../producer.js'
 import { RetryHeaders } from '../../symbols.js'
-import { KafkaTemplate } from '../../template.js'
 import { retryTopics } from '../retry.js'
 
 type SentHeaders = Map<string, KafkaHeaderValue | undefined>
@@ -154,7 +154,7 @@ describe('non-blocking retry topics (end to end)', () => {
     const built = app
     await built.run()
 
-    await built.container.get<KafkaTemplate>(KafkaTemplate).send('flow', { x: 1 })
+    await built.container.get<KafkaProducer>(KafkaProducer).send('flow', { x: 1 })
 
     expect(await flowState.done.promise).toBe(3)
     // The record was forwarded through both retry tiers, not retried in place on the main topic.
@@ -173,7 +173,7 @@ describe('non-blocking retry topics (end to end)', () => {
     const built = app
     await built.run()
 
-    await built.container.get<KafkaTemplate>(KafkaTemplate).send('poison', { x: 1 })
+    await built.container.get<KafkaProducer>(KafkaProducer).send('poison', { x: 1 })
     await poisonSeen.promise
 
     const [dlt] = await broker.sentTo('poison-nb-group.DLT', 1)

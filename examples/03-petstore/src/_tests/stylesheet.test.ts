@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { createContainer } from '../app.container.js'
 import { type PetstoreApp, buildApp } from '../app.js'
-import { rootModule } from '../root.gen.mod.js'
+import { rootModule } from '../root.mod.gen.js'
 
 // The pages link `site.css` at the fingerprinted URL `assetURL` builds, so a browser may keep it for a year: that URL
 // has to answer, and with the bytes cached as immutable.

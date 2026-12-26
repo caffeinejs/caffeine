@@ -175,6 +175,47 @@ describe('TestContainer', function () {
 
       expect(ctrl.message).toBe('overridden')
     })
+
+    it('replaces a base class another binding extends', async function () {
+      abstract class Base {}
+      class Sub extends Base {}
+      class Mock extends Base {}
+      const mock = new Mock()
+
+      const source = new CaffeineIoC({ decorators: false })
+      source.bind(Sub, t => t.toSelf().extends(Base))
+      const di = new TestContainer(source).override(Base, b => b.toValue(mock)).build()
+      await di.init()
+
+      expect(di.get(Base)).toBe(mock)
+      expect(di.get(Sub)).toBeInstanceOf(Sub)
+    })
+
+    it('replaces a name another binding has', async function () {
+      abstract class Base {
+        abstract kind(): string
+      }
+      class Sub extends Base {
+        kind(): string {
+          return 'sub'
+        }
+      }
+      class Mock extends Base {
+        kind(): string {
+          return 'mock'
+        }
+      }
+      const mock = new Mock()
+      const kName = token<Base>(Symbol('test-container-name'))
+
+      const source = new CaffeineIoC({ decorators: false })
+      source.bind(Sub, t => t.toSelf().names(kName))
+      const di = new TestContainer(source).override(kName, b => b.toValue(mock)).build()
+      await di.init()
+
+      expect(di.get(kName)).toBe(mock)
+      expect(di.get(Sub)).toBeInstanceOf(Sub)
+    })
   })
 
   describe('isolate()', function () {
@@ -390,11 +431,13 @@ describe('TestContainer', function () {
       expect(di.get(Service).validator).toBeInstanceOf(ValidatorA)
     })
 
-    it('keeps the replacement of a member that was rebound', async function () {
+    it('keeps the replacement of a member it collects', async function () {
       const replacement = new ValidatorB()
       const base = source(t => t.toSelf([$i.labeled<object>(kCheck)]))
-      base.rebind(ValidatorB, t => t.toValue(replacement).labels(kCheck))
-      const di = new TestContainer(base).focus(Form).build()
+      const di = new TestContainer(base)
+        .focus(Form)
+        .override(ValidatorB, t => t.toValue(replacement).labels(kCheck))
+        .build()
       await di.init()
 
       const { validators } = di.get(Form)

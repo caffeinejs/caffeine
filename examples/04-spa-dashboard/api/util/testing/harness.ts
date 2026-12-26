@@ -2,7 +2,7 @@ import type { WebApplication } from '@caffeinejs/http'
 
 import { createContainer } from '../../app.container.js'
 import { buildApp } from '../../app.js'
-import { rootModule } from '../../root.gen.mod.js'
+import { rootModule } from '../../root.mod.gen.js'
 
 // The header sets a browser sends. They mirror `static/_tests/scenarios/_headers.ts` and the e2e browser
 // simulator, because what counts as a navigation is the one thing the authentication scheme and

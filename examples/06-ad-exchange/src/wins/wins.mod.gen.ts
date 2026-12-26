@@ -2,7 +2,7 @@
 // Regenerate: caffeine generate modules
 
 import { mod, type Module } from '@caffeinejs/di'
-import { dspsModule } from '../dsps/dsps.gen.mod.js'
+import { dspsModule } from '../dsps/dsps.mod.gen.js'
 import { WinNotifier } from './win.notifier.js'
 
 export const winsModule: Module = mod({

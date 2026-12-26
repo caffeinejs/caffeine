@@ -17,12 +17,16 @@ interface Streamed {
 
 function nodeStream(): Streamed {
   const body = new Readable({ read() {} })
+  body.push('first')
   return { body, closed: () => body.destroyed }
 }
 
 function webStream(cancel?: () => void): Streamed {
   let closed = false
   const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue('first')
+    },
     cancel() {
       closed = true
       cancel?.()

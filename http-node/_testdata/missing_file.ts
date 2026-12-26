@@ -17,6 +17,7 @@ function missing(): ReadStream {
 }
 
 const routes = new Router('/')
+routes.get('/plain').handler(missing)
 routes.get('/head').handler(missing)
 routes.get('/no-content').handler(ctx => {
   ctx.status(204)

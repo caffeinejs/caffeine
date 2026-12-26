@@ -62,21 +62,21 @@ describe('generateModuleGraph()', () => {
     expect(result.changed).toBe(true)
     expect(result.modules).toBe(5)
 
-    const orders = await Bun.file(join(dir, 'src/orders/orders.gen.mod.ts')).text()
-    const users = await Bun.file(join(dir, 'src/users/users.gen.mod.ts')).text()
-    const db = await Bun.file(join(dir, 'src/libs/db/db.gen.mod.ts')).text()
-    const cache = await Bun.file(join(dir, 'src/libs/cache/cache.gen.mod.ts')).text()
-    const app = await Bun.file(join(dir, 'src/app.gen.mod.ts')).text()
-    const root = await Bun.file(join(dir, 'src/root.gen.mod.ts')).text()
+    const orders = await Bun.file(join(dir, 'src/orders/orders.mod.gen.ts')).text()
+    const users = await Bun.file(join(dir, 'src/users/users.mod.gen.ts')).text()
+    const db = await Bun.file(join(dir, 'src/libs/db/db.mod.gen.ts')).text()
+    const cache = await Bun.file(join(dir, 'src/libs/cache/cache.mod.gen.ts')).text()
+    const app = await Bun.file(join(dir, 'src/app.mod.gen.ts')).text()
+    const root = await Bun.file(join(dir, 'src/root.mod.gen.ts')).text()
 
-    expect(await Bun.file(join(dir, 'src/libs/libs.gen.mod.ts')).exists()).toBe(false)
+    expect(await Bun.file(join(dir, 'src/libs/libs.mod.gen.ts')).exists()).toBe(false)
     expect(await Bun.file(join(dir, 'src/orders/orders.mod.ts')).text()).toContain('extraOrdersModule')
 
     expect(orders).toContain("import { OrderService } from './order.service.js'")
     expect(orders).not.toContain("import './order.service.js'")
-    expect(orders).toContain("import { usersModule } from '../users/users.gen.mod.js'")
+    expect(orders).toContain("import { usersModule } from '../users/users.mod.gen.js'")
     expect(orders).toContain("import { extraOrdersModule } from './orders.mod.js'")
-    expect(orders.indexOf("'../users/users.gen.mod.js'")).toBeLessThan(orders.indexOf("'./order.service.js'"))
+    expect(orders.indexOf("'../users/users.mod.gen.js'")).toBeLessThan(orders.indexOf("'./order.service.js'"))
     expect(orders.indexOf("'./order.service.js'")).toBeLessThan(orders.indexOf("'./orders.mod.js'"))
     expect(orders).toContain(['  needs: () => [', '    usersModule,', '    extraOrdersModule,', '  ],'].join('\n'))
     expect(orders).toContain(['  provides: () => [', '    OrderService,', '  ],'].join('\n'))
@@ -134,7 +134,7 @@ describe('generateModuleGraph()', () => {
     })
 
     expect(await Bun.file(join(dir, 'src/orders/orders.mod.ts')).text()).toBe(handwritten)
-    expect(await Bun.file(join(dir, 'src/orders/orders.gen.mod.ts')).exists()).toBe(true)
+    expect(await Bun.file(join(dir, 'src/orders/orders.mod.gen.ts')).exists()).toBe(true)
   })
 
   it('warns and skips a decorated class that has no named export', async () => {
@@ -158,7 +158,7 @@ describe('generateModuleGraph()', () => {
       '[caffeine] skipped decorated class "Hidden" in "src/orders/hidden.ts": it is not exported',
     ])
 
-    const orders = await Bun.file(join(dir, 'src/orders/orders.gen.mod.ts')).text()
+    const orders = await Bun.file(join(dir, 'src/orders/orders.mod.gen.ts')).text()
     expect(orders).toContain(['  provides: () => [', '    OrderService,', '  ],'].join('\n'))
     expect(orders).not.toContain('Hidden')
     expect(orders).not.toContain('./hidden.js')
@@ -187,7 +187,7 @@ describe('generateModuleGraph()', () => {
 
     expect(warnings).toEqual([])
 
-    const orders = await Bun.file(join(dir, 'src/orders/orders.gen.mod.ts')).text()
+    const orders = await Bun.file(join(dir, 'src/orders/orders.mod.gen.ts')).text()
     expect(orders).toContain(['  provides: () => [', '    OrderController,', '  ],'].join('\n'))
     expect(orders).not.toContain('OrderEntity')
     expect(orders).not.toContain('./order.entity.js')
@@ -213,7 +213,7 @@ describe('generateModuleGraph()', () => {
     expect(warnings).toEqual([
       '[caffeine] skipped decorated class "Local" in "src/orders/local.ts": "@Injectable" is not imported from a Caffeine package',
     ])
-    expect(await Bun.file(join(dir, 'src/orders/orders.gen.mod.ts')).text()).not.toContain('Local')
+    expect(await Bun.file(join(dir, 'src/orders/orders.mod.gen.ts')).text()).not.toContain('Local')
   })
 
   it('drops files deeper than maxDepth', async () => {
@@ -229,9 +229,9 @@ describe('generateModuleGraph()', () => {
       config: { include: ['src/**/*.ts'], root: 'src', maxDepth: 1 },
     })
 
-    expect(await Bun.file(join(dir, 'src/orders/orders.gen.mod.ts')).exists()).toBe(true)
-    expect(await Bun.file(join(dir, 'src/a/a.gen.mod.ts')).exists()).toBe(false)
-    const root = await Bun.file(join(dir, 'src/root.gen.mod.ts')).text()
+    expect(await Bun.file(join(dir, 'src/orders/orders.mod.gen.ts')).exists()).toBe(true)
+    expect(await Bun.file(join(dir, 'src/a/a.mod.gen.ts')).exists()).toBe(false)
+    const root = await Bun.file(join(dir, 'src/root.mod.gen.ts')).text()
     expect(root).not.toContain('deep')
   })
 
@@ -251,7 +251,7 @@ describe('generateModuleGraph()', () => {
       },
     })
 
-    const orders = await Bun.file(join(dir, 'src/orders/orders.gen.mod.ts')).text()
+    const orders = await Bun.file(join(dir, 'src/orders/orders.mod.gen.ts')).text()
     expect(orders).toContain("name: 'ORDERS'")
     expect(orders).toContain('export const ordersModule')
   })
@@ -279,7 +279,7 @@ describe('generateModuleGraph()', () => {
 
     await generateModuleGraph({ cwd: dir, config: { include: ['src/**/*.ts'], root: 'src' } })
 
-    const orders = await Bun.file(join(dir, 'src/orders/orders.gen.mod.ts')).text()
+    const orders = await Bun.file(join(dir, 'src/orders/orders.mod.gen.ts')).text()
     expect(orders).toContain(['  needs: () => [', '    appModule,', '  ],'].join('\n'))
     // The generated import is still a relative path — the alias never leaks into the output.
     expect(orders).toContain("import { OrderService } from './order.service.js'")
@@ -296,7 +296,7 @@ describe('generateModuleGraph()', () => {
 
     await generateModuleGraph({ cwd: dir, config: { include: ['src/**/*.ts'], root: 'src' } })
 
-    const orders = await Bun.file(join(dir, 'src/orders/orders.gen.mod.ts')).text()
+    const orders = await Bun.file(join(dir, 'src/orders/orders.mod.gen.ts')).text()
     expect(orders).not.toContain('needs:')
   })
 
@@ -311,9 +311,9 @@ describe('generateModuleGraph()', () => {
     const result = await generateModuleGraph({ cwd: dir, config: { include: ['**/*.ts'], root } })
 
     expect(result.modules).toBe(2)
-    const orders = await Bun.file(join(dir, 'orders/orders.gen.mod.ts')).text()
-    expect(orders).toContain("import { usersModule } from '../users/users.gen.mod.js'")
-    const rootModule = await Bun.file(join(dir, 'root.gen.mod.ts')).text()
+    const orders = await Bun.file(join(dir, 'orders/orders.mod.gen.ts')).text()
+    expect(orders).toContain("import { usersModule } from '../users/users.mod.gen.js'")
+    const rootModule = await Bun.file(join(dir, 'root.mod.gen.ts')).text()
     expect(rootModule).toContain(['  provides: () => [', '    ordersModule,', '    usersModule,', '  ],'].join('\n'))
   })
 
@@ -330,8 +330,8 @@ describe('generateModuleGraph()', () => {
     const result = await generateModuleGraph({ cwd: dir, config: { include: ['src/**/*.ts'], root: root(dir) } })
 
     expect(result.modules).toBe(1)
-    expect(await Bun.file(join(dir, 'src/orders/orders.gen.mod.ts')).exists()).toBe(true)
-    expect(await Bun.file(join(dir, 'src/root.gen.mod.ts')).exists()).toBe(true)
+    expect(await Bun.file(join(dir, 'src/orders/orders.mod.gen.ts')).exists()).toBe(true)
+    expect(await Bun.file(join(dir, 'src/root.mod.gen.ts')).exists()).toBe(true)
   })
 
   it('matches include globs spelled with ./ against a root spelled the same way', async () => {
@@ -344,7 +344,7 @@ describe('generateModuleGraph()', () => {
     const result = await generateModuleGraph({ cwd: dir, config: { include: ['./src/**/*.ts'], root: './src' } })
 
     expect(result.modules).toBe(1)
-    expect(await Bun.file(join(dir, 'src/orders/orders.gen.mod.ts')).exists()).toBe(true)
+    expect(await Bun.file(join(dir, 'src/orders/orders.mod.gen.ts')).exists()).toBe(true)
   })
 
   it('keeps an excluded file out when another include glob spells its folder with ./', async () => {
@@ -360,7 +360,7 @@ describe('generateModuleGraph()', () => {
       config: { include: ['src/**/*.ts', './src/**/*.ts'], exclude: ['src/**/*.test.ts'], root: 'src' },
     })
 
-    const orders = await Bun.file(join(dir, 'src/orders/orders.gen.mod.ts')).text()
+    const orders = await Bun.file(join(dir, 'src/orders/orders.mod.gen.ts')).text()
     expect(orders).toContain(['  provides: () => [', '    OrderService,', '  ],'].join('\n'))
   })
 
@@ -376,7 +376,7 @@ describe('generateModuleGraph()', () => {
     const result = await generateModuleGraph({ cwd: dir, config: { include: ['**/*.ts'], root: '.' } })
 
     expect(result.modules).toBe(1)
-    const rootModule = await Bun.file(join(dir, 'root.gen.mod.ts')).text()
+    const rootModule = await Bun.file(join(dir, 'root.mod.gen.ts')).text()
     expect(rootModule).toContain(['  provides: () => [', '    ordersModule,', '  ],'].join('\n'))
   })
 
@@ -398,7 +398,7 @@ describe('generateModuleGraph()', () => {
     })
 
     expect(result.modules).toBe(1)
-    expect(await Bun.file(join(dir, 'node_modules/node_modules.gen.mod.ts')).exists()).toBe(false)
+    expect(await Bun.file(join(dir, 'node_modules/node_modules.mod.gen.ts')).exists()).toBe(false)
   })
 
   it('leaves files under node_modules out when the config gives its own exclude globs', async () => {
@@ -416,7 +416,7 @@ describe('generateModuleGraph()', () => {
     })
 
     expect(result.modules).toBe(1)
-    const orders = await Bun.file(join(dir, 'orders/orders.gen.mod.ts')).text()
+    const orders = await Bun.file(join(dir, 'orders/orders.mod.gen.ts')).text()
     expect(orders).toContain(['  provides: () => [', '    OrderService,', '  ],'].join('\n'))
   })
 

@@ -337,7 +337,7 @@ describe('distlock diagnostics channels', () => {
         ? lock.withLock('a', action, { ttl: 20 * Millisecond })
         : lock.once('a', action, { ttl: 20 * Millisecond }))
 
-      expect(messages(published, 'lost')).toEqual([])
+      expect(messages<LostMessage>(published, 'lost').map(lost => lost.reason)).toEqual(['lapsed'])
       expect(ended<WithLockContext | OnceContext>(published, method)[0]!.lapsed).toBe(true)
     },
   )
@@ -655,7 +655,7 @@ describe('distlock diagnostics channels', () => {
     expect(log.at('warn')).toEqual([])
   })
 
-  it('warns at the release when the lease ran out with the event loop blocked', async () => {
+  it('reports a lease that ran out with the event loop blocked as lost at the release, and warns once', async () => {
     const { lock, log } = await newApp()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     const published = record(lock)
@@ -669,8 +669,10 @@ describe('distlock diagnostics channels', () => {
     )
 
     expect(ended<ReleaseContext>(published, 'release')[0]!.lapsed).toBe(true)
-    expect(messages(published, 'lost')).toEqual([])
-    expect(log.at('warn')).toHaveLength(1)
+    const lost = messages<LostMessage>(published, 'lost')
+    expect(lost).toHaveLength(1)
+    expect(lost[0]).toMatchObject({ reason: 'lapsed', renewal: false })
+    expect(log.at('warn').map(r => r.fields.reason)).toEqual(['lapsed'])
   })
 
   it('warns when a once action blocked the event loop past its window', async () => {
@@ -689,6 +691,103 @@ describe('distlock diagnostics channels', () => {
     expect(ended<OnceContext>(published, 'once')[0]).toMatchObject({ outcome: 'executed', lapsed: true })
     expect(messages(published, 'lost')).toEqual([])
     expect(log.at('warn')).toHaveLength(1)
+  })
+})
+
+describe('a loss found at the release', () => {
+  it('reports a release that finds the key taken as a lost lease, and warns once', async () => {
+    const backend = new FaultyBackend()
+    const { lock, log } = await newApp(backend)
+    const published = record(lock)
+    const held = await lock.acquire('a', { ttl: 1 * Minute })
+    backend.stolen = true
+
+    await held.release()
+
+    const lost = messages<LostMessage>(published, 'lost')
+    expect(lost).toHaveLength(1)
+    expect(lost[0]).toMatchObject({
+      leaseID: held.leaseID,
+      fencingToken: held.fencingToken,
+      reason: 'taken',
+      renewal: false,
+    })
+    expect(ended<ReleaseContext>(published, 'release')[0]!.lapsed).toBe(true)
+    expect(log.at('warn').map(r => r.fields.reason)).toEqual(['taken'])
+  })
+
+  it.each(['withLock', 'once'] as const)(
+    'calls a %s call lapsed when the release after its failed action finds the key taken',
+    async method => {
+      const backend = new FaultyBackend()
+      const { lock } = await newApp(backend)
+      const published = record(lock)
+      const boom = new Error('boom')
+      const action = (): never => {
+        backend.stolen = true
+        throw boom
+      }
+
+      await expect(method === 'withLock' ? lock.withLock('a', action) : lock.once('a', action)).rejects.toBe(boom)
+
+      expect(ended<WithLockContext | OnceContext>(published, method)[0]!.lapsed).toBe(true)
+    },
+  )
+
+  it('calls a withLock call lapsed when the release after its action returned finds the key taken', async () => {
+    const backend = new FaultyBackend()
+    const { lock } = await newApp(backend)
+    const published = record(lock)
+
+    await lock.withLock('a', () => {
+      backend.stolen = true
+    })
+
+    expect(ended<WithLockContext>(published, 'withLock')[0]!.lapsed).toBe(true)
+  })
+
+  it('reports no loss when a release fails inside the lease', async () => {
+    const backend = new FaultyBackend()
+    const { lock } = await newApp(backend)
+    const published = record(lock)
+    const held = await lock.acquire('a', { ttl: 1 * Minute })
+    backend.failRelease = true
+
+    await expect(held.release()).rejects.toBeInstanceOf(Error)
+
+    expect(messages(published, 'lost')).toEqual([])
+    expect(ended<ReleaseContext>(published, 'release')[0]!.lapsed).toBe(false)
+  })
+
+  it('warns once when the release after a failed once action finds the key taken', async () => {
+    const backend = new FaultyBackend()
+    const { lock, log } = await newApp(backend)
+    const published = record(lock)
+    const boom = new Error('boom')
+
+    await expect(
+      lock.once('a', () => {
+        backend.stolen = true
+        throw boom
+      }),
+    ).rejects.toBe(boom)
+
+    expect(messages<LostMessage>(published, 'lost')).toHaveLength(1)
+    expect(log.at('warn')).toHaveLength(1)
+  })
+
+  it('leaves an `await using` block as it ended when the release finds the key taken', async () => {
+    const backend = new FaultyBackend()
+    const { lock } = await newApp(backend)
+    const published = record(lock)
+    const work = async (): Promise<string> => {
+      await using held = await lock.acquire('a', { ttl: 1 * Minute })
+      backend.stolen = true
+      return held.key
+    }
+
+    expect(await work()).toBe('a')
+    expect(messages<LostMessage>(published, 'lost')).toHaveLength(1)
   })
 })
 

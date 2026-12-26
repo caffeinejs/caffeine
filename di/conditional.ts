@@ -263,8 +263,6 @@ export interface HeldBinding {
 export interface ConditionOps {
   /** Whether a binding answers to the key, as `has()` tells. */
   has(key: InjectionToken): boolean
-  /** Whether a binding is registered under the key itself. */
-  isRegistered(key: InjectionToken): boolean
   /** Whether `bindConfig()` was called. */
   hasValues(): boolean
   values(): unknown
@@ -301,8 +299,7 @@ export function detachFrom(entry: HeldBinding, key: InjectionToken): HeldBinding
  *    the binding it follows registered and any `env`, `config` and runtime conditions it waited with pass. It is
  *    dropped otherwise.
  *
- * A `@Provides` follows its configuration class while that is held, or the replacement `rebind()` holds in its place.
- * One whose class is registered follows nothing, and one whose class key nothing holds is dropped.
+ * A `@Provides` follows its configuration class while that is held. One whose class is registered follows nothing.
  *
  * @throws {@link ErrCircularCondition} when bindings wait for each other
  */
@@ -330,11 +327,11 @@ interface Pending {
 
 // Step 1.
 function checkFirst(held: readonly HeldBinding[], ops: ConditionOps): Pending {
-  const follows = followedBy(held, ops)
+  const follows = followedBy(held)
 
   const live = new Set<HeldBinding>()
   for (const entry of held) {
-    if (!follows.has(entry) && classRegistered(entry, ops) && passesFirst(entry, ops)) {
+    if (!follows.has(entry) && passesFirst(entry, ops)) {
       live.add(entry)
     }
   }
@@ -380,33 +377,25 @@ function isSure(entry: HeldBinding, ops: ConditionOps): boolean {
   return entry.binding.conditions.every(condition => !isPresence(condition) || ops.has(condition.key))
 }
 
-// The held binding each @Provides follows: its configuration class while that is held, or else, while nothing is
-// registered under the class key, the binding held there, which only a rebind() replacement can be.
-function followedBy(held: readonly HeldBinding[], ops: ConditionOps): Map<HeldBinding, HeldBinding> {
-  const under = new Map<InjectionToken, HeldBinding>()
+// The configuration class each held @Provides follows, while that class is held too.
+function followedBy(held: readonly HeldBinding[]): Map<HeldBinding, HeldBinding> {
+  const classes = new Map<InjectionToken, HeldBinding>()
   for (const entry of held) {
-    if (isConfigurationClass(entry.binding) || !under.has(entry.key)) {
-      under.set(entry.key, entry)
+    if (isConfigurationClass(entry.binding)) {
+      classes.set(entry.key, entry)
     }
   }
 
   const follows = new Map<HeldBinding, HeldBinding>()
   for (const entry of held) {
     const key = configurationOf(entry.binding)
-    const followed = key === undefined ? undefined : under.get(key)
-    if (followed !== undefined && (isConfigurationClass(followed.binding) || !ops.isRegistered(followed.key))) {
+    const followed = key === undefined ? undefined : classes.get(key)
+    if (followed !== undefined) {
       follows.set(entry, followed)
     }
   }
 
   return follows
-}
-
-// A @Provides that follows no held binding needs its class registered already: nothing registers it this round.
-function classRegistered(entry: HeldBinding, ops: ConditionOps): boolean {
-  const key = configurationOf(entry.binding)
-
-  return key === undefined || ops.isRegistered(key)
 }
 
 // The bindings step 2 orders, and what it looks up about them.

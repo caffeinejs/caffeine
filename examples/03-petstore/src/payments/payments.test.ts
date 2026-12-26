@@ -7,7 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 import { type PetstoreApp, buildApp } from '../app.js'
 import { sessionHeader, signInWithGithub, stubGithub } from '../util/testing/github.js'
-import { paymentsModule } from './payments.gen.mod.js'
+import { paymentsModule } from './payments.mod.gen.js'
 import { ErrOrderNotFound, PaymentsRepository } from './payments.repository.js'
 import type { CreatePaymentDTO, PaymentDTO } from './payments.schemas.js'
 

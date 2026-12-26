@@ -29,7 +29,7 @@ class CountingBackend implements DistLockBackend {
     return this.#inner.tryAcquire(key, ttl)
   }
 
-  async extend(lease: LockLease, ttl: Duration): Promise<LockLease | undefined> {
+  async extend(lease: LockLease, ttl: Duration): Promise<number | undefined> {
     this.extensions += 1
     await sleep(50)
 
@@ -39,7 +39,7 @@ class CountingBackend implements DistLockBackend {
     return next
   }
 
-  release(lease: LockLease): Promise<void> {
+  release(lease: LockLease): Promise<boolean> {
     return this.#inner.release(lease)
   }
 }

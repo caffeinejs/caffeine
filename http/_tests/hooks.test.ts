@@ -752,9 +752,13 @@ describe('lifecycle hooks', () => {
           throw new Error('send')
         })
         .mount(
-          new Router('/x')
-            .get('/')
-            .handler(() => new ReadableStream<Uint8Array>({ pull: () => undefined, cancel: () => released.resolve() })),
+          new Router('/x').get('/').handler(
+            () =>
+              new ReadableStream<Uint8Array>({
+                start: controller => controller.enqueue(new Uint8Array(1)),
+                cancel: () => released.resolve(),
+              }),
+          ),
         ),
     )
 

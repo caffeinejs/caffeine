@@ -104,6 +104,52 @@ describe('BunHostedServer', () => {
     expect(timeouts).toEqual([0, 72])
   })
 
+  it('puts the idle cut back with the first chunk of a stream, not as the stream is returned', async () => {
+    const timeouts: number[] = []
+    const started = Promise.withResolvers<void>()
+    const first = Promise.withResolvers<void>()
+    const second = Promise.withResolvers<void>()
+    let sent = 0
+    const app = await listening(
+      application()
+        .mount(
+          new Router('/slow').get('/').handler(() => {
+            started.resolve()
+            return new ReadableStream<Uint8Array>({
+              async pull(controller) {
+                if (sent++ === 0) {
+                  await first.promise
+                  controller.enqueue(new TextEncoder().encode('a'))
+                  return
+                }
+                await second.promise
+                controller.close()
+              },
+            })
+          }),
+        )
+        .serverCallback((_, server) => {
+          const timeout = server.timeout.bind(server)
+          server.timeout = (request, seconds) => {
+            timeouts.push(seconds)
+            timeout(request, seconds)
+          }
+        }),
+    )
+
+    const pending = fetch(`${app.address!.origin}/slow`)
+    await started.promise
+    await new Promise(resolve => setImmediate(resolve))
+    expect(timeouts).toEqual([0])
+    first.resolve()
+    const res = await pending
+    expect(timeouts).toEqual([0, 72])
+    second.resolve()
+
+    expect(await res.text()).toBe('a')
+    expect(timeouts).toEqual([0, 72])
+  })
+
   it('reports no address once closed, even when Bun fails to stop', async () => {
     const app = await listening(
       application().serverCallback((_, server) => {

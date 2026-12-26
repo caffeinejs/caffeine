@@ -357,8 +357,13 @@ every third of `ttl`. A holder that is working keeps the key however long the wo
 stops renewing, so `ttl` is how soon another replica takes the key over after a crash. It is not a limit on how long
 the work may run.
 
-A renewal that times out is logged, and renewal goes on once the backend answers, while the lease is still good. Keep `backendTimeout` below a third of `ttl`, so a timed-out renewal
-leaves room for another before the lease runs out.
+A background renewal is given the shorter of `backendTimeout` and a third of the lease. One that takes longer is logged
+as a backend failure, and the next one goes out at its time, a third of the lease after the last. An answer that comes
+late still counts: a grant moves the deadline later, a refusal ends the lease.
+
+An explicit `lock.extend()` is given `backendTimeout`, the wait for the extension before it included. While it waits for
+its answer no renewal goes out, so keep `backendTimeout` below a third of `ttl` when the work calls `lock.extend()` on a
+lock that renews.
 
 `renew: false` lets the lease run out `ttl` after it was taken or last extended, whatever the holder is doing. Use it
 when the work must stop at `ttl`, and call `lock.extend()` to push the deadline out:
@@ -420,6 +425,10 @@ The signal aborts with an `ErrLockLost` whose `reason` is `'taken'` when the bac
 `'lapsed'` when the lease ran out. It aborts with the platform's `AbortError` when the lock is released, by its holder or
 because the lock service is disposed. A timer notices a lease that runs out, so code that blocks the event loop past
 the deadline is told once it yields. Read `lock.lost` to poll instead of listening to the signal.
+
+A loss can also show only at the release. When the work ends before the lock's first renewal, the release is the first call
+to learn that the store lost the key. The work is done by then, so `withLock` still returns what its function returned, and
+`lock.release()` resolves `false` when you call it yourself. The `lost` event reports it like any other loss.
 
 `withLock` does not stop its function when the lease is lost: the function stops only if the calls it makes take the
 signal. To react in one place, listen for the `lost` event where the lock service is installed:

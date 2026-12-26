@@ -1,9 +1,8 @@
 import type { EventEmitter } from 'node:events'
 
-import { FeatureBuilder, kFeatureName, type FeatureConfigureKit } from '@caffeinejs/application'
+import { FeatureBuilder, kFeatureName, type FeatureConfigureKit, type FeatureConfigurer } from '@caffeinejs/application'
 import { Logger, newNoopLogger } from '@caffeinejs/application/logger'
 import {
-  $aop,
   $i,
   ContextStorage,
   isValidKey,
@@ -16,11 +15,17 @@ import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
-import { IDEMPOTENT_ASPECT_ORDER, Idempotent, IdempotentAspect } from './aop/aop.js'
-import { IdempotencyContext } from './context.js'
+import { IDEMPOTENT_ASPECT_ORDER, IdempotentAspect, idempotentAspectName, idempotentPointcut } from './aop/aop.js'
+import { IdempotencyContext, kIdempotencyInstances } from './context.js'
 import { ErrIdempotencyConfiguration } from './errors.js'
 import type { IdempotencyEventMap } from './events.js'
-import { IdempotencyService } from './idempotency.js'
+import {
+  DEFAULT_INSTANCE,
+  IdempotencyService,
+  idempotencyFeatureName,
+  IIdempotencyService,
+  installSolution,
+} from './idempotency.js'
 import { DEFAULT_IDEMPOTENCY_OPTIONS, resolveIdempotencyOptions, type IdempotencyConfig } from './options.js'
 import { idempotencyRouteRequirement } from './route_requirement.js'
 import type { IdempotencyStore } from './store.js'
@@ -33,7 +38,11 @@ type Listener = (...args: unknown[]) => void
  * The store is the one thing with no default. Every setter beats what {@link config} hands over.
  */
 export class IdempotencyBuilder<C = unknown> extends FeatureBuilder<C> {
-  readonly [kFeatureName] = 'idempotency'
+  get [kFeatureName](): string {
+    return idempotencyFeatureName(this.#name)
+  }
+
+  readonly #name: string
 
   #store: IdempotencyStore | InjectionToken<IdempotencyStore> | undefined
   #config: Partial<IdempotencyConfig> | undefined
@@ -45,6 +54,11 @@ export class IdempotencyBuilder<C = unknown> extends FeatureBuilder<C> {
   #maxOutcomeSize: ByteSize | undefined
   #logger: Logger | false | undefined
   readonly #listeners: Array<[event: keyof IdempotencyEventMap, listener: Listener]> = []
+
+  constructor(configure?: FeatureConfigurer<never, C>, name: string = DEFAULT_INSTANCE) {
+    super(configure)
+    this.#name = name
+  }
 
   /**
    * Where records live, as an instance or as a key to resolve it from the container.
@@ -101,7 +115,10 @@ export class IdempotencyBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
-  /** The logger the service writes to, or `false` to write none. Default: the application logger's child `idempotency`. */
+  /**
+   * The logger the service writes to, or `false` to write none. Default: the application logger's child `idempotency`,
+   * or `idempotency:<name>` for a named instance.
+   */
   logger(logger: Logger | false): this {
     this.#logger = logger
     return this
@@ -113,11 +130,16 @@ export class IdempotencyBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
+  // What the messages call this instance.
+  get #subject(): string {
+    return this.#name === DEFAULT_INSTANCE ? 'idempotency' : `idempotency "${this.#name}"`
+  }
+
   protected override configure(kit: FeatureConfigureKit<C>): void {
     const store = this.#store
     if (store === undefined) {
       throw new ErrIdempotencyConfiguration(
-        errMessage('Cannot install idempotency without a store')
+        errMessage(`Cannot install ${this.#subject} without a store`)
           .solutions(
             'Pass any IdempotencyStore with .store(...), such as new PostgresIdempotencyStore(pool) from @caffeinejs/idempotency/store/postgres',
             'Or bind your own and pass its key, for example .store(IdempotencyStore)',
@@ -137,6 +159,7 @@ export class IdempotencyBuilder<C = unknown> extends FeatureBuilder<C> {
         maxOutcomeSize: this.#maxOutcomeSize ?? this.#config?.maxOutcomeSize,
       },
       DEFAULT_IDEMPOTENCY_OPTIONS,
+      this.#subject,
     )
 
     const logger = this.#logger
@@ -146,12 +169,16 @@ export class IdempotencyBuilder<C = unknown> extends FeatureBuilder<C> {
       ? $i.optional(store)
       : $i.just(store)
 
-    kit.container.bind(IdempotencyService, t =>
+    const name = this[kFeatureName]
+    const subject = this.#subject
+    const serviceKey = IIdempotencyService(this.#name)
+
+    kit.container.bind(serviceKey, t =>
       t
         .toFunction(
           (resolved, appLogger, storage) => {
-            const service = new IdempotencyService(requireStore(resolved), options, {
-              logger: resolveLogger(logger, appLogger),
+            const service = new IdempotencyService(requireStore(resolved, subject), options, {
+              logger: resolveLogger(logger, appLogger, name),
               storage,
             })
 
@@ -163,37 +190,56 @@ export class IdempotencyBuilder<C = unknown> extends FeatureBuilder<C> {
           },
           [source, Logger, $i.optional(ContextStorage)],
         )
-        .lifetime(Scopes.SINGLETON),
+        .lifetime(Scopes.SINGLETON)
+        // Set here: the container finds the hook of a function binding through a class key, and a named key is a symbol.
+        .preDestroy(service => service.onDestroy())
+        .names(kIdempotencyInstances),
     )
-    kit.container.bind(IdempotencyContext, t => t.toSelf([$i.optional(ContextStorage)]).lifetime(Scopes.SINGLETON))
-    kit.container.aspect(IdempotentAspect, s =>
-      s.toSelf([IdempotencyService]).pointcuts($aop.annotatedWith(Idempotent)).order(IDEMPOTENT_ASPECT_ORDER),
+    // The class binds itself, but not in a container built with `decorators: false`.
+    if (this.#name === DEFAULT_INSTANCE) {
+      kit.container.bind(IdempotencyContext, t =>
+        t
+          .toSelf([$i.optional(ContextStorage)])
+          .lifetime(Scopes.SINGLETON)
+          .conditional(c => c.missing(IdempotencyContext)),
+      )
+    }
+    // Read by http's start-up check under the name it registers, which this binding spells without importing http. A key
+    // of its own for each install: http reads every binding of that name.
+    const requirementKey = token<typeof idempotencyRouteRequirement>(
+      Symbol(`@caffeinejs/idempotency:route-requirement:${this.#name}`),
     )
-    // Read by http's start-up check under the name it registers, which this binding spells without importing http.
-    kit.container.bind(kIdempotencyRouteRequirement, t =>
-      t.toValue(idempotencyRouteRequirement).names(kRouteRequirements),
+    kit.container.bind(requirementKey, t => t.toValue(idempotencyRouteRequirement).names(kRouteRequirements))
+    // An aspect is bound under its class, so each named instance has a class of its own.
+    const aspectKey: typeof IdempotentAspect =
+      this.#name === DEFAULT_INSTANCE ? IdempotentAspect : class NamedIdempotentAspect extends IdempotentAspect {}
+    const isInstalled = (instance: string): boolean =>
+      kit.container.getBindings(idempotentAspectName(instance)).length > 0
+    kit.container.aspect(aspectKey, s =>
+      s
+        .toClass(IdempotentAspect, [serviceKey])
+        .names(idempotentAspectName(this.#name))
+        .pointcuts(idempotentPointcut(this.#name, isInstalled))
+        .order(IDEMPOTENT_ASPECT_ORDER),
     )
   }
 }
 
-const kIdempotencyRouteRequirement = token<typeof idempotencyRouteRequirement>(
-  Symbol('@caffeinejs/idempotency:route-requirement'),
-)
 const kRouteRequirements = Symbol.for('@caffeinejs/http:route-requirements')
 
 // Called by the binding's function, so it is handed the logger the application settled on during `bootstrap()`.
-function resolveLogger(logger: Logger | false | undefined, appLogger: Logger): Logger {
+function resolveLogger(logger: Logger | false | undefined, appLogger: Logger, name: string): Logger {
   if (logger === false) {
     return newNoopLogger()
   }
 
-  return logger ?? appLogger.child({ name: 'idempotency' })
+  return logger ?? appLogger.child({ name })
 }
 
-function requireStore(store: IdempotencyStore | undefined): IdempotencyStore {
+function requireStore(store: IdempotencyStore | undefined, subject: string): IdempotencyStore {
   if (store === undefined) {
     throw new ErrIdempotencyConfiguration(
-      errMessage('Cannot install idempotency: no binding registered for the given store key')
+      errMessage(`Cannot install ${subject}: no binding registered for the given store key`)
         .solutions('Bind the store before the feature configures', 'Or pass the instance itself to .store(...)')
         .reference('@caffeinejs/idempotency', ErrIdempotencyConfiguration)
         .build(),

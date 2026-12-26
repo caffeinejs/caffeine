@@ -1,10 +1,9 @@
-import { randomUUID } from 'node:crypto'
-
 import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
 import type { DistLockBackend, LockLease } from '../../backend.js'
 import { ErrDistLockConfiguration } from '../../errors.js'
+import { holderIDs, type HolderNameOptions } from '../../holder.js'
 
 /**
  * What this backend calls. A `pg` `Pool` and a PGlite instance fit as they are.
@@ -16,7 +15,7 @@ export interface PostgresLockClient {
   query(text: string, values?: unknown[]): Promise<{ rows: unknown[] }>
 }
 
-export interface PostgresLockBackendOptions {
+export interface PostgresLockBackendOptions extends HolderNameOptions {
   /**
    * Default `distlock_locks`. An identifier of at most 63 characters, optionally schema-qualified: `billing.locks`.
    */
@@ -39,7 +38,8 @@ const IDENTIFIER = /^[A-Za-z_]\w{0,62}(\.[A-Za-z_]\w{0,62})?$/
  *
  * `backendTimeout` ends the wait for a statement, not the statement, which keeps its connection. Give a `pg` pool a
  * `connectionTimeoutMillis` and a `statement_timeout` that together stay below `backendTimeout`, and a `query_timeout`
- * above it and well below the lease: a lock sends no other renewal until the one on the wire is answered.
+ * above it and well below the lease: a statement that is never answered keeps its connection until then, and each
+ * renewal that is not answered takes one more from the pool.
  *
  * Leases run out by the database's clock. A failover to an asynchronous replica that missed the last commits can hand a
  * key to a second holder while the first still believes it holds it, and hand a fencing token out again.
@@ -50,11 +50,13 @@ const IDENTIFIER = /^[A-Za-z_]\w{0,62}(\.[A-Za-z_]\w{0,62})?$/
 export class PostgresLockBackend implements DistLockBackend {
   readonly #client: PostgresLockClient
   readonly #sql: ReturnType<typeof statements>
+  readonly #newHolderID: () => string
 
   /** @throws {@link ErrDistLockConfiguration} when `table` is not an identifier. */
   constructor(client: PostgresLockClient, options?: PostgresLockBackendOptions) {
     this.#client = client
     this.#sql = statements(checkedTable(options?.table ?? DEFAULT_TABLE))
+    this.#newHolderID = holderIDs(options)
   }
 
   /**
@@ -77,7 +79,7 @@ export class PostgresLockBackend implements DistLockBackend {
   }
 
   async tryAcquire(key: string, ttl: Duration): Promise<LockLease | undefined> {
-    const holderID = randomUUID()
+    const holderID = this.#newHolderID()
     const start = Date.now()
     const { rows } = await this.#client.query(this.#sql.acquire, [key, holderID, ttl])
     const row = rows[0] as { fencing_token: unknown } | undefined
@@ -89,7 +91,7 @@ export class PostgresLockBackend implements DistLockBackend {
     return { key, holderID, fencingToken: Number(row.fencing_token), expiresAt: start + ttl }
   }
 
-  async extend(lease: LockLease, ttl: Duration): Promise<LockLease | undefined> {
+  async extend(lease: LockLease, ttl: Duration): Promise<number | undefined> {
     const start = Date.now()
     const { rows } = await this.#client.query(this.#sql.extend, [lease.key, lease.holderID, ttl])
     if (rows.length === 0) {
@@ -97,16 +99,14 @@ export class PostgresLockBackend implements DistLockBackend {
     }
 
     // The statement never shortens the row's validity, so the lease keeps a later deadline it already had.
-    return {
-      key: lease.key,
-      holderID: lease.holderID,
-      fencingToken: lease.fencingToken,
-      expiresAt: Math.max(lease.expiresAt, start + ttl),
-    }
+    return Math.max(lease.expiresAt, start + ttl)
   }
 
-  async release(lease: LockLease): Promise<void> {
-    await this.#client.query(this.#sql.release, [lease.key, lease.holderID])
+  async release(lease: LockLease): Promise<boolean> {
+    const { rows } = await this.#client.query(this.#sql.release, [lease.key, lease.holderID])
+    const row = rows[0] as { state: unknown } | undefined
+
+    return row?.state === 'live'
   }
 }
 
@@ -130,8 +130,11 @@ RETURNING fencing_token`,
 UPDATE ${t} AS l SET expires_at = greatest(l.expires_at, ${later})
 FROM held WHERE l.key = held.key AND held.expires_at > clock_timestamp()
 RETURNING 1`,
-    // The row stays: with it deleted, an insert that drew its token earlier could take the key with a lower one.
-    release: `UPDATE ${t} SET holder_id = NULL WHERE key = $1 AND holder_id = $2`,
+    // The row stays: with it deleted, an insert that drew its token earlier could take the key with a lower one. The
+    // expiry is compared once the row is locked, so an extension that landed meanwhile counts. The answer is a word: a
+    // library may resolve a boolean as text.
+    release: `UPDATE ${t} SET holder_id = NULL WHERE key = $1 AND holder_id = $2
+RETURNING CASE WHEN expires_at > clock_timestamp() THEN 'live' ELSE 'expired' END AS state`,
   }
 }
 

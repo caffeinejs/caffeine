@@ -181,9 +181,10 @@ a component listed among its own dependencies.
 
 Thrown when an operation is called in the wrong phase — for example, calling
 `di.get()` before `await di.init()`, `bind()` after the container has registered
-its bindings (`compile()` or `init()` has run), or `addProfiles()`, `addModules()`, `restore()` or `overrides()` once it has
-started compiling. `bind()` and `bindConfig()` are refused too while the
-container decides conditions, as from a `config()` test.
+its bindings (`compile()` or `init()` has run), or `addProfiles()`,
+`addModules()` or `restore()` once it has started compiling. `bind()` and
+`bindConfig()` are refused too while the container decides conditions, as from a
+`config()` test.
 
 **Fix:** Declare everything before `init()`, and resolve only after it.
 `init()` itself can be called more than once: later calls do nothing.

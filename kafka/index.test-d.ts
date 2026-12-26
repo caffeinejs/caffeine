@@ -1,7 +1,7 @@
 import { Socket } from 'node:net'
 
 import type { InferConfig } from '@caffeinejs/application/config'
-import { ConfluentSchemaRegistry, stringSerializer } from '@platformatic/kafka'
+import { ConfluentSchemaRegistry, type ProduceResult, type Producer, stringSerializer } from '@platformatic/kafka'
 import { expectTypeOf } from 'vitest'
 
 import { KafkaConfigSchema } from './_spectypes/index.js'
@@ -79,7 +79,7 @@ void headerSerializer
 kafka.Kafka(k => k.serializers({ value: stringSerializer }))
 
 // A batch can be a readonly array.
-expectTypeOf<Parameters<kafka.KafkaTemplate['sendBatch']>[0]>().toEqualTypeOf<readonly kafka.KafkaOutboundMessage[]>()
+expectTypeOf<Parameters<kafka.KafkaProducer['sendBatch']>[0]>().toEqualTypeOf<readonly kafka.KafkaOutboundMessage[]>()
 
 // An outbound record's metadata names the schema a registry writes the value with.
 expectTypeOf<kafka.KafkaOutboundMessage['metadata']>().toEqualTypeOf<{ schemas?: { value?: number } } | undefined>()
@@ -88,12 +88,54 @@ expectTypeOf<kafka.KafkaOutboundMessage['metadata']>().toEqualTypeOf<{ schemas?:
 const misspelled: kafka.KafkaOutboundMessage = { topic: 'orders', metadata: { schema: { valeu: 42 } } }
 void misspelled
 
-// send() takes the rest of the record besides its topic and value.
-expectTypeOf<keyof kafka.SendOptions>().toEqualTypeOf<'key' | 'partition' | 'timestamp' | 'headers' | 'metadata'>()
+// send() takes the rest of the record besides its topic and value, and the settings of the send.
+expectTypeOf<keyof kafka.SendOptions>().toEqualTypeOf<
+  | 'key'
+  | 'partition'
+  | 'timestamp'
+  | 'headers'
+  | 'metadata'
+  | 'acks'
+  | 'idempotent'
+  | 'compression'
+  | 'sendTimeout'
+  | 'autocreateTopics'
+  | 'repeatOnStaleMetadata'
+>()
+
+// A send's settings are the producer settings that can differ from one send to the next.
+expectTypeOf<keyof kafka.KafkaProduceOptions>().toEqualTypeOf<
+  'acks' | 'idempotent' | 'compression' | 'sendTimeout' | 'autocreateTopics' | 'repeatOnStaleMetadata'
+>()
+
+// producer() is the library's producer, with the generics the package pins.
+expectTypeOf<ReturnType<kafka.KafkaProducer['producer']>>().toEqualTypeOf<
+  Producer<string, unknown, string, kafka.KafkaHeaderValue | undefined>
+>()
+
+// The narrow producer view and the result type it carried are gone: the library's own types replace them.
+// @ts-expect-error — `ProducerClient` is no longer published.
+type _ProducerClient = kafka.ProducerClient
+// @ts-expect-error — `KafkaSendResult` is no longer published.
+type _KafkaSendResult = kafka.KafkaSendResult
+
+// A send resolves the library's own result.
+expectTypeOf<ReturnType<kafka.KafkaProducer['send']>>().toEqualTypeOf<Promise<ProduceResult>>()
+expectTypeOf<ReturnType<kafka.KafkaProducer['sendMessage']>>().toEqualTypeOf<Promise<ProduceResult>>()
+expectTypeOf<ReturnType<kafka.KafkaProducer['sendBatch']>>().toEqualTypeOf<Promise<ProduceResult>>()
+expectTypeOf<ReturnType<kafka.KafkaContext['send']>>().toEqualTypeOf<Promise<ProduceResult>>()
+
+// sendMessage() and sendBatch() take the settings of the send as their second argument.
+expectTypeOf<Parameters<kafka.KafkaProducer['sendMessage']>[1]>().toEqualTypeOf<kafka.KafkaProduceOptions | undefined>()
+expectTypeOf<Parameters<kafka.KafkaProducer['sendBatch']>[1]>().toEqualTypeOf<kafka.KafkaProduceOptions | undefined>()
 
 // A consumed record's headers can be sent on.
 expectTypeOf<kafka.KafkaContext['headers']>().toExtend<kafka.SendOptions['headers']>()
-expectTypeOf<Parameters<kafka.KafkaContext['send']>[2]>().toEqualTypeOf<kafka.SendOptions | undefined>()
+
+// The context's send() takes the record's fields only: its settings are the instance's.
+expectTypeOf<Parameters<kafka.KafkaContext['send']>[2]>().toEqualTypeOf<
+  Omit<kafka.KafkaOutboundMessage, 'topic' | 'value'> | undefined
+>()
 
 // The retry lists take an abstract error class.
 abstract class ErrDomain extends Error {}
@@ -122,39 +164,17 @@ expectTypeOf<kafka.KafkaCompression>().toEqualTypeOf<'none' | 'gzip' | 'snappy' 
 type SchemaProducer = NonNullable<InferConfig<typeof KafkaConfigSchema>['producer']>
 expectTypeOf<NonNullable<SchemaProducer['compression']>>().toEqualTypeOf<kafka.KafkaCompression>()
 
-// The observability names are published with the entry, and none of the channels the package publishes on.
-expectTypeOf(kafka.KAFKA_CHANNELS).toEqualTypeOf<{
-  readonly send: 'caffeinejs:kafka:send'
-  readonly handle: 'caffeinejs:kafka:handle'
-  readonly failure: 'caffeinejs:kafka:failure'
-  readonly lag: 'caffeinejs:kafka:lag'
-}>()
+// What a hook gets is published with the entry.
 expectTypeOf<kafka.KafkaFailure['stage']>().toEqualTypeOf<kafka.KafkaFailureStage>()
 expectTypeOf<kafka.KafkaFailureStage>().toEqualTypeOf<'retry' | 'recover' | 'forward' | 'dead-letter' | 'recoverer'>()
 expectTypeOf<kafka.KafkaErrorDetail>().toEqualTypeOf<'minimal' | 'message' | 'debug'>()
-expectTypeOf<kafka.KafkaHandleContext>().toExtend<kafka.KafkaRecordEvent>()
 expectTypeOf<kafka.KafkaFailure>().toExtend<kafka.KafkaRecordEvent>()
-expectTypeOf<kafka.KafkaHandleContext['wrap']>().toEqualTypeOf<(runner: kafka.KafkaDeliveryRunner) => void>()
-expectTypeOf<kafka.KafkaDeliveryRunner>().toEqualTypeOf<<T>(fn: () => T) => T>()
-expectTypeOf<keyof kafka.KafkaSendRecord>().toEqualTypeOf<'topic' | 'message' | 'setHeader'>()
-expectTypeOf<kafka.KafkaSendContext['records']>().toEqualTypeOf<readonly kafka.KafkaSendRecord[]>()
-expectTypeOf<keyof kafka.KafkaPartitionLag>().toEqualTypeOf<'topic' | 'partition' | 'lag'>()
-expectTypeOf<kafka.KafkaSendResult>().toEqualTypeOf<{ topic: string; partition: number; offset: bigint }>()
-expectTypeOf<kafka.KafkaLagMessage['partitions']>().toEqualTypeOf<readonly kafka.KafkaPartitionLag[]>()
 
-// @ts-expect-error — the channels are the package's own.
-// oxlint-disable-next-line import/namespace -- the name is not exported, which is what is tested
-void kafka.sendChannel
-
-// @ts-expect-error — nor is the helper that publishes on them.
-// oxlint-disable-next-line import/namespace -- the name is not exported, which is what is tested
-void kafka.traced
-
-// @ts-expect-error — nor is the error view the log lines use.
+// @ts-expect-error — the error view the log lines use is the package's own.
 // oxlint-disable-next-line import/namespace -- the name is not exported, which is what is tested
 void kafka.errorView
 
-// @ts-expect-error — nor is the tag the package puts on its clients.
+// @ts-expect-error — nor is the tag the package puts on its consumers.
 // oxlint-disable-next-line import/namespace -- the name is not exported, which is what is tested
 void kafka.KafkaClientOwner
 

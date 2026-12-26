@@ -1,11 +1,17 @@
 import { ErrFeatureNotInstalled } from '@caffeinejs/application'
 import { Conditional, Injectable, Lifetime, Scopes } from '@caffeinejs/di'
-import { IContext, RouteOptions, type HTTPPlugin, type HTTPPluginConfigurer } from '@caffeinejs/http'
+import {
+  IContext,
+  RouteOptions,
+  type HTTPPlugin,
+  type HTTPPluginConfigurer,
+  type HTTPSetupContext,
+} from '@caffeinejs/http'
 import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
 import { ErrIdempotencyConfiguration } from '../errors.js'
-import { IdempotencyService } from '../idempotency.js'
+import { DEFAULT_INSTANCE, idempotencyFeatureName, IIdempotencyService, installSolution } from '../idempotency.js'
 import { kIdempotencyClaimed } from '../route_requirement.js'
 import { attachIdempotencyHooks, stateOf } from './_hooks.js'
 
@@ -43,6 +49,11 @@ export interface HTTPIdempotentOptions {
    */
   storeIf?: (ctx: IContext) => boolean
   ttl?: Duration
+  /**
+   * The instance whose service claims the key, as named in `Idempotency(name, ...)`. Default: the plugin's. A method's own
+   * options replace its controller's whole, so repeat it there.
+   */
+  instance?: string
 }
 
 declare module '@caffeinejs/http' {
@@ -242,7 +253,8 @@ export class IdempotencyHTTPBuilder {
 
 /**
  * The HTTP side of idempotency: claims the key of every route that declares `@HTTPIdempotent` before its handler
- * runs, and stores the response as it goes out. It runs on the `IdempotencyService` that `Idempotency()` binds.
+ * runs, and stores the response as it goes out. It runs on the `IdempotencyService` that `Idempotency()` binds for the
+ * instance a route names, else for the plugin's own.
  *
  * It claims after every other `onBeforeHandler` hook of the route, so the access checks plugins add run before a replay
  * answers, and a request one refuses claims nothing. An access check added at position `'last'` by a plugin registered
@@ -277,24 +289,32 @@ export class IdempotencyHTTPBuilder {
  * route fails start-up with `ErrRouteRequirementUnmet`, and a route two plugins cover fails it with
  * {@link ErrIdempotencyConfiguration}.
  *
- * @throws `ErrFeatureNotInstalled` at start-up without `Idempotency()`.
+ * @param instance - The instance of every covered route that names none. Default: the unnamed one.
+ * @throws `ErrFeatureNotInstalled` at start-up when the plugin's own instance, or one a route names, is not installed.
+ * The plugin's own must be, also when every route names another.
  * @throws {@link ErrIdempotencyConfiguration} at start-up without a scope decision, for a refused replay header, a
  * streamed body with no fingerprint of its own, or a bad per-route `ttl`.
  */
-export function idempotency<C = unknown>(configure: HTTPPluginConfigurer<IdempotencyHTTPBuilder, C>): HTTPPlugin<C> {
+export function idempotency<C = unknown>(configure: HTTPPluginConfigurer<IdempotencyHTTPBuilder, C>): HTTPPlugin<C>
+export function idempotency<C = unknown>(
+  instance: string,
+  configure: HTTPPluginConfigurer<IdempotencyHTTPBuilder, C>,
+): HTTPPlugin<C>
+export function idempotency<C = unknown>(
+  instanceOrConfigure: string | HTTPPluginConfigurer<IdempotencyHTTPBuilder, C>,
+  maybeConfigure?: HTTPPluginConfigurer<IdempotencyHTTPBuilder, C>,
+): HTTPPlugin<C> {
+  const named = typeof instanceOrConfigure === 'string'
+  const own = named ? instanceOrConfigure : DEFAULT_INSTANCE
+  // Given whenever the first argument is a name: the overloads require it.
+  const configure = named ? maybeConfigure! : instanceOrConfigure
+
   return context => {
-    if (!context.hasFeature('idempotency')) {
-      throw new ErrFeatureNotInstalled(
-        'idempotency',
-        'Install it on the application: ".install(Idempotency(i => i.store(...)))"',
-      )
-    }
+    requireInstalled(context, own, "Or name an installed instance: idempotency('payments', i => i.scope(...))")
 
     const builder = new IdempotencyHTTPBuilder()
     configure(builder, context)
     const plugin = builder[kSettings]()
-    const service = context.container.get(IdempotencyService)
-    const logger = context.logger.child({ name: 'idempotency' })
 
     context.server.onRoute(route => {
       const options = route.options.idempotency
@@ -302,22 +322,36 @@ export function idempotency<C = unknown>(configure: HTTPPluginConfigurer<Idempot
         return
       }
 
+      const where = `${route.methods.join('|')} ${route.url}`
+
       // Two plugins would each claim the key under an owner of their own, and the second would always find the
       // first's lease.
       if (route.options[kIdempotencyClaimed] === true) {
         throw new ErrIdempotencyConfiguration(
-          errMessage(
-            `Cannot protect "${route.methods.join('|')} ${route.url}": another idempotency() plugin already covers it`,
-          )
+          errMessage(`Cannot protect "${where}": another idempotency() plugin already covers it`)
             .solutions('Register idempotency() once over the route: on the application, or on its router or controller')
             .reference('@caffeinejs/idempotency', ErrIdempotencyConfiguration)
             .build(),
         )
       }
 
+      const instance = options.instance ?? own
+      requireInstalled(context, instance, `Or name an installed instance in the idempotency options of "${where}"`)
       // Served here: the start-up check Idempotency() binds finds the route covered.
       route.options[kIdempotencyClaimed] = true
-      attachIdempotencyHooks(route, options, plugin, { service, logger, listener: context.server.name })
+      attachIdempotencyHooks(route, options, plugin, {
+        service: context.container.get(IIdempotencyService(instance)),
+        logger: context.logger.child({ name: idempotencyFeatureName(instance) }),
+        listener: context.server.name,
+      })
     })
+  }
+}
+
+// Refuses an instance the application did not install. `or` is the fix beside installing it.
+function requireInstalled(context: Pick<HTTPSetupContext, 'hasFeature'>, instance: string, or: string): void {
+  const feature = idempotencyFeatureName(instance)
+  if (!context.hasFeature(feature)) {
+    throw new ErrFeatureNotInstalled(feature, installSolution(instance), or)
   }
 }

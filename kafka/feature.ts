@@ -10,7 +10,7 @@ export type KafkaConfigurer<C = unknown> = FeatureConfigurer<KafkaBuilder<C>, C>
 /**
  * The Kafka integration feature. `.install(Kafka(k => …))` configures the default instance;
  * `.install(Kafka('orders', k => …))` configures a named one. Each install binds that instance's
- * `KafkaTemplate`, `KafkaListenerContainer` and `KafkaAdmin`; the engines start in `Application.run()`, once every
+ * `KafkaProducer`, `KafkaListenerContainer` and `KafkaAdmin`; the engines start in `Application.run()`, once every
  * component is ready, and drain in `Application.close()`, before any component is destroyed. An application only
  * readied with `bootstrap()` consumes nothing.
  *

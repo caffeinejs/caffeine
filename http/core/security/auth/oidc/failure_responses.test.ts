@@ -177,10 +177,10 @@ describe('a sign-in that cannot go ahead', () => {
     await app.close()
   })
 
-  it('still describes an ordinary error the ordinary way', async () => {
+  it('still describes an error that exposes its message with that message', async () => {
     const app = createWebApplication({ adapter: adapter() }).mount(
       new Router('/broken').get('/', () => {
-        throw Object.assign(new Error('teapot'), { statusCode: 418 })
+        throw Object.assign(new Error('teapot'), { statusCode: 418, expose: true })
       }),
     )
     await app.bootstrap()

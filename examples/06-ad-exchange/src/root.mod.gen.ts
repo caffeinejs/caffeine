@@ -2,9 +2,9 @@
 // Regenerate: caffeine generate modules
 
 import { mod, type Module } from '@caffeinejs/di'
-import { auctionModule } from './auction/auction.gen.mod.js'
-import { dspsModule } from './dsps/dsps.gen.mod.js'
-import { winsModule } from './wins/wins.gen.mod.js'
+import { auctionModule } from './auction/auction.mod.gen.js'
+import { dspsModule } from './dsps/dsps.mod.gen.js'
+import { winsModule } from './wins/wins.mod.gen.js'
 
 export const rootModule: Module = mod({
   name: 'root',

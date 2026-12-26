@@ -158,7 +158,7 @@ describe('ContainerSnapshot', function () {
       await di.init()
 
       const testDi = newContainerFromSnapshot(di.snapshot())
-      testDi.rebind(kDb, t => t.toValue('mock-db'))
+      testDi.overrides(ops => ops.rebind(kDb, t => t.toValue('mock-db')))
       await testDi.init()
 
       expect(testDi.get(kDb)).toBe('mock-db')
@@ -170,7 +170,7 @@ describe('ContainerSnapshot', function () {
       await di.init()
 
       const testDi = newContainerFromSnapshot(di.snapshot())
-      testDi.rebind(kDb, t => t.toValue('mock-db'))
+      testDi.overrides(ops => ops.rebind(kDb, t => t.toValue('mock-db')))
       await testDi.init()
 
       expect(di.get(kDb)).toBe('real-db')
@@ -251,15 +251,23 @@ describe('ContainerSnapshot', function () {
       expect(testDi.has(SnapConditional)).toBe(true)
     })
 
-    it('keeps a rebind() a replacement', async function () {
+    it('leaves the overrides out, whether taken before or after init()', async function () {
       const di = new CaffeineIoC({ decorators: false })
-      di.bind(kDb, t => t.toValue('first'))
-      di.rebind(kDb, t => t.toValue('second'))
+      di.bind(kDb, t => t.toValue('declared'))
+      di.overrides(ops => {
+        ops.rebind(kDb, t => t.toValue('replaced'))
+        ops.bind(kAPI, t => t.toValue('added'))
+      })
+      const before = di.snapshot()
+      await di.init()
 
-      const testDi = newContainerFromSnapshot(di.snapshot())
-      await testDi.init()
+      for (const snap of [before, di.snapshot()]) {
+        const testDi = newContainerFromSnapshot(snap)
+        await testDi.init()
 
-      expect(testDi.get(kDb)).toBe('second')
+        expect(testDi.get(kDb)).toBe('declared')
+        expect(testDi.has(kAPI)).toBe(false)
+      }
     })
 
     it('is not changed by what the restored container does with it', async function () {

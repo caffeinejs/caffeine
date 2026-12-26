@@ -79,7 +79,7 @@ export class BunHostedServer implements HostedServer<BunServer | undefined, BunL
   /**
    * Listens on what `run(options)` was given merged over the `listen` settings, the former winning key by key. A
    * connection idle for 72 seconds is cut; one whose request is being answered never is, while a streamed answer that
-   * stays silent for as long is.
+   * stays silent for as long after its first chunk is.
    */
   async run(options: BunListen | undefined): Promise<void> {
     const listen = bunListenOptions(this.#settings.listen, options)

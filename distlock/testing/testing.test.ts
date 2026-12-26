@@ -1,6 +1,6 @@
 import { AssertionError } from 'node:assert'
 
-import { Millisecond, Second, type Duration } from '@caffeinejs/std/duration'
+import { Millisecond, Minute, Second, type Duration } from '@caffeinejs/std/duration'
 import { describe, expect, it } from 'vitest'
 
 import type { DistLockBackend, LockLease } from '../backend.js'
@@ -147,15 +147,13 @@ describe('distLockBackendContract', () => {
       extend: async (lease: LockLease, ttl: Duration) => {
         const extended = await inner.extend(lease, ttl)
 
-        return extended === undefined ? undefined : { ...extended, expiresAt: lease.expiresAt + 1 * Millisecond }
+        return extended === undefined ? undefined : lease.expiresAt + 1 * Millisecond
       },
       release: (lease: LockLease) => inner.release(lease),
     }
     const cases = distLockBackendContract(() => ({ backend, elapse: d => clock.advance(d) }))
 
-    const extension = cases.find(
-      c => c.name === 'keeps a lease its holder extends past its first deadline, under the same key and fencing token',
-    )!
+    const extension = cases.find(c => c.name === 'keeps a lease its holder extends past its first deadline')!
 
     await expect(extension.run()).rejects.toBeInstanceOf(AssertionError)
   })
@@ -172,15 +170,13 @@ describe('distLockBackendContract', () => {
       },
       extend: async (lease: LockLease, ttl: Duration) => {
         const extended = await inner.extend(lease, ttl)
-        return extended === undefined ? undefined : kept(extended, ttl)
+        return extended === undefined ? undefined : extended - ttl / 100
       },
       release: (lease: LockLease) => inner.release(lease),
     }
     const cases = distLockBackendContract(() => ({ backend, elapse: d => clock.advance(d) }))
 
-    const extension = cases.find(
-      c => c.name === 'keeps a lease its holder extends past its first deadline, under the same key and fencing token',
-    )!
+    const extension = cases.find(c => c.name === 'keeps a lease its holder extends past its first deadline')!
 
     await extension.run()
   })
@@ -201,6 +197,107 @@ describe('distLockBackendContract', () => {
     const keys = cases.find(c => c.name === 'grants each of many keys raced at once to exactly one caller')!
 
     await expect(keys.run()).rejects.toBeInstanceOf(AssertionError)
+  })
+
+  it.each([
+    ['case', (key: string) => key.toLowerCase()],
+    ['a leading space', (key: string) => key.trimStart()],
+    ['a trailing space', (key: string) => key.trimEnd()],
+    ['Unicode form', (key: string) => key.normalize('NFC')],
+    ['the last of 500 characters', (key: string) => key.slice(0, 499)],
+  ])('fails a backend that takes two keys that differ only in %s for one', async (_, fold) => {
+    const clock = new ManualClock(0)
+    const inner = new MemoryLockBackend({ clock })
+    const folded = (lease: LockLease): LockLease => ({ ...lease, key: fold(lease.key) })
+    const backend: DistLockBackend = {
+      tryAcquire: async (key: string, ttl: Duration) => {
+        const lease = await inner.tryAcquire(fold(key), ttl)
+        return lease === undefined ? undefined : { ...lease, key }
+      },
+      extend: (lease: LockLease, ttl: Duration) => inner.extend(folded(lease), ttl),
+      release: (lease: LockLease) => inner.release(folded(lease)),
+    }
+    const cases = distLockBackendContract(() => ({ backend, elapse: d => clock.advance(d) }))
+
+    const apart = cases.find(
+      c => c.name === 'keeps keys apart that differ only in case, spaces, Unicode form or the last of 500 characters',
+    )!
+
+    await expect(apart.run()).rejects.toBeInstanceOf(AssertionError)
+  })
+
+  it.each(['tryAcquire', 'extend'] as const)('fails a backend whose %s keeps a ttl in 32 bits', async narrow => {
+    const clock = new ManualClock(0)
+    const inner = new MemoryLockBackend({ clock })
+    const backend: DistLockBackend = {
+      tryAcquire: (key: string, ttl: Duration) => inner.tryAcquire(key, narrow === 'tryAcquire' ? ttl | 0 : ttl),
+      extend: (lease: LockLease, ttl: Duration) => inner.extend(lease, narrow === 'extend' ? ttl | 0 : ttl),
+      release: (lease: LockLease) => inner.release(lease),
+    }
+    const cases = distLockBackendContract(() => ({ backend, elapse: d => clock.advance(d) }))
+
+    const month = cases.find(c => c.name === 'grants and extends a lease of 30 days')!
+
+    await expect(month.run()).rejects.toBeInstanceOf(AssertionError)
+  })
+
+  // Its holder would never learn that the lease ran out.
+  it.each(['tryAcquire', 'extend'] as const)(
+    'fails a backend whose %s reports a long lease as endless',
+    async endless => {
+      const clock = new ManualClock(0)
+      const inner = new MemoryLockBackend({ clock })
+      const reported = (operation: 'tryAcquire' | 'extend', ttl: Duration, expiresAt: number): number =>
+        operation === endless && ttl > 2 ** 31 ? Infinity : expiresAt
+      const backend: DistLockBackend = {
+        tryAcquire: async (key: string, ttl: Duration) => {
+          const lease = await inner.tryAcquire(key, ttl)
+          return lease === undefined ? undefined : { ...lease, expiresAt: reported('tryAcquire', ttl, lease.expiresAt) }
+        },
+        extend: async (lease: LockLease, ttl: Duration) => {
+          const expiresAt = await inner.extend(lease, ttl)
+          return expiresAt === undefined ? undefined : reported('extend', ttl, expiresAt)
+        },
+        release: (lease: LockLease) => inner.release(lease),
+      }
+      const cases = distLockBackendContract(() => ({ backend, elapse: d => clock.advance(d) }))
+
+      const month = cases.find(c => c.name === 'grants and extends a lease of 30 days')!
+
+      await expect(month.run()).rejects.toBeInstanceOf(AssertionError)
+    },
+  )
+
+  it('fails a backend that moves a deadline back when an older extension lands last', async () => {
+    const clock = new ManualClock(0)
+    const held = new Map<string, number>()
+    let token = 0
+    const backend: DistLockBackend = {
+      tryAcquire: (key: string, ttl: Duration) => {
+        if ((held.get(key) ?? -Infinity) > clock.now()) {
+          return Promise.resolve(undefined)
+        }
+        held.set(key, clock.now() + ttl)
+
+        return Promise.resolve({ key, holderID: String(++token), fencingToken: token, expiresAt: clock.now() + ttl })
+      },
+      extend: (lease: LockLease, ttl: Duration) => {
+        const expiresAt = Math.max(lease.expiresAt, clock.now() + ttl)
+        held.set(lease.key, expiresAt)
+
+        return Promise.resolve(expiresAt)
+      },
+      release: (lease: LockLease) => {
+        return Promise.resolve(held.delete(lease.key))
+      },
+    }
+    const cases = distLockBackendContract(() => ({ backend, elapse: d => clock.advance(d) }))
+
+    const shorter = cases.find(
+      c => c.name === 'does not shorten a lease it is asked to extend for less than it has left',
+    )!
+
+    await expect(shorter.run()).rejects.toBeInstanceOf(AssertionError)
   })
 })
 
@@ -224,6 +321,51 @@ describe('distLockBackendContract against backends it must pass and fail', () =>
     }
   })
 
+  it.each([
+    [
+      'false when it freed the key',
+      (inner: MemoryLockBackend) => async (lease: LockLease) => {
+        await inner.release(lease)
+        return false
+      },
+    ],
+    [
+      'true when the key was released already',
+      (inner: MemoryLockBackend, clock: ManualClock) => async (lease: LockLease) =>
+        (await inner.release(lease)) || clock.now() < lease.expiresAt,
+    ],
+    [
+      'true when the lease ran out',
+      (inner: MemoryLockBackend, clock: ManualClock) => async (lease: LockLease) => {
+        const freed = await inner.release(lease)
+        if (freed) {
+          return true
+        }
+
+        const taken = (await inner.tryAcquire(lease.key, 1 * Minute)) === undefined
+        return !taken && clock.now() >= lease.expiresAt
+      },
+    ],
+    [
+      'true when another holder has the key',
+      (inner: MemoryLockBackend) => async (lease: LockLease) =>
+        (await inner.release(lease)) || (await inner.tryAcquire(lease.key, 1 * Minute)) === undefined,
+    ],
+  ])('fails a backend that answers a release with %s', async (_, answer) => {
+    const clock = new ManualClock(0)
+    const inner = new MemoryLockBackend({ clock })
+    const backend: DistLockBackend = {
+      tryAcquire: (key: string, ttl: Duration) => inner.tryAcquire(key, ttl),
+      extend: (lease: LockLease, ttl: Duration) => inner.extend(lease, ttl),
+      release: answer(inner, clock),
+    }
+    const cases = distLockBackendContract(() => ({ backend, elapse: d => clock.advance(d) }))
+
+    const answered = cases.find(c => c.name === 'answers a release with whether it freed the key for this holder')!
+
+    await expect(answered.run()).rejects.toBeInstanceOf(AssertionError)
+  })
+
   it('fails a backend that checks a key and takes it in two steps, when callers race', async () => {
     const clock = new ManualClock(0)
     const held = new Map<string, number>()
@@ -241,8 +383,7 @@ describe('distLockBackendContract against backends it must pass and fail', () =>
       },
       extend: () => Promise.resolve(undefined),
       release: (lease: LockLease) => {
-        held.delete(lease.key)
-        return Promise.resolve()
+        return Promise.resolve(held.delete(lease.key))
       },
     }
     const cases = distLockBackendContract(() => ({ backend, elapse: d => clock.advance(d) }))

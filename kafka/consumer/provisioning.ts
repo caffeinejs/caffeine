@@ -34,7 +34,7 @@ export async function provisionTopics(runtime: KafkaRuntime, declared: Iterable<
     return
   }
   const inherit = inheritingSources(wanted, provisioning.partitions)
-  const admin = runtime.clients.createAdmin?.(runtime.config, runtime.name)
+  const admin = runtime.clients.createAdmin?.(runtime.config)
   if (admin === undefined) {
     return
   }

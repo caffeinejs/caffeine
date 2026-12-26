@@ -248,12 +248,17 @@ describe('fetchPlatform', () => {
   it('runs onRequestAborted for a body whose source fails', async () => {
     const trace: string[] = []
     const failure = new Error('the source failed')
+    let pulled = false
     const { served, ended } = await ending(
       trace,
       () =>
         new ReadableStream<Uint8Array>({
-          pull() {
-            throw failure
+          pull(controller) {
+            if (pulled) {
+              throw failure
+            }
+            pulled = true
+            controller.enqueue(new TextEncoder().encode('first'))
           },
         }),
     )
@@ -292,6 +297,7 @@ describe('fetchPlatform', () => {
 
   it('tells an onRequestAborted hook the failure of the body, not only the hooks after it', async () => {
     const failure = new Error('the source failed')
+    let pulled = false
     const reasons: unknown[] = []
     app = createWebApplication()
       .onRequestAborted(ctx => void reasons.push(ctx.signal.reason))
@@ -299,8 +305,12 @@ describe('fetchPlatform', () => {
         new Router('/s').get('/').handler(
           () =>
             new ReadableStream<Uint8Array>({
-              pull() {
-                throw failure
+              pull(controller) {
+                if (pulled) {
+                  throw failure
+                }
+                pulled = true
+                controller.enqueue(new TextEncoder().encode('first'))
               },
             }),
         ),

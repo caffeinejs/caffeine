@@ -1,2 +1,2 @@
-src/**/*.gen.mod.ts
+src/**/*.mod.gen.ts
 node_modules/

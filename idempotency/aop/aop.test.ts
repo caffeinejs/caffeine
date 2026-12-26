@@ -1,9 +1,11 @@
 import { createApplication, type Application } from '@caffeinejs/application'
-import { $aop, CaffeineIoC, type JoinPoint, type MethodAspect } from '@caffeinejs/di'
+import { $aop, CaffeineIoC, Scopes, token, type JoinPoint, type MethodAspect } from '@caffeinejs/di'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { IdempotencyContext } from '../context.js'
+import { ErrIdempotencyConfiguration } from '../errors.js'
 import { Idempotency } from '../feature.js'
+import { IdempotencyService, IIdempotencyService } from '../idempotency.js'
 import { MemoryIdempotencyStore } from '../store/memory/memory.js'
 import { Idempotent } from './aop.js'
 
@@ -395,6 +397,89 @@ describe('@Idempotent', () => {
     expect(code).toBe('ERR_IDEMPOTENCY_CONFIGURATION')
   })
 
+  it('runs a method through the store of the instance it names, and the others through the unnamed one', async () => {
+    class Orders {
+      runs = 0
+
+      @Idempotent({ name: 'orders.place', key: (orderID: string) => orderID })
+      async place(orderID: string): Promise<string> {
+        this.runs++
+        return `${orderID}:${this.runs}`
+      }
+
+      @Idempotent({ instance: 'payments', name: 'orders.pay', key: (orderID: string) => orderID })
+      async pay(orderID: string): Promise<string> {
+        this.runs++
+        return `${orderID}:${this.runs}`
+      }
+    }
+    const main = new MemoryIdempotencyStore()
+    const payments = new MemoryIdempotencyStore()
+    const mainAcquire = vi.spyOn(main, 'acquire')
+    const paymentsAcquire = vi.spyOn(payments, 'acquire')
+    const app = await boot([Orders], main, app => app.install(Idempotency('payments', i => i.store(payments))))
+    const orders = app.container.get(Orders)
+
+    await orders.place('1')
+    const first = await orders.pay('1')
+    const second = await orders.pay('1')
+
+    expect(mainAcquire).toHaveBeenCalledTimes(1)
+    expect(paymentsAcquire).toHaveBeenCalledTimes(2)
+    expect(second).toBe(first)
+    expect(orders.runs).toBe(2)
+  })
+
+  it('runs an override on the instance its own @Idempotent names, and an inherited method on its base one', async () => {
+    class Payments {
+      runs = 0
+
+      @Idempotent({ name: 'payments.charge', key: (orderID: string) => orderID })
+      async charge(_orderID: string): Promise<number> {
+        return ++this.runs
+      }
+
+      @Idempotent({ instance: 'payments', name: 'payments.refund', key: (orderID: string) => orderID })
+      async refund(_orderID: string): Promise<number> {
+        return ++this.runs
+      }
+    }
+    class CardPayments extends Payments {
+      @Idempotent({ instance: 'payments', name: 'payments.charge', key: (orderID: string) => orderID })
+      override async charge(orderID: string): Promise<number> {
+        return super.charge(orderID)
+      }
+    }
+    const main = new MemoryIdempotencyStore()
+    const payments = new MemoryIdempotencyStore()
+    const mainAcquire = vi.spyOn(main, 'acquire')
+    const paymentsAcquire = vi.spyOn(payments, 'acquire')
+    const app = await boot([Payments, CardPayments], main, app =>
+      app.install(Idempotency('payments', i => i.store(payments))),
+    )
+
+    const card = app.container.get(CardPayments)
+    expect([await card.charge('1'), await card.charge('1'), await card.refund('1')]).toEqual([1, 1, 2])
+    expect([mainAcquire.mock.calls.length, paymentsAcquire.mock.calls.length]).toEqual([0, 3])
+
+    await app.container.get(Payments).charge('1')
+    expect([mainAcquire.mock.calls.length, paymentsAcquire.mock.calls.length]).toEqual([1, 3])
+  })
+
+  it('takes an instance named default as the unnamed one, so the method stays protected', async () => {
+    class Orders {
+      runs = 0
+
+      @Idempotent({ instance: 'default', name: 'orders.place', key: (orderID: string) => orderID })
+      async place(_orderID: string): Promise<number> {
+        return ++this.runs
+      }
+    }
+    const orders = (await boot([Orders])).container.get(Orders)
+
+    expect([await orders.place('1'), await orders.place('1')]).toEqual([1, 1])
+  })
+
   it('runs outside the resilience order, so an inner aspect that calls twice shares one lease', async () => {
     class Twice implements MethodAspect {
       async around(jp: JoinPoint): Promise<unknown> {
@@ -413,5 +498,130 @@ describe('@Idempotent', () => {
 
     expect(acquire).toHaveBeenCalledTimes(1)
     expect(payments.runs).toBe(2)
+  })
+})
+
+describe('@Idempotent at start-up', () => {
+  // Left unwoven, the method would run every retry unprotected.
+  it('refuses to start when an @Idempotent method names an instance that is not installed', async () => {
+    class Payments {
+      @Idempotent({ instance: 'ghost', name: 'payments.charge', key: (orderID: string) => orderID })
+      async charge(orderID: string): Promise<string> {
+        return orderID
+      }
+    }
+    const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(
+      Idempotency(i => i.store(new MemoryIdempotencyStore())),
+    )
+    app.container.bind(Payments, t => t.toSelf())
+    opened.push(app)
+
+    await expect(app.bootstrap()).rejects.toBeInstanceOf(ErrIdempotencyConfiguration)
+  })
+
+  it('refuses to start when a method without an instance has only named installs beside it', async () => {
+    class Payments {
+      @Idempotent({ name: 'payments.charge', key: (orderID: string) => orderID })
+      async charge(orderID: string): Promise<string> {
+        return orderID
+      }
+    }
+    const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(
+      Idempotency('payments', i => i.store(new MemoryIdempotencyStore())),
+    )
+    app.container.bind(Payments, t => t.toSelf())
+    opened.push(app)
+
+    await expect(app.bootstrap()).rejects.toBeInstanceOf(ErrIdempotencyConfiguration)
+  })
+
+  it('refuses to start for a method a class inherits, whatever key and lifetime it is bound with', async () => {
+    abstract class Gateway {
+      @Idempotent({ instance: 'ghost', name: 'payments.charge', key: (orderID: string) => orderID })
+      async charge(orderID: string): Promise<string> {
+        return orderID
+      }
+    }
+    class Payments extends Gateway {}
+    const kPayments = token<Payments>('test:payments')
+    const binds: Array<(app: Application) => void> = [
+      app => app.container.bind(kPayments, t => t.toClass(Payments)),
+      app => app.container.bind(Payments, t => t.toSelf().lifetime(Scopes.TRANSIENT)),
+    ]
+
+    for (const bind of binds) {
+      const app = createApplication({ container: new CaffeineIoC({ decorators: false }) })
+        .install(Idempotency(i => i.store(new MemoryIdempotencyStore())))
+        .install(Idempotency('payments', i => i.store(new MemoryIdempotencyStore())))
+      bind(app)
+      opened.push(app)
+
+      await expect(app.bootstrap()).rejects.toBeInstanceOf(ErrIdempotencyConfiguration)
+    }
+  })
+
+  // The container runs `onBootstrap` hooks as it initializes: a check after that would come one unprotected run late.
+  it('refuses a method whose instance is not installed before any component can call it', async () => {
+    let runs = 0
+    class Outbox {
+      async onBootstrap(): Promise<void> {
+        await this.flush('1')
+      }
+
+      @Idempotent({ instance: 'ghost', name: 'outbox.flush', key: (id: string) => id })
+      async flush(_id: string): Promise<void> {
+        runs++
+      }
+    }
+    const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(
+      Idempotency(i => i.store(new MemoryIdempotencyStore())),
+    )
+    app.container.bind(Outbox, t => t.toSelf().lifetime(Scopes.SINGLETON))
+    opened.push(app)
+
+    await expect(app.bootstrap()).rejects.toBeInstanceOf(ErrIdempotencyConfiguration)
+    expect(runs).toBe(0)
+  })
+
+  // A service bound by hand weaves nothing: the method would run every retry unprotected.
+  it('refuses a method whose instance has a service bound by hand and no install', async () => {
+    class Payments {
+      @Idempotent({ name: 'payments.charge', key: (orderID: string) => orderID })
+      async charge(orderID: string): Promise<string> {
+        return orderID
+      }
+    }
+    const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(
+      Idempotency('payments', i => i.store(new MemoryIdempotencyStore())),
+    )
+    app.container.bind(IdempotencyService, t => t.toValue(new IdempotencyService(new MemoryIdempotencyStore())))
+    app.container.bind(Payments, t => t.toSelf())
+    opened.push(app)
+
+    await expect(app.bootstrap()).rejects.toBeInstanceOf(ErrIdempotencyConfiguration)
+  })
+
+  it('starts when a test double is bound in place of the service of an installed instance', async () => {
+    class Payments {
+      @Idempotent({ instance: 'payments', name: 'payments.charge', key: (orderID: string) => orderID })
+      async charge(orderID: string): Promise<string> {
+        return orderID
+      }
+    }
+    const double = { run: async () => ({ value: 'from the double', replayed: false }) } as unknown as IdempotencyService
+    const key = IIdempotencyService('payments')
+    const container = new CaffeineIoC({ decorators: false })
+    container.overrides(ops => {
+      ops.unbind(key)
+      ops.bind(key, t => t.toValue(double))
+    })
+    const app = createApplication({ container }).install(
+      Idempotency('payments', i => i.store(new MemoryIdempotencyStore())),
+    )
+    app.container.bind(Payments, t => t.toSelf())
+    opened.push(app)
+    await app.bootstrap()
+
+    expect(await app.container.get(Payments).charge('1')).toBe('from the double')
   })
 })

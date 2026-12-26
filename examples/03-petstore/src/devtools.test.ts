@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { createContainer } from './app.container.js'
 import { type PetstoreApp, buildApp } from './app.js'
-import { rootModule } from './root.gen.mod.js'
+import { rootModule } from './root.mod.gen.js'
 
 /**
  * The petstore serves its devtools on a server of their own: the port users reach must not answer them, and the

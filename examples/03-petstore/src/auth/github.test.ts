@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { GITHUB_STATE_COOKIE } from '../app.config.js'
 import { createContainer } from '../app.container.js'
 import { type PetstoreApp, buildApp } from '../app.js'
-import { rootModule } from '../root.gen.mod.js'
+import { rootModule } from '../root.mod.gen.js'
 import { NAVIGATION, sessionHeader, setCookie, signInWithGithub, stubGithub } from '../util/testing/github.js'
 
 const DOCS_AUTH = `Basic ${Buffer.from('admin:admin123').toString('base64')}`

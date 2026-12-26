@@ -229,8 +229,8 @@ describe('a streamed answer on a cached route', () => {
     const source = manual()
     const { get, follow, runs, hits } = await start([() => source.body])
 
-    const leader = await get()
     source.send('hello ')
+    const leader = await get()
     const [follower] = await follow()
     await turn()
     expect(follower.settled).toBe(false)
@@ -272,8 +272,8 @@ describe('a streamed answer on a cached route', () => {
     const source = manual()
     const { get, skips, skipped } = await start([() => source.body], { caching: { maxEntrySize: 10 } })
 
-    const reader = (await get()).body!.getReader()
     source.send('x'.repeat(11))
+    const reader = (await get()).body!.getReader()
     await reader.read()
     await skipped.reached(1)
     await reader.cancel()
@@ -322,8 +322,10 @@ describe('a streamed answer on a cached route', () => {
       caching: { maxEntrySize: 10 },
     })
 
+    source.send('x')
     const leader = await get()
     const reader = leader.body!.getReader()
+    await reader.read()
     const followers = await follow(3)
     source.send('x'.repeat(11))
     await reader.read()
@@ -346,6 +348,7 @@ describe('a streamed answer on a cached route', () => {
       { caching: { maxEntrySize: 10 } },
     )
 
+    source.send('x')
     const first = await get()
 
     expect(skips).toEqual([
@@ -355,7 +358,7 @@ describe('a streamed answer on a cached route', () => {
     expect(await (await get()).text()).toBe('second')
     expect(runs.count).toBe(2)
 
-    source.send('x'.repeat(11))
+    source.send('x'.repeat(10))
     source.end()
     expect(await first.text()).toBe('x'.repeat(11))
   })
@@ -365,8 +368,8 @@ describe('a streamed answer on a cached route', () => {
     const source = manual()
     const { get, follow, runs, skips, skipped, store } = await start([() => source.body, () => 'second'])
 
-    const leader = await get()
     source.send('hello ')
+    const leader = await get()
     const reader = leader.body!.getReader()
     await reader.read()
     const [follower] = await follow()
@@ -386,8 +389,8 @@ describe('a streamed answer on a cached route', () => {
     const source = manual()
     const { get, follow, runs, skips, store } = await start([() => source.body, () => 'second'])
 
-    const leader = await get()
     source.send('hello ')
+    const leader = await get()
     const [follower] = await follow()
     source.fail(new Error('upstream gone'))
 
@@ -397,6 +400,60 @@ describe('a streamed answer on a cached route', () => {
     expect(skips.map(skip => skip.reason)).toEqual(['stream'])
     expect(store.writes.count).toBe(1)
   })
+
+  // The policy describes the answer the route caches: kept on the error that replaced it, it would let a browser keep that.
+  it.each<[string, () => unknown]>([
+    [
+      'a web stream',
+      () =>
+        new ReadableStream({
+          pull() {
+            throw new Error('gone')
+          },
+        }),
+    ],
+    [
+      'a Node stream',
+      () =>
+        new Readable({
+          read() {
+            this.destroy(new Error('gone'))
+          },
+        }),
+    ],
+  ])('lets no cache keep the 500 of %s that fails before its first chunk', async (_kind, answer) => {
+    const { get, stores } = await start([answer], { cache: { privacy: 'public' } })
+
+    const res = await get()
+
+    expect(res.status).toBe(500)
+    expect(res.headers.get('cache-control')).toBe(null)
+    expect(stores).toEqual([])
+  })
+
+  // The last two are what the route's policy could write itself.
+  it.each(['no-store', 'private, max-age=60', 'public, max-age=60'])(
+    "keeps the handler's own Cache-Control, %s, on the 500 of a stream that fails before its first chunk",
+    async own => {
+      const { get } = await start(
+        [
+          ctx => {
+            ctx.header('cache-control', own)
+            return new ReadableStream({
+              pull() {
+                throw new Error('gone')
+              },
+            })
+          },
+        ],
+        { cache: { privacy: 'public' } },
+      )
+
+      const res = await get()
+
+      expect([res.status, res.headers.get('cache-control')]).toEqual([500, own])
+    },
+  )
 
   it('stores nothing when it ends short of the length it declares', async () => {
     const { get, skips, store } = await start([
@@ -464,8 +521,8 @@ describe('a streamed answer on a cached route', () => {
     const source = manual()
     const { get, store } = await start([() => source.body, () => 'fresh'], { cache: { tags: ['pets'] } })
 
-    const leader = await get()
     source.send('old ')
+    const leader = await get()
     await store.evictByTag('pets')
     source.send('body')
     source.end()
@@ -552,8 +609,8 @@ describe('a streamed answer on a cached route', () => {
     const { get } = await start([() => source.body])
     vi.useFakeTimers({ toFake: ['Date'] })
 
-    const leader = await get()
     source.send('hello')
+    const leader = await get()
     vi.setSystemTime(Date.now() + 5 * Second)
     source.end()
     await leader.text()
@@ -570,8 +627,8 @@ describe('a streamed answer on a cached route', () => {
     })
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 
-    const leader = await get()
     source.send('first')
+    const leader = await get()
     const [follower] = await follow()
     await vi.advanceTimersByTimeAsync(999)
     expect(follower.settled).toBe(false)
@@ -598,9 +655,10 @@ describe('a streamed answer on a cached route', () => {
     const store = new LosesEntries()
     const { get, follow, runs } = await start([() => source.body, () => Readable.from(['second'])], { store })
 
+    source.send('fi')
     const leader = await get()
     const [follower] = await follow()
-    source.send('first')
+    source.send('rst')
     source.end()
     await leader.text()
 

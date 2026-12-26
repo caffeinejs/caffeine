@@ -1,6 +1,7 @@
 import { once } from 'node:events'
 import { Readable } from 'node:stream'
 
+import { ErrFeatureNotInstalled } from '@caffeinejs/application'
 import { newNoopLogger, type Logger } from '@caffeinejs/application/logger'
 import { $t } from '@caffeinejs/application/schema'
 import { $i, CaffeineIoC, Profile, Scopes, type Provider } from '@caffeinejs/di'
@@ -2021,7 +2022,23 @@ class BadTTLController {
   }
 }
 
-void [ReusedHandler, OrdersController, UploadsController, LooseUploadsController, BadTTLController]
+@Profile('idempotency-named-controller')
+@HTTPIdempotent({ instance: 'payments' })
+@Controller('/invoices')
+class InvoicesController {
+  @Post('/')
+  create(): ActionResult {
+    return { ok: true }
+  }
+
+  @HTTPIdempotent({ ttl: 60 * Second })
+  @Post('/void')
+  void(): ActionResult {
+    return { ok: true }
+  }
+}
+
+void [ReusedHandler, OrdersController, UploadsController, LooseUploadsController, BadTTLController, InvoicesController]
 
 describe('@HTTPIdempotent', () => {
   it('on a controller protects its unsafe routes only, and false on a method leaves it open', async () => {
@@ -2674,4 +2691,179 @@ it('names every hook idempotency() adds after itself', async () => {
     'onSend idempotency',
     'onSend idempotency',
   ])
+})
+
+describe('idempotency() with named instances', () => {
+  function appWith(stores: Record<string, CountingStore>, logger?: Logger): WebApplication {
+    const app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }), logger })
+    for (const [name, store] of Object.entries(stores)) {
+      app.install(Idempotency(name, i => i.store(store)))
+    }
+    opened.push(app)
+    return app
+  }
+
+  it.each([
+    { plugin: undefined, route: undefined, claimed: 'default' },
+    { plugin: undefined, route: 'payments', claimed: 'payments' },
+    { plugin: 'payments', route: undefined, claimed: 'payments' },
+    { plugin: 'payments', route: 'default', claimed: 'default' },
+  ])(
+    'claims on the $claimed store when the plugin names $plugin and the route $route',
+    async ({ plugin, route, claimed }) => {
+      const stores = { default: new CountingStore(), payments: new CountingStore() }
+      const counter = { runs: 0 }
+      const app = appWith(stores)
+      app.use(plugin === undefined ? idempotency(i => i.scope(false)) : idempotency(plugin, i => i.scope(false)))
+      app.mount(payments(counter, route === undefined ? {} : { instance: route }))
+      await app.bootstrap()
+
+      await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
+      const second = await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
+
+      const other = claimed === 'default' ? 'payments' : 'default'
+      expect(stores[claimed as keyof typeof stores].acquires).toBe(2)
+      expect(stores[other].acquires).toBe(0)
+      expect(second.headers.get('idempotent-replayed')).toBe('true')
+      expect(counter.runs).toBe(1)
+    },
+  )
+
+  it.each([
+    { who: 'the plugin', plugin: 'ghost', route: undefined },
+    { who: 'a route', plugin: undefined, route: 'ghost' },
+  ])('refuses to start when $who names an instance that is not installed', async ({ plugin, route }) => {
+    const app = appWith({ default: new CountingStore() })
+    app.use(plugin === undefined ? idempotency(i => i.scope(false)) : idempotency(plugin, i => i.scope(false)))
+    app.mount(payments({ runs: 0 }, route === undefined ? {} : { instance: route }))
+
+    const error = await app.bootstrap().catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(ErrFeatureNotInstalled)
+    // The message is the only place that says which instance to install.
+    expect((error as Error).message).toContain("Idempotency('ghost', ")
+  })
+
+  it('serves an application that has named installs only', async () => {
+    const stores = { payments: new CountingStore() }
+    const counter = { runs: 0 }
+    const app = appWith(stores)
+    app.use(idempotency('payments', i => i.scope(false)))
+    app.mount(payments(counter))
+    await app.bootstrap()
+
+    await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
+    const second = await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
+
+    expect(second.headers.get('idempotent-replayed')).toBe('true')
+    expect([counter.runs, stores.payments.acquires]).toEqual([1, 2])
+  })
+
+  it('logs what happens on a route under the instance the route names', async () => {
+    const warned: string[] = []
+    const loggerNamed = (name: string): Logger => ({
+      ...newNoopLogger(),
+      warn: () => void warned.push(name),
+      child: bindings => loggerNamed(String(bindings.name)),
+    })
+    const app = appWith({ default: new CountingStore(), payments: new CountingStore() }, loggerNamed('app'))
+    app.use(idempotency(i => i.scope(false)))
+    const router = new Router('')
+    router
+      .post('/export')
+      .config({ idempotency: { instance: 'payments' } })
+      .handler(() => Readable.from(['a streamed response is not stored']))
+    app.mount(router)
+    await app.bootstrap()
+
+    await (await post(app, '/export', {}, { 'idempotency-key': 'k1' })).text()
+
+    expect(warned.filter(name => name.startsWith('idempotency'))).toEqual(['idempotency:payments'])
+  })
+
+  it('refuses to start when no idempotency() covers a route, with named installs only', async () => {
+    const app = appWith({ orders: new CountingStore(), payments: new CountingStore() })
+    app.mount(payments({ runs: 0 }))
+
+    expect(await startupCode(app.bootstrap())).toBe('ERR_ROUTE_REQUIREMENT_UNMET')
+  })
+
+  it('serves routes of several instances through one plugin, header and replayed headers shared', async () => {
+    const stores = { default: new CountingStore(), orders: new CountingStore(), payments: new CountingStore() }
+    const runs: string[] = []
+    const app = appWith(stores)
+    app.use(idempotency(i => i.scope(false).header('x-key').replayHeaders('x-run')))
+    for (const [path, options] of [
+      ['/plain', {}],
+      ['/orders', { instance: 'orders' }],
+      ['/payments', { instance: 'payments' }],
+    ] as const) {
+      const router = new Router('')
+      router
+        .post(path)
+        .config({ idempotency: options })
+        .handler(ctx => {
+          runs.push(path)
+          ctx.header('x-run', path)
+          return { path }
+        })
+      app.mount(router)
+    }
+    await app.bootstrap()
+
+    const replayed: unknown[] = []
+    for (const _round of [1, 2]) {
+      for (const path of ['/plain', '/orders', '/payments']) {
+        const response = await post(app, path, {}, { 'x-key': 'k1' })
+        replayed.push([response.headers.get('idempotent-replayed'), response.headers.get('x-run')])
+      }
+    }
+
+    expect(runs).toEqual(['/plain', '/orders', '/payments'])
+    expect(replayed).toEqual([
+      [null, '/plain'],
+      [null, '/orders'],
+      [null, '/payments'],
+      ['true', '/plain'],
+      ['true', '/orders'],
+      ['true', '/payments'],
+    ])
+    expect([stores.default.acquires, stores.orders.acquires, stores.payments.acquires]).toEqual([2, 2, 2])
+  })
+
+  it('refuses to start when its own instance is not installed, also when every route names another', async () => {
+    const app = appWith({ payments: new CountingStore() })
+    app.use(idempotency(i => i.scope(false)))
+    app.mount(payments({ runs: 0 }, { instance: 'payments' }))
+
+    expect(await startupCode(app.bootstrap())).toBe('ERR_FEATURE_NOT_INSTALLED')
+  })
+
+  it('refuses two plugins covering one route, also when each names another instance', async () => {
+    const app = appWith({ default: new CountingStore(), payments: new CountingStore() })
+    const covered = payments({ runs: 0 })
+    covered.use(idempotency('payments', i => i.scope(false)))
+    app.use(idempotency(i => i.scope(false)))
+    app.mount(covered)
+
+    expect(await startupCode(app.bootstrap())).toBe('ERR_IDEMPOTENCY_CONFIGURATION')
+  })
+
+  it("claims a controller's routes on the instance it names, and a method's own options replace it whole", async () => {
+    const stores = { default: new CountingStore(), payments: new CountingStore() }
+    const app = createWebApplication({
+      adapter: node(),
+      container: new CaffeineIoC({ profiles: ['idempotency-named-controller'] }),
+    }).use(idempotency(i => i.scope(false)))
+    for (const [name, store] of Object.entries(stores)) {
+      app.install(Idempotency(name, i => i.store(store)))
+    }
+    opened.push(app)
+    await app.bootstrap()
+
+    await post(app, '/invoices', {}, { 'idempotency-key': 'k1' })
+    expect([stores.default.acquires, stores.payments.acquires]).toEqual([0, 1])
+    await post(app, '/invoices/void', {}, { 'idempotency-key': 'k1' })
+    expect([stores.default.acquires, stores.payments.acquires]).toEqual([1, 1])
+  })
 })

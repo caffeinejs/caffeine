@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { mkdtempSync } from 'node:fs'
+import { createReadStream, mkdtempSync } from 'node:fs'
 import { Agent, get as httpGet, request as httpRequest } from 'node:http'
 import { connect } from 'node:http2'
 import { get as httpsGet } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Stream } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 
 import { newNoopLogger } from '@caffeinejs/application/logger'
@@ -508,6 +509,52 @@ describe('bun() on Bun', () => {
       { hook: 'onRequestAborted', path: '/endless' },
       { hook: 'onRequestEnd', path: '/endless' },
     ])
+  })
+
+  it('answers 500 through onError for a stream that fails before its first chunk', async () => {
+    const failure = new Error('the source failed')
+    const seen: (Error & { code?: string })[] = []
+    const { origin } = await serve(LOCAL, {}, app => {
+      const routes = new Router('/failing')
+      routes.get('/file').handler(() => createReadStream(fileURLToPath(new URL('./no-such-file', import.meta.url))))
+      routes.get('/web').handler(
+        () =>
+          new ReadableStream<Uint8Array>({
+            pull() {
+              throw failure
+            },
+          }),
+      )
+      app.onError((_ctx, err) => void seen.push(err)).mount(routes)
+    })
+
+    expect((await fetch(`${origin}/failing/file`)).status).toBe(500)
+    expect((await fetch(`${origin}/failing/web`)).status).toBe(500)
+    expect(seen.length).toBe(2)
+    expect(seen[0]!.code).toBe('ENOENT')
+    expect(seen[1]).toBe(failure)
+  })
+
+  // `pipe` and `data` events, with no `read()` and no async iterator.
+  it('sends a Node stream of the old kind', async () => {
+    const { origin } = await serve(LOCAL, {}, app => {
+      app.mount(
+        new Router('/old').get('/').handler(() => {
+          const source = new Stream()
+          setImmediate(() => {
+            source.emit('data', 'a')
+            source.emit('data', 'b')
+            source.emit('end')
+          })
+          return source
+        }),
+      )
+    })
+
+    const res = await fetch(`${origin}/old`)
+
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('ab')
   })
 
   it('aborts ctx.signal with the failure of a streamed answer that fails part-way', async () => {

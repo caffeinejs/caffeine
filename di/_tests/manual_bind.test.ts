@@ -240,15 +240,16 @@ describe('Manual Binding', function () {
 
     describe('rebinding', function () {
       it('should apply the new factory after rebind', async function () {
+        const replacement = new Late()
         const di = new CaffeineIoC()
 
         di.bind(Late, t => t.toSelf())
-        di.rebind(Late, t => t.toFactory(() => new Late()))
+        di.overrides(ops => ops.rebind(Late, t => t.toFactory(() => replacement)))
         await di.init()
 
         const dep = di.get(Late)
 
-        expect(dep).toBeInstanceOf(Late)
+        expect(dep).toBe(replacement)
       })
 
       it('should not be overwritten by a pending conditional binding on the same key', async function () {
@@ -259,7 +260,7 @@ describe('Manual Binding', function () {
         class Replacement {}
 
         const di = new CaffeineIoC()
-        di.rebind(Original, t => t.toClass(Replacement))
+        di.overrides(ops => ops.rebind(Original, t => t.toClass(Replacement)))
         await di.init()
 
         expect(di.get(Original)).toBeInstanceOf(Replacement)
@@ -282,7 +283,7 @@ describe('Manual Binding', function () {
 
         const di = new CaffeineIoC({ decorators: false })
         di.bind(SqlStore, t => t.toSelf().extends(Store))
-        di.rebind(Store, t => t.toValue(mock))
+        di.overrides(ops => ops.rebind(Store, t => t.toValue(mock)))
         await di.init()
 
         expect(di.get(Store)).toBe(mock)
@@ -301,7 +302,7 @@ describe('Manual Binding', function () {
         it('should leave the replacement as the only binding answering to it', async function () {
           const di = new CaffeineIoC({ decorators: false })
           di.bind(SqlStore, t => t.toSelf().extends(Store))
-          di.rebind(Store, t => t.toClass(MemoryStore))
+          di.overrides(ops => ops.rebind(Store, t => t.toClass(MemoryStore)))
           await di.init()
 
           expect(di.get(Store)).toBeInstanceOf(MemoryStore)
@@ -312,7 +313,7 @@ describe('Manual Binding', function () {
         it('should do the same with a replacement that carries a condition', async function () {
           const di = new CaffeineIoC({ decorators: false })
           di.bind(SqlStore, t => t.toSelf().extends(Store))
-          di.rebind(Store, t => t.toClass(MemoryStore).conditional(always))
+          di.overrides(ops => ops.rebind(Store, t => t.toClass(MemoryStore).conditional(always)))
           await di.init()
 
           expect(di.get(Store)).toBeInstanceOf(MemoryStore)
@@ -355,7 +356,7 @@ describe('Manual Binding', function () {
 
         const di = new CaffeineIoC({ decorators: false })
         di.bind(Twice, t => t.toSelf().names(kOld).labels(label).extends(Base).bootstrap(bootstrap))
-        di.rebind(Twice, t => t.toSelf().names(kNew))
+        di.overrides(ops => ops.rebind(Twice, t => t.toSelf().names(kNew)))
         await di.init()
 
         expect(di.has(kOld)).toBe(false)
@@ -388,7 +389,7 @@ describe('Manual Binding', function () {
           const di = new CaffeineIoC({ decorators: false })
           di.bind(SqlRepo, t => t.toSelf().extends(Repo))
           di.bind(Repo, t => t.toClass(MemoryRepo).primary())
-          di.rebind(Repo, t => t.toClass(MemoryRepo).primary())
+          di.overrides(ops => ops.rebind(Repo, t => t.toClass(MemoryRepo).primary()))
           await di.init()
 
           expect(di.get(Repo)).toBeInstanceOf(MemoryRepo)

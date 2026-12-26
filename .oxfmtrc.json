@@ -15,7 +15,7 @@
     "**/dist/**",
     ".agents/**",
     ".claude/skills/**",
-    "**/*.gen.mod.ts",
+    "**/*.mod.gen.ts",
     "cli/caffeinerc.schema.json",
     "**/_spec/**",
     "prisma/migrations/**",

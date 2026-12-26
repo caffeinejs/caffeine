@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+
 import { createApplication } from '@caffeinejs/application'
 import { CaffeineIoC, Scopes, type OnBootstrap, type OnDestroy } from '@caffeinejs/di'
 import { Day, Millisecond, Minute, Second, type Duration } from '@caffeinejs/std/duration'
@@ -375,6 +377,31 @@ describe('lead', () => {
     await vi.advanceTimersByTimeAsync(1 * Minute)
 
     expect(tryAcquire).toHaveBeenCalledTimes(1)
+  })
+
+  it('names each attempt after the async context lead was called in, and tries again after a name function that throws', async () => {
+    const clock = new ManualClock(0)
+    const jobs = new AsyncLocalStorage<string>()
+    const seen: Array<string | undefined> = []
+    const backend = new MemoryLockBackend({
+      clock,
+      holderName: () => {
+        seen.push(jobs.getStore())
+        if (seen.length === 1) {
+          throw new Error('boom')
+        }
+        return jobs.getStore() ?? ''
+      },
+    })
+    const { locks } = newReplica(backend, clock)
+
+    const election = jobs.run('hourly', () => locks.lead(KEY))
+    await clock.advance(0)
+    expect(election.lock).toBeUndefined()
+    await clock.advance(BEAT)
+
+    expect(seen).toEqual(['hourly', 'hourly'])
+    expect(election.lock?.holderID.startsWith('hourly:')).toBe(true)
   })
 })
 

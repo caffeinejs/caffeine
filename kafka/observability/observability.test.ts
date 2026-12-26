@@ -1,7 +1,6 @@
-import { subscribe, tracingChannel, unsubscribe } from 'node:diagnostics_channel'
 import { inspect } from 'node:util'
 
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 import type { KafkaMessage } from '../config.js'
 import {
@@ -11,17 +10,7 @@ import {
   ErrKafkaSend,
   ErrKafkaStreamEnded,
 } from '../errors.js'
-import {
-  errorView,
-  failureChannel,
-  handleChannel,
-  KAFKA_CHANNELS,
-  lagChannel,
-  recordEvent,
-  sendChannel,
-  traced,
-  type KafkaSendContext,
-} from './observability.js'
+import { errorView, recordEvent } from './observability.js'
 
 function message(value: unknown): KafkaMessage {
   return {
@@ -39,127 +28,6 @@ function message(value: unknown): KafkaMessage {
     toJSON: () => ({}) as never,
   }
 }
-
-describe('KAFKA_CHANNELS', () => {
-  it('names the four channels under caffeinejs:kafka', () => {
-    expect(KAFKA_CHANNELS).toStrictEqual({
-      send: 'caffeinejs:kafka:send',
-      handle: 'caffeinejs:kafka:handle',
-      failure: 'caffeinejs:kafka:failure',
-      lag: 'caffeinejs:kafka:lag',
-    })
-  })
-
-  it('publishes the failure and lag channels on the names the subscribers use', () => {
-    const failures: unknown[] = []
-    const lags: unknown[] = []
-    const onFailure = (payload: unknown): void => void failures.push(payload)
-    const onLag = (payload: unknown): void => void lags.push(payload)
-    subscribe(KAFKA_CHANNELS.failure, onFailure)
-    subscribe(KAFKA_CHANNELS.lag, onLag)
-
-    try {
-      const failure = { stage: 'retry' }
-      const lag = { groupID: 'g' }
-      failureChannel.publish(failure)
-      lagChannel.publish(lag)
-
-      expect(failures).toStrictEqual([failure])
-      expect(lags).toStrictEqual([lag])
-      expect(failures[0]).toBe(failure)
-      expect(lags[0]).toBe(lag)
-    } finally {
-      unsubscribe(KAFKA_CHANNELS.failure, onFailure)
-      unsubscribe(KAFKA_CHANNELS.lag, onLag)
-    }
-  })
-})
-
-describe('traced', () => {
-  const context = (): KafkaSendContext => ({ instance: 'default', records: [] })
-
-  it('calls fn with undefined and builds no context when nothing subscribes', async () => {
-    const build = vi.fn(context)
-
-    const result = await traced(sendChannel, build, ctx => Promise.resolve(ctx))
-
-    expect(result).toBeUndefined()
-    expect(build).toHaveBeenCalledTimes(0)
-  })
-
-  it('gives start, asyncEnd and fn the same context, built once', async () => {
-    const starts: KafkaSendContext[] = []
-    const ends: KafkaSendContext[] = []
-    const subscribers = {
-      start: (ctx: KafkaSendContext) => void starts.push(ctx),
-      asyncEnd: (ctx: KafkaSendContext) => void ends.push(ctx),
-    }
-    // Subscribing through the public name proves the internal channel is the published one.
-    tracingChannel<KafkaSendContext>(KAFKA_CHANNELS.send).subscribe(subscribers)
-    const built = context()
-    const build = vi.fn(() => built)
-
-    try {
-      const seen = await traced(sendChannel, build, ctx => Promise.resolve(ctx))
-
-      expect(seen).toBe(built)
-      expect(starts).toHaveLength(1)
-      expect(starts[0]).toBe(built)
-      expect(ends).toHaveLength(1)
-      expect(ends[0]).toBe(built)
-      expect(build).toHaveBeenCalledTimes(1)
-      expect('error' in built).toBe(false)
-    } finally {
-      tracingChannel<KafkaSendContext>(KAFKA_CHANNELS.send).unsubscribe(subscribers)
-    }
-  })
-
-  it('sets error on the context and rethrows the rejection itself', async () => {
-    const ends: KafkaSendContext[] = []
-    const subscribers = { asyncEnd: (ctx: KafkaSendContext) => void ends.push(ctx) }
-    tracingChannel<KafkaSendContext>(KAFKA_CHANNELS.send).subscribe(subscribers)
-    const built = context()
-    const boom = new Error('boom')
-
-    try {
-      const rejected = await traced(
-        sendChannel,
-        () => built,
-        () => Promise.reject(boom),
-      ).then(
-        () => undefined,
-        (error: unknown) => error,
-      )
-
-      expect(rejected).toBe(boom)
-      expect(ends).toHaveLength(1)
-      expect(ends[0]).toBe(built)
-      expect(built.error).toBe(boom)
-    } finally {
-      tracingChannel<KafkaSendContext>(KAFKA_CHANNELS.send).unsubscribe(subscribers)
-    }
-  })
-
-  it('publishes the handle channel under its own name', async () => {
-    const starts: unknown[] = []
-    const subscribers = { start: (ctx: unknown) => void starts.push(ctx) }
-    tracingChannel(KAFKA_CHANNELS.handle).subscribe(subscribers)
-    const event = Object.assign(recordEvent('default', 'g', message('v')), { wrap: () => undefined })
-
-    try {
-      await traced(
-        handleChannel,
-        () => event,
-        () => Promise.resolve(),
-      )
-
-      expect(starts).toHaveLength(1)
-      expect(starts[0]).toBe(event)
-    } finally {
-      tracingChannel(KAFKA_CHANNELS.handle).unsubscribe(subscribers)
-    }
-  })
-})
 
 describe('recordEvent', () => {
   it('has exactly five own enumerable keys, with the record and the records apart from them', () => {

@@ -12,10 +12,10 @@ import { KafkaRetry } from '../../decorators/kafka_retry.js'
 import { ErrKafkaNackExhausted } from '../../errors.js'
 import type { KafkaConfigurer } from '../../feature.js'
 import type { KafkaFailure } from '../../observability/observability.js'
+import { KafkaProducer } from '../../producer.js'
 import type { RecoverContext } from '../../retry/error_handling.js'
 import { retryTopics } from '../../retry/retry.js'
 import { IKafkaListenerContainer } from '../../symbols.js'
-import { KafkaTemplate } from '../../template.js'
 import type { KafkaListenerContainer } from '../consumer.js'
 import { KafkaContext } from '../context.js'
 
@@ -442,7 +442,7 @@ describe('error pipeline', () => {
     const built = app
     await built.run()
 
-    await built.container.get<KafkaTemplate>(KafkaTemplate).send('ep-retry', { x: 1 })
+    await built.container.get<KafkaProducer>(KafkaProducer).send('ep-retry', { x: 1 })
     expect(await retryState.done.promise).toBe(3)
 
     await built.close()
@@ -466,7 +466,7 @@ describe('error pipeline', () => {
     const built = app
     await built.run()
 
-    await built.container.get<KafkaTemplate>(KafkaTemplate).send('ep-poison', { x: 1 })
+    await built.container.get<KafkaProducer>(KafkaProducer).send('ep-poison', { x: 1 })
 
     const dlt = await dltReceived.promise
     expect(poisonState.attempts).toBe(2)
@@ -498,7 +498,7 @@ describe('error pipeline', () => {
     const built = app
     await built.run()
 
-    await built.container.get<KafkaTemplate>(KafkaTemplate).send('ep-notretry', { x: 1 })
+    await built.container.get<KafkaProducer>(KafkaProducer).send('ep-notretry', { x: 1 })
 
     const failure = await notRetryState.onFailure.promise
     expect(failure.error).toBeInstanceOf(ErrPoison)
@@ -528,7 +528,7 @@ describe('error pipeline', () => {
     const built = app
     await built.run()
 
-    await built.container.get<KafkaTemplate>(KafkaTemplate).send('ep-retry', { x: 1 })
+    await built.container.get<KafkaProducer>(KafkaProducer).send('ep-retry', { x: 1 })
     await retryState.done.promise
     await broker.committedOn('ep-retry', 1)
     await built.close()
@@ -547,7 +547,7 @@ describe('error pipeline', () => {
     const built = app
     await built.run()
 
-    await built.container.get<KafkaTemplate>(KafkaTemplate).send('ep-manual', { x: 1 })
+    await built.container.get<KafkaProducer>(KafkaProducer).send('ep-manual', { x: 1 })
     await manualDone.promise
 
     // The ack marks the record: the engine commits it once the handler returned.
@@ -571,7 +571,7 @@ describe('error pipeline', () => {
     const built = app
     await built.run()
 
-    await built.container.get<KafkaTemplate>(KafkaTemplate).send('ep-nack', { x: 1 })
+    await built.container.get<KafkaProducer>(KafkaProducer).send('ep-nack', { x: 1 })
     expect(await nackState.done.promise).toBe(2)
 
     await built.close()
@@ -588,7 +588,7 @@ describe('error pipeline', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 
     try {
-      await built.container.get<KafkaTemplate>(KafkaTemplate).send('ep-nack-delay', { x: 1 })
+      await built.container.get<KafkaProducer>(KafkaProducer).send('ep-nack-delay', { x: 1 })
       await nackDelayState.first.promise
 
       await vi.advanceTimersByTimeAsync(999 * Millisecond)

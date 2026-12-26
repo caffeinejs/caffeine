@@ -30,7 +30,7 @@ RUN bun /app/cli/dist/bin.js generate modules
 
 FROM base AS runtime
 
-# Generated module graph (*.gen.mod.ts) crosses the stage boundary.
+# Generated module graph (*.mod.gen.ts) crosses the stage boundary.
 COPY --from=codegen /app/examples/03-petstore/src ./examples/03-petstore/src
 
 # Prisma's client generator is plain Node, so it stays here.

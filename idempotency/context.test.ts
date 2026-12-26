@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 
-import { ErrNoContextStorage, type ExecutionContext } from '@caffeinejs/di'
+import { createApplication } from '@caffeinejs/application'
+import { CaffeineIoC, ErrNoContextStorage, type ExecutionContext } from '@caffeinejs/di'
 import { describe, expect, it } from 'vitest'
 
 import { IdempotencyContext } from './context.js'
@@ -25,6 +26,15 @@ describe('IdempotencyContext', () => {
     expect(read).toBe(given)
     expect(read?.key).toBe('k1')
     expect(context.execution).toBe(undefined)
+  })
+
+  it('stays unbound when no instance is installed, so a forgotten Idempotency() fails start-up', async () => {
+    const app = createApplication({ container: new CaffeineIoC() })
+
+    await app.bootstrap()
+
+    expect(app.container.has(IdempotencyContext)).toBe(false)
+    await app.close()
   })
 
   it('throws ErrNoContextStorage without a storage', () => {

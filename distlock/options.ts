@@ -25,10 +25,11 @@ export interface DistLockOptions {
 
   /**
    * The longest the lock service waits on one backend call: an acquisition attempt, an extension or a release. A
-   * call that takes longer rejects with `ErrLockBackendTimeout`; a renewal that does is logged and tried again once
-   * the backend answers.
+   * call that takes longer rejects with `ErrLockBackendTimeout`. A background renewal is given up at a third of the
+   * lease when that is shorter; one that is given up is logged, and the next one goes out at its time.
    *
-   * Keep it below a third of `ttl`, so a renewal that times out leaves room for another before the lease runs out.
+   * Keep it below a third of `ttl` when the work calls `lock.extend()` on a lock that renews, because no renewal goes
+   * out while that call waits.
    */
   backendTimeout: Duration
 
