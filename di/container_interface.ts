@@ -168,6 +168,13 @@ export interface Container extends AsyncDisposable {
 
   addProfiles(profile: string, ...profiles: string[]): void
 
+  /**
+   * Framework internal: only CaffeineJS packages call it, never an application or its tests. To choose between bindings
+   * in an application, use a profile or a condition. To replace one in a test, use `TestContainer.override()` from
+   * `@caffeinejs/testing`.
+   *
+   * @internal
+   */
   overrides(override: ContainerOverride): this
 
   resetInstances(): Promise<void>
@@ -246,29 +253,50 @@ export type ContainerBindingOps = Pick<
 >
 
 /**
- * What an override is handed: the container once every binding is registered and every profile and condition is
- * decided, before anything is resolved.
+ * Framework internal, with every operation on it: only a step given to {@link Container.overrides} receives it, and
+ * only CaffeineJS packages write one.
+ *
+ * A step sees the container once every binding is registered and every profile and condition is decided, before
+ * anything is resolved.
+ *
+ * @internal
  */
 export interface OverrideOps extends Pick<Container, 'entries' | 'getBindings' | 'has'> {
   /**
-   * Adds a binding beside the ones answering to `key` through a name or a base. When `key` has a binding of its own
-   * already and the new one registers too, the compilation fails with `ErrDuplicateBinding`: replace it with `rebind()`.
+   * Framework internal: an application declares its bindings with {@link Container.bind}.
+   *
+   * Adds a binding beside the ones answering to `key` through a name or a base. The compilation fails with
+   * `ErrDuplicateBinding` when `key` has a binding of its own already and the new one registers too.
+   *
+   * @internal
    */
   bind<K extends InjectionToken<any>>(key: K, configure: (spec: BindingSpec<TokenValue<K>, K>) => void): void
 
   /**
+   * Framework internal: a test replaces a binding with `TestContainer.override()`, and an application fixes a duplicate
+   * binding where it is declared.
+   *
    * Replaces everything that answers to `key`. Bindings answering to it through a name or a base stay registered under
    * their own keys. What it replaces is gone even when a profile or a condition leaves the new binding out.
+   *
+   * @internal
    */
   rebind<K extends InjectionToken<any>>(key: K, configure: (spec: BindingSpec<TokenValue<K>, K>) => void): void
 
   /**
+   * Framework internal: a test removes a binding with `TestContainer.skip()`.
+   *
    * Removes the binding registered under `key`. Bindings answering to `key` through a name or a base stay.
+   *
+   * @internal
    */
   unbind(key: InjectionToken): void
 }
 
 /**
- * Changes the bindings of a container after they are all registered and decided, and before any is resolved.
+ * Framework internal: a step {@link Container.overrides} takes. It changes the bindings of a container after they are
+ * all registered and decided, and before any is resolved.
+ *
+ * @internal
  */
 export type ContainerOverride = (ops: OverrideOps) => void | Promise<void>

@@ -92,9 +92,10 @@ container.hooks.on('onDecoratedBinding', ({ key, binding }) => {
 ### onBindingRegistered
 
 Fired once for every binding the container holds after compiling, however it
-was made: decorated, bound by hand, bound by a module or added by an override.
-Fires after profiles, conditions and overrides are decided, so a listener of it
-or of `onBindingNotRegistered` cannot bind: `bind()` and `aspect()` throw
+was made: decorated, bound by hand, bound by a module or put in place by a
+`TestContainer`. Fires after profiles and conditions are decided and a
+`TestContainer` has made its replacements, so a listener of it or of
+`onBindingNotRegistered` cannot bind: `bind()` and `aspect()` throw
 `ErrInvalidContainerState` from one.
 
 ```ts
@@ -107,7 +108,7 @@ container.hooks.on('onBindingRegistered', ({ key, binding }) => {
 ### onBindingNotRegistered
 
 Fired once for every binding the container left out when compiling: its
-profile is not active, a condition failed, or an override replaced or
+profile is not active, a condition failed, or a `TestContainer` replaced or
 removed it.
 
 ```ts

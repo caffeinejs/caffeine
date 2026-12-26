@@ -959,6 +959,10 @@ export class CaffeineIoC implements Container {
   }
 
   /**
+   * Framework internal: only CaffeineJS packages call it, never an application or its tests. To choose between bindings
+   * in an application, use a profile or a condition. To replace one in a test, use `TestContainer.override()` from
+   * `@caffeinejs/testing`.
+   *
    * Adds a step that changes the bindings once every one is registered and its profiles and conditions are decided,
    * and before any is resolved. Overrides run in the order they were added, when the container compiles.
    *
@@ -966,13 +970,7 @@ export class CaffeineIoC implements Container {
    *
    * @throws {@link ErrInvalidContainerState} if the container has started compiling
    *
-   * @example
-   * ```ts
-   * container.overrides(ops => {
-   *   ops.unbind(MailSender)
-   *   ops.rebind(Clock, t => t.toValue(fixedClock))
-   * })
-   * ```
+   * @internal
    */
   overrides(override: ContainerOverride): this {
     notNil(override)

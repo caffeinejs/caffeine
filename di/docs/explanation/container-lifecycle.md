@@ -19,8 +19,7 @@ During construction, and until `init()` starts:
   executed yet.
 - `bind()` and `aspect()` record what they declare. Nothing is registered yet,
   so `has()`, `getBindings()` and `entries()` see nothing.
-- Profiles can still be added with `addProfiles()`, and overrides with
-  `overrides()`.
+- Profiles can still be added with `addProfiles()`.
 - No instances are created.
 - The container is not usable for resolution yet.
 
@@ -55,8 +54,9 @@ During init, the container does all its heavy lifting. The first steps are
    `present()` or `missing()` condition is decided after every binding that
    could answer to its key. A key takes one binding: a second one fails with
    `ErrDuplicateBinding`.
-5. **Overrides** — the steps added with `overrides()` run, in order, over the
-   bindings that are left.
+5. **Test replacements** — in a container built with
+   [`TestContainer`](../guides/testing.md), what the test replaces or removes is
+   applied to the bindings that are left.
 6. **Circular dependency detection** — the graph is checked for cycles.
 7. **Scope validation** — the container checks that no binding violates the
    configured scope rules (e.g. singleton depending on transient).

@@ -317,8 +317,8 @@ While the class waits on a `present()` or `missing()` condition, their `env`, `c
 with it.
 
 The methods go with the class, not with its key: a binding of the class key made by hand, with conditions or without,
-does not keep them when the class fails. An override that replaces the class runs once these are decided: the methods
-that registered stay, and are called on the replacement.
+does not keep them when the class fails. [`TestContainer`](./testing.md) replaces a class once these are decided: the
+methods that registered stay, and are called on the replacement.
 
 ---
 

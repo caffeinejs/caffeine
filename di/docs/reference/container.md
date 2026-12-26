@@ -14,7 +14,6 @@
   - [bindScopedConfig](#bindscopedconfig)
   - [bindContextStorage](#bindcontextstorage)
   - [addProfiles](#addprofiles)
-  - [overrides](#overrides)
 - [Inspection](#inspection)
   - [getBinding](#getbinding)
   - [getBindings](#getbindings)
@@ -179,7 +178,7 @@ Decorators are not read: a decorated class bound here gets only what its binding
 
 Once the container has registered its bindings — `compile()` or `init()` has run — `bind()`
 and `aspect()` throw `ErrInvalidContainerState`: a binding declared then would miss its
-conditions, the overrides and the hooks.
+conditions and the hooks.
 
 ### bindConfig
 
@@ -255,37 +254,6 @@ them when the container compiles, however it was made. Throws
 const di = new CaffeineIoC()
 di.addProfiles('test', 'eu')
 await di.init()
-```
-
-### overrides
-
-```ts
-overrides(override: ContainerOverride): this
-```
-
-Adds a step that changes the bindings once every one is registered and its
-profiles and conditions are decided, and before any is resolved. Overrides run
-in the order they were added, when the container compiles, and reach a binding
-however it was made. `TestContainer` is built on it.
-
-The step receives `OverrideOps`: `entries()`, `getBindings()` and `has()` to
-read the bindings, `bind()` and `rebind()` to add or replace one, and
-`unbind(key)` to remove the binding registered under `key`. A binding a step
-adds is decided right after it, profiles and conditions included. Throws
-`ErrInvalidContainerState` once the container has started compiling.
-
-`bind()` adds a binding beside the ones answering to `key` through a name or a base. When
-`key` has a binding of its own already and the new one registers too, the compilation fails
-with `ErrDuplicateBinding`: replace it with `rebind()`. `rebind()` replaces everything that
-answers to `key`. Bindings answering to it through a name or a base stay registered under
-their own keys. What it replaces is gone even when a profile or a condition leaves the new
-binding out.
-
-```ts
-di.overrides(ops => {
-  ops.unbind(MailSender)
-  ops.rebind(Clock, t => t.toValue(fixedClock))
-})
 ```
 
 ---
@@ -382,9 +350,9 @@ compile(): Promise<void>
 
 Registers every binding and prepares it for resolution, without creating
 instances. In order: the decorated bindings, the bindings declared with `bind()`
-and `aspect()`, the modules' bindings, the conditions, the `overrides()` steps,
-then the graph checks and the compilation of the factories. Profiles are matched
-as each binding is registered.
+and `aspect()`, the modules' bindings, the conditions, what a `TestContainer`
+replaces or removes, then the graph checks and the compilation of the factories.
+Profiles are matched as each binding is registered.
 
 `init()` runs it when it has not run yet. Every later call returns the same
 compilation, its failure included. Throws `ErrDuplicateBinding` when a key ends
@@ -504,8 +472,9 @@ declared with `bind()` and `aspect()`, its modules, its profiles, whether it
 registers decorated bindings, the values bound with `bindConfig()` and the
 provider bound with `bindScopedConfig()`. The container's own bindings
 (`Refresher`, `Keys.kRequestScopeManager`) are left out: every container binds
-its own. Steps added with `overrides()` are left out too. Does not include
-instance state.
+its own. The replacements and removals a `TestContainer` makes are left out too:
+the snapshot holds the bindings as they were declared. Does not include instance
+state.
 
 It is not the registry. A container restored from it registers the decorated
 bindings, runs the modules and decides profiles and conditions itself, so a
