@@ -34,7 +34,8 @@ export interface ServerContext {
    * first, graceful shutdown still waits for the task.
    *
    * @throws ErrWaitUntilClosed when called after response handoff, the request's timeout, an answer taken back because
-   * an `onSend` hook failed or its cookies could not be signed, or a forced shutdown.
+   * an `onSend` hook failed, its cookies could not be signed or its stream failed before its first chunk, or a forced
+   * shutdown.
    */
   readonly waitUntil?: (work: Promise<unknown>) => void
 }
@@ -162,9 +163,9 @@ export interface IContext<
 
   /**
    * Whether the request's first pass is over: the route's handler timeout fired, a forced close cut the request, or its
-   * answer was taken back because an `onSend` hook failed or its cookies could not be signed. Another answer is on its
-   * way, and what the handler settles with later is not sent. Unlike {@link signal}, a client that left does not set
-   * it.
+   * answer was taken back because an `onSend` hook failed, its cookies could not be signed or its stream failed before
+   * its first chunk. Another answer is on its way, and what the handler settles with later is not sent. Unlike
+   * {@link signal}, a client that left does not set it.
    *
    * From when the error handlers start to answer the timeout, what the handler still writes to the response is refused,
    * as it is after the answer. A callback that lost the request's async context is not recognized: check this there

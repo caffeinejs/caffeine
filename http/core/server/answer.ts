@@ -1,4 +1,4 @@
-import { Readable } from 'node:stream'
+import { finished, PassThrough, Readable } from 'node:stream'
 import { types } from 'node:util'
 import * as zlib from 'node:zlib'
 
@@ -538,9 +538,13 @@ export class HeldStream {
   #bytes?: ReadableStream<Uint8Array>
   #read = false
   #failure: Error | undefined
+  /** Lets go of a source held back since {@link onStarted}. */
+  #letFlow = noop
+  readonly source: object
 
-  constructor(readonly source: object) {
-    onStreamError(source, err => {
+  constructor(stream: object) {
+    this.source = stream instanceof Blob || stream instanceof Readable ? stream : readableOf(stream)
+    onStreamError(this.source, err => {
       this.#failure ??= err
     })
   }
@@ -560,6 +564,31 @@ export class HeldStream {
   }
 
   /**
+   * Calls `started` once the source has a chunk to read or has ended, reading nothing of it, or `failed` with what it
+   * failed with before that, a close with no error included. Returns what stops listening.
+   */
+  onStarted(started: () => void, failed: (err: Error) => void): () => void {
+    const source = this.source as Readable
+    const ready = (): void => {
+      // Off at once, so that the source is left as it was found. One that also has a `data` listener would then flow to
+      // that listener alone: held back until something here takes it.
+      if (source.listenerCount('data') === 0) {
+        source.off('readable', ready)
+      }
+      started()
+    }
+    this.#letFlow = () => void source.off('readable', ready)
+    source.on('readable', ready)
+    return finished(source, { writable: false }, err => (err ? failed(err) : started()))
+  }
+
+  /** The source, for a caller that reads it at once: held back until now, it flows again on a later tick. */
+  take(): object {
+    this.#letFlow()
+    return this.source
+  }
+
+  /**
    * The stream as web bytes, built once. Nothing is read from the source until something reads them, so a hook handed
    * them that leaves them alone leaves the platform free to pipe the source as it is.
    */
@@ -568,7 +597,7 @@ export class HeldStream {
       let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
       const open = (): ReadableStreamDefaultReader<Uint8Array> => {
         this.#read = true
-        return (reader ??= asBytes(ctx, this.source).getReader())
+        return (reader ??= asBytes(ctx, this.take()).getReader())
       }
 
       this.#bytes = new ReadableStream<Uint8Array>(
@@ -682,7 +711,7 @@ export function asBytes(ctx: Context, stream: object): ReadableStream<Uint8Array
             .reference('@caffeinejs/http', ErrInvalidPayloadType)
             .build(),
         )
-        // The head has left already: the log is all that tells why the body was cut.
+        // The head may have left already: the log then is all that tells why the body was cut.
         ctx.logger.error({ reqId: ctx.req.id, err }, 'Cannot finish the response body: a chunk was refused')
         controller.error(err)
       }
@@ -707,6 +736,44 @@ export function asBytes(ctx: Context, stream: object): ReadableStream<Uint8Array
   return bytes.readable
 }
 
+/**
+ * A stream that is no `Readable` of this Node, one of the old kind with `pipe` and `data` events or another library's, as
+ * one. Read through its own `pipe()`, which is what starts some of them. Destroyed before its end, it releases the stream.
+ */
+function readableOf(stream: object): Readable {
+  const source = stream as NodeJS.ReadableStream & {
+    destroyed?: boolean
+    errored?: Error | null
+    destroy?: () => void
+    close?: () => void
+    abort?: () => void
+  }
+  if (typeof source.on !== 'function') {
+    // No events to hear: read through its iterator.
+    return Readable.from(source).on('error', noop)
+  }
+
+  const reader: PassThrough = new PassThrough({
+    objectMode: true,
+    destroy(err, done) {
+      if (!reader.writableEnded) {
+        ;(source.destroy ?? source.close ?? source.abort)?.call(source)
+      }
+      done(err)
+    },
+  })
+  reader.on('error', noop)
+  // One let go of may still fail, as a file that is not there does: heard here all the same.
+  source.on('error', err => void (reader.destroyed ? reader.emit('error', err) : reader.destroy(err)))
+  source.on('close', () => void (reader.writableEnded || reader.destroy()))
+  if (source.destroyed === true) {
+    // Its `close` went by already.
+    return reader.destroy(source.errored ?? undefined)
+  }
+  source.pipe(reader)
+  return reader
+}
+
 // `stream` as a web stream. A Node stream goes through `Readable.toWeb`, whose cancel destroys it: `ReadableStream.from`
 // would leave one nothing has read yet open, with what is behind it, a file or a socket.
 function webStreamOf(stream: object): ReadableStream<unknown> {
@@ -716,13 +783,11 @@ function webStreamOf(stream: object): ReadableStream<unknown> {
   if (stream instanceof Blob) {
     return stream.stream() as ReadableStream<unknown>
   }
-  if (stream instanceof Readable) {
-    // Read with an encoding, its chunks are text, which the byte count `toWeb` queues by cannot measure: that throws where
-    // nothing catches it. Counted by the chunk instead.
-    const text = stream.readableEncoding !== null && !stream.readableObjectMode
-    return Readable.toWeb(stream, text ? { strategy: { highWaterMark: 1 } } : undefined) as ReadableStream<unknown>
-  }
-  return ReadableStream.from(stream as AsyncIterable<unknown>)
+  const source = stream as Readable
+  // Read with an encoding, its chunks are text, which the byte count `toWeb` queues by cannot measure: that throws where
+  // nothing catches it. Counted by the chunk instead.
+  const text = source.readableEncoding !== null && !source.readableObjectMode
+  return Readable.toWeb(source, text ? { strategy: { highWaterMark: 1 } } : undefined) as ReadableStream<unknown>
 }
 
 function isChunkSource(value: unknown): value is ChunkSource {
@@ -823,29 +888,16 @@ export function openNested(value: unknown, failed: (err: unknown) => void): Open
   }
 
   if (typeof (value as { pipe?: unknown }).pipe === 'function') {
-    const stream = value as { destroy?: () => void }
     // Heard, not read from `errored`, which the streams of some libraries do not have.
     let heard: Error | undefined
     onStreamError(value, err => {
       heard ??= err
     })
     const failure = (): Error | undefined => heard
-    // A stream of the old kind, with `pipe` and `data` events and no async iterator, is read through a Readable, which
-    // `wrap()` does not tie to the stream's destruction.
-    if (!(Symbol.asyncIterator in value)) {
-      const wrapper = new Readable({ objectMode: true }).wrap(value as NodeJS.ReadableStream)
-      return {
-        iterator: wrapper[Symbol.asyncIterator](),
-        failure,
-        close: () => {
-          wrapper.destroy()
-          stream.destroy?.()
-        },
-      }
-    }
+    const stream = Symbol.asyncIterator in value ? (value as Readable) : readableOf(value)
 
     // `return()` on a stream's iterator waits for the read it has pending: destroyed instead, which ends that read.
-    return { iterator: openChunks(value as ChunkSource), failure, close: () => stream.destroy?.() }
+    return { iterator: openChunks(stream), failure, close: () => stream.destroy?.() }
   }
 
   if (isWebStream(value)) {
@@ -1189,6 +1241,11 @@ export class ChunkBody {
     return bytes
   }
 
+  /** Whether `payload` is what this body goes out as, its first chunk read ahead already. */
+  begun(payload: unknown): boolean {
+    return payload === this.#bytes && this.#write !== undefined
+  }
+
   /** What a Node stream this body is reading has failed with, when `payload` is what the body goes out as. */
   failureOf(payload: unknown): Error | undefined {
     return payload === this.#bytes ? this.#cursor?.failure : undefined
@@ -1233,7 +1290,7 @@ export class ChunkBody {
       }
       this.#ended = true
       if (cut) {
-        // The head has left already: the log is all that tells why the body was cut.
+        // The head may have left already: the log then is all that tells why the body was cut.
         ctx.logger.error(
           { reqId: ctx.req.id, err },
           err instanceof ErrInvalidPayloadType
@@ -1341,6 +1398,32 @@ async function primeChunks(ctx: Context, source: ChunkSource): Promise<void> {
 
   // A source that ended has no row left to write: no serializer is looked up for it.
   ctx.body(ChunkBody.primed(cursor, first, cursor.text || first === undefined ? undefined : pick().write))
+}
+
+/** `stream` with its first chunk read ahead: a stream that still sends it, and the read, which fails as `stream` does. */
+export function readAhead(stream: ReadableStream<Uint8Array>): {
+  readonly ahead: ReadableStream<Uint8Array>
+  readonly first: Promise<unknown>
+} {
+  const reader = stream.getReader()
+  const first = reader.read()
+  let next: typeof first | undefined = first
+  const ahead = new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        const step = await (next ?? reader.read())
+        next = undefined
+        if (step.done) {
+          controller.close()
+        } else {
+          controller.enqueue(step.value)
+        }
+      },
+      cancel: reason => reader.cancel(reason),
+    },
+    { highWaterMark: 0 },
+  )
+  return { ahead, first }
 }
 
 /** Calls `fn` with `signal`'s reason once it aborts, at once if it has. Returns what stops listening. */

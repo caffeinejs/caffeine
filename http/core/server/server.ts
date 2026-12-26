@@ -47,6 +47,7 @@ import {
   kOnClientLeave,
   kUnlinkClient,
   NO_SERIALIZER,
+  readAhead,
   runAfterHandler,
   type SerializerLookup,
 } from './answer.js'
@@ -928,6 +929,7 @@ class Pipeline<N, R> {
       return this.#rejectable(this.#errorThenRespond(failure))
     }
 
+    const startedAt = this.#store.timeout === undefined ? 0 : performance.now()
     let waits: boolean
 
     try {
@@ -936,7 +938,7 @@ class Pipeline<N, R> {
       return this.#rejectable(this.#errorThenRespond(err))
     }
 
-    return waits ? this.#settle() : this.#rejectable(this.#respond())
+    return waits || this.#unstarted() !== undefined ? this.#settle(startedAt) : this.#rejectable(this.#respond())
   }
 
   // Work that turned asynchronous after the handler, such as an async `onSend` hook or error handler: the request's
@@ -1005,7 +1007,8 @@ class Pipeline<N, R> {
       return
     }
 
-    if (!this.#done) {
+    // Answered with a stream that has yet to start: `#answered` goes on.
+    if (!this.#done && !this.#ctx.sent) {
       this.#finish(false)
     } else if (this.#timedOut) {
       this.#late()
@@ -1013,7 +1016,7 @@ class Pipeline<N, R> {
   }
 
   #workFailed(err: unknown): void {
-    if (!this.#done) {
+    if (!this.#done && !this.#ctx.sent) {
       this.#finish(true, err)
     } else if (this.#timedOut) {
       this.#late(err)
@@ -1128,28 +1131,62 @@ class Pipeline<N, R> {
    * Settles with the first of: the answer through `ctx`, the work settling, the timer. What comes after is logged and
    * dropped.
    */
-  #settle(): Promise<R> {
+  #settle(startedAt: number): Promise<R> {
     const ctx = this.#ctx
     const timeout = this.#store.timeout
     const completion = this.#completion()
 
     if (timeout !== undefined) {
+      const left = Math.max(timeout - (performance.now() - startedAt), 0)
       this.#timer = setTimeout(() => {
         const err = new ErrHTTPServiceUnavailable(`The request was not answered within ${formatDuration(timeout)}`)
         this.#timedOut = true
         ctx.expire()
+        const late = ctx.sent
         ctx.abort(err)
         // An `abort` listener may have answered just now: what its `onSend` hooks still write is then not late.
-        if (!this.#done) {
+        if (!this.#done && ctx.sent === late) {
           ctx.answerTimeout(this.#hooks.frame, () => this.#finish(true, err))
         }
-      }, Math.ceil(timeout))
+      }, Math.ceil(left))
     }
 
-    // At once when it is answered already, which clears the timer.
-    ctx.onAnswered(() => this.#finish(false))
+    // At once when it is answered already, which clears the timer unless its body has yet to start.
+    ctx.onAnswered(() => this.#answered())
 
     return completion
+  }
+
+  // A streamed answer goes out once it has its first chunk, which is still the handler's work: its timeout covers the
+  // wait, and a failure before that chunk is answered as a throw is.
+  #answered(): void {
+    // What an error handler answers with is waited for once, by `#respondHandled`.
+    const body = this.#done ? undefined : this.#unstarted()
+    if (body === undefined) {
+      this.#finish(false)
+    } else {
+      bodyStarted(this.#ctx, body).then(
+        () => this.#finish(false),
+        (err: unknown) => this.#finish(true, err),
+      )
+    }
+  }
+
+  // The streamed body of the answer, unless its first chunk was read ahead already, or none of it is sent.
+  #unstarted(): HeldStream | ReadableStream<Uint8Array> | undefined {
+    const ctx = this.#ctx
+    const status = ctx.statusCode
+    if (this.#head || status === 204 || status === 205 || status === 304) {
+      return undefined
+    }
+
+    const held = ctx.heldStream
+    if (held !== undefined) {
+      return held.source instanceof Blob ? undefined : held
+    }
+
+    const payload = ctx.payload
+    return payload instanceof ReadableStream && ctx[kChunkBody]?.begun(payload) !== true ? payload : undefined
   }
 
   #finish(failure: boolean, err?: unknown): void {
@@ -1163,7 +1200,13 @@ class Pipeline<N, R> {
     }
 
     try {
-      const result = failure ? this.#errorThenRespond(err) : this.#respond()
+      let result: R | Promise<R>
+      if (!failure) {
+        result = this.#respond()
+      } else {
+        // Answered, with a stream that failed or was late before its first chunk: taken back.
+        result = this.#ctx.sent ? this.#answerAgain(err) : this.#errorThenRespond(err)
+      }
       if (isThenable(result)) {
         this.#follow(result)
       } else {
@@ -1190,8 +1233,23 @@ class Pipeline<N, R> {
   }
 
   #errorThenRespond(err: unknown): R | Promise<R> {
-    const handled = this.#answerError(asError(err))
-    return isThenable(handled) ? Promise.resolve(handled).then(() => this.#respond()) : this.#respond()
+    return this.#respondHandled(this.#answerError(asError(err)))
+  }
+
+  // What the error handlers answered goes out, a streamed body once it has its first chunk.
+  #respondHandled(handled: void | Promise<void>): R | Promise<R> {
+    if (isThenable(handled)) {
+      return Promise.resolve(handled).then(() => this.#respondHandled())
+    }
+
+    const body = this.#unstarted()
+    if (body === undefined) {
+      return this.#respond()
+    }
+    return bodyStarted(this.#ctx, body).then(
+      () => this.#respond(),
+      (err: unknown) => this.#bodyFailed(err),
+    )
   }
 
   // The `onError` hooks, which observe; then the error chain, and the default problem for whatever it throws.
@@ -1401,8 +1459,15 @@ class Pipeline<N, R> {
     }
 
     this.#scoped = false
-    const handled = this.#resolveError(asError(failure), true)
-    return isThenable(handled) ? Promise.resolve(handled).then(() => this.#respond()) : this.#respond()
+    return this.#respondHandled(this.#resolveError(asError(failure), true))
+  }
+
+  // The body failed with nothing of the answer out.
+  #bodyFailed(failure: unknown): R | Promise<R> {
+    if (this.#answeringError) {
+      this.#logSend(failure, 'Cannot send the answer')
+    }
+    return this.#answerAgain(failure)
   }
 
   // The platform refused the head, such as a header value holding a CR or LF, and nothing has gone out. The headers of
@@ -1509,14 +1574,11 @@ class Pipeline<N, R> {
     const heldFailure = payload === null ? undefined : ctx.heldStream?.failure
     const failure = heldFailure ?? ctx[kChunkBody]?.failureOf(payload)
     if (failure !== undefined) {
-      if (this.#answeringError) {
-        this.#logSend(failure, 'Cannot send the answer')
-      }
       if (heldFailure !== undefined) {
         // Its failure ended it: nothing is left to drop. A chunked body may hold other sources open.
         ctx.replacePayload(null)
       }
-      return this.#answerAgain(failure)
+      return this.#bodyFailed(failure)
     }
 
     // No trailer follows an answer that cannot carry one (RFC 9110 §15.3.5, §15.4.5; RFC 9112 §6.3).
@@ -1536,13 +1598,18 @@ class Pipeline<N, R> {
     this.#platform.holdBodyTo?.(this.#native, ctx.bodyLimit)
 
     const answerHead: ResponseHead = trailers === undefined ? { status, headers } : { status, headers, trailers }
+    let result: R
     try {
-      return payload instanceof HeldStream
-        ? this.#platform.respondStream!(this.#native, answerHead, payload.source, hooks)
-        : this.#platform.respond(this.#native, answerHead, payload, hooks)
+      result =
+        payload instanceof HeldStream
+          ? this.#platform.respondStream!(this.#native, answerHead, payload.take(), hooks)
+          : this.#platform.respond(this.#native, answerHead, payload, hooks)
     } catch (err) {
       return this.#refused(err)
     }
+    // The platform has the answer: a forced close cuts it through `cancelWith` from now on, however late that comes.
+    hooks.pipeline = undefined
+    return result
   }
 }
 
@@ -1670,6 +1737,36 @@ function runContextHooks(hooks: readonly ContextHook[], ctx: Context, failure: E
 // One function for every request: the runner calls it after each `onSend` hook.
 function afterSend(ctx: Context, replaced: boolean): void {
   ctx.afterSendHook(replaced)
+}
+
+/**
+ * Waits until `body`, the streamed answer of `ctx`, has its first chunk or has ended: rejects with what it failed with
+ * before that. Over as well once its client leaves, which is the platform's to find, or a server close cuts the request.
+ */
+async function bodyStarted(ctx: Context, body: HeldStream | ReadableStream<Uint8Array>): Promise<void> {
+  const { promise, resolve, reject } = Promise.withResolvers<void>()
+  let unwatch: (() => void) | undefined
+  if (body instanceof HeldStream) {
+    unwatch = body.onStarted(resolve, reject)
+  } else {
+    const { ahead, first } = readAhead(body)
+    ctx.replacePayload(ahead)
+    first.then(() => resolve(), reject)
+  }
+  const stop = ctx[kOnClientLeave](() => {
+    // Cut by a server close: no answer follows, and nothing else lets go of the stream.
+    if (ctx.responded) {
+      dropped(ctx.payload)
+    }
+    resolve()
+  })
+
+  try {
+    await promise
+  } finally {
+    unwatch?.()
+    stop()
+  }
 }
 
 // A body that will not go out: a stream is cancelled, so its source stops.

@@ -3,7 +3,8 @@ import { brotliCompressSync, constants, deflateSync, gunzipSync, gzipSync, zstdC
 
 import { $t } from '@caffeinejs/application/schema'
 import { KiB } from '@caffeinejs/std/bytes'
-import { afterEach, describe, expect, it } from 'vitest'
+import { Millisecond } from '@caffeinejs/std/duration'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
 import { adapter } from '../../platform/adapter.testkit.js'
@@ -19,6 +20,7 @@ type AnyRouter = Router<any, any, any, any, any>
 const apps: { close(): Promise<void> }[] = []
 
 afterEach(async () => {
+  vi.useRealTimers()
   await Promise.all(apps.splice(0).map(app => app.close().catch(() => undefined)))
 })
 
@@ -331,19 +333,78 @@ describe('compression() on a stream', () => {
     ['zstd', undefined],
   ] as const)(WHOLE, codesAsAWhole)
 
-  it('fails the coded answer when the stream fails, rather than end it as a whole body', async () => {
+  it('answers 500, uncoded, for a stream that fails before its first chunk', async () => {
     const failing = new Router('/failing').get('/').handler(ctx => {
       ctx.header('content-type', 'text/plain')
       return new ReadableStream<Uint8Array>({
-        start(controller) {
+        pull() {
+          throw new Error('source gone')
+        },
+      })
+    })
+    const res = await (await serve(undefined, failing)).request('/failing', { headers: { 'accept-encoding': 'gzip' } })
+
+    expect(res.status).toBe(500)
+    expect(res.headers.get('content-encoding')).toBe(null)
+  })
+
+  // A body of known length is not flushed chunk by chunk: the coder holds the first one back.
+  it.each(['zstd', 'br', 'gzip', 'deflate'] as const)(
+    'sends a %s answer whose first chunk came within the timeout of the route, though the coder held it back',
+    async coding => {
+      const half = 'a'.repeat(2000)
+      const rest = Promise.withResolvers<void>()
+      let sent = 0
+      const slow = new Router('/slow')
+        .get('/')
+        .timeout(50 * Millisecond)
+        .handler(ctx => {
+          ctx.headers({ 'content-type': 'text/plain', 'content-length': '4000' })
+          return new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              if (sent++ > 0) {
+                await rest.promise
+                controller.enqueue(Buffer.from(half))
+                controller.close()
+                return
+              }
+              controller.enqueue(Buffer.from(half))
+            },
+          })
+        })
+      const app = await serve(undefined, slow)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+      const pending = app.request('/slow', { headers: { 'accept-encoding': coding } })
+      await vi.advanceTimersByTimeAsync(100)
+      const res = await pending
+      expect([res.status, res.headers.get('content-encoding')]).toEqual([200, coding])
+
+      rest.resolve()
+      expect(await decoded(res)).toBe(half + half)
+    },
+  )
+
+  it('fails the coded answer when the stream fails, rather than end it as a whole body', async () => {
+    const held = Promise.withResolvers<void>()
+    let pulled = false
+    const failing = new Router('/failing').get('/').handler(ctx => {
+      ctx.header('content-type', 'text/plain')
+      return new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          if (pulled) {
+            await held.promise
+            throw new Error('source gone')
+          }
+          pulled = true
           controller.enqueue(Buffer.from('first '.repeat(500)))
-          controller.error(new Error('source gone'))
         },
       })
     })
     const res = await (await serve(undefined, failing)).request('/failing', { headers: { 'accept-encoding': 'gzip' } })
 
     expect(res.headers.get('content-encoding')).toBe('gzip')
+    held.resolve()
     await expect(res.arrayBuffer()).rejects.toThrow()
   })
 })

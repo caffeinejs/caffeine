@@ -26,6 +26,9 @@ export type RequestHook<V = Record<never, never>, C = Record<never, never>> = (
  * Runs once the request is answered, before the answer goes out: may write the status and headers, and replace the
  * body. Returning `undefined` keeps the payload; returning `null` sends no body.
  *
+ * It is handed a stream once that has its first chunk, or has ended, unless the answer sends no body, such as one to a
+ * `HEAD`. A stream that fails before that is answered as an error, and the hooks run over that answer alone.
+ *
  * The header a route's constraint adds to `Vary`, such as `Accept-Version`, is written after these hooks: one that
  * reads `Vary` does not see it.
  *
@@ -97,8 +100,8 @@ export type OnAfterHandlerHook<V = Record<never, never>, C = Record<never, never
  * The request lifecycle, in the order a request meets it: `onRequest` once the request is routed,
  * `onBeforeValidation` once its body is read, `onBeforeHandler` right before the handler, `onAfterHandler` once the
  * handler has returned, `onSend` before the answer goes out, and `onResponse` once it has left. `onError` runs when the
- * request fails at any point up to `onSend`, or when an `onSend` hook fails over an answer that is not an error's or
- * the runtime refuses to send its headers.
+ * request fails at any point up to `onSend`, or when an answer that is not an error's cannot go out: an `onSend` hook
+ * fails over it, the runtime refuses its headers, or it is a stream that fails before its first chunk.
  *
  * The `.vars(...)` functions, then the guards, run at `onBeforeValidation`: after the hooks the server and its plugins
  * added there, and before those of the router, the controller and the route. Every `onRequest` hook runs before them, so
