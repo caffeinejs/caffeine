@@ -20,6 +20,7 @@ import {
   type KafkaFallbackMode,
   type KafkaHeaderValue,
   type KafkaMessage,
+  rebalanceTimeoutOf,
   resolveListenerConsumer,
   STREAM_EVENTS,
 } from '../config.js'
@@ -410,6 +411,7 @@ export class KafkaListenerContainer {
    * the container restarts. What the group reads after that depends on what it committed. With autocommit, under
    * `ackMode: 'auto'`, a record fetched before the pause may be committed unhandled, and is then skipped. With
    * `fallbackMode: 'latest'`, a partition without a commit starts at its end, past what arrived during the pause.
+   * With `'duration'`, it starts past what grew too old meanwhile.
    *
    * @param groupID - The group id of the listener, such as `KafkaContext.groupID`. An `onFailure` report and an `error`
    * event of a retry consumer carry that consumer's own group id, which is refused, and what those callbacks throw is
@@ -644,8 +646,17 @@ export class KafkaListenerContainer {
   // Opens the worker's consumer and stream. A first open (from `start()`) also starts the worker's supervisor; a
   // reopen comes from that supervisor, which then pumps the new stream itself.
   async #open(w: Worker, supervise = true): Promise<void> {
+    const { config } = this.#runtime
+    // A record on a retry topic is pending until its delay is over: a rebalance must not wait for that.
+    const settings = this.#isMain(w)
+      ? w.plan.consumer
+      : {
+          ...w.plan.consumer,
+          rebalanceTimeout: rebalanceTimeoutOf(w.plan.consumer),
+          waitForPendingCommitsOnRebalance: undefined,
+        }
     const consumer = this.#runtime.clients.createConsumer(
-      { ...this.#runtime.config, consumer: w.plan.consumer },
+      { ...config, consumer: settings },
       w.groupID,
       this.#runtime.name,
     )

@@ -43,7 +43,7 @@ import {
   producerOptions,
   sendFailure,
 } from './clients.js'
-import { type KafkaClientOptions, type KafkaSettings, resolveConfig } from './config.js'
+import { type KafkaClientOptions, type KafkaFallbackMode, type KafkaSettings, resolveConfig } from './config.js'
 import { ErrKafkaAuthentication, ErrKafkaSchemaFetch, ErrKafkaTopicProvisioning } from './errors.js'
 import { KafkaClientOwner } from './observability/observability.js'
 
@@ -79,14 +79,17 @@ const config = resolve()
 const registered = resolve({ schemaRegistry: new ConfluentSchemaRegistry({ url: 'http://127.0.0.1:1' }) })
 
 // The real library consumer, with only its `consume` watched: what matters is the options the adapter hands it.
-const consumeWith = async (autocommit: boolean | number) => {
+const consumeWith = async (
+  autocommit: boolean | number | undefined,
+  { settings = config, fallbackMode = 'earliest' }: { settings?: typeof config; fallbackMode?: KafkaFallbackMode } = {},
+) => {
   const consume = vi
     .spyOn(Consumer.prototype, 'consume')
     .mockImplementation(((_options: unknown, callback: (error: null, stream: object) => void) =>
       callback(null, {})) as never)
-  const client = defaultKafkaClients.createConsumer(config, 'clients-test', 'default')
+  const client = defaultKafkaClients.createConsumer(settings, 'clients-test', 'default')
   try {
-    await client.consume({ topics: ['t'], autocommit, fallbackMode: 'earliest' })
+    await client.consume({ topics: ['t'], autocommit, fallbackMode })
   } finally {
     await client.close(true)
   }
@@ -129,6 +132,34 @@ describe('defaultKafkaClients consumer', () => {
       expect.objectContaining({ autocommit: false }),
       expect.any(Function),
     )
+  })
+
+  it('hands the library a whole-millisecond commit linger when autocommit is off, and none when it is on', async () => {
+    const settings = resolve({ consumer: { commitLinger: 100.5 * Millisecond } })
+
+    const consume = await consumeWith(false, { settings })
+    expect(consume.mock.lastCall?.[0]).toHaveProperty('commitLinger', 101)
+
+    await consumeWith(true, { settings })
+    expect(consume.mock.lastCall?.[0]).not.toHaveProperty('commitLinger')
+
+    await consumeWith(5 * Second, { settings })
+    expect(consume.mock.lastCall?.[0]).not.toHaveProperty('commitLinger')
+
+    // Left out, autocommit is on in the library, and a linger given to its constructor would reach every stream.
+    await consumeWith(undefined, { settings })
+    expect(consume.mock.lastCall?.[0]).not.toHaveProperty('commitLinger')
+    expect(consumerOptions(settings, 'g')).not.toHaveProperty('commitLinger')
+  })
+
+  it('hands the library a whole-millisecond fallback duration with the duration mode only', async () => {
+    const settings = resolve({ fallbackMode: 'duration', fallbackDuration: 1.5 * Millisecond })
+
+    const consume = await consumeWith(false, { settings, fallbackMode: 'duration' })
+    expect(consume.mock.lastCall?.[0]).toHaveProperty('fallbackDuration', 2)
+
+    await consumeWith(false, { settings, fallbackMode: 'earliest' })
+    expect(consume.mock.lastCall?.[0]).not.toHaveProperty('fallbackDuration')
   })
 
   it('starts the library lag monitoring on the topics, with a whole-millisecond interval rounded up', () => {
@@ -552,6 +583,27 @@ describe('client options', () => {
     expect(options.leaveGroupTimeout).toBe(1)
   })
 
+  it('hands a consumer its rebalance settings, and the producer none', () => {
+    const tuned = resolve({ consumer: { keepPositionsOnRebalance: true, waitForPendingCommitsOnRebalance: true } })
+
+    expect(consumerOptions(tuned, 'g')).toMatchObject({
+      keepPositionsOnRebalance: true,
+      waitForPendingCommitsOnRebalance: true,
+    })
+    expect(Object.keys(producerOptions(tuned))).not.toContain('keepPositionsOnRebalance')
+    expect(Object.keys(producerOptions(tuned))).not.toContain('waitForPendingCommitsOnRebalance')
+  })
+
+  it('keeps a rebalance that waits for commits within the session, unless rebalanceTimeout is set', () => {
+    const rebalanceTimeoutWith = (settings: { sessionTimeout?: number; rebalanceTimeout?: number }) =>
+      consumerOptions(resolve({ consumer: { waitForPendingCommitsOnRebalance: true, ...settings } }), 'g')
+        .rebalanceTimeout
+
+    expect(rebalanceTimeoutWith({})).toBe(60_000)
+    expect(rebalanceTimeoutWith({ sessionTimeout: 45 * Second })).toBe(45_000)
+    expect(rebalanceTimeoutWith({ rebalanceTimeout: 90 * Second })).toBe(90_000)
+  })
+
   it('hands the consumers and the admin client the client retries, and the producer its own', () => {
     const tuned = resolve({ client: { retries: 7, retryDelay: 250.5 * Millisecond } })
 
@@ -574,7 +626,16 @@ describe('client options', () => {
     expect(Object.keys(producer)).not.toContain('batchMaxBytes')
     expect(Object.keys(producer)).not.toContain('retryDelay')
     expect(Object.keys(producer)).not.toContain('sendTimeout')
-    for (const key of ['sessionTimeout', 'rebalanceTimeout', 'heartbeatInterval', 'maxWaitTime', 'minBytes']) {
+    for (const key of [
+      'sessionTimeout',
+      'rebalanceTimeout',
+      'heartbeatInterval',
+      'maxWaitTime',
+      'minBytes',
+      'keepPositionsOnRebalance',
+      'waitForPendingCommitsOnRebalance',
+      'commitLinger',
+    ]) {
       expect(Object.keys(consumer)).not.toContain(key)
     }
     expect(Object.keys(consumer)).not.toContain('retries')
@@ -713,6 +774,8 @@ describe('client options', () => {
         highWaterMark: 256,
         heartbeatStallTimeout: 30 * Second,
         leaveGroupTimeout: 5 * Second,
+        keepPositionsOnRebalance: true,
+        waitForPendingCommitsOnRebalance: true,
       },
     })
     const consumer = defaultKafkaClients.createConsumer(strict, 'g', 'default')
@@ -1077,6 +1140,17 @@ describe('client settings on a connection', () => {
         )
       }
     }
+    const timed = resolve({
+      client: strict.client,
+      fallbackMode: 'duration',
+      fallbackDuration: 1.5 * Millisecond,
+      consumer: { commitLinger: 1.5 * Millisecond },
+    })
+    const lingering = defaultKafkaClients.createConsumer(timed, 'g', 'default')
+    await reach(
+      () => lingering.consume({ topics: ['t'], autocommit: false, fallbackMode: 'duration' }),
+      () => lingering.close(true),
+    )
     for (const replicas of [undefined, 1]) {
       const admin = defaultKafkaClients.createAdmin!(strict)
       await reach(

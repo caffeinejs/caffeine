@@ -78,8 +78,8 @@ export interface KafkaListenerOptions {
   schema?: { value: AnySchema; tombstones?: boolean }
   /**
    * This listener's consumer settings, over the instance's `consumer`, key by key: a key left out, or `undefined`,
-   * keeps the instance's. The consumers of its retry topics take them too. The instance's `client` settings are not a
-   * listener's.
+   * keeps the instance's. The consumers of its retry topics take them too, except `waitForPendingCommitsOnRebalance`.
+   * The instance's `client` settings are not a listener's.
    *
    * Listeners of one group may differ in them: each consumer applies its own to the partitions it reads.
    *

@@ -1,6 +1,7 @@
 import { Socket } from 'node:net'
 
 import type { InferConfig } from '@caffeinejs/application/config'
+import { Second } from '@caffeinejs/std/duration'
 import { ConfluentSchemaRegistry, type ProduceResult, type Producer, stringSerializer } from '@platformatic/kafka'
 import { expectTypeOf } from 'vitest'
 
@@ -32,6 +33,14 @@ void fallbackMode
 const unknownFallbackMode: kafka.KafkaFallbackMode = 'committed'
 void unknownFallbackMode
 
+kafka.Kafka(k => k.fallbackMode('duration', 1 * Second))
+
+// @ts-expect-error — the duration mode needs its duration.
+kafka.Kafka(k => k.fallbackMode('duration'))
+
+// @ts-expect-error — and no other mode takes one.
+kafka.Kafka(k => k.fallbackMode('latest', 1 * Second))
+
 // The configuration block carries data only: what the instance runs on is set on the builder.
 expectTypeOf<keyof kafka.KafkaConfig>().toEqualTypeOf<
   | 'brokers'
@@ -45,6 +54,7 @@ expectTypeOf<keyof kafka.KafkaConfig>().toEqualTypeOf<
   | 'groupId'
   | 'ackMode'
   | 'fallbackMode'
+  | 'fallbackDuration'
   | 'drainTimeout'
   | 'retry'
   | 'topicProvisioning'

@@ -85,6 +85,9 @@ export const KafkaConfigSchema = $t.Object({
       recoverFetchErrors: $t.Optional($t.Boolean()),
       isolationLevel: $t.Optional($t.UnionEnum(['read_committed', 'read_uncommitted'])),
       highWaterMark: $t.Optional($t.Number()),
+      commitLinger: $t.Optional($t.Duration()),
+      keepPositionsOnRebalance: $t.Optional($t.Boolean()),
+      waitForPendingCommitsOnRebalance: $t.Optional($t.Boolean()),
       heartbeatStallTimeout: $t.Optional($t.Duration()),
       leaveGroupTimeout: $t.Optional($t.Duration()),
     }),
@@ -118,7 +121,8 @@ export const KafkaConfigSchema = $t.Object({
   groupId: $t.Optional($t.String()),
   ackMode: $t.Optional($t.UnionEnum(['auto', 'record', 'manual'])),
   drainTimeout: $t.Optional($t.Duration()),
-  fallbackMode: $t.Optional($t.UnionEnum(['earliest', 'latest', 'fail'])),
+  fallbackMode: $t.Optional($t.UnionEnum(['earliest', 'latest', 'duration', 'fail'])),
+  fallbackDuration: $t.Optional($t.Duration()),
   retry: $t.Optional($t.Object({ attempts: $t.Number(), backoff: $t.Optional(backoffSchema) })),
   topicProvisioning: $t.Optional(
     $t.Object({
