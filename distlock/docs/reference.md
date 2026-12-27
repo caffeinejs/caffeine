@@ -29,8 +29,9 @@ Details that the table does not carry:
 2. Taking the key, in `acquire` and in `withLock`, takes at most `wait` plus one `backendTimeout`, and one more when the
    backend grants a key the service hands back: one whose lease had run out, with an invalid fencing token, or granted while the service was
    being disposed. The function `withLock` runs, and the release after it, take time beyond that bound. An attempt
-   that times out or fails is not retried. A lock on the same key that the service releases,
-   or whose lease it loses, ends the pause of a waiting caller at once.
+   that times out or fails is not retried. When a lock on the same key is released by the service, or loses its lease,
+   one waiting caller tries again at once: the one that has waited longest among those in a pause. The others try again
+   after their own pauses.
 3. `once` does not wait. When the function throws, it releases the key unless `releaseOnError` is `false`, then rethrows.
 4. `lead` makes one attempt at once and then one about every third of its `ttl`, for as long as this replica does not
    lead. A failed attempt is logged and tried again. In an application started with `run()`, a replica that does not lead

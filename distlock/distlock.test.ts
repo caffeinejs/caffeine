@@ -785,27 +785,227 @@ describe('distributed lock', () => {
 
     await to(300)
 
-    expect(waiters.filter(waiter => waiter.value !== undefined)).toHaveLength(1)
+    expect(waiters[0].value?.key).toBe('k')
+    expect(waiters[1].settled).toBe(false)
 
     await holder.release()
     await to(301)
 
-    // Both at 0, and the one that lost the race at 300.
-    expect(attempts).toEqual([0, 0, 300])
+    // Both at 0. A second wake would have made the other try at 300.
+    expect(attempts).toEqual([0, 0])
+    expect(waiters[1].settled).toBe(false)
   })
 
   // Woken, the caller still backs off: a key taken again at once is not tried again at the shortest pause.
   it('keeps the doubled pause of a woken caller that finds the key taken again', async () => {
-    const { service, to, attempts } = waitingService()
+    const { backend, service, to, attempts } = waitingService()
     const holder = (await service.tryAcquire('k'))!
-    const waiters = [track(service.acquire('k')), track(service.acquire('k'))]
+    const waiting = track(service.acquire('k'))
+    // Another replica takes the key before the woken caller asks: the event comes before the release resolves.
+    service.events.on('release', () => void backend.tryAcquire('k', 1 * Minute))
 
     await to(50)
     await holder.release()
-    await to(260)
+    await to(249)
 
-    expect(waiters.filter(waiter => waiter.value !== undefined)).toHaveLength(1)
-    expect(attempts).toEqual([0, 0, 50, 250])
+    expect(attempts).toEqual([0, 50])
+
+    await to(250)
+
+    expect(attempts).toEqual([0, 50, 250])
+    expect(waiting.settled).toBe(false)
+  })
+
+  // The first caller's pause began last: what counts is how long it has waited, not how long it has paused.
+  it('wakes the caller that has waited longest, whatever pause it is in', async () => {
+    const { service, to, attempts } = waitingService()
+    const holder = (await service.tryAcquire('k'))!
+    const first = track(service.acquire('k', { retryDelay: 100 * Millisecond }))
+    const second = track(service.acquire('k', { retryDelay: 1 * Second }))
+
+    await to(150)
+    await holder.release()
+    await to(150)
+
+    expect(first.value?.key).toBe('k')
+    expect(second.settled).toBe(false)
+    expect(attempts).toEqual([0, 0, 100])
+
+    await first.value!.release()
+    await to(150)
+
+    expect(second.value?.key).toBe('k')
+    expect(attempts).toEqual([0, 0, 100])
+  })
+
+  // Woken all at once, the callers would make an attempt each for every release: the square of their number.
+  it('makes one attempt for each release, however many callers wait', async () => {
+    const { backend, service, to, attempts } = waitingService()
+    const holder = (await service.tryAcquire('k'))!
+    const callers = Array.from({ length: 50 }, (_, caller) => caller)
+    const served: number[] = []
+    const calls = callers.map(caller =>
+      service.withLock('k', () => {
+        served.push(caller)
+      }),
+    )
+
+    await to(50)
+    await holder.release()
+    await Promise.all(calls)
+
+    expect(served).toEqual(callers)
+    expect(attempts).toEqual(callers.map(() => 0))
+    // The holder's, the first one of each caller, and one for each release.
+    expect(backend.sent.acquire).toBe(101)
+  })
+
+  it('leaves the others to their own pauses when the woken caller gives up', async () => {
+    const { backend, service, to, attempts } = waitingService()
+    const holder = (await service.tryAcquire('k'))!
+    const controller = new AbortController()
+    const reason = new Error('gave up')
+    const first = track(service.acquire('k', { signal: controller.signal }))
+    const second = track(service.acquire('k'))
+
+    await to(50)
+    backend.stalled.add('acquire')
+    await holder.release()
+    await to(50)
+
+    // The holder's, the first one of each caller, and that of the woken one, still on the wire.
+    expect(backend.sent.acquire).toBe(4)
+
+    controller.abort(reason)
+    backend.stalled.delete('acquire')
+    backend.answer('acquire')
+    await to(99)
+
+    expect(first.error).toBe(reason)
+    expect(second.settled).toBe(false)
+    expect(attempts).toEqual([0, 0])
+
+    await to(100)
+
+    expect(second.value?.key).toBe('k')
+  })
+
+  it('keeps the place of a woken caller when a newcomer takes the key first', async () => {
+    const { service, to, attempts } = waitingService()
+    const holder = (await service.tryAcquire('k'))!
+    const first = track(service.acquire('k', { retryDelay: 1 * Second }))
+    const second = track(service.acquire('k', { retryDelay: 1 * Second }))
+    let newcomer: ReturnType<typeof track<Lock>> | undefined
+    // Asks before the woken caller does: the event comes before the release resolves.
+    service.events.once('release', () => {
+      newcomer = track(service.acquire('k'))
+    })
+
+    await to(50)
+    await holder.release()
+    await to(50)
+
+    expect(newcomer?.value?.key).toBe('k')
+    expect(first.settled).toBe(false)
+    expect(second.settled).toBe(false)
+    expect(attempts).toEqual([0, 0, 50])
+
+    await to(60)
+    await newcomer!.value!.release()
+    await to(60)
+
+    expect(first.value?.key).toBe('k')
+    expect(second.settled).toBe(false)
+    expect(attempts).toEqual([0, 0, 50])
+  })
+
+  it('passes over a caller that gave up while it waited', async () => {
+    const { service, to } = waitingService()
+    const holder = (await service.tryAcquire('k'))!
+    const controller = new AbortController()
+    const reason = new Error('gave up')
+    const first = track(service.acquire('k', { signal: controller.signal }))
+    const second = track(service.acquire('k', { retryDelay: 1 * Second }))
+
+    await to(40)
+    controller.abort(reason)
+    await to(50)
+    await holder.release()
+    await to(50)
+
+    expect(first.error).toBe(reason)
+    expect(second.value?.key).toBe('k')
+  })
+
+  it('passes over a caller whose attempt is on the wire', async () => {
+    const { backend, service, to } = waitingService()
+    const holder = (await service.tryAcquire('k'))!
+    const first = track(service.acquire('k', { retryDelay: 100 * Millisecond }))
+    const second = track(service.acquire('k', { retryDelay: 1 * Second }))
+
+    await to(99)
+    backend.stalled.add('acquire')
+    await to(100)
+    backend.stalled.delete('acquire')
+    await holder.release()
+    await to(100)
+
+    expect(second.value?.key).toBe('k')
+    expect(first.settled).toBe(false)
+  })
+
+  it.each([
+    { name: 'fails', timesOut: false },
+    { name: 'times out', timesOut: true },
+  ])('leaves the others to their own pauses when the attempt of the woken caller $name', async ({ timesOut }) => {
+    const { backend, service, to, attempts } = waitingService()
+    const holder = (await service.tryAcquire('k'))!
+    const first = track(service.acquire('k', { retryDelay: 1 * Second }))
+    const second = track(service.acquire('k', { retryDelay: 200 * Millisecond }))
+    const failure = new Error('backend down')
+
+    await to(50)
+    if (timesOut) {
+      backend.stalled.add('acquire')
+    } else {
+      vi.spyOn(backend, 'tryAcquire').mockRejectedValueOnce(failure)
+    }
+    await holder.release()
+    await to(50)
+    backend.stalled.delete('acquire')
+    await to(199)
+
+    if (timesOut) {
+      expect(first.error).toBeInstanceOf(ErrLockBackendTimeout)
+    } else {
+      expect(first.error).toBe(failure)
+    }
+    expect(second.settled).toBe(false)
+    expect(attempts).toEqual([0, 0])
+
+    await to(200)
+
+    expect(second.value?.key).toBe('k')
+  })
+
+  it('wakes one caller when a once action that throws gives the key back', async () => {
+    const { service, to, attempts } = waitingService()
+    const boom = new Error('boom')
+    const ran = track(
+      service.once('k', () => new Promise<void>((_, reject) => setTimeout(() => reject(boom), 50)), {
+        ttl: 1 * Minute,
+      }),
+    )
+    await to(0)
+    const first = track(service.acquire('k', { retryDelay: 1 * Second }))
+    const second = track(service.acquire('k', { retryDelay: 1 * Second }))
+
+    await to(50)
+
+    expect(ran.error).toBe(boom)
+    expect(first.value?.key).toBe('k')
+    expect(second.settled).toBe(false)
+    expect(attempts).toEqual([0, 0])
   })
 
   it('does not wake a caller of another lock service on the same backend', async () => {
@@ -2381,6 +2581,23 @@ describe('disposal', () => {
     expect((waiting.error as ErrLockNotAcquired).wait).toBe(10 * Second)
     // The other replica's, and the one the caller made before it waited.
     expect(backend.sent.acquire).toBe(2)
+  })
+
+  it('refuses every caller waiting for a key at disposal, not only the one a release wakes', async () => {
+    const { backend, service, to } = waitingService()
+    await service.tryAcquire('k')
+    const waiters = [1, 2, 3].map(() => track(service.acquire('k', { retryDelay: 1 * Second })))
+
+    await to(50)
+    await service.onDestroy()
+    await to(50)
+
+    expect(waiters.map(waiter => (waiter.error as ErrLockNotAcquired | undefined)?.reason)).toEqual([
+      'shutdown',
+      'shutdown',
+      'shutdown',
+    ])
+    expect(backend.sent.acquire).toBe(4)
   })
 
   it.each(['acquire', 'tryAcquire', 'once'] as const)(

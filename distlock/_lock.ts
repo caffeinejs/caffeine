@@ -467,7 +467,7 @@ export class HeldLock implements Lock {
       throw error
     }
 
-    // After the answer: a loss wakes the callers waiting for the key.
+    // After the answer: a loss wakes a caller waiting for the key.
     if (lapsed || !freed) {
       this.#lose(lapsed ? 'lapsed' : 'taken', false)
     }
