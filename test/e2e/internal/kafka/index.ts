@@ -17,19 +17,21 @@ import {
 } from '@platformatic/kafka'
 import type { TestContext } from 'vitest'
 
-export const KAFKA_BROKER = process.env.KAFKA_BROKER ?? 'localhost:9092'
+import { PORTS } from '../settings.js'
+
+export const KAFKA_BROKER = process.env.KAFKA_BROKER ?? `localhost:${PORTS.kafka}`
 
 /** The compose broker's SASL-over-TLS listener (test/services/kafka). */
-export const KAFKA_SECURE_BROKER = 'localhost:9094'
+export const KAFKA_SECURE_BROKER = `localhost:${PORTS.kafkaSecure}`
 
 /** The compose broker's mutual-TLS listener (test/services/kafka). */
-export const KAFKA_MTLS_BROKER = 'localhost:9095'
+export const KAFKA_MTLS_BROKER = `localhost:${PORTS.kafkaMTLS}`
 
 /**
  * The compose broker's lossy listener, reached through {@link startLossyProxy}: the broker advertises this address
  * for its `PROXIED` listener, so every connection a client opens goes through the proxy.
  */
-export const KAFKA_PROXIED_BROKER = 'localhost:9097'
+export const KAFKA_PROXIED_BROKER = `localhost:${PORTS.kafkaProxy}`
 
 /** Test-only credentials the compose broker holds (test/services/kafka). */
 export const SASL_USERS = {
@@ -250,8 +252,7 @@ export async function restartBroker(signal: AbortSignal): Promise<void> {
 }
 
 // Where the proxy forwards to: the compose broker's `PROXIED` listener, which advertises the proxy's address.
-const PROXIED_UPSTREAM = { host: '127.0.0.1', port: 9096 }
-const PROXY_PORT = 9097
+const PROXIED_UPSTREAM = { host: '127.0.0.1', port: PORTS.kafkaProxied }
 const PRODUCE_API = 0
 // A request header holds an api key, a version and a correlation id (8 bytes); a response header the correlation id.
 const REQUEST_HEADER = 8
@@ -353,7 +354,7 @@ export async function startLossyProxy({ onTestFinished }: TestContext): Promise<
 
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject)
-    server.listen(PROXY_PORT, '127.0.0.1', () => resolve())
+    server.listen(PORTS.kafkaProxy, '127.0.0.1', () => resolve())
   })
   return { dropped: dropped.promise, produces: () => produces }
 }

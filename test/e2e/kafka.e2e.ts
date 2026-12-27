@@ -72,6 +72,7 @@ import {
   stopBroker,
   upBroker,
 } from './internal/kafka/index.js'
+import { PORTS } from './internal/settings.js'
 import { required } from './internal/strict.js'
 
 // Unique per run, so a rerun never meets what a previous one left behind; every topic name carries it, for cleanup.
@@ -1398,10 +1399,14 @@ describe.skipIf(!up)('kafka', () => {
         return prefix
       }
       const cutAfter = (frame: Buffer): Promise<void> =>
-        new Promise(resolve => {
-          const socket = connect({ host: '127.0.0.1', port: 9097 })
-          socket.once('connect', () => socket.write(frame))
-          socket.on('error', () => undefined)
+        new Promise((resolve, reject) => {
+          const socket = connect({ host: '127.0.0.1', port: PORTS.kafkaProxy })
+          // A connection that never opens is no cut. Once it has, the cut may reset it.
+          socket.once('error', reject)
+          socket.once('connect', () => {
+            socket.off('error', reject).on('error', () => undefined)
+            socket.write(frame)
+          })
           socket.once('close', () => resolve())
         })
 

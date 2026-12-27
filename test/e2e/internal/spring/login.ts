@@ -1,4 +1,5 @@
 import type { Browser, Page } from '../browser/index.js'
+import { PORTS } from '../settings.js'
 
 /**
  * Helpers to drive the Spring Authorization Server (test/services/oauthserver) from the authentication e2e specs.
@@ -6,7 +7,7 @@ import type { Browser, Page } from '../browser/index.js'
  * post, and the redirects that follow it back to the application.
  */
 
-export const OAUTH_SERVER = 'http://localhost:9000'
+export const OAUTH_SERVER = `http://localhost:${PORTS.oauthserver}`
 
 /** True when the dockerized authorization server is reachable; specs skip when it is not. */
 export async function oauthServerUp(): Promise<boolean> {

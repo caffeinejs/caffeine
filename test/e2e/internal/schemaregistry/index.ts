@@ -2,8 +2,10 @@ import { execFile } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
+import { PORTS } from '../settings.js'
+
 /** The compose schema registry (test/services/kafka), or the one `SCHEMA_REGISTRY_URL` names. */
-export const SCHEMA_REGISTRY_URL = process.env.SCHEMA_REGISTRY_URL ?? 'http://localhost:8081'
+export const SCHEMA_REGISTRY_URL = process.env.SCHEMA_REGISTRY_URL ?? `http://localhost:${PORTS.schemaRegistry}`
 
 export type SchemaFormat = 'avro' | 'protobuf' | 'json-schema'
 

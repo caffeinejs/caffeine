@@ -139,10 +139,8 @@ devtools: ## build and run the devtools UI, reading the devtools at CAFFEINE_DEV
 
 .PHONY: configserver-up
 configserver-up: ## spin up the Spring Cloud Config Server locally (Docker)
-	@docker compose -f test/services/configserver/docker-compose.yml up --build -d
-	@echo "waiting for http://localhost:8888/actuator/health ..."
-	@until wget -qO- http://localhost:8888/actuator/health >/dev/null 2>&1; do sleep 2; done
-	@echo "configserver is up"
+	@docker compose -f test/services/configserver/docker-compose.yml up --build -d --wait
+	@docker compose -f test/services/configserver/docker-compose.yml ps --format 'table {{.Service}}\t{{.Ports}}'
 
 .PHONY: configserver-down
 configserver-down: ## stop the Spring Cloud Config Server
@@ -150,10 +148,8 @@ configserver-down: ## stop the Spring Cloud Config Server
 
 .PHONY: oauthserver-up
 oauthserver-up: ## spin up the Spring Authorization Server locally (Docker)
-	@docker compose -f test/services/oauthserver/docker-compose.yml up --build -d
-	@echo "waiting for http://localhost:9000/actuator/health ..."
-	@until wget -qO- http://localhost:9000/actuator/health >/dev/null 2>&1; do sleep 2; done
-	@echo "oauthserver is up"
+	@docker compose -f test/services/oauthserver/docker-compose.yml up --build -d --wait
+	@docker compose -f test/services/oauthserver/docker-compose.yml ps --format 'table {{.Service}}\t{{.Ports}}'
 
 .PHONY: oauthserver-down
 oauthserver-down: ## stop the Spring Authorization Server
@@ -162,7 +158,7 @@ oauthserver-down: ## stop the Spring Authorization Server
 .PHONY: redis-up
 redis-up: ## spin up Redis and Valkey locally, standalone and one-node clusters (Docker)
 	@docker compose -f test/services/redis/docker-compose.yml up -d --wait
-	@echo "redis and valkey are up, standalone (6379, 6380) and cluster (6381, 6382)"
+	@docker compose -f test/services/redis/docker-compose.yml ps --format 'table {{.Service}}\t{{.Ports}}'
 
 .PHONY: redis-down
 redis-down: ## stop Redis and Valkey
@@ -171,18 +167,24 @@ redis-down: ## stop Redis and Valkey
 .PHONY: postgres-up
 postgres-up: ## spin up PostgreSQL locally (Docker)
 	@docker compose -f test/services/postgres/docker-compose.yml up -d --wait
-	@echo "postgres is up on 5432"
+	@docker compose -f test/services/postgres/docker-compose.yml ps --format 'table {{.Service}}\t{{.Ports}}'
 
 .PHONY: postgres-down
 postgres-down: ## stop PostgreSQL
 	@docker compose -f test/services/postgres/docker-compose.yml down
 
 .PHONY: test-e2e
-test-e2e: oauthserver-up configserver-up redis-up postgres-up kafka-up ## run the e2e against a real Spring Authorization Server, Config Server, Redis, Valkey, PostgreSQL and Kafka
-	@status=0; npm run test:e2e || status=$$?; \
-		npm run test:e2e:bun || status=$$?; \
-		POSTGRES_URL=postgres://caffeine@127.0.0.1:5432/caffeine CAFFEINE_E2E_STRICT=1 \
-			npm test -w @caffeinejs/example-petstore -- payments.repository.pg --passWithNoTests=false || status=$$?; \
+# Even under -n, make runs a recipe line that holds $(MAKE). The one below also runs the tests, so it uses this name.
+E2E_MAKE = $(MAKE)
+test-e2e: ## run the e2e against a real Spring Authorization Server, Config Server, Redis, Valkey, PostgreSQL and Kafka
+	@status=0; \
+		if $(E2E_MAKE) oauthserver-up configserver-up redis-up postgres-up kafka-up; then \
+			npm run test:e2e || status=$$?; \
+			npm run test:e2e:bun || status=$$?; \
+			POSTGRES_URL=postgres://caffeine@127.0.0.1:$(or $(CAFFEINE_E2E_POSTGRES_PORT),$(CAFFEINE_E2E_PORT_PREFIX)5432)/caffeine \
+				CAFFEINE_E2E_STRICT=1 \
+				npm test -w @caffeinejs/example-petstore -- payments.repository.pg --passWithNoTests=false || status=$$?; \
+		else status=1; fi; \
 		docker compose -f test/services/oauthserver/docker-compose.yml down; \
 		docker compose -f test/services/configserver/docker-compose.yml down; \
 		docker compose -f test/services/redis/docker-compose.yml down; \
@@ -193,7 +195,7 @@ test-e2e: oauthserver-up configserver-up redis-up postgres-up kafka-up ## run th
 .PHONY: kafka-up
 kafka-up: ## spin up a single-node Kafka broker and a schema registry locally (Docker)
 	@docker compose -f test/services/kafka/docker-compose.yml up --build -d --wait
-	@echo "kafka is up on 9092, the schema registry on 8081"
+	@docker compose -f test/services/kafka/docker-compose.yml ps --format 'table {{.Service}}\t{{.Ports}}'
 
 .PHONY: kafka-down
 kafka-down: ## stop the local Kafka broker and schema registry
