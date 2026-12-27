@@ -408,10 +408,6 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
     // Here, not left to the attempts: the election swallows what they reject with.
     requireTTL(key, options.ttl ?? this.options.ttl)
 
-    if ([...this.#elections].some(election => election.key === key)) {
-      this.log.warn({ key }, 'lock election already running for this key')
-    }
-
     return new LeaseElection(this, this.#clock, key, options, this.#withdrawal.signal, this.#elections, ttl =>
       this.#tryAcquireTraced(key, 'lead', ttl, true, undefined),
     )

@@ -54,7 +54,7 @@ export const kWithdraw = Symbol('caffeine.distlock.withdraw')
 export class LeaseElection implements Election {
   readonly #service: CaffeineDistLock
   readonly #clock: LockClock
-  readonly key: string
+  readonly #key: string
   readonly #options: LeadOptions
   readonly #ttl: Duration
   // Aborts when the lock service takes part in no more elections. A leader keeps its lock.
@@ -81,12 +81,17 @@ export class LeaseElection implements Election {
   ) {
     this.#service = service
     this.#clock = clock
-    this.key = key
+    this.#key = key
     this.#options = options
     this.#ttl = options.ttl ?? service.options.ttl
     this.#withdrawal = withdrawal
     this.#live = live
     this.#attempt = attempt
+
+    if ([...live].some(election => election.#key === key)) {
+      service.log.warn({ key }, 'lock election already running for this key')
+    }
+
     live.add(this)
     this.#ended = this.#campaign()
   }
@@ -146,7 +151,7 @@ export class LeaseElection implements Election {
           this.#lock = undefined
           publishLeadershipLost(() => ({
             service: this.#service,
-            key: this.key,
+            key: this.#key,
             leaseID: lock.leaseID,
             fencingToken: lock.fencingToken,
             reason: lock.signal.reason instanceof ErrLockLost ? lock.signal.reason.reason : 'released',
@@ -159,7 +164,7 @@ export class LeaseElection implements Election {
 
       publishLeadershipAcquired(() => ({
         service: this.#service,
-        key: this.key,
+        key: this.#key,
         leaseID: lock.leaseID,
         fencingToken: lock.fencingToken,
       }))
@@ -173,7 +178,7 @@ export class LeaseElection implements Election {
       await this.#options[callback]?.(lock)
     } catch (error) {
       this.#service.log.warn(
-        { err: error, key: this.key, leaseID: lock.leaseID, callback },
+        { err: error, key: this.#key, leaseID: lock.leaseID, callback },
         'lock election callback failed',
       )
 
