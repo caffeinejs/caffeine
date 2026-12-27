@@ -3,6 +3,8 @@ import { fileURLToPath } from 'node:url'
 import swc from 'unplugin-swc'
 import { defineConfig } from 'vitest/config'
 
+import { PORTS } from './internal/settings.js'
+
 // Opt-in e2e project (not in the root vitest projects list). Runs authentication and authorization over a real
 // socket — against the dockerized Spring Authorization Server (test/services/oauthserver) and Redis
 // (test/services/redis) where a spec needs them — distlock (also distlock/backend/redis/redis.e2e.ts) and the
@@ -19,7 +21,8 @@ import { defineConfig } from 'vitest/config'
 // (kafka_schema_registry.e2e.ts), and BullMQ against the dockerized Redis and PostgreSQL (bullmq.e2e.ts). Specs skip
 // when their service is not up, unless CAFFEINE_E2E_STRICT=1, which fails them instead, and tests that take more than
 // half a minute each skip unless CAFFEINE_E2E_LONG=1. `npm run test:e2e:bun` runs the caching Redis and the distlock
-// specs under Bun, on the stores for Bun's own Redis client.
+// specs under Bun, on the stores for Bun's own Redis client. Every port comes from internal/settings.ts, and
+// `.env.example` lists the variables that move one.
 export default defineConfig({
   plugins: [
     swc.vite({
@@ -82,6 +85,13 @@ export default defineConfig({
     name: 'e2e',
     include: ['**/*.e2e.ts'],
     environment: 'node',
+    env: {
+      POSTGRES_URL: process.env.POSTGRES_URL ?? `postgres://caffeine@127.0.0.1:${PORTS.postgres}/caffeine`,
+      REDIS_URL: process.env.REDIS_URL ?? `redis://127.0.0.1:${PORTS.redis}`,
+      REDIS_CLUSTER_URL: process.env.REDIS_CLUSTER_URL ?? `redis://127.0.0.1:${PORTS.redisCluster}`,
+      VALKEY_URL: process.env.VALKEY_URL ?? `redis://127.0.0.1:${PORTS.valkey}`,
+      VALKEY_CLUSTER_URL: process.env.VALKEY_CLUSTER_URL ?? `redis://127.0.0.1:${PORTS.valkeyCluster}`,
+    },
     // One file at a time: the sign-in specs listen on the one port the identity provider has registered as their
     // redirect URI, so two of them cannot hold it at once.
     fileParallelism: false,

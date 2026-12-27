@@ -18,10 +18,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { startApp, type RunningApp } from './internal/app.js'
 import { Browser } from './internal/browser/index.js'
+import { PORTS } from './internal/settings.js'
 import { startStubProvider, type StubProvider } from './internal/stub_provider.js'
 
-// The redirect URI is part of the client's registration, so the port is fixed for the file.
-const PORT = 9977
+// Every application of this file listens on the port of its callback URL.
+const PORT = PORTS.app
 const ORIGIN = `http://localhost:${PORT}`
 const SESSION_SECRET = 'spa-bff-e2e-session-secret-of-32-bytes!!'
 const SESSION_COOKIE = 'spa_bff_session'

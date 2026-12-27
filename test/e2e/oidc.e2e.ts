@@ -17,12 +17,12 @@ import { startApp, type RunningApp } from './internal/app.js'
 import { Browser, type Page } from './internal/browser/index.js'
 import { reachable } from './internal/redis/index.js'
 import { REDIS_URL, RedisCookieSessionStore, connectRedis, type RedisClient } from './internal/redis/stores.js'
+import { PORTS } from './internal/settings.js'
 import { OAUTH_SERVER, oauthServerUp, springLogin } from './internal/spring/index.js'
 import { required } from './internal/strict.js'
 
-// The redirect URIs registered for the clients in test/services/oauthserver, so the port is not negotiable —
-// and neither is running these applications one at a time.
-const PORT = 9999
+// The OAuth server registers its redirect URIs on this port, so these applications run one at a time.
+const PORT = PORTS.app
 const ORIGIN = `http://localhost:${PORT}`
 const SESSION_SECRET = 'spring-oidc-e2e-session-secret-32c!!'
 
@@ -488,7 +488,7 @@ describe.skipIf(!up)('OIDC sign-in against Spring Authorization Server', () => {
                       .sessionSecret(SESSION_SECRET)
                       .callbackURL(`${ORIGIN}/oidc/callback`)
                       .discoveryURL(OAUTH_SERVER)
-                      .issuer('http://localhost:9000/not-the-issuer'),
+                      .issuer(`${OAUTH_SERVER}/not-the-issuer`),
                   )
                   .default('Cookie')
                   .defaultChallenge(OIDC),
@@ -510,7 +510,7 @@ describe.skipIf(!up)('OIDC sign-in against Spring Authorization Server', () => {
         // and with a provider that is down it would name the address it could not be reached at.
         expect(page.json()).toMatchObject({ status: 502, detail: 'Authentication provider is unavailable' })
         expect(page.text()).not.toContain('not-the-issuer')
-        expect(page.text()).not.toContain('localhost:9000')
+        expect(page.text()).not.toContain(new URL(OAUTH_SERVER).host)
       } finally {
         await running.close()
       }

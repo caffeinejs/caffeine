@@ -43,6 +43,11 @@ End-to-end tests are not part of `make check`. `make test-e2e` needs Docker: it 
 `test/services/`, runs `test/e2e/`, and stops them. A spec whose service is down skips. CI runs the `E2E` job
 with `CAFFEINE_E2E_STRICT=1`, which fails such a spec instead.
 
+Clones of this repository share these containers unless each has a name. To run the services in two clones at once, copy
+[`.env.example`](.env.example) to `.env` in one of them, and set `CAFFEINE_E2E_PROJECT` to a name of its own and
+`CAFFEINE_E2E_PORT_PREFIX` to a digit: with 1, Redis is on 16379. The file lists every port, to move one alone. Start and
+stop the services with their `make` targets, which read `.env`.
+
 Tests that take more than half a minute each are skipped unless `CAFFEINE_E2E_LONG=1` is set, as in
 `CAFFEINE_E2E_LONG=1 make test-e2e`. The `E2E` workflow runs them on Mondays and Thursdays, and a run you start by
 hand includes them unless you untick `long`.

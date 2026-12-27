@@ -10,12 +10,13 @@ import { describe, expect, it } from 'vitest'
 
 import { startApp } from './internal/app.js'
 import { Browser, type Page } from './internal/browser/index.js'
+import { PORTS } from './internal/settings.js'
 import { OAUTH_SERVER, oauthServerUp, springLogin } from './internal/spring/index.js'
 import { required } from './internal/strict.js'
 import { startStubProvider } from './internal/stub_provider.js'
 
-// The redirect URI registered for the client in test/services/oauthserver, so the port is not negotiable.
-const PORT = 9999
+// The OAuth server registers its redirect URIs on this port, so these applications run one at a time.
+const PORT = PORTS.app
 const ORIGIN = `http://localhost:${PORT}`
 const SESSION_SECRET = 'spring-oauth2-e2e-session-secret-32!'
 

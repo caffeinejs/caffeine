@@ -104,6 +104,7 @@ example\:react-ssr: ## run the React SSR example in dev mode (live editing; http
 	@cd examples/08-react-ssr && ../../node_modules/.bin/tsx watch src/main.ts
 
 .PHONY: example\:distlock
+example\:distlock: export REDIS_URL ?= redis://localhost:$(or $(CAFFEINE_E2E_REDIS_PORT),$(CAFFEINE_E2E_PORT_PREFIX)6379)
 example\:distlock: ## run the distlock example (Redis in Docker): two replicas share one lock
 	@docker compose -f test/services/redis/docker-compose.yml up -d --wait redis
 	@npm run build

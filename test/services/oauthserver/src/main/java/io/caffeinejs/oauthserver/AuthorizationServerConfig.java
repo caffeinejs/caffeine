@@ -16,6 +16,7 @@ import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
 import com.nimbusds.jose.jwk.source.JWKSource;
 import com.nimbusds.jose.proc.SecurityContext;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.annotation.Order;
@@ -63,8 +64,6 @@ import org.springframework.security.web.util.matcher.MediaTypeRequestMatcher;
 @Configuration
 @EnableWebSecurity
 public class AuthorizationServerConfig {
-
-    private static final String ISSUER = "http://localhost:9000";
 
     /** What the server knows about a user beyond the password. */
     private record Profile(String email, String name, List<String> roles) {}
@@ -140,7 +139,8 @@ public class AuthorizationServerConfig {
     }
 
     @Bean
-    public RegisteredClientRepository registeredClientRepository() {
+    public RegisteredClientRepository registeredClientRepository(@Value("${CAFFEINE_E2E_APP_PORT}") String appPort) {
+        String app = "http://localhost:" + appPort;
         ClientSettings clientSettings = ClientSettings.builder()
                 .requireAuthorizationConsent(false)
                 .requireProofKey(true)
@@ -153,9 +153,9 @@ public class AuthorizationServerConfig {
                 .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_POST)
                 .authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
                 .authorizationGrantType(AuthorizationGrantType.REFRESH_TOKEN)
-                .redirectUri("http://localhost:9999/oidc/callback")
+                .redirectUri(app + "/oidc/callback")
                 // RP-initiated logout returns here; an unregistered value is refused.
-                .postLogoutRedirectUri("http://localhost:9999/signed-out")
+                .postLogoutRedirectUri(app + "/signed-out")
                 .scope(OidcScopes.OPENID)
                 .scope(OidcScopes.PROFILE)
                 .scope(OidcScopes.EMAIL)
@@ -169,7 +169,7 @@ public class AuthorizationServerConfig {
                 .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_POST)
                 .authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
                 .authorizationGrantType(AuthorizationGrantType.REFRESH_TOKEN)
-                .redirectUri("http://localhost:9999/oauth2/callback")
+                .redirectUri(app + "/oauth2/callback")
                 .scope(OidcScopes.OPENID)
                 .scope(OidcScopes.PROFILE)
                 .scope(OidcScopes.EMAIL)
@@ -183,7 +183,7 @@ public class AuthorizationServerConfig {
                 .clientSecret("{noop}caffeine+oauth2/basic:secret%")
                 .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_BASIC)
                 .authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
-                .redirectUri("http://localhost:9999/oauth2/callback")
+                .redirectUri(app + "/oauth2/callback")
                 .scope(OidcScopes.OPENID)
                 .scope(OidcScopes.PROFILE)
                 .scope(OidcScopes.EMAIL)
@@ -251,7 +251,6 @@ public class AuthorizationServerConfig {
     @Bean
     public AuthorizationServerSettings authorizationServerSettings() {
         return AuthorizationServerSettings.builder()
-                .issuer(ISSUER)
                 .build();
     }
 

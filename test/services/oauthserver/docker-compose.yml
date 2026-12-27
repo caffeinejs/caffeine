@@ -1,9 +1,13 @@
+name: ${CAFFEINE_E2E_PROJECT:-caffeine}-oauthserver
 services:
   oauthserver:
     image: caffeine-e2e-oauthserver:local
     build: .
     ports:
-      - '9000:9000'
+      - '${CAFFEINE_E2E_OAUTHSERVER_PORT:-${CAFFEINE_E2E_PORT_PREFIX:-}9000}:9000'
+    environment:
+      # The port of the redirect URIs it registers: where the sign-in specs listen.
+      CAFFEINE_E2E_APP_PORT: ${CAFFEINE_E2E_APP_PORT:-${CAFFEINE_E2E_PORT_PREFIX:-}9999}
     healthcheck:
       test: ['CMD', 'wget', '-qO-', 'http://localhost:9000/actuator/health']
       interval: 10s

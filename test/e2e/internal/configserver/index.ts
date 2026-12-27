@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { rm, writeFile } from 'node:fs/promises'
 
+import { PORTS } from '../settings.js'
+
 /**
  * Helpers to drive the Spring Cloud Config Server (test/services/configserver) from the configuration e2e specs.
  * Its docker-compose file mounts the runtime directory below as a search location, so a spec writes its own
  * application's YAML there, and edits it while an application polls.
  */
 
-export const CONFIG_SERVER = 'http://localhost:8888'
+export const CONFIG_SERVER = `http://localhost:${PORTS.configserver}`
 export const CONFIG_SERVER_AUTH = { username: 'configuser', password: 'configpass' }
 
 const RUNTIME_DIR = new URL('../../../services/configserver/runtime/', import.meta.url)
