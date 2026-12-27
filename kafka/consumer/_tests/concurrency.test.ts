@@ -1373,6 +1373,73 @@ describe('the pump', () => {
     expect(engine.status()).toBe('stopped')
   })
 
+  it('handles a record of a partition gained before the join of a cooperative rebalance', async () => {
+    const { broker } = await start('rejoin')
+    broker.rejoin('rejoin-g', { generationId: 1, assignments: [{ topic: 'prj', partitions: [0] }] })
+
+    // The library reads the partition it gained in the first round, before the second one ends with a join.
+    broker.streams[0]!.generation = 2
+    broker.fireEvent('assignments', 'rejoin-g', {
+      generationId: 2,
+      assignments: [{ topic: 'prj', partitions: [1] }],
+    })
+    broker.produce({ topic: 'prj', partition: 1, value: 'gained' })
+    broker.rejoin('rejoin-g', { generationId: 3, assignments: [{ topic: 'prj', partitions: [1] }] })
+
+    expect((await broker.committedOn('prj', 1)).map(m => m.value)).toEqual(['gained'])
+    expect(script.handled).toEqual(['gained'])
+  })
+
+  it('commits nothing for a partition given up before the join of a cooperative rebalance', async () => {
+    const { broker } = await start('rejoin')
+    const r0 = script.hold('r0')
+    broker.produce({ topic: 'prj', value: 'r0' })
+    await r0.started
+
+    broker.fireEvent('assignments', 'rejoin-g', { generationId: 2, assignments: [{ topic: 'prj', partitions: [1] }] })
+    r0.release()
+    await flush()
+
+    expect(offsetsOf(broker, 'prj')).toEqual([])
+  })
+
+  it('keeps the records it read through a rebalance reported with nothing assigned, before the join gives them back', async () => {
+    const { broker } = await start('rejoin')
+    broker.rejoin('rejoin-g', { generationId: 1, assignments: [{ topic: 'prj', partitions: [0] }] })
+    const r0 = script.hold('r0')
+    broker.produce({ topic: 'prj', value: 'r0' })
+    broker.produce({ topic: 'prj', value: 'r1' })
+    await r0.started
+    await broker.deliveredTo('prj', 2)
+
+    // A member the group dropped owns nothing until it joined again, and a rebalance may interrupt that join.
+    broker.fireEvent('assignments', 'rejoin-g', { generationId: 2, assignments: [] })
+    broker.rejoin('rejoin-g', { generationId: 3, assignments: [{ topic: 'prj', partitions: [0] }] })
+    r0.release()
+    await flush()
+
+    expect(script.handled).toEqual(['r0', 'r1'])
+    expect(offsetsOf(broker, 'prj')).toEqual([0n, 1n])
+  })
+
+  it('goes on with a partition kept through the first round of a cooperative rebalance', async () => {
+    const { broker } = await start('rejoin')
+    const both = [{ topic: 'prj', partitions: [0, 1] }]
+    broker.rejoin('rejoin-g', { generationId: 1, assignments: both })
+    const r0 = script.hold('r0')
+    broker.produce({ topic: 'prj', value: 'r0' })
+    broker.produce({ topic: 'prj', value: 'r1' })
+    await r0.started
+    await broker.deliveredTo('prj', 2)
+
+    broker.fireEvent('assignments', 'rejoin-g', { generationId: 2, assignments: [{ topic: 'prj', partitions: [0] }] })
+    r0.release()
+    await flush()
+
+    expect(script.handled).toEqual(['r0', 'r1'])
+    expect(offsetsOf(broker, 'prj')).toEqual([0n, 1n])
+  })
+
   it('stops handling a partition a join without a generation id revokes', async () => {
     const { broker } = await start('no-generation')
     const r0 = script.hold('r0')

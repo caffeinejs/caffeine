@@ -17,6 +17,7 @@ import {
   ConfluentSchemaRegistry,
   Consumer,
   findErrorBy,
+  type GroupOptions,
   instancesChannel,
   MessagesStream,
   MultipleErrors,
@@ -263,6 +264,19 @@ describe('defaultKafkaClients consumer', () => {
     expect(seen.map(payload => payload.groupID)).toEqual(['clients-test', 'clients-test'])
     expect(seen[0]!.error).toBe(lost)
     expect(seen[1]!.error).toBe(raised)
+    return client.close(true)
+  })
+
+  it('reports what the consumer is assigned at each rebalance, which the library event leaves out', () => {
+    const { client, consumer } = trackedConsumer()
+    const seen: unknown[] = []
+    client.on?.('assignments', payload => seen.push(payload))
+    const assignments = [{ topic: 't', partitions: [1] }]
+    Object.assign(consumer, { generationId: 2, assignments })
+
+    consumer.emit('consumer:group:rebalance', { groupId: 'clients-test' })
+
+    expect(seen).toEqual([{ groupID: 'clients-test', detail: { generationId: 2, assignments } }])
     return client.close(true)
   })
 
@@ -604,6 +618,48 @@ describe('client options', () => {
     expect(rebalanceTimeoutWith({ rebalanceTimeout: 90 * Second })).toBe(90_000)
   })
 
+  it('hands a consumer its group membership settings, and the producer none', () => {
+    const functions = {
+      partitionAssigner: () => [],
+      partitionAssignerTopicsSelector: () => [],
+      protocolsMetadata: () => Buffer.alloc(0),
+    }
+    const assignmentUserData = Buffer.from('rack-1')
+    const protocols = [
+      { name: 'cooperative-sticky', version: 3 },
+      { name: 'roundrobin', version: 1, metadata: 'rack-1' },
+    ]
+    const tuned = resolve({
+      consumer: {
+        groupInstanceId: 'pod-0',
+        protocols,
+        ...functions,
+        assignmentUserData,
+        groupLostRejoinDelay: 250.5 * Millisecond,
+      },
+    })
+
+    const options = consumerOptions(tuned, 'g')
+
+    expect(options).toMatchObject({ groupInstanceId: 'pod-0', groupLostRejoinDelay: 251 })
+    // The library types these on one side of a union of the two group protocols.
+    const classic = options as GroupOptions
+    expect(classic.protocols).toEqual(protocols)
+    expect(classic.partitionAssigner).toBe(functions.partitionAssigner)
+    expect(classic.partitionAssignerTopicsSelector).toBe(functions.partitionAssignerTopicsSelector)
+    expect(classic.protocolsMetadata).toBe(functions.protocolsMetadata)
+    expect(classic.assignmentUserData).toBe(assignmentUserData)
+    for (const key of Object.keys(tuned.consumer)) {
+      expect(Object.keys(producerOptions(tuned))).not.toContain(key)
+    }
+  })
+
+  it.each([false, true])('refuses an empty instance id when it creates a consumer, with strict %s', strict => {
+    const empty = resolve({ client: { strict }, consumer: { groupInstanceId: '' } })
+
+    expect(() => defaultKafkaClients.createConsumer(empty, 'g', 'default')).toThrow(UserError)
+  })
+
   it('hands the consumers and the admin client the client retries, and the producer its own', () => {
     const tuned = resolve({ client: { retries: 7, retryDelay: 250.5 * Millisecond } })
 
@@ -671,6 +727,13 @@ describe('client options', () => {
       'metrics',
       'apiVersions',
       'tlsServerName',
+      'groupInstanceId',
+      'protocols',
+      'partitionAssigner',
+      'partitionAssignerTopicsSelector',
+      'protocolsMetadata',
+      'assignmentUserData',
+      'groupLostRejoinDelay',
     ]) {
       expect(Object.keys(producer)).not.toContain(key)
       expect(Object.keys(consumer)).not.toContain(key)
@@ -776,6 +839,13 @@ describe('client options', () => {
         leaveGroupTimeout: 5 * Second,
         keepPositionsOnRebalance: true,
         waitForPendingCommitsOnRebalance: true,
+        groupInstanceId: 'pod-0',
+        protocols: [{ name: 'cooperative-sticky', version: 3 }],
+        partitionAssigner: () => [],
+        partitionAssignerTopicsSelector: () => [],
+        protocolsMetadata: () => Buffer.alloc(0),
+        assignmentUserData: Buffer.from('rack-1'),
+        groupLostRejoinDelay: 5 * Second,
       },
     })
     const consumer = defaultKafkaClients.createConsumer(strict, 'g', 'default')

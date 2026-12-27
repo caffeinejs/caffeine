@@ -8,6 +8,7 @@ export type {
   KafkaCompression,
   KafkaConfig,
   KafkaConsumerConfig,
+  KafkaConsumerOptions,
   KafkaFallbackMode,
   KafkaConsumerEvent,
   KafkaConsumerEventPayload,

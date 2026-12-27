@@ -17,6 +17,8 @@ export interface HandlerRef {
 
 /** The provider of a `@KafkaHandler` object, and the listeners its class declares. */
 export interface Handler {
+  /** The class's name, for an error that names one of its listeners. */
+  readonly name: string
   readonly provider: Provider<HandlerObject>
   /** Whether one object serves every record, so that it can be built before the first one. */
   readonly shared: boolean
@@ -48,6 +50,7 @@ export class Handlers implements Iterable<Handler> {
     this.#handlers ??= this.#find()
       .filter(({ type }) => getHandlerInstance(type) === this.#instance)
       .map(({ type, scopeID, provider }) => ({
+        name: type.name,
         provider,
         shared: scopeID === Scopes.SINGLETON || scopeID === Scopes.REFRESH,
         listeners: getHandlerListeners(type, this.#config),

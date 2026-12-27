@@ -1,7 +1,7 @@
 import { createApplication } from '@caffeinejs/application'
 import { Profile } from '@caffeinejs/di'
 import { Millisecond, Minute, Second } from '@caffeinejs/std/duration'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { FakeBroker, KafkaWithClients } from '../../broker.testkit.js'
 import { KafkaHandler } from '../../decorators/kafka_handler.js'
@@ -91,6 +91,41 @@ class BadTimeouts {
   onRecord(): void {}
 }
 
+// Two classes in one group on one topic, their methods named alike.
+@KafkaHandler()
+@Profile('cs-static')
+class StaticA {
+  @KafkaListener({ topics: 'cs-static', groupID: 'cs-static' })
+  onRecord(): void {}
+}
+
+@KafkaHandler()
+@Profile('cs-static')
+class StaticB {
+  @KafkaListener({ topics: 'cs-static', groupID: 'cs-static' })
+  onRecord(): void {}
+}
+
+@KafkaHandler()
+@Profile('cs-static-own')
+class StaticOwn {
+  @KafkaListener({ topics: 'cs-static-own', groupID: 'cs-static-own', consumer: { groupInstanceId: 'pod-0-a' } })
+  onA(): void {}
+
+  @KafkaListener({ topics: 'cs-static-own', groupID: 'cs-static-own', consumer: { groupInstanceId: 'pod-0-b' } })
+  onB(): void {}
+}
+
+@KafkaHandler()
+@Profile('cs-rejoin')
+class RejoinPair {
+  @KafkaListener({ topics: 'cs-rejoin-own', groupID: 'cs-rejoin-own', consumer: { groupLostRejoinDelay: 5 * Second } })
+  onOwn(): void {}
+
+  @KafkaListener({ topics: 'cs-rejoin-plain', groupID: 'cs-rejoin-plain' })
+  onPlain(): void {}
+}
+
 const instanceSettings = { fetchMaxWait: 100 * Millisecond, checkCrcs: true }
 
 const settingsOf = (broker: FakeBroker, groupID: string) =>
@@ -121,6 +156,10 @@ async function startError(profile: string, configure: (k: KafkaBuilder) => Kafka
 }
 
 describe("a listener's consumer settings", () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
   it("creates a listener's consumer with its own settings over the instance's, key by key", async () => {
     const { broker, app } = await boot('cs-over')
 
@@ -212,5 +251,67 @@ describe("a listener's consumer settings", () => {
     // The message is the only place the listener is named.
     expect(error.message).toContain('@KafkaListener "onRecord" consumer.')
     expect(broker.created).toEqual([])
+  })
+
+  it('fails start-up, naming both listeners, when two of one group have the same instance id', async () => {
+    const { broker, error } = await startError('cs-static', k => k.consumer({ groupInstanceId: 'pod-0' }))
+
+    expect(error).toBeInstanceOf(ErrKafkaInvalidOption)
+    expect(error.code).toBe('ERR_KAFKA_INVALID_OPTION')
+    // The message is the only place the listeners are named.
+    expect(error.message).toContain(`${StaticA.name}.onRecord`)
+    expect(error.message).toContain(`${StaticB.name}.onRecord`)
+    expect(broker.created).toEqual([])
+  })
+
+  it('creates the consumers of a listener, retry topics included, with its instance id as written', async () => {
+    const { broker, app } = await boot('cs-static-own', k =>
+      k.retryTopics({ attempts: 2 }).consumer({ groupInstanceId: 'pod-0' }),
+    )
+
+    const idsOf = (retry: boolean) =>
+      broker.created
+        .filter(c => c.groupID.startsWith('cs-static-own.') === retry)
+        .map(c => c.settings.groupInstanceId)
+        .sort()
+    expect(idsOf(false)).toEqual(['pod-0-a', 'pod-0-b'])
+    expect(idsOf(true)).toEqual(['pod-0-a', 'pod-0-b'])
+
+    await app.close()
+  })
+
+  it('lets listeners of different groups share an instance id', async () => {
+    const { broker, app } = await boot('cs-pair', k => k.consumer({ groupInstanceId: 'pod-0' }))
+
+    expect(broker.created.map(c => c.settings.groupInstanceId)).toEqual(['pod-0', 'pod-0'])
+
+    await app.close()
+  })
+
+  it('reopens a failed consumer with the instance id it had, so it takes its membership back', async () => {
+    const { broker, app } = await boot('cs-none', k => k.consumer({ groupInstanceId: 'pod-0' }))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    broker.failStream('cs-none', new Error('the stream broke'))
+    await new Promise(resolve => setImmediate(resolve))
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    await broker.consumesOf('cs-none', 2)
+
+    expect(settingsOf(broker, 'cs-none').map(settings => settings.groupInstanceId)).toEqual(['pod-0', 'pod-0'])
+
+    vi.useRealTimers()
+    await app.close()
+  })
+
+  it('leaves only the listener that sets groupLostRejoinDelay to the library', async () => {
+    const { broker, app } = await boot('cs-rejoin')
+
+    broker.loseGroup('cs-rejoin-own', new Error('group lost'))
+    broker.loseGroup('cs-rejoin-plain', new Error('group lost'))
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(broker.closed).toEqual(['cs-rejoin-plain'])
+
+    await app.close()
   })
 })

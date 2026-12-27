@@ -2,7 +2,7 @@ import type { ConfigSnapshot } from '@caffeinejs/application/config'
 import type { ParameterPickOptions } from '@caffeinejs/application/framework'
 import type { Duration } from '@caffeinejs/std/duration'
 
-import type { KafkaConsumerConfig, KafkaDeserializers, KafkaMessage } from '../config.js'
+import type { KafkaConsumerOptions, KafkaDeserializers, KafkaMessage } from '../config.js'
 import { ErrKafkaListenerConfiguration } from '../errors.js'
 import type { DeadLetterOptions, RetryPolicy } from '../retry/error_handling.js'
 import type { RetryStrategy } from '../retry/retry.js'
@@ -74,7 +74,7 @@ export interface ListenerSpec {
   /** The value schema from `@KafkaListener` `schema`; checked before the listener runs. */
   schema?: KafkaListenerOptions['schema']
   /** This listener's consumer settings, over the instance's. */
-  consumer?: KafkaConsumerConfig
+  consumer?: KafkaConsumerOptions
 }
 
 /**
@@ -96,7 +96,7 @@ export class ListenerBuilder {
   #maxBuffered?: number
   #batch?: boolean | number
   #schema?: KafkaListenerOptions['schema']
-  #consumer?: KafkaConsumerConfig
+  #consumer?: KafkaConsumerOptions
 
   handler(handler: string | symbol): this {
     this.#handlerName = handler
@@ -165,7 +165,7 @@ export class ListenerBuilder {
     return this
   }
 
-  consumer(consumer: KafkaConsumerConfig): this {
+  consumer(consumer: KafkaConsumerOptions): this {
     this.#consumer = consumer
     return this
   }

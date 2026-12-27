@@ -2,7 +2,7 @@ import { $t } from '@caffeinejs/application/schema'
 import { expectTypeOf } from 'vitest'
 
 import {
-  type KafkaConsumerConfig,
+  type KafkaConsumerOptions,
   KafkaListener,
   type KafkaListenerConfigurer,
   type KafkaListenerOptions,
@@ -103,7 +103,7 @@ void Orders
 // A callback writes some options and leaves the others out.
 expectTypeOf<Parameters<KafkaListenerConfigurer>[0]>().toEqualTypeOf<Partial<KafkaListenerOptions>>()
 
-expectTypeOf<KafkaListenerOptions['consumer']>().toEqualTypeOf<KafkaConsumerConfig | undefined>()
+expectTypeOf<KafkaListenerOptions['consumer']>().toEqualTypeOf<KafkaConsumerOptions | undefined>()
 
 // @ts-expect-error — the client settings are the instance's
 const perListenerRetries: KafkaListenerOptions = { topics: 't', consumer: { retries: 3 } }

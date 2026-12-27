@@ -13,7 +13,7 @@ import {
   type ConsumerStream,
   isPositiveInteger,
   type KafkaAckMode,
-  type KafkaConsumerConfig,
+  type KafkaConsumerOptions,
   type KafkaConsumerEvent,
   type KafkaConsumerEventPayload,
   type KafkaDeserializers,
@@ -75,7 +75,8 @@ import { type DeclaredTopics, provisionTopics } from './provisioning.js'
 
 /**
  * Lifecycle state of a {@link KafkaListenerContainer}, for health checks. `failed`: a consumer's loop failed, or it
- * lost its group membership, and it is reopening after a backoff. `disconnected`: a consumer lost a broker and showed
+ * lost its group membership, and it is reopening after a backoff, or, with `groupLostRejoinDelay`, joining its group
+ * again. `disconnected`: a consumer lost a broker and showed
  * no sign of working again within the disconnect grace. `rebalancing`: a consumer's group is rebalancing. `failed` wins
  * over `disconnected`, which wins over `rebalancing`.
  */
@@ -150,7 +151,7 @@ interface ListenerPlan extends DeclaredTopics {
   readonly concurrency: number
   readonly maxBuffered: number
   /** The settings its consumers are created with: the listener's own, over the instance's. */
-  readonly consumer: KafkaConsumerConfig
+  readonly consumer: KafkaConsumerOptions
   readonly route: Route
 }
 
@@ -378,8 +379,8 @@ export class KafkaListenerContainer {
    * Subscribes to an event across every consumer this engine owns: a `@platformatic/kafka` event of
    * {@link KafkaConsumerEvent}, under the library's own name, with `{ groupID, detail }`, `detail` being the library's
    * payload; or `error`. `error` is the container's own event: a consume loop failed, or a consumer lost its group
-   * membership. Its payload is `{ groupID, error }`, and the consumer reopens after a backoff. A listener that throws is
-   * ignored.
+   * membership. Its payload is `{ groupID, error }`, and the consumer reopens after a backoff, or, for a lost membership
+   * with `groupLostRejoinDelay`, joins again. A listener that throws is ignored.
    */
   on(event: ContainerEvent, listener: EventListener): this {
     let set = this.#listeners.get(event)
@@ -668,6 +669,15 @@ export class KafkaListenerContainer {
     const lanes = new Lanes(w.plan.concurrency, signal, this.#isMain(w) ? w.plan.route.batch?.size : undefined)
     let session: Session | undefined
     consumer.on?.('consumer:group:join', payload => this.#rejoined(w, lanes, session, payload))
+    // A cooperative rebalance has two rounds, and only the second ends with a join: what the consumer gained in the first
+    // is read before it, and what it gave up is another's. None assigned may also be a member the group dropped, whose join
+    // can give its partitions back: the join decides then.
+    consumer.on?.('assignments', payload => {
+      const { assignments } = payload.detail as { assignments: readonly unknown[] | null }
+      if (assignments !== null && assignments.length > 0) {
+        this.#rejoined(w, lanes, session, payload)
+      }
+    })
     this.#forwardEvents(consumer, w)
 
     const stream = await consumer.consume({
@@ -773,6 +783,14 @@ export class KafkaListenerContainer {
     const current = (): boolean => consumer === w.consumer && !w.run.abort.signal.aborted
     for (const event of [...CONSUMER_EVENTS, ...STREAM_EVENTS]) {
       consumer.on(event, payload => {
+        // A cooperative rebalance resumes the stream, whoever paused it, just before it is reported.
+        if (
+          event === 'consumer:group:rebalance' &&
+          consumer === w.consumer &&
+          (w.run.abort.signal.aborted || this.#paused.has(w.plan.groupID))
+        ) {
+          w.stream?.pause?.()
+        }
         if (current()) {
           this.#observe(event, payload, w)
         }
@@ -785,13 +803,32 @@ export class KafkaListenerContainer {
       }
     })
     // The library gave up on the consumer's group membership: it would go on reading partitions it no longer owns,
-    // and send no commit. Only the consumer of the worker's session fails it; a failed session is not failed twice.
+    // and send no commit. Only the consumer of the worker's session fails it; a failed session is not failed twice. With
+    // `groupLostRejoinDelay` the library joins again itself, on the same consumer and stream.
     consumer.on('lost', payload => {
       const s = w.session
-      if (s?.consumer === consumer) {
+      if (s?.consumer !== consumer) {
+        return
+      }
+      if ((w.plan.consumer.groupLostRejoinDelay ?? 0) > 0) {
+        this.#rejoining(w, s, payload.error)
+      } else {
         this.#fail(w, s, payload.error)
       }
     })
+  }
+
+  // Reports, once until the next join, a lost membership the library recovers from by itself.
+  #rejoining(w: Worker, s: Session, error: unknown): void {
+    if (s.failure !== undefined || w.run.failed.has(w) || w.run.abort.signal.aborted) {
+      return
+    }
+    this.#runtime.log.error(
+      { groupId: w.groupID, err: errorView(error, this.#runtime.config.errorDetail) },
+      'Kafka consumer lost its group: @platformatic/kafka joins it again after groupLostRejoinDelay',
+    )
+    w.run.failed.add(w)
+    this.#emit('error', { groupID: w.groupID, error })
   }
 
   // Applies one event of a worker's current consumer to the worker's state.
@@ -804,6 +841,10 @@ export class KafkaListenerContainer {
       case 'consumer:group:join': {
         w.rebalancing = false
         this.#working(w)
+        // A failed session stays failed until its consumer reopened: its join comes before that.
+        if (w.session?.failure === undefined) {
+          w.run.failed.delete(w)
+        }
         const detail = payload.detail as
           | { generationId?: number; assignments?: Array<{ partitions: number[] }> | null }
           | undefined
@@ -1006,8 +1047,10 @@ export class KafkaListenerContainer {
     const plans: ListenerPlan[] = []
     // The (source, group) pair behind each retry topic of the application: two pairs must not share one.
     const retryTopicOwners = new Map<string, { source: string; groupID: string }>()
+    // The listener behind each (group, instance id) pair.
+    const instanceIDOwners = new Map<string, string>()
 
-    for (const { provider, shared, listeners } of this.#handlers) {
+    for (const { name, provider, shared, listeners } of this.#handlers) {
       // A lazy handler that cannot be built fails the start, not its first record.
       if (shared) {
         provider.get()
@@ -1041,6 +1084,23 @@ export class KafkaListenerContainer {
           spec.consumer === undefined
             ? config.consumer
             : resolveListenerConsumer(config.consumer, spec.consumer, handler)
+        // An empty id is the library's to refuse.
+        const { groupInstanceId } = consumer
+        if (groupInstanceId) {
+          const member = JSON.stringify([groupID, groupInstanceId])
+          const listener = `"${name}.${handler}"`
+          const owner = instanceIDOwners.get(member)
+          if (owner !== undefined) {
+            throw new ErrKafkaInvalidOption(
+              'groupInstanceId',
+              JSON.stringify(groupInstanceId),
+              `is shared by listeners ${owner} and ${listener} of group "${groupID}", which would take the membership from each other`,
+              'Give each its own on the listener, such as @KafkaListener({ topics: "orders", consumer: { groupInstanceId: "pod-0-orders" } })',
+              'Or give each listener its own group id',
+            )
+          }
+          instanceIDOwners.set(member, listener)
+        }
         const settings = {
           concurrency: spec.concurrency ?? config.concurrency,
           maxBuffered: spec.maxBuffered ?? config.maxBuffered,
@@ -1648,8 +1708,9 @@ export class KafkaListenerContainer {
     wake?.resolve()
   }
 
-  // A group join: with the classic protocol it names the partitions this consumer owns now. The lanes stop committing
-  // for the revoked ones and drop what was fetched for a partition before it was acquired.
+  // A group join, or the first round of a cooperative rebalance: with the classic protocol it names the partitions this
+  // consumer owns now. The lanes stop committing for the revoked ones and drop what was fetched for a partition before it
+  // was acquired.
   #rejoined(w: Worker, lanes: Lanes, s: Session | undefined, payload: KafkaConsumerEventPayload): void {
     const detail = payload.detail as
       | { generationId?: number; assignments?: Array<{ topic: string; partitions: number[] }> | null }

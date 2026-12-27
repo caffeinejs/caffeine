@@ -2,7 +2,13 @@ import { Socket } from 'node:net'
 
 import type { InferConfig } from '@caffeinejs/application/config'
 import { Second } from '@caffeinejs/std/duration'
-import { ConfluentSchemaRegistry, type ProduceResult, type Producer, stringSerializer } from '@platformatic/kafka'
+import {
+  ConfluentSchemaRegistry,
+  type ProduceResult,
+  type Producer,
+  roundRobinAssigner,
+  stringSerializer,
+} from '@platformatic/kafka'
 import { expectTypeOf } from 'vitest'
 
 import { KafkaConfigSchema } from './_spectypes/index.js'
@@ -168,6 +174,14 @@ kafka.Kafka(k => k.tls({ servername: 'x' }))
 
 // @ts-expect-error — a socket factory is code, which a configuration block cannot carry.
 kafka.Kafka(k => k.config({ client: { socketFactory: () => new Socket() } }))
+
+// What a configuration block carries for the consumers is also what k.consumer() takes, which adds what only code can
+// give.
+expectTypeOf<kafka.KafkaConsumerConfig>().toExtend<kafka.KafkaConsumerOptions>()
+kafka.Kafka(k => k.consumer({ partitionAssigner: roundRobinAssigner }))
+
+// @ts-expect-error — an assigner is code, which a configuration block cannot carry.
+kafka.Kafka(k => k.config({ consumer: { partitionAssigner: roundRobinAssigner } }))
 
 // Every codec the library writes is selectable, and the schema offers exactly those.
 expectTypeOf<kafka.KafkaCompression>().toEqualTypeOf<'none' | 'gzip' | 'snappy' | 'lz4' | 'zstd'>()

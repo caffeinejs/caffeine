@@ -15,7 +15,7 @@ import type { ConfluentSchemaRegistry } from '@platformatic/kafka'
 import { KafkaAdmin } from './admin.js'
 import { connectionOptions, defaultDeserializers, defaultSerializers } from './clients.js'
 import {
-  type KafkaConsumerConfig,
+  type KafkaConsumerOptions,
   type KafkaProducerConfig,
   type KafkaAckMode,
   type KafkaClientOptions,
@@ -69,7 +69,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   #sasl?: KafkaSASLConfig
   #tls?: boolean | KafkaTLSOptions
   #producer?: KafkaProducerConfig
-  #consumer?: KafkaConsumerConfig
+  #consumer?: KafkaConsumerOptions
   #client?: KafkaClientOptions
   #tlsServerName?: string | boolean
   #groupID?: string
@@ -171,9 +171,15 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Consumer settings, for every consumer of this instance. Replaces any `consumer` the block sets.
+   * Consumer settings, for every consumer of this instance, and what only code can give, such as `partitionAssigner`.
+   * Replaces any `consumer` the block sets: spread the block to keep it.
+   *
+   * @example
+   * Kafka((k, { config }) =>
+   *   k.config(config.kafka).consumer({ ...config.kafka.consumer, partitionAssigner: roundRobinAssigner }),
+   * )
    */
-  consumer(options: KafkaConsumerConfig): this {
+  consumer(options: KafkaConsumerOptions): this {
     this.#consumer = options
     return this
   }

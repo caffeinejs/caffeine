@@ -235,6 +235,7 @@ export function consumerOptions(
   set('heartbeatStallTimeout', millis(consumer.heartbeatStallTimeout))
   set('leaveGroupTimeout', millis(consumer.leaveGroupTimeout))
   set('highWaterMark', consumer.highWaterMark)
+  set('groupLostRejoinDelay', millis(consumer.groupLostRejoinDelay))
   return {
     ...connectionOptions(config),
     groupId: groupID,
@@ -247,6 +248,12 @@ export function consumerOptions(
       keepPositionsOnRebalance: consumer.keepPositionsOnRebalance,
       waitForPendingCommitsOnRebalance: consumer.waitForPendingCommitsOnRebalance,
       isolationLevel: consumer.isolationLevel === undefined ? undefined : ISOLATION_LEVELS[consumer.isolationLevel],
+      groupInstanceId: consumer.groupInstanceId,
+      protocols: consumer.protocols === undefined ? undefined : [...consumer.protocols],
+      partitionAssigner: consumer.partitionAssigner,
+      partitionAssignerTopicsSelector: consumer.partitionAssignerTopicsSelector,
+      protocolsMetadata: consumer.protocolsMetadata,
+      assignmentUserData: consumer.assignmentUserData,
     }),
   }
 }
@@ -364,12 +371,19 @@ export const defaultKafkaClients: KafkaClients = {
       close(force?: boolean): Promise<void> {
         return consumer.close(force)
       },
-      on(event: KafkaConsumerEvent | 'consumer:heartbeat:end' | 'lost', listener): void {
+      on(event: KafkaConsumerEvent | 'consumer:heartbeat:end' | 'lost' | 'assignments', listener): void {
         if (event === 'lost') {
           // The library reports a membership it gave up on as `consumer:group:lost`, and as `error` too when a
           // heartbeat started the rejoin. An `error` nobody listens for is thrown.
           consumer.on('consumer:group:lost', ({ error }) => listener({ groupID, error }))
           consumer.on('error', error => listener({ groupID, error }))
+          return
+        }
+        if (event === 'assignments') {
+          consumer.on('consumer:group:rebalance', () => {
+            const { generationId, assignments } = consumer
+            listener({ groupID, detail: { generationId, assignments } })
+          })
           return
         }
         const forward = (payload: unknown): void => listener({ groupID, detail: payload })
