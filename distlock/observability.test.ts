@@ -11,18 +11,21 @@ import { FaultyBackend, StalledBackend, track } from './backend.testkit.js'
 import { MemoryLockBackend } from './backend/memory/index.js'
 import type { DistLockBuilder } from './builder.js'
 import { DistLock, type Lock } from './distlock.js'
+import type { Election } from './election.js'
 import { ErrDistLockConfiguration, ErrLockBackendTimeout, ErrLockNotAcquired } from './errors.js'
 import { RecordingLogger } from './log.testkit.js'
 import {
   DIST_LOCK_CHANNELS,
   type AcquireContext,
   type ExtendContext,
+  type LeadershipAcquiredMessage,
   type LostMessage,
   type OnceContext,
   type ReleaseContext,
   type WithLockContext,
 } from './observability/channels.js'
 import { DistributedLock } from './plugin.js'
+import { ManualClock } from './testing/index.js'
 
 interface Published {
   readonly channel: keyof typeof DIST_LOCK_CHANNELS
@@ -70,7 +73,8 @@ function record(service: DistLock): Published[] {
 
   for (const channel of Object.keys(DIST_LOCK_CHANNELS) as Array<keyof typeof DIST_LOCK_CHANNELS>) {
     const name = DIST_LOCK_CHANNELS[channel]
-    const subs = channel === 'contended' || channel === 'lost' ? [''] : ['start', 'end', 'error', 'asyncEnd']
+    const plain = ['contended', 'lost', 'leadershipAcquired', 'leadershipLost'].includes(channel)
+    const subs = plain ? [''] : ['start', 'end', 'error', 'asyncEnd']
 
     for (const sub of subs) {
       const source = sub === '' ? name : `tracing:${name}:${sub}`
@@ -93,7 +97,10 @@ function ended<T>(published: Published[], channel: Published['channel']): T[] {
   return published.filter(p => p.channel === channel && p.sub === 'asyncEnd').map(p => p.payload as unknown as T)
 }
 
-function messages<T>(published: Published[], channel: 'contended' | 'lost'): T[] {
+function messages<T>(
+  published: Published[],
+  channel: 'contended' | 'lost' | 'leadershipAcquired' | 'leadershipLost',
+): T[] {
   return published.filter(p => p.channel === channel).map(p => p.payload as unknown as T)
 }
 
@@ -788,6 +795,211 @@ describe('a loss found at the release', () => {
 
     expect(await work()).toBe('a')
     expect(messages<LostMessage>(published, 'lost')).toHaveLength(1)
+  })
+})
+
+describe('elections', () => {
+  it('publishes each attempt of a follower with the mode lead, and none as contended', async () => {
+    const clock = new ManualClock(0)
+    const backend = new MemoryLockBackend({ clock })
+    const first = await newApp(backend, d => d.clock(clock).ttl(45 * Second))
+    const second = await newApp(backend, d => d.clock(clock).ttl(45 * Second))
+    first.lock.lead('reports')
+    await clock.advance(0)
+    const published = record(second.lock)
+
+    second.lock.lead('reports')
+    await clock.advance(15 * Second)
+
+    expect(ended<AcquireContext>(published, 'acquire').map(ctx => [ctx.mode, ctx.outcome])).toEqual([
+      ['lead', 'held'],
+      ['lead', 'held'],
+    ])
+    expect(messages(published, 'contended')).toEqual([])
+    expect(second.log.at('trace').map(record => record.fields)).toEqual([
+      { key: 'reports', attempt: 1 },
+      { key: 'reports', attempt: 1 },
+    ])
+  })
+
+  // An application subscribes to these by name, so the names are a contract of their own.
+  it('publishes each leadership change on the channel of its name', async () => {
+    const { lock } = await newApp()
+    const seen: string[] = []
+    for (const name of ['caffeinejs:distlock:leadership-acquired', 'caffeinejs:distlock:leadership-lost']) {
+      const onMessage = (): void => void seen.push(name)
+      subscribe(name, onMessage)
+      stops.push(() => unsubscribe(name, onMessage))
+    }
+    const acquired = once(lock.events, 'leadershipAcquired')
+
+    const election = lock.lead('reports')
+    await acquired
+    await election.stop()
+
+    expect(seen).toEqual(['caffeinejs:distlock:leadership-acquired', 'caffeinejs:distlock:leadership-lost'])
+  })
+
+  it.each([
+    { reason: 'taken', fault: (backend: FaultyBackend) => (backend.stolen = true) },
+    { reason: 'lapsed', fault: (backend: FaultyBackend) => (backend.failExtend = true) },
+  ])('says that a leadership whose lease was lost ended as $reason', async ({ reason, fault }) => {
+    const backend = new FaultyBackend()
+    const { lock } = await newApp(backend, d => d.ttl(60 * Millisecond))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const published = record(lock)
+
+    const election = lock.lead('reports')
+    await vi.advanceTimersByTimeAsync(0)
+    const { leaseID, fencingToken } = election.lock!
+    fault(backend)
+    await vi.advanceTimersByTimeAsync(60)
+
+    expect(messages(published, 'leadershipLost')).toEqual([
+      { service: lock, key: 'reports', leaseID, fencingToken, reason },
+    ])
+  })
+
+  // The metric of who leads counts one up and one down: a step-down that is told twice, or never, skews it for good.
+  it.each([
+    { how: 'its holder releases the lock', stepDown: (election: Election) => election.lock!.release() },
+    {
+      how: 'it is stopped twice',
+      stepDown: (election: Election) => Promise.all([election.stop(), election.stop()]),
+    },
+    {
+      how: 'it is stopped while the backend is down',
+      stepDown: (election: Election, backend: FaultyBackend) => {
+        backend.failRelease = true
+        return election.stop()
+      },
+    },
+    {
+      how: 'its application closes',
+      stepDown: (_election: Election, _backend: FaultyBackend, close: () => Promise<void>) => close(),
+    },
+  ])('publishes one leadershipLost, as released, when $how', async ({ stepDown }) => {
+    const backend = new FaultyBackend()
+    // Not 1, the token of any first grant, so an event that made up its token shows.
+    backend.forgedFencingToken = 42
+    const { lock, close } = await newApp(backend)
+    const published = record(lock)
+    const acquired = once(lock.events, 'leadershipAcquired')
+    const election = lock.lead('reports')
+    await acquired
+    const { leaseID } = election.lock!
+
+    await stepDown(election, backend, close)
+
+    expect(messages(published, 'leadershipAcquired')).toEqual([
+      { service: lock, key: 'reports', leaseID, fencingToken: 42 },
+    ])
+    expect(messages(published, 'leadershipLost')).toEqual([
+      { service: lock, key: 'reports', leaseID, fencingToken: 42, reason: 'released' },
+    ])
+  })
+
+  it('publishes one leadershipLost, as released, when onAcquired fails', async () => {
+    const { lock } = await newApp()
+    const published = record(lock)
+    const lost = once(lock.events, 'leadershipLost')
+
+    const election = lock.lead('reports', { onAcquired: () => Promise.reject(new Error('cannot connect')) })
+    await lost
+    await election.stop()
+
+    const [gained] = messages<LeadershipAcquiredMessage>(published, 'leadershipAcquired')
+    expect(messages(published, 'leadershipLost')).toEqual([{ ...gained, reason: 'released' }])
+  })
+
+  it('publishes leadershipLost before the loss, and before the release starts', async () => {
+    const backend = new FaultyBackend()
+    const { lock } = await newApp(backend, d => d.ttl(60 * Millisecond))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const published = record(lock)
+    const order = () => published.splice(0).map(p => `${p.channel}:${p.sub}`)
+    const election = lock.lead('reports')
+    await vi.advanceTimersByTimeAsync(0)
+    order()
+
+    backend.stolen = true
+    await vi.advanceTimersByTimeAsync(20)
+    expect(order().filter(name => !name.startsWith('extend'))).toEqual(['leadershipLost:message', 'lost:message'])
+
+    backend.stolen = false
+    await vi.advanceTimersByTimeAsync(60)
+    order()
+    await election.stop()
+    expect(order()).toEqual(['leadershipLost:message', 'release:start', 'release:end', 'release:asyncEnd'])
+  })
+
+  it('publishes no leadership for a key granted to an election that was stopped meanwhile', async () => {
+    const backend = new StalledBackend()
+    const { lock } = await newApp(backend)
+    const published = record(lock)
+    backend.stalled.add('acquire')
+    const reached = backend.nextCall('acquire')
+    const election = lock.lead('reports')
+    await reached
+
+    const stopped = election.stop()
+    backend.answer('acquire')
+    await stopped
+
+    expect(ended<AcquireContext>(published, 'acquire').map(ctx => [ctx.mode, ctx.outcome])).toEqual([
+      ['lead', 'acquired'],
+    ])
+    expect(messages(published, 'leadershipAcquired')).toEqual([])
+    expect(messages(published, 'leadershipLost')).toEqual([])
+  })
+
+  it('publishes an attempt that failed, or was granted too late, with the mode lead, and none as contended', async () => {
+    const clock = new ManualClock(0)
+    const inner = new MemoryLockBackend({ clock })
+    let answer: 'down' | 'late' | 'well' = 'down'
+    const backend: DistLockBackend = {
+      tryAcquire: async (key, ttl) => {
+        if (answer === 'down') {
+          throw new Error('backend down')
+        }
+        const lease = await inner.tryAcquire(key, ttl)
+        return answer === 'late' && lease !== undefined ? { ...lease, expiresAt: clock.now() } : lease
+      },
+      extend: (lease, ttl) => inner.extend(lease, ttl),
+      release: lease => inner.release(lease),
+    }
+    const { lock } = await newApp(backend, d => d.clock(clock).ttl(45 * Second))
+    const published = record(lock)
+
+    lock.lead('reports')
+    await clock.advance(0)
+    answer = 'late'
+    await clock.advance(15 * Second)
+    answer = 'well'
+    await clock.advance(15 * Second)
+
+    expect(ended<AcquireContext>(published, 'acquire').map(ctx => [ctx.mode, ctx.outcome])).toEqual([
+      ['lead', 'error'],
+      ['lead', 'held'],
+      ['lead', 'acquired'],
+    ])
+    expect(messages(published, 'contended')).toEqual([])
+    expect(messages(published, 'leadershipAcquired')).toHaveLength(1)
+  })
+
+  it('still publishes contended for a caller that finds the key held by a leader', async () => {
+    const { lock } = await newApp()
+    const acquired = once(lock.events, 'leadershipAcquired')
+    lock.lead('reports')
+    await acquired
+    const published = record(lock)
+
+    await lock.tryAcquire('reports')
+    await lock.once('reports', () => 'never')
+    await lock.acquire('reports', { wait: 0 }).catch(() => undefined)
+
+    expect(ended<AcquireContext>(published, 'acquire').map(ctx => ctx.mode)).toEqual(['try', 'once', 'wait'])
+    expect(messages(published, 'contended')).toHaveLength(3)
   })
 })
 

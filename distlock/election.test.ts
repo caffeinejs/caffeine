@@ -74,11 +74,15 @@ function newReplica(backend: DistLockBackend, base: ManualClock) {
   const clock = new TimerClock(base)
   const log = new RecordingLogger()
   const locks = new CaffeineDistLock(backend, { ...DEFAULT_DIST_LOCK_OPTIONS, ttl: TTL, clock }, log)
-  const contended = vi.fn()
-  locks.events.on('contended', contended)
+  const refused = vi.fn()
+  locks.events.on('acquire', ctx => {
+    if (ctx.outcome === 'held') {
+      refused()
+    }
+  })
   opened.push(() => locks.onDestroy())
 
-  return { clock, log, locks, contended }
+  return { clock, log, locks, refused }
 }
 
 /** A clock, the backend the replicas share on it, and what makes one more replica. */
@@ -403,9 +407,77 @@ describe('lead', () => {
     expect(seen).toEqual(['hourly', 'hourly'])
     expect(election.lock?.holderID.startsWith('hourly:')).toBe(true)
   })
+
+  it('warns about a second election for a key, and runs both', async () => {
+    const { clock, join } = newFleet()
+    const replica = join()
+
+    const first = replica.locks.lead(KEY)
+    await clock.advance(0)
+    const lock = first.lock
+    const second = replica.locks.lead(KEY)
+
+    expect(replica.log.at('warn').map(record => record.fields)).toEqual([{ key: KEY }])
+
+    await clock.advance(BEAT)
+    expect(first.lock).toBe(lock)
+    expect(second.lock).toBeUndefined()
+
+    await first.stop()
+    await clock.advance(BEAT)
+    expect(second.lock?.lost).toBe(false)
+  })
+
+  it('does not warn about another key, nor once the earlier election was stopped', async () => {
+    const { clock, join } = newFleet()
+    const replica = join()
+    const first = replica.locks.lead(KEY)
+    await clock.advance(0)
+
+    void first.stop()
+    replica.locks.lead(KEY)
+    replica.locks.lead('stock:feed')
+
+    expect(replica.log.at('warn')).toEqual([])
+  })
+
+  // Stopping the second election leaves the first one running: the next call still competes with it.
+  it('warns as long as one election for the key was not stopped, whether it leads or not', async () => {
+    const { clock, join } = newFleet()
+    join().locks.lead(KEY)
+    await clock.advance(0)
+    const replica = join()
+    const warnings = () => replica.log.at('warn').length
+
+    replica.locks.lead(KEY)
+    await clock.advance(0)
+    const second = replica.locks.lead(KEY)
+    expect(warnings()).toBe(1)
+    await second.stop()
+    replica.locks.lead(KEY)
+
+    expect(warnings()).toBe(2)
+  })
 })
 
 describe('lead callbacks', () => {
+  it('publishes each leadership event before the callback runs', async () => {
+    const { clock, join } = newFleet()
+    const replica = join()
+    const order: string[] = []
+    replica.locks.events.on('leadershipAcquired', () => order.push('leadershipAcquired'))
+    replica.locks.events.on('leadershipLost', () => order.push('leadershipLost'))
+
+    const election = replica.locks.lead(KEY, {
+      onAcquired: () => order.push('onAcquired'),
+      onLost: () => order.push('onLost'),
+    })
+    await clock.advance(0)
+    await election.stop()
+
+    expect(order).toEqual(['leadershipAcquired', 'onAcquired', 'leadershipLost', 'onLost'])
+  })
+
   it.each(['throws', 'rejects'] as const)(
     'steps down when onAcquired %s, so that another replica can lead',
     async how => {
@@ -514,7 +586,7 @@ describe('Election.stop', () => {
     const lock = leading.lock
     const following = follower.locks.lead(KEY)
     await clock.advance(0)
-    expect(follower.contended).toHaveBeenCalledTimes(1)
+    expect(follower.refused).toHaveBeenCalledTimes(1)
     expect(follower.clock.pending).toBe(1)
 
     await following.stop()
@@ -677,7 +749,7 @@ describe('lead at disposal', () => {
     await clock.advance(0)
     follower.locks.lead(KEY)
     await clock.advance(0)
-    expect(follower.contended).toHaveBeenCalledTimes(1)
+    expect(follower.refused).toHaveBeenCalledTimes(1)
     expect(follower.clock.pending).toBe(1)
     await follower.locks.onDestroy()
 

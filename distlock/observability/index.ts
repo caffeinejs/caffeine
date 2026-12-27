@@ -6,6 +6,8 @@ export {
   type ContendedMessage,
   type ExtendContext,
   type ExtendOutcome,
+  type LeadershipAcquiredMessage,
+  type LeadershipLostMessage,
   type LockEventBase,
   type LockEventMap,
   type LostMessage,

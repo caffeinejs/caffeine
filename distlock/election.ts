@@ -1,8 +1,10 @@
 import { MAX_TIMER_DELAY, type Duration } from '@caffeinejs/std/duration'
 
+import { publishLeadershipAcquired, publishLeadershipLost } from './_channels.js'
 import { sleep } from './_sleep.js'
 import type { LockClock } from './clock.js'
 import type { CaffeineDistLock, Lock } from './distlock.js'
+import { ErrLockLost } from './errors.js'
 
 /** How one {@link DistLock.lead} call behaves. */
 export interface LeadOptions {
@@ -52,11 +54,14 @@ export const kWithdraw = Symbol('caffeine.distlock.withdraw')
 export class LeaseElection implements Election {
   readonly #service: CaffeineDistLock
   readonly #clock: LockClock
-  readonly #key: string
+  readonly key: string
   readonly #options: LeadOptions
   readonly #ttl: Duration
   // Aborts when the lock service takes part in no more elections. A leader keeps its lock.
   readonly #withdrawal: AbortSignal
+  // The elections of this lock service that were not stopped.
+  readonly #live: Set<LeaseElection>
+  readonly #attempt: (ttl: Duration) => Promise<Lock | undefined>
   readonly #stopping = new AbortController()
   // Settles once this election makes no more attempts and has released what it held. Never rejects.
   readonly #ended: Promise<void>
@@ -65,13 +70,24 @@ export class LeaseElection implements Election {
   // The last release this election sent. Never rejects.
   #released: Promise<unknown> | undefined
 
-  constructor(service: CaffeineDistLock, clock: LockClock, key: string, options: LeadOptions, withdrawal: AbortSignal) {
+  constructor(
+    service: CaffeineDistLock,
+    clock: LockClock,
+    key: string,
+    options: LeadOptions,
+    withdrawal: AbortSignal,
+    live: Set<LeaseElection>,
+    attempt: (ttl: Duration) => Promise<Lock | undefined>,
+  ) {
     this.#service = service
     this.#clock = clock
-    this.#key = key
+    this.key = key
     this.#options = options
     this.#ttl = options.ttl ?? service.options.ttl
     this.#withdrawal = withdrawal
+    this.#live = live
+    this.#attempt = attempt
+    live.add(this)
     this.#ended = this.#campaign()
   }
 
@@ -80,6 +96,7 @@ export class LeaseElection implements Election {
   }
 
   stop(): Promise<void> {
+    this.#live.delete(this)
     this.#stopping.abort()
 
     if (this.#lock !== undefined) {
@@ -100,7 +117,7 @@ export class LeaseElection implements Election {
     while (!this.#over) {
       // Without a signal: a key granted while this election stops has to come back here to be released. A failure was
       // logged by the service, and the next attempt is the answer to it.
-      const lock = await this.#service.tryAcquire(this.#key, { ttl: this.#ttl }).catch(() => undefined)
+      const lock = await this.#attempt(this.#ttl).catch(() => undefined)
 
       if (lock !== undefined) {
         if (this.#over || lock.lost) {
@@ -127,12 +144,25 @@ export class LeaseElection implements Election {
         'abort',
         () => {
           this.#lock = undefined
+          publishLeadershipLost(() => ({
+            service: this.#service,
+            key: this.key,
+            leaseID: lock.leaseID,
+            fencingToken: lock.fencingToken,
+            reason: lock.signal.reason instanceof ErrLockLost ? lock.signal.reason.reason : 'released',
+          }))
           void this.#call('onLost', lock)
           resolve()
         },
         { once: true },
       )
 
+      publishLeadershipAcquired(() => ({
+        service: this.#service,
+        key: this.key,
+        leaseID: lock.leaseID,
+        fencingToken: lock.fencingToken,
+      }))
       void this.#call('onAcquired', lock)
     })
   }
@@ -143,7 +173,7 @@ export class LeaseElection implements Election {
       await this.#options[callback]?.(lock)
     } catch (error) {
       this.#service.log.warn(
-        { err: error, key: this.#key, leaseID: lock.leaseID, callback },
+        { err: error, key: this.key, leaseID: lock.leaseID, callback },
         'lock election callback failed',
       )
 

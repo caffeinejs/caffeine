@@ -300,8 +300,13 @@ A leader that crashes keeps the key until its lease runs out, and the others try
 the same `ttl` on every replica and a backend that answers quickly, nobody leads for up to about `ttl` plus a third of
 it, which is 40 seconds with the default. The time the backend takes to answer an attempt comes on top.
 
-Call `lead` once for each key and share the election: two calls in one process compete like two replicas. Name the key
-after the role, not after an item such as an order, because it is held or tried for until the election ends.
+Call `lead` once for each key and share the election: two calls in one process compete like two replicas, and the second
+on one lock service logs a warning. Name the key after the role, not after an item such as an order, because it is held
+or tried for until the election ends.
+
+To see who leads, listen for `leadershipAcquired` and `leadershipLost` on the lock service's `events`, or record the
+metric `distlock.leading` with `instrumentDistLock`: it is 1 while this process leads and 0 while it follows. With
+several elections, pass `keyLabel` to tell them apart.
 
 ### Run a recurring job on the leader
 
