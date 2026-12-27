@@ -285,6 +285,26 @@ describe('idempotency()', () => {
     expect(counter.runs).toBe(1)
   })
 
+  it('replays what an onBeforeSerialization hook left of the first response, without running it again', async () => {
+    const hook = vi.fn((_ctx: IContext, value: unknown) => ({ wrapped: value }))
+    const router = new Router('')
+    router
+      .post('/payments')
+      .config({ idempotency: {} })
+      .onBeforeSerialization(hook)
+      .handler(ctx => ctx.status(201).body({ id: 'p-1' }))
+    const { app } = await start([router])
+
+    const first = await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
+    const second = await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
+
+    expect(await first.text()).toBe('{"wrapped":{"id":"p-1"}}')
+    expect(second.headers.get('idempotent-replayed')).toBe('true')
+    expect(second.status).toBe(201)
+    expect(await second.text()).toBe('{"wrapped":{"id":"p-1"}}')
+    expect(hook).toHaveBeenCalledTimes(1)
+  })
+
   it('refuses a request without a key, unless the route makes the key optional', async () => {
     const strict = { runs: 0 }
     const { app } = await start([payments(strict)])

@@ -21,7 +21,7 @@ export interface StoreHooks {
   readonly onRequest: readonly HookEntry<Context>[]
   readonly onBeforeValidation: readonly ValueEntry<Context>[]
   readonly onBeforeHandler: readonly HookEntry<Context>[]
-  readonly onAfterHandler: readonly ValueEntry<Context>[]
+  readonly onBeforeSerialization: readonly ValueEntry<Context>[]
   readonly onSend: readonly SendEntry<Context>[]
   readonly onResponse: readonly HookEntry<Context>[]
   readonly onError: readonly ErrorEntry<Context>[]
@@ -160,7 +160,7 @@ function empty(): Mutable {
     onRequest: [],
     onBeforeValidation: [],
     onBeforeHandler: [],
-    onAfterHandler: [],
+    onBeforeSerialization: [],
     onSend: [],
     onResponse: [],
     onError: [],

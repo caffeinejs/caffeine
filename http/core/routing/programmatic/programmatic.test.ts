@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createWebApplication, type WebApplication } from '../../../application.js'
 import { adapter } from '../../../platform/adapter.testkit.js'
 import type { HTTPPlugin } from '../../../plugin.js'
+import type { ActionResult } from '../../../response.js'
 import { Router } from './programmatic.js'
 
 let app: WebApplication | undefined
@@ -107,9 +108,10 @@ describe('Router on… methods', () => {
     expect(router.trace).toEqual(['onRequest'])
   })
 
-  // Every request hook but `onBeforeValidation`, `onAfterHandler`, `onSend` and `onError` has one function type: a
+  // Every request hook but `onBeforeValidation`, `onBeforeSerialization`, `onSend` and `onError` has one function type: a
   // method wired to another point would still compile. Each hook pushes its method's name, and they are added in
-  // reverse, so a wrong point changes the trace. The second request ends aborted: its caller cancels the body.
+  // reverse, so a wrong point changes the trace. The first request fails, the second is answered with an object, and the
+  // third ends aborted: its caller cancels the body.
   it('runs each hook at the point its method names', async () => {
     const trace: string[] = []
     let ended = Promise.withResolvers<void>()
@@ -123,13 +125,16 @@ describe('Router on… methods', () => {
       .onResponse(() => void trace.push('onResponse'))
       .onSend(() => void trace.push('onSend'))
       .onError(() => void trace.push('onError'))
-      .onAfterHandler(() => void trace.push('onAfterHandler'))
+      .onBeforeSerialization(() => void trace.push('onBeforeSerialization'))
       .onBeforeHandler(() => void trace.push('onBeforeHandler'))
       .onBeforeValidation(() => void trace.push('onBeforeValidation'))
       .onRequest(() => void trace.push('onRequest'))
-      .get('/fail', (): ReadableStream<Uint8Array> => {
+      .get('/fail', (): ActionResult => {
         if (++calls === 1) {
           throw new Error('boom')
+        }
+        if (calls === 2) {
+          return { a: 1 }
         }
         // Never ends: the caller cancels it.
         return new ReadableStream<Uint8Array>({ start: c => c.enqueue(new Uint8Array(1)) })
@@ -138,6 +143,10 @@ describe('Router on… methods', () => {
     await app.bootstrap()
 
     expect((await app.request('/fail')).status).toBe(500)
+    await ended.promise
+
+    ended = Promise.withResolvers<void>()
+    expect(await (await app.request('/fail')).json()).toEqual({ a: 1 })
     await ended.promise
 
     ended = Promise.withResolvers<void>()
@@ -155,7 +164,13 @@ describe('Router on… methods', () => {
       'onRequest',
       'onBeforeValidation',
       'onBeforeHandler',
-      'onAfterHandler',
+      'onBeforeSerialization',
+      'onSend',
+      'onResponse',
+      'onRequestEnd',
+      'onRequest',
+      'onBeforeValidation',
+      'onBeforeHandler',
       'onSend',
       'onRequestAborted',
       'onRequestEnd',

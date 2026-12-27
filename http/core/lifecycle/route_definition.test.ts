@@ -55,14 +55,14 @@ describe('openDefinition', () => {
     expect(open.added.onBeforeValidation).toBe(undefined)
   })
 
-  it("records an onAfterHandler hook given position 'last' apart from the default ones", () => {
+  it("records an onBeforeSerialization hook given position 'last' apart from the default ones", () => {
     const open = openDefinition(route, group, ['POST'], '/pets', () => undefined)
     const last = (): void => undefined
 
-    open.definition.onAfterHandler(last, { position: 'last' })
+    open.definition.onBeforeSerialization(last, { position: 'last' })
 
-    expect(open.placed.last.onAfterHandler).toEqual([last])
-    expect(open.added.onAfterHandler).toBe(undefined)
+    expect(open.placed.last.onBeforeSerialization).toEqual([last])
+    expect(open.added.onBeforeSerialization).toBe(undefined)
   })
 
   // Ahead of every other hook, a request-side hook would run before the gates and guards that refuse the request.
@@ -74,7 +74,7 @@ describe('openDefinition', () => {
     )
   })
 
-  // Every request hook but `onBeforeValidation`, `onAfterHandler`, `onSend` and `onError` has one function type: a
+  // Every request hook but `onBeforeValidation`, `onBeforeSerialization`, `onSend` and `onError` has one function type: a
   // method wired to another point would still compile.
   it('adds each hook at the point its method names', () => {
     const open = openDefinition(route, group, ['GET'], '/pets', () => undefined)
@@ -82,7 +82,7 @@ describe('openDefinition', () => {
       onRequest: () => undefined,
       onBeforeValidation: () => undefined,
       onBeforeHandler: () => undefined,
-      onAfterHandler: () => undefined,
+      onBeforeSerialization: () => undefined,
       onSend: () => undefined,
       onResponse: () => undefined,
       onError: () => undefined,
@@ -94,7 +94,7 @@ describe('openDefinition', () => {
       .onRequest(hooks.onRequest)
       .onBeforeValidation(hooks.onBeforeValidation)
       .onBeforeHandler(hooks.onBeforeHandler)
-      .onAfterHandler(hooks.onAfterHandler)
+      .onBeforeSerialization(hooks.onBeforeSerialization)
       .onSend(hooks.onSend)
       .onResponse(hooks.onResponse)
       .onError(hooks.onError)
@@ -105,7 +105,7 @@ describe('openDefinition', () => {
       onRequest: [hooks.onRequest],
       onBeforeValidation: [hooks.onBeforeValidation],
       onBeforeHandler: [hooks.onBeforeHandler],
-      onAfterHandler: [hooks.onAfterHandler],
+      onBeforeSerialization: [hooks.onBeforeSerialization],
       onSend: [hooks.onSend],
       onResponse: [hooks.onResponse],
       onError: [hooks.onError],

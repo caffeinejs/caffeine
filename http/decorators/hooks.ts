@@ -2,7 +2,7 @@ import { ErrInvalidDecorator } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 
 import type {
-  OnAfterHandlerHook,
+  OnBeforeSerializationHook,
   OnBeforeValidationHook,
   OnErrorHook,
   OnSendHook,
@@ -85,13 +85,16 @@ export function OnBeforeHandler(...fns: RequestHook[]): ClassOrMethodDecorator {
 }
 
 /**
- * Runs once the handler has returned, before its value is turned into the answer, and may replace that value
- * with what it returns: see {@link OnAfterHandlerHook}. Forms as {@link OnRequest}.
+ * Runs right before a value is written as JSON, whoever answered with it, and may replace that value with what
+ * it returns: see {@link OnBeforeSerializationHook}. Forms as {@link OnRequest}.
  */
-export function OnAfterHandler(): MethodDecorator
-export function OnAfterHandler(fn: OnAfterHandlerHook, ...fns: OnAfterHandlerHook[]): ClassOrMethodDecorator
-export function OnAfterHandler(...fns: OnAfterHandlerHook[]): ClassOrMethodDecorator {
-  return hookDecorator('onAfterHandler', fns)
+export function OnBeforeSerialization(): MethodDecorator
+export function OnBeforeSerialization(
+  fn: OnBeforeSerializationHook,
+  ...fns: OnBeforeSerializationHook[]
+): ClassOrMethodDecorator
+export function OnBeforeSerialization(...fns: OnBeforeSerializationHook[]): ClassOrMethodDecorator {
+  return hookDecorator('onBeforeSerialization', fns)
 }
 
 /**

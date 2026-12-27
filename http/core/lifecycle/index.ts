@@ -1,7 +1,7 @@
 export type {
   HookFn,
   HookName,
-  OnAfterHandlerHook,
+  OnBeforeSerializationHook,
   OnBeforeValidationHook,
   OnErrorHook,
   OnSendHook,

@@ -19,7 +19,7 @@ import type { RouteDefinition } from './route_definition.js'
 /** What each hook point's function is handed, and that a request hook's context is the engine's. */
 expectTypeOf<Parameters<HookFn<'onSend'>>[1]>().toEqualTypeOf<SendPayload>()
 expectTypeOf<Parameters<HookFn<'onBeforeValidation'>>[1]>().toEqualTypeOf<unknown>()
-expectTypeOf<Parameters<HookFn<'onAfterHandler'>>[1]>().toEqualTypeOf<unknown>()
+expectTypeOf<Parameters<HookFn<'onBeforeSerialization'>>[1]>().toEqualTypeOf<unknown>()
 expectTypeOf<Parameters<HookFn<'onError'>>[1]>().toEqualTypeOf<Error>()
 expectTypeOf<Parameters<HookFn<'onRoute'>>>().toEqualTypeOf<
   [RouteDefinition, Omit<HTTPSetupContext<unknown>, 'server'> & { readonly server: RouteScopeServer }]

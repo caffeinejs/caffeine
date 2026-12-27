@@ -352,13 +352,13 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   }
 
   /**
-   * Adds a hook to the application's own server that runs once the handler has returned, before its value is
-   * turned into the answer, and may replace that value with what it returns.
+   * Adds a hook to the application's own server that runs right before a value is written as JSON, whoever answered
+   * with it, and may replace that value with what it returns.
    *
    * @throws ErrApplicationStarted when {@link bootstrap} has already started.
    */
-  onAfterHandler(fn: HookFn<'onAfterHandler', C>): this {
-    return this.#hook('onAfterHandler', fn)
+  onBeforeSerialization(fn: HookFn<'onBeforeSerialization', C>): this {
+    return this.#hook('onBeforeSerialization', fn)
   }
 
   /**

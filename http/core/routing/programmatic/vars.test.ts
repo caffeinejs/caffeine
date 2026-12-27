@@ -350,7 +350,7 @@ describe('Router.vars', () => {
       .vars(() => ({ tenant: 'acme' }))
       .onBeforeValidation(step('onBeforeValidation'))
       .onBeforeHandler(step('onBeforeHandler'))
-      .onAfterHandler(step('onAfterHandler'))
+      .onBeforeSerialization(step('onBeforeSerialization'))
       .onError(step('onError'))
       .onSend(step('onSend'))
       .post('/', step('handler'))

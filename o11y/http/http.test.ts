@@ -2852,7 +2852,7 @@ describe('o11y()', () => {
           new Router('/x')
             .post('/')
             .onBeforeValidation((_ctx, body) => ({ ...(body as object), read: true }))
-            .onAfterHandler(async (_ctx, value) => ({ ...(value as object), handled: true }))
+            .onBeforeSerialization(async (_ctx, value) => ({ ...(value as object), handled: true }))
             .onSend((_ctx, payload) => `${String(payload)}!`)
             .handler(ctx => ctx.req.body()),
           new Router('/fails')

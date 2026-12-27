@@ -156,17 +156,20 @@ describe('NDJSON', () => {
   })
 })
 
-it('answers 500 through onError for rows of a Node stream that failed while an async onAfterHandler hook ran', async () => {
+it('answers 500 through onError for rows of a Node stream that failed before their async handler returned them', async () => {
   const failure = new Error('the cursor is gone')
   const source = failing(failure)
   const seen: Error[] = []
   const served = createWebApplication()
     .onError((_ctx, err) => void seen.push(err))
-    .onAfterHandler(async () => {
-      source.destroy()
-      await lost(source)
-    })
-    .mount(new Router('/f').get('/').handler(() => NDJSON(source)))
+    .mount(
+      new Router('/f').get('/').handler(async () => {
+        const rows = NDJSON(source)
+        source.destroy()
+        await lost(source)
+        return rows
+      }),
+    )
   await served.bootstrap()
 
   try {

@@ -34,8 +34,8 @@ export interface ServerContext {
    * first, graceful shutdown still waits for the task.
    *
    * @throws ErrWaitUntilClosed when called after response handoff, the request's timeout, an answer taken back because
-   * an `onSend` hook failed, its cookies could not be signed or its stream failed before its first chunk, or a forced
-   * shutdown.
+   * an `onSend` hook failed, its cookies could not be signed, its stream failed before its first chunk or, for one given
+   * through the context, an `onBeforeSerialization` hook failed, or a forced shutdown.
    */
   readonly waitUntil?: (work: Promise<unknown>) => void
 }
@@ -163,8 +163,8 @@ export interface IContext<
 
   /**
    * Whether the request's first pass is over: the route's handler timeout fired, a forced close cut the request, or its
-   * answer was taken back because an `onSend` hook failed, its cookies could not be signed or its stream failed before
-   * its first chunk. Another answer is on its way, and what the handler settles with later is not sent. Unlike
+   * answer was taken back because an `onSend` hook failed, its cookies could not be signed, its stream failed before
+   * its first chunk or, for one given through the context, an `onBeforeSerialization` hook failed. Another answer is on its way, and what the handler settles with later is not sent. Unlike
    * {@link signal}, a client that left does not set it.
    *
    * From when the error handlers start to answer the timeout, what the handler still writes to the response is refused,
@@ -243,7 +243,10 @@ export interface IContext<
    * `onSend` hook on.
    */
   getHeaders(): Record<string, string | string[]>
-  /** Removes a response header. Once the response is sent, outside an `onSend` hook, it changes nothing. */
+  /**
+   * Removes a response header. Once the response is sent, outside an `onBeforeSerialization` or an `onSend` hook, it
+   * changes nothing.
+   */
   removeHeader(key: string): this
   /**
    * Sends a trailer field after the body: `value` runs once the whole body has been written to the response, in the
@@ -300,8 +303,8 @@ export interface IContext<
 
   /**
    * Sends `body` as the answer, shaped as a value the handler returns is: a `Blob`, bytes, a stream or a `Response` go
-   * out as what they hold. A `Responder` is not: return it from the handler, which unwraps it. An answer sent through
-   * the context, by this method, `redirect(...)` or an error helper, runs no `onAfterHandler` hook.
+   * out as what they hold. A `Responder` is not: return it from the handler, which unwraps it. An object, given to this
+   * method or to an error helper, goes through the `onBeforeSerialization` hooks first.
    *
    * It takes a value, never a promise: await it first, or return the promise from the handler, which waits for it.
    * The error helpers below take a value alike, and send it under their own status, a `Response`'s included.

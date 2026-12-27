@@ -14,7 +14,7 @@ export class HookBatch {
     onRequest: [],
     onBeforeValidation: [],
     onBeforeHandler: [],
-    onAfterHandler: [],
+    onBeforeSerialization: [],
     onSend: [],
     onResponse: [],
     onError: [],
