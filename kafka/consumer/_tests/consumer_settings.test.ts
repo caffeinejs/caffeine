@@ -126,6 +126,27 @@ class RejoinPair {
   onPlain(): void {}
 }
 
+// The second group is the one the engine reads the first listener's retry topic in.
+@KafkaHandler()
+@Profile('cs-static-retry')
+class StaticRetry {
+  @KafkaListener({ topics: 'cs-static-retry', groupID: 'cs-static-retry' })
+  onRecord(): void {}
+
+  @KafkaListener({ topics: 'cs-static-late', groupID: 'cs-static-retry.later' })
+  onLate(): void {}
+}
+
+@KafkaHandler()
+@Profile('cs-static-retry-reversed')
+class StaticRetryReversed {
+  @KafkaListener({ topics: 'cs-static-late', groupID: 'cs-static-retry.later' })
+  onLate(): void {}
+
+  @KafkaListener({ topics: 'cs-static-retry', groupID: 'cs-static-retry' })
+  onRecord(): void {}
+}
+
 const instanceSettings = { fetchMaxWait: 100 * Millisecond, checkCrcs: true }
 
 const settingsOf = (broker: FakeBroker, groupID: string) =>
@@ -263,6 +284,27 @@ describe("a listener's consumer settings", () => {
     expect(error.message).toContain(`${StaticB.name}.onRecord`)
     expect(broker.created).toEqual([])
   })
+
+  it.each([
+    ['cs-static-retry', StaticRetry],
+    ['cs-static-retry-reversed', StaticRetryReversed],
+  ])(
+    'fails start-up when a listener has the instance id of a retry consumer in its group (%s)',
+    async (profile, handler) => {
+      const namer = (source: string) => (source === 'cs-static-retry' ? 'later' : `${source}-later`)
+
+      const { broker, error } = await startError(profile, k =>
+        k.retryTopics({ attempts: 2 }, { topicNamer: namer }).consumer({ groupInstanceId: 'pod-0' }),
+      )
+
+      expect(error).toBeInstanceOf(ErrKafkaInvalidOption)
+      // The message is the only place the listeners and the group are named.
+      expect(error.message).toContain(`${handler.name}.onRecord`)
+      expect(error.message).toContain(`${handler.name}.onLate`)
+      expect(error.message).toContain('"cs-static-retry.later"')
+      expect(broker.created).toEqual([])
+    },
+  )
 
   it('creates the consumers of a listener, retry topics included, with its instance id as written', async () => {
     const { broker, app } = await boot('cs-static-own', k =>

@@ -248,6 +248,9 @@ function checkListenerOption(
   )
 }
 
+// The group a listener's retry topic is read in, apart from the listener's own.
+const retryGroupID = (groupID: string, retryTopic: string): string => `${groupID}.${retryTopic}`
+
 function checkTopicName(topic: string, groupID: string): void {
   if (TOPIC_NAME.test(topic) && topic !== '.' && topic !== '..') {
     return
@@ -580,7 +583,7 @@ export class KafkaListenerContainer {
           this.#addWorker(
             run,
             plan,
-            `${plan.groupID}.${retryTopic}`,
+            retryGroupID(plan.groupID, retryTopic),
             [retryTopic],
             ackMode === 'auto',
             deserializers,
@@ -1047,7 +1050,7 @@ export class KafkaListenerContainer {
     const plans: ListenerPlan[] = []
     // The (source, group) pair behind each retry topic of the application: two pairs must not share one.
     const retryTopicOwners = new Map<string, { source: string; groupID: string }>()
-    // The listener behind each (group, instance id) pair.
+    // The listener whose consumer is behind each (group, instance id) pair, its retry consumers included.
     const instanceIDOwners = new Map<string, string>()
 
     for (const { name, provider, shared, listeners } of this.#handlers) {
@@ -1084,23 +1087,6 @@ export class KafkaListenerContainer {
           spec.consumer === undefined
             ? config.consumer
             : resolveListenerConsumer(config.consumer, spec.consumer, handler)
-        // An empty id is the library's to refuse.
-        const { groupInstanceId } = consumer
-        if (groupInstanceId) {
-          const member = JSON.stringify([groupID, groupInstanceId])
-          const listener = `"${name}.${handler}"`
-          const owner = instanceIDOwners.get(member)
-          if (owner !== undefined) {
-            throw new ErrKafkaInvalidOption(
-              'groupInstanceId',
-              JSON.stringify(groupInstanceId),
-              `is shared by listeners ${owner} and ${listener} of group "${groupID}", which would take the membership from each other`,
-              'Give each its own on the listener, such as @KafkaListener({ topics: "orders", consumer: { groupInstanceId: "pod-0-orders" } })',
-              'Or give each listener its own group id',
-            )
-          }
-          instanceIDOwners.set(member, listener)
-        }
         const settings = {
           concurrency: spec.concurrency ?? config.concurrency,
           maxBuffered: spec.maxBuffered ?? config.maxBuffered,
@@ -1164,6 +1150,25 @@ export class KafkaListenerContainer {
             if (deadLetter.declared && !plan.deadLetterTopics.has(deadLetter.topic)) {
               plan.deadLetterTopics.set(deadLetter.topic, topic)
             }
+          }
+        }
+        // An empty id is the library's to refuse.
+        const { groupInstanceId } = consumer
+        if (groupInstanceId) {
+          const listener = `"${name}.${handler}"`
+          for (const group of [groupID, ...[...plan.retryTopics.keys()].map(topic => retryGroupID(groupID, topic))]) {
+            const member = JSON.stringify([group, groupInstanceId])
+            const owner = instanceIDOwners.get(member)
+            if (owner !== undefined) {
+              throw new ErrKafkaInvalidOption(
+                'groupInstanceId',
+                JSON.stringify(groupInstanceId),
+                `is shared in group "${group}" by consumers of listeners ${owner} and ${listener}, which would take the membership from each other`,
+                'Give each its own on the listener, such as @KafkaListener({ topics: "orders", consumer: { groupInstanceId: "pod-0-orders" } })',
+                'Or give each listener its own group id',
+              )
+            }
+            instanceIDOwners.set(member, listener)
           }
         }
         plans.push(plan)

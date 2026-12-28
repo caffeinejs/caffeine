@@ -329,7 +329,7 @@ export interface KafkaConsumerOptions extends KafkaConsumerConfig {
   /**
    * Assigns the partitions to the members, on the group's leader, in place of the built-in assignor of whichever
    * protocol the group picked. Under `cooperative-sticky` it must not give a member a partition another one still owns,
-   * or both read it.
+   * or both read it. An error it throws ends the process.
    */
   partitionAssigner?: GroupPartitionsAssigner
   /** Picks the topics whose partitions `partitionAssigner` assigns. Used only with it. */
