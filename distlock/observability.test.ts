@@ -766,6 +766,24 @@ describe('a loss found at the release', () => {
     expect(ended<ReleaseContext>(published, 'release')[0]!.lapsed).toBe(false)
   })
 
+  it('keeps the failure on the release event of a lock already lost', async () => {
+    const backend = new FaultyBackend()
+    const { lock } = await newApp(backend)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const published = record(lock)
+    const held = await lock.acquire('a', { ttl: 20 * Millisecond, renew: false })
+    const down = new Error('backend down')
+    backend.release = () => Promise.reject(down)
+    await vi.advanceTimersByTimeAsync(20)
+
+    expect(await held.release()).toBe(false)
+
+    const release = ended<ReleaseContext>(published, 'release')[0]!
+    expect(release.error).toBe(down)
+    expect(release.lapsed).toBe(true)
+    expect(messages(published, 'lost')).toHaveLength(1)
+  })
+
   it('warns once when the release after a failed once action finds the key taken', async () => {
     const backend = new FaultyBackend()
     const { lock, log } = await newApp(backend)

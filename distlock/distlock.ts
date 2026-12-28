@@ -94,8 +94,11 @@ export interface Lock {
    * released already, or the `once` action it was handed to has ended. A loss that the release is the first to find is
    * reported as a `lost` event.
    *
-   * @throws ErrLockBackendTimeout when the backend does not answer within `backendTimeout`. The key may or may not
-   *   have been released.
+   * Once `signal` has aborted with `ErrLockLost`, a release that the backend fails or does not answer resolves `false`
+   * as well, and the failure is logged, so that it does not hide the loss.
+   *
+   * @throws ErrLockBackendTimeout when the backend does not answer within `backendTimeout`, unless `signal` had already
+   *   aborted with `ErrLockLost`. The key may or may not have been released.
    */
   release(): Promise<boolean>
 
