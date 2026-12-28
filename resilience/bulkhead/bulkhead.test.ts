@@ -1,7 +1,8 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { getEventListeners } from 'node:events'
 
 import { Millisecond, Second } from '@caffeinejs/std/duration'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { fakeTimersClock } from '../clock.testkit.js'
 import { compose, run } from '../compose.js'
@@ -165,6 +166,44 @@ describe('bulkhead', () => {
 
     await expect(pool.wrap(throwing)({ signal: undefined }, undefined)).rejects.toBe(error)
     expect(pool.metrics().availableConcurrentCalls).toBe(1)
+  })
+
+  // The call that frees the slot starts the waiting one: what its caller keeps in its async context must not be mixed up.
+  it('runs a call that waited in the async context of its own caller', async () => {
+    const caller = new AsyncLocalStorage<string>()
+    const pool = bulkheadOf({ maxConcurrentCalls: 1, maxWaitDuration: 1 * Second, maxQueuedCalls: 2 })
+    const seen: Array<[string, string | undefined]> = []
+    const operation = (id: string) => async () => {
+      seen.push([id, caller.getStore()])
+    }
+
+    const calls = ['a', 'b', 'c'].map(id => caller.run(id, () => run(pool.wrap(operation(id)))))
+    expect(pool.metrics().queuedCalls).toBe(2)
+    await Promise.all(calls)
+
+    expect(seen).toEqual([
+      ['a', 'a'],
+      ['b', 'b'],
+      ['c', 'c'],
+    ])
+  })
+
+  it('still lets waiting calls in on a runtime that has no async context to keep', async () => {
+    vi.stubGlobal('process', { ...process, getBuiltinModule: undefined })
+    onTestFinished(() => void vi.unstubAllGlobals())
+    vi.resetModules()
+    const { bulkhead: bulkheadThere } = await import('./bulkhead.js')
+    const pool = bulkheadThere({
+      name: 'payments',
+      maxConcurrentCalls: 1,
+      maxWaitDuration: 1 * Second,
+      clock: fakeTimersClock,
+    })
+
+    const calls = ['a', 'b'].map(id => run(pool.wrap(async () => id)))
+    expect(pool.metrics().queuedCalls).toBe(1)
+
+    await expect(Promise.all(calls)).resolves.toEqual(['a', 'b'])
   })
 
   it('lets waiting calls in first come first served as slots free up', async () => {
