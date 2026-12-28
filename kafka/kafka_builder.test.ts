@@ -947,6 +947,8 @@ describe('connection and producer options', () => {
           KAFKA__DEFAULT__CONSUMER__COMMIT_LINGER: '100ms',
           KAFKA__DEFAULT__CONSUMER__KEEP_POSITIONS_ON_REBALANCE: 'true',
           KAFKA__DEFAULT__CONSUMER__WAIT_FOR_PENDING_COMMITS_ON_REBALANCE: 'true',
+          KAFKA__DEFAULT__CONSUMER__GROUP_PROTOCOL: 'consumer',
+          KAFKA__DEFAULT__CONSUMER__GROUP_REMOTE_ASSIGNOR: 'range',
           KAFKA__DEFAULT__CONSUMER__GROUP_INSTANCE_ID: 'pod-0',
           KAFKA__DEFAULT__CONSUMER__GROUP_LOST_REJOIN_DELAY: '5s',
           KAFKA__DEFAULT__CONSUMER__PROTOCOLS__0__NAME: 'cooperative-sticky',
@@ -976,6 +978,8 @@ describe('connection and producer options', () => {
       commitLinger: 100 * Millisecond,
       keepPositionsOnRebalance: true,
       waitForPendingCommitsOnRebalance: true,
+      groupProtocol: 'consumer',
+      groupRemoteAssignor: 'range',
       groupInstanceId: 'pod-0',
       groupLostRejoinDelay: 5 * Second,
       protocols: [

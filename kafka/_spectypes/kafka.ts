@@ -90,6 +90,8 @@ export const KafkaConfigSchema = $t.Object({
       waitForPendingCommitsOnRebalance: $t.Optional($t.Boolean()),
       heartbeatStallTimeout: $t.Optional($t.Duration()),
       leaveGroupTimeout: $t.Optional($t.Duration()),
+      groupProtocol: $t.Optional($t.UnionEnum(['classic', 'consumer'])),
+      groupRemoteAssignor: $t.Optional($t.String()),
       groupInstanceId: $t.Optional($t.String()),
       groupLostRejoinDelay: $t.Optional($t.Duration()),
       protocols: $t.Optional(
