@@ -3,6 +3,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { runLoadBenchmark, type ServerConfig } from '../../../load-harness.js'
+import { nativeServers } from '../../../request/native.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const benchmarksRoot = resolve(__dirname, '../../..')
@@ -42,6 +43,7 @@ const servers: ServerConfig[] = [
     port: 3039,
     args: [resolve(__dirname, 'elysia-async-local-storage', 'elysia.ts')],
   },
+  ...nativeServers,
 ]
 
 try {

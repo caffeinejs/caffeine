@@ -17,7 +17,7 @@
     "bench:memory": "node --import=tsx startup/memory.bench.ts",
     "bench:request:native:compile": "node --import=tsx request/build-native.ts",
     "bench:request": "npm run bench:request:native:compile && node --import=tsx request/bench.ts",
-    "bench:request:bun": "node --import=tsx runtimes/bun/request/bench.ts",
+    "bench:request:bun": "npm run bench:request:native:compile && node --import=tsx runtimes/bun/request/bench.ts",
     "bench:fastify:compile": "esbuild fastify/bare.ts fastify/fetch.ts --bundle --platform=node --target=node24 --format=esm --packages=external --outbase=. --outdir=dist --tsconfig=tsconfig.json",
     "bench:fastify": "node --import=tsx fastify/bench.ts",
     "bench:static:compile": "esbuild static/caffeine/caffeine.ts static/fastify-static/fastify-static.ts --bundle --platform=node --target=node24 --format=esm --packages=external --outbase=. --outdir=dist --tsconfig=request/caffeine/tsconfig.json",

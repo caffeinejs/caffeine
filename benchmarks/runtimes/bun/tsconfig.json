@@ -8,6 +8,7 @@
     "request/**/*.ts",
     "../../request/hono/app.ts",
     "../../request/hono-async-local-storage/app.ts",
+    "../../request/native.ts",
     "../../machine-info.ts",
     "../../load-harness.ts",
     "../../bench-server.ts"
