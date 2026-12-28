@@ -10,6 +10,7 @@ const RUN = resolve(__dirname, '_testdata', 'harness-run.ts')
 
 interface Outcome {
   code: number | null
+  stdout: string
   stderr: string
   /** How many rounds the harness started, from its `[round n/m]` progress lines. */
   rounds: number
@@ -46,6 +47,7 @@ async function runHarness(env: Record<string, string>): Promise<Outcome> {
   const servers = [...stdout.matchAll(/^\[round \d+\/\d+\] (.+)\.\.\.$/gm)].map(line => line[1]!)
   return {
     code,
+    stdout,
     stderr,
     rounds: servers.length,
     servers,
@@ -116,4 +118,29 @@ void test('a BENCH_SERVERS name the benchmark does not have fails the run before
   assert.deepEqual(servers, [])
   // Any crash before the first round exits 1 too: only the reason tells them apart.
   assert.match(stderr, /"missing-server"/)
+})
+
+void test('a server whose toolchain is missing is skipped and reported, and the others still run', async () => {
+  const { code, servers, stdout } = await runHarness({ BENCH_SMOKE: '1', HARNESS_UNBUILT: '1' })
+  assert.equal(code, 0)
+  assert.deepEqual(servers, ['harness-server'])
+  assert.match(stdout, /^Skipped: harness-server \(unbuilt\)/m)
+})
+
+void test('a run whose every server is skipped fails', async () => {
+  const { code, servers, stderr } = await runHarness({
+    BENCH_SMOKE: '1',
+    HARNESS_UNBUILT: '1',
+    BENCH_SERVERS: 'harness-server (unbuilt)',
+  })
+  assert.equal(code, 1)
+  assert.deepEqual(servers, [])
+  assert.match(stderr, /"missing-toolchain"/)
+})
+
+void test('a fixture `build` should have compiled fails the run before any server starts, rather than being skipped', async () => {
+  const { code, servers, stderr } = await runHarness({ BENCH_SMOKE: '1', HARNESS_UNBUILT_FIXTURE: '1' })
+  assert.equal(code, 1)
+  assert.deepEqual(servers, [])
+  assert.match(stderr, /not-built/)
 })

@@ -15,6 +15,8 @@ export interface ServerConfig {
   args: string[]
   port: number
   builtPath?: string
+  /** The program that builds `builtPath`. A server that names one is skipped, not refused, when it is not built. */
+  toolchain?: string
   env?: Record<string, string>
   /** Overrides the benchmark's request path for this server. */
   path?: string
@@ -301,6 +303,10 @@ function printTable(rows: Row[]): void {
   console.log()
 }
 
+function skippedLine({ name, toolchain }: ServerConfig): string {
+  return `Skipped: ${name} is not built, it needs "${toolchain}" on PATH`
+}
+
 /**
  * Runs every server, or those `BENCH_SERVERS` names, `BENCH_ROUNDS` times and reports the median round.
  *
@@ -308,18 +314,28 @@ function printTable(rows: Row[]): void {
  * end.
  */
 export async function runLoadBenchmark(benchmark: LoadBenchmark): Promise<void> {
-  const servers = selectServers(benchmark.servers)
+  const servers: ServerConfig[] = []
+  const skipped: ServerConfig[] = []
 
-  for (const server of servers) {
+  for (const server of selectServers(benchmark.servers)) {
     if (server.builtPath) {
       try {
         await access(server.builtPath)
       } catch {
+        if (server.toolchain) {
+          skipped.push(server)
+          continue
+        }
         throw new Error(
           `Compiled output not found at: ${server.builtPath}\nRun: npm run build -w @caffeinejs/benchmarks`,
         )
       }
     }
+    servers.push(server)
+  }
+
+  if (servers.length === 0) {
+    throw new Error(`Cannot run the benchmark: no selected server is built\n${skipped.map(skippedLine).join('\n')}`)
   }
 
   const samples = new Map<string, Sample[]>(servers.map(s => [s.name, []]))
@@ -346,5 +362,8 @@ export async function runLoadBenchmark(benchmark: LoadBenchmark): Promise<void> 
 
   for (const row of rows.filter(r => r.failures > 0)) {
     console.log(`Tolerated failures: ${row.name} ${int(row.failures)} of ${int(row.totalRequests)} requests`)
+  }
+  for (const server of skipped) {
+    console.log(skippedLine(server))
   }
 }

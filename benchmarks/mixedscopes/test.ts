@@ -13,6 +13,8 @@ interface ServerConfig {
   args: string[]
   port: number
   builtPath?: string
+  /** The status of a request whose body does not match the schema. */
+  invalidBodyStatus: number
   env?: Record<string, string>
 }
 
@@ -22,6 +24,7 @@ const servers: ServerConfig[] = [
     cmd: 'node',
     args: ['--import=tsx', resolve(__dirname, 'caffeine', 'caffeine.ts')],
     port: 3030,
+    invalidBodyStatus: 422,
     env: { TSX_TSCONFIG_PATH: resolve(__dirname, 'caffeine', 'tsconfig.json') },
   },
   {
@@ -29,6 +32,7 @@ const servers: ServerConfig[] = [
     cmd: 'node',
     args: [resolve(__dirname, '..', 'dist', 'mixedscopes', 'nestjs', 'nestjs.js')],
     port: 3031,
+    invalidBodyStatus: 400,
     builtPath: resolve(__dirname, '..', 'dist', 'mixedscopes', 'nestjs', 'nestjs.js'),
   },
 ]
@@ -141,6 +145,35 @@ for (const server of servers) {
         assert.deepEqual(body.query, EXPECTED_QUERY, 'query mismatch')
         assert.deepEqual(body.body, EXPECTED_BODY, 'body mismatch')
         assert.deepEqual(body.header, EXPECTED_HEADER, 'header mismatch')
+      })
+
+      await t.test('a missing or wrong `bool` is refused in the params, the query and the body', async () => {
+        const post = async (path: string, body: Record<string, unknown>): Promise<number> => {
+          const res = await fetch(`http://127.0.0.1:${server.port}${path}`, {
+            method: 'POST',
+            body: JSON.stringify(body),
+            headers: REQ_HEADERS,
+          })
+          await res.arrayBuffer()
+          return res.status
+        }
+
+        assert.deepEqual(
+          {
+            wrongParam: await post(URL_PATH.replace('/true?', '/nope?'), EXPECTED_BODY),
+            wrongQuery: await post(URL_PATH.replace('bool=false', 'bool=nope'), EXPECTED_BODY),
+            missingQuery: await post(URL_PATH.replace('&bool=false', ''), EXPECTED_BODY),
+            wrongBody: await post(URL_PATH, { ...EXPECTED_BODY, bool: 'nope' }),
+            missingBody: await post(URL_PATH, { text: 'test', num: 99 }),
+          },
+          {
+            wrongParam: 400,
+            wrongQuery: 400,
+            missingQuery: 400,
+            wrongBody: server.invalidBodyStatus,
+            missingBody: server.invalidBodyStatus,
+          },
+        )
       })
 
       await t.test('response echoes headers', async () => {

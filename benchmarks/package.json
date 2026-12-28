@@ -15,7 +15,8 @@
     "bench:helloworld": "node --import=tsx helloworld/bench.ts",
     "bench:startup": "node --import=tsx startup/bench.ts",
     "bench:memory": "node --import=tsx startup/memory.bench.ts",
-    "bench:request": "node --import=tsx request/bench.ts",
+    "bench:request:native:compile": "node --import=tsx request/build-native.ts",
+    "bench:request": "npm run bench:request:native:compile && node --import=tsx request/bench.ts",
     "bench:request:bun": "node --import=tsx runtimes/bun/request/bench.ts",
     "bench:fastify:compile": "esbuild fastify/bare.ts fastify/fetch.ts --bundle --platform=node --target=node24 --format=esm --packages=external --outbase=. --outdir=dist --tsconfig=tsconfig.json",
     "bench:fastify": "node --import=tsx fastify/bench.ts",
@@ -43,6 +44,7 @@
     "bench:di:compile-legacy": "tsc -p di/testdata/third_party_legacy/tsconfig.json",
     "test:typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.caffeine.json --noEmit && tsc -p tsconfig.nestjs.json --noEmit && tsc -p startup/nestjs/tsconfig.json --noEmit && tsc -p runtimes/bun/tsconfig.json --noEmit && tsc -p di/tsconfig.json --noEmit",
     "test:request": "node --import=tsx request/test.ts",
+    "test:request:native": "node --import=tsx request/build-native.test.ts",
     "test:request:bun": "node --import=tsx runtimes/bun/request/test.ts",
     "test:fastify": "node --import=tsx fastify/test.ts",
     "test:authn": "node --import=tsx authn/test.ts",
@@ -50,7 +52,7 @@
     "test:mixedscopes": "node --import=tsx mixedscopes/test.ts",
     "test:caching": "node --import=tsx caching/test.ts",
     "test:harness": "node --import=tsx load-harness.test.ts",
-    "test:fixtures": "npm run test:harness && npm run test:request && npm run test:fastify && npm run test:authn && npm run test:mixedscopes && npm run test:caching && npm run test:testing"
+    "test:fixtures": "npm run test:harness && npm run test:request:native && npm run test:request && npm run test:fastify && npm run test:authn && npm run test:mixedscopes && npm run test:caching && npm run test:testing"
   },
   "devDependencies": {
     "@adonisjs/application": "^9.1.0",

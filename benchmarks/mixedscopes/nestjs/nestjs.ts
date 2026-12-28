@@ -36,7 +36,7 @@ const PORT = parseInt(process.env.PORT ?? '3031', 10)
 const schema = z.object({
   text: z.string(),
   num: z.coerce.number().int(),
-  bool: z.preprocess(v => v === 'true' || v === true, z.boolean()),
+  bool: z.preprocess(v => (v === 'true' ? true : v === 'false' ? false : v), z.boolean()),
 })
 type Schema = z.infer<typeof schema>
 

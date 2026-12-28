@@ -12,6 +12,8 @@ each command with its result:
    script type-checks it.
 3. `npm run test:fixtures -w @caffeinejs/benchmarks`, and `npm run test:request:bun -w @caffeinejs/benchmarks` when
    the change touches a fixture the Bun benchmark runs. They check that every fixture answers correctly.
+   When the change touches `request/`, run `npm run bench:request:native:compile -w @caffeinejs/benchmarks` first:
+   the tests of the Go and Rust servers are skipped when those are not built.
 4. Each load benchmark the change touches, once in smoke mode:
 
    ```sh

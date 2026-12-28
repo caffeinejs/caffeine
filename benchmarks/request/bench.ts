@@ -2,6 +2,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { runLoadBenchmark, type ServerConfig } from '../load-harness.js'
+import { nativeServers } from './native.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
@@ -27,6 +28,7 @@ const servers: ServerConfig[] = [
   { name: 'caffeine (router)', port: 3026, ...built('caffeine-router', 'caffeine.js') },
   { name: 'elysia', port: 3024, ...built('elysia', 'elysia.js') },
   { name: 'elysia (AsyncLocalStorage)', port: 3039, ...built('elysia-async-local-storage', 'elysia.js') },
+  ...nativeServers,
 ]
 
 await runLoadBenchmark({

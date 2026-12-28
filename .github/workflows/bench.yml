@@ -77,6 +77,10 @@ jobs:
           npm run build
           npm run build -w @caffeinejs/benchmarks
 
+      - name: Go and Rust servers
+        if: inputs.benchmark == 'request'
+        run: npm run bench:request:native:compile -w @caffeinejs/benchmarks
+
       - name: Fixture tests
         run: npm run test:fixtures -w @caffeinejs/benchmarks
 

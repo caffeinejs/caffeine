@@ -12,6 +12,9 @@ make bench:<name>   # builds the framework and the fixtures, then runs
 whatever is in `dist/`, so after editing a fixture or a framework package, build first or the old code is what
 gets measured.
 
+`bench:request` also builds its Go and Rust servers, on both commands, and prints the version of each toolchain. It needs
+`go` and `cargo` on the `PATH`. Without one of them, that server is skipped and named under the results table.
+
 Close everything else on the machine before a timing run, and do not run two benchmarks at once.
 
 ## What each one isolates
@@ -19,7 +22,7 @@ Close everything else on the machine before a timing run, and do not run two ben
 | Name                           | Measures                                                                            |
 | ------------------------------ | ----------------------------------------------------------------------------------- |
 | `helloworld`                   | Routing and serialization floor: one `GET` returning a small object                 |
-| `request`                      | A validated `POST`: params, query, body, headers, a hook                            |
+| `request`                      | A validated `POST`: params, query, body, headers, a hook; also in Go and Rust       |
 | `request:bun`                  | `request` on Bun, through each framework's Bun server where it has one              |
 | `mixedscopes`                  | `request` with a response schema, plus one request-scoped dependency                |
 | `authn`                        | JWT bearer verification and a role check                                            |
@@ -42,7 +45,8 @@ Close everything else on the machine before a timing run, and do not run two ben
 
 `helloworld`, `request`, `request:bun`, `mixedscopes`, `authn`, `caching`, `fastify` and `static` share `load-harness.ts`.
 
-- Every server runs in its own process, under the Node binary running the harness, with `NODE_ENV=production`.
+- Every server runs in its own process, with `NODE_ENV=production`: under the Node binary running the harness, under Bun
+  in `request:bun`, and as a compiled binary for the Go and Rust servers of `request`.
 - Rounds are interleaved and rotated: each round runs every server once and starts one server later than the
   round before. The table reports the median round, with the minimum and maximum beside it. If two rows'
   ranges overlap, the run does not separate them.
@@ -87,6 +91,11 @@ In `request` and `request:bun`, an `(AsyncLocalStorage)` row does the work of it
 id in AsyncLocalStorage, where the handler reads it back. Caffeine has no such row because every request it serves
 already runs in AsyncLocalStorage. NestJS has a `request scoped` row instead: it builds the controller and one
 dependency on every request, and uses no AsyncLocalStorage of its own.
+
+In `request`, `go (net/http)` and `rust (axum)` do the work of the other rows, and each uses every core, as it does when
+deployed with its default settings. A Node row is one process running JavaScript on one thread, so these two rows compare
+deployments, not the cost of one request. They also share the cores with the load generator: read their numbers as a floor.
+When the two are close, the machine may be the limit rather than either server.
 
 In `caching`, the three caches are not the same work by design: NestJS's interceptor stores the handler's return
 value and serializes it again on every hit, with no `Cache-Control`, `ETag` or `Age`; Caffeine stores the
@@ -161,6 +170,8 @@ The Orval client is generated from `fetchy/openapi.yaml` and committed. After ch
 `.github/workflows/bench.yml` runs one benchmark on demand. Runners are shared: compare rows within a run, not
 numbers across runs. Different benchmarks run side by side, each on its own runner; starting the same one again on
 the same branch cancels the run in progress.
+
+On CI, `request` fails when Go or Rust is missing instead of skipping its server.
 
 A load benchmark takes about 50 seconds per server. To run fewer, set the `servers` input, which sets
 `BENCH_SERVERS`, such as `caffeine; fastify; nestjs (node)`. Name every server you want to compare in one run.

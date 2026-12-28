@@ -15,6 +15,19 @@ await runLoadBenchmark({
   servers: [
     { name: 'harness-server', ...server },
     ...(process.env.HARNESS_SECOND === '1' ? [{ name: 'harness-server (second, with a comma)', ...server }] : []),
+    ...(process.env.HARNESS_UNBUILT === '1'
+      ? [
+          {
+            name: 'harness-server (unbuilt)',
+            ...server,
+            builtPath: resolve(__dirname, 'not-built'),
+            toolchain: 'missing-toolchain',
+          },
+        ]
+      : []),
+    ...(process.env.HARNESS_UNBUILT_FIXTURE === '1'
+      ? [{ name: 'harness-server (unbuilt fixture)', ...server, builtPath: resolve(__dirname, 'not-built') }]
+      : []),
   ],
   readyPath: '/health',
   request: { path: '/work', method: 'POST' },
