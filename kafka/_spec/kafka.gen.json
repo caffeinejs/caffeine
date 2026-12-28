@@ -266,6 +266,34 @@
         "leaveGroupTimeout": {
           "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
           "type": "string"
+        },
+        "groupInstanceId": {
+          "type": "string"
+        },
+        "groupLostRejoinDelay": {
+          "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+          "type": "string"
+        },
+        "protocols": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "version"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "number"
+              },
+              "metadata": {
+                "type": "string"
+              }
+            }
+          }
         }
       }
     },

@@ -12,7 +12,7 @@ import type {
   ConsumerClient,
   ConsumerStream,
   KafkaClients,
-  KafkaConsumerConfig,
+  KafkaConsumerOptions,
   KafkaConsumerEvent,
   KafkaDeserializers,
   KafkaFallbackMode,
@@ -29,7 +29,7 @@ import { DEFAULT_INSTANCE } from './symbols.js'
 /** One consumer the engine created, with the consumer settings it was created with. */
 export interface CreatedConsumer {
   groupID: string
-  settings: KafkaConsumerConfig
+  settings: KafkaConsumerOptions
 }
 
 /** One call to a fake consumer's `consume`, as the engine made it. */
@@ -102,7 +102,7 @@ interface StreamHooks {
 interface LiveConsumer {
   readonly groupID: string
   readonly listeners: Array<
-    [KafkaConsumerEvent | 'consumer:heartbeat:end' | 'lost', (payload: { groupID: string }) => void]
+    [KafkaConsumerEvent | 'consumer:heartbeat:end' | 'lost' | 'assignments', (payload: { groupID: string }) => void]
   >
 }
 
@@ -383,8 +383,12 @@ export class FakeBroker {
     this.#adminCloseError = options.adminCloseError
   }
 
-  /** Fires a lifecycle event, or `consumer:heartbeat:end`, with `{ groupID, detail }` to the listeners of `groupID`'s live consumers. */
-  fireEvent(event: KafkaConsumerEvent | 'consumer:heartbeat:end', groupID = 'g', detail?: unknown): void {
+  /** Fires a lifecycle event, `consumer:heartbeat:end` or `assignments`, with `{ groupID, detail }` to the listeners of `groupID`'s live consumers. */
+  fireEvent(
+    event: KafkaConsumerEvent | 'consumer:heartbeat:end' | 'assignments',
+    groupID = 'g',
+    detail?: unknown,
+  ): void {
     for (const consumer of this.#liveConsumers) {
       if (consumer.groupID !== groupID) {
         continue

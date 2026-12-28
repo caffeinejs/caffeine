@@ -3,7 +3,7 @@ import type { ConfigSnapshot } from '@caffeinejs/application/config'
 import type { AnySchema } from '@caffeinejs/application/schema'
 import type { Duration } from '@caffeinejs/std/duration'
 
-import type { KafkaConsumerConfig, KafkaDeserializers } from '../config.js'
+import type { KafkaConsumerOptions, KafkaDeserializers } from '../config.js'
 import { configureListener } from './registrar.js'
 
 /** Options for a `@KafkaListener` method. */
@@ -81,12 +81,13 @@ export interface KafkaListenerOptions {
    * keeps the instance's. The consumers of its retry topics take them too, except `waitForPendingCommitsOnRebalance`.
    * The instance's `client` settings are not a listener's.
    *
-   * Listeners of one group may differ in them: each consumer applies its own to the partitions it reads.
+   * Listeners of one group may differ in them: each consumer applies its own to the partitions it reads. They must share
+   * one of `protocols`, though, and only the group's leader assigns partitions.
    *
    * Start fails with `ErrKafkaInvalidDuration`, `ErrKafkaInvalidSize` or `ErrKafkaInvalidOption`, naming the listener,
    * when a setting is out of its range once merged.
    */
-  consumer?: KafkaConsumerConfig
+  consumer?: KafkaConsumerOptions
 }
 
 /**

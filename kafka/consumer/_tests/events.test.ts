@@ -284,6 +284,150 @@ describe('consumer lifecycle events + status', () => {
     await app.close()
   })
 
+  it('leaves a lost membership to the library with groupLostRejoinDelay, and reports failed until it joined', async () => {
+    lcHandled = deferred()
+    const broker = new FakeBroker()
+    const { app, engine } = await boot(broker, {
+      configure: k => k.consumer({ groupLostRejoinDelay: 5 * Second }),
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const observed = errorsOf(engine)
+    const lost = new ErrBoom('group lost')
+
+    // The library reports one loss twice when a heartbeat started the join that failed.
+    broker.loseGroup('lc-group', lost)
+    broker.loseGroup('lc-group', lost)
+
+    expect(observed.errors).toHaveLength(1)
+    expect(observed.errors[0].groupID).toBe('lc-group')
+    expect(observed.errors[0].error).toBe(lost)
+    expect(engine.status()).toBe('failed')
+    await vi.advanceTimersByTimeAsync(1 * Minute)
+    expect(broker.closed).toEqual([])
+    expect(consumeCount(broker)).toBe(1)
+    expect(engine.status()).toBe('failed')
+
+    broker.rejoin('lc-group', { generationId: 2, assignments: [{ topic: 'lc-topic', partitions: [0] }] })
+
+    expect(engine.status()).toBe('running')
+    broker.produce({ topic: 'lc-topic', value: 1 })
+    await lcHandled.promise
+
+    // A later loss is a new one.
+    broker.loseGroup('lc-group', lost)
+    expect(observed.errors).toHaveLength(2)
+
+    vi.useRealTimers()
+    await app.close()
+  })
+
+  it('reopens a consumer whose stream fails while the library joins its group again', async () => {
+    const broker = new FakeBroker()
+    const { app, engine } = await boot(broker, {
+      configure: k => k.consumer({ groupLostRejoinDelay: 5 * Second }),
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const observed = errorsOf(engine)
+    const lost = new ErrBoom('group lost')
+    const broke = new ErrBoom('the stream broke')
+
+    broker.loseGroup('lc-group', lost)
+    const failed = observed.next()
+    broker.failStream('lc-group', broke)
+    await failed
+    await flush()
+    expect(observed.errors).toHaveLength(2)
+    expect(observed.errors[0].error).toBe(lost)
+    expect(observed.errors[1].error).toBe(broke)
+    expect(broker.closed).toEqual(['lc-group'])
+
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    await broker.consumesOf('lc-group', 2)
+    await flush()
+    expect(engine.status()).toBe('running')
+
+    vi.useRealTimers()
+    await app.close()
+  })
+
+  it('stays failed when a consumer whose stream failed joins its group before it is reopened', async () => {
+    const broker = new FakeBroker()
+    const { app, engine } = await boot(broker, {
+      configure: k => k.consumer({ groupLostRejoinDelay: 5 * Second }),
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const observed = errorsOf(engine)
+
+    broker.loseGroup('lc-group', new ErrBoom('group lost'))
+    const failed = observed.next()
+    broker.failStream('lc-group', new ErrBoom('the stream broke'))
+    await failed
+    broker.rejoin('lc-group', { generationId: 2, assignments: [{ topic: 'lc-topic', partitions: [0] }] })
+
+    expect(engine.status()).toBe('failed')
+
+    vi.useRealTimers()
+    await app.close()
+  })
+
+  it('stays failed until each consumer that lost its group joined it again', async () => {
+    const broker = new FakeBroker()
+    const { app, engine } = await boot(broker, {
+      profiles: ['lc-two'],
+      configure: k => k.consumer({ groupLostRejoinDelay: 5 * Second }),
+    })
+    const observed = errorsOf(engine)
+
+    broker.loseGroup('lc-group', new ErrBoom('group lost'))
+    broker.loseGroup('lc-two', new ErrBoom('group lost'))
+    expect(observed.errors.map(payload => payload.groupID)).toEqual(['lc-group', 'lc-two'])
+
+    broker.rejoin('lc-group', { generationId: 2, assignments: [{ topic: 'lc-topic', partitions: [0] }] })
+    expect(engine.status()).toBe('failed')
+
+    broker.rejoin('lc-two', { generationId: 2, assignments: [{ topic: 'lc-two-topic', partitions: [0] }] })
+    expect(engine.status()).toBe('running')
+
+    await app.close()
+  })
+
+  it('reports no membership lost while the container stops, with groupLostRejoinDelay', async () => {
+    const closing = deferred<void>()
+    const broker = new FakeBroker({ closeGate: closing.promise })
+    const { app, engine } = await boot(broker, {
+      configure: k => k.consumer({ groupLostRejoinDelay: 5 * Second }),
+    })
+    const observed = errorsOf(engine)
+
+    const stopping = engine.stop()
+    broker.loseGroup('lc-group', new ErrBoom('group lost'))
+
+    expect(observed.errors).toEqual([])
+    expect(engine.status()).toBe('stopped')
+
+    closing.resolve()
+    await stopping
+    await app.close()
+  })
+
+  it('reopens a consumer that lost its group membership when groupLostRejoinDelay is 0', async () => {
+    const broker = new FakeBroker()
+    const { app, engine } = await boot(broker, { configure: k => k.consumer({ groupLostRejoinDelay: 0 }) })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    broker.loseGroup('lc-group', new ErrBoom('group lost'))
+    await flush()
+    expect(broker.closed).toEqual(['lc-group'])
+
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    await broker.consumesOf('lc-group', 2)
+    await flush()
+    expect(engine.status()).toBe('running')
+
+    vi.useRealTimers()
+    await app.close()
+  })
+
   it('backs off exponentially while the consumer fails to reopen', async () => {
     lcHandled = deferred()
     const boom = new ErrBoom('cannot reopen')

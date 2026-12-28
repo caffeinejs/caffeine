@@ -14,9 +14,12 @@ import {
   Admin,
   AuthenticationError,
   BufferFullError,
+  type ClusterMetadata,
   ConfluentSchemaRegistry,
   Consumer,
   findErrorBy,
+  type GroupOptions,
+  kOptions,
   instancesChannel,
   MessagesStream,
   MultipleErrors,
@@ -266,6 +269,19 @@ describe('defaultKafkaClients consumer', () => {
     return client.close(true)
   })
 
+  it('reports what the consumer is assigned at each rebalance, which the library event leaves out', () => {
+    const { client, consumer } = trackedConsumer()
+    const seen: unknown[] = []
+    client.on?.('assignments', payload => seen.push(payload))
+    const assignments = [{ topic: 't', partitions: [1] }]
+    Object.assign(consumer, { generationId: 2, assignments })
+
+    consumer.emit('consumer:group:rebalance', { groupId: 'clients-test' })
+
+    expect(seen).toEqual([{ groupID: 'clients-test', detail: { generationId: 2, assignments } }])
+    return client.close(true)
+  })
+
   it('consumes with the fixed header codec, whatever the key and value deserializers', async () => {
     const consume = await consumeWith(false)
 
@@ -315,6 +331,71 @@ describe('defaultKafkaClients consumer', () => {
     } finally {
       await client.close(true)
     }
+  })
+
+  // Calls the assigner of the consumer's options, as the library does for the leader of a group.
+  const assign = (consumer: Consumer): unknown =>
+    (consumer[kOptions] as GroupOptions).partitionAssigner!('m', new Map(), new Set(), {} as ClusterMetadata)
+
+  it('fails the consumer with what its partition assigner throws while it joins, and closes the stream', async () => {
+    const thrown = new Error('the assigner broke')
+    const settings = resolve({
+      consumer: {
+        partitionAssigner: () => {
+          throw thrown
+        },
+      },
+    })
+    const close = vi.fn(() => Promise.resolve())
+    vi.spyOn(Consumer.prototype, 'consume').mockImplementation(function (
+      this: Consumer,
+      _options: unknown,
+      callback: (error: null, stream: object) => void,
+    ) {
+      expect(assign(this)).toEqual([])
+      callback(null, { on: () => undefined, close })
+    } as never)
+    const client = defaultKafkaClients.createConsumer(settings, 'clients-test', 'default')
+
+    await expect(client.consume({ topics: ['t'], fallbackMode: 'earliest' })).rejects.toBe(thrown)
+
+    expect(close).toHaveBeenCalledOnce()
+    await client.close(true)
+  })
+
+  it('fails the stream it reads with what its partition assigner throws during a rebalance', async () => {
+    const thrown = new Error('the assigner broke')
+    const assignments = [{ memberId: 'm', assignments: new Map() }]
+    let broken = false
+    const settings = resolve({
+      consumer: {
+        partitionAssigner: () => {
+          if (broken) {
+            throw thrown
+          }
+          return assignments
+        },
+      },
+    })
+    const destroy = vi.fn()
+    const consume = vi.spyOn(Consumer.prototype, 'consume').mockImplementation(function (
+      this: Consumer,
+      _options: unknown,
+      callback: (error: null, stream: object) => void,
+    ) {
+      expect(assign(this)).toBe(assignments)
+      callback(null, { on: () => undefined, destroy })
+    } as never)
+    const client = defaultKafkaClients.createConsumer(settings, 'clients-test', 'default')
+    await client.consume({ topics: ['t'], fallbackMode: 'earliest' })
+    expect(destroy).not.toHaveBeenCalled()
+
+    broken = true
+
+    expect(assign(consume.mock.contexts[0] as Consumer)).toEqual([])
+    expect(destroy).toHaveBeenCalledOnce()
+    expect(destroy.mock.calls[0]![0]).toBe(thrown)
+    await client.close(true)
   })
 
   it('ends without an error the stream of a consumer closed while it joined its group', async () => {
@@ -604,6 +685,48 @@ describe('client options', () => {
     expect(rebalanceTimeoutWith({ rebalanceTimeout: 90 * Second })).toBe(90_000)
   })
 
+  it('hands a consumer its group membership settings, and the producer none', () => {
+    const functions = {
+      partitionAssigner: () => [],
+      partitionAssignerTopicsSelector: () => [],
+      protocolsMetadata: () => Buffer.alloc(0),
+    }
+    const assignmentUserData = Buffer.from('rack-1')
+    const protocols = [
+      { name: 'cooperative-sticky', version: 3 },
+      { name: 'roundrobin', version: 1, metadata: 'rack-1' },
+    ]
+    const tuned = resolve({
+      consumer: {
+        groupInstanceId: 'pod-0',
+        protocols,
+        ...functions,
+        assignmentUserData,
+        groupLostRejoinDelay: 250.5 * Millisecond,
+      },
+    })
+
+    const options = consumerOptions(tuned, 'g')
+
+    expect(options).toMatchObject({ groupInstanceId: 'pod-0', groupLostRejoinDelay: 251 })
+    // The library types these on one side of a union of the two group protocols.
+    const classic = options as GroupOptions
+    expect(classic.protocols).toEqual(protocols)
+    expect(classic.partitionAssigner).toBe(functions.partitionAssigner)
+    expect(classic.partitionAssignerTopicsSelector).toBe(functions.partitionAssignerTopicsSelector)
+    expect(classic.protocolsMetadata).toBe(functions.protocolsMetadata)
+    expect(classic.assignmentUserData).toBe(assignmentUserData)
+    for (const key of Object.keys(tuned.consumer)) {
+      expect(Object.keys(producerOptions(tuned))).not.toContain(key)
+    }
+  })
+
+  it.each([false, true])('refuses an empty instance id when it creates a consumer, with strict %s', strict => {
+    const empty = resolve({ client: { strict }, consumer: { groupInstanceId: '' } })
+
+    expect(() => defaultKafkaClients.createConsumer(empty, 'g', 'default')).toThrow(UserError)
+  })
+
   it('hands the consumers and the admin client the client retries, and the producer its own', () => {
     const tuned = resolve({ client: { retries: 7, retryDelay: 250.5 * Millisecond } })
 
@@ -671,6 +794,13 @@ describe('client options', () => {
       'metrics',
       'apiVersions',
       'tlsServerName',
+      'groupInstanceId',
+      'protocols',
+      'partitionAssigner',
+      'partitionAssignerTopicsSelector',
+      'protocolsMetadata',
+      'assignmentUserData',
+      'groupLostRejoinDelay',
     ]) {
       expect(Object.keys(producer)).not.toContain(key)
       expect(Object.keys(consumer)).not.toContain(key)
@@ -776,6 +906,13 @@ describe('client options', () => {
         leaveGroupTimeout: 5 * Second,
         keepPositionsOnRebalance: true,
         waitForPendingCommitsOnRebalance: true,
+        groupInstanceId: 'pod-0',
+        protocols: [{ name: 'cooperative-sticky', version: 3 }],
+        partitionAssigner: () => [],
+        partitionAssignerTopicsSelector: () => [],
+        protocolsMetadata: () => Buffer.alloc(0),
+        assignmentUserData: Buffer.from('rack-1'),
+        groupLostRejoinDelay: 5 * Second,
       },
     })
     const consumer = defaultKafkaClients.createConsumer(strict, 'g', 'default')

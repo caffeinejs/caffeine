@@ -15,6 +15,7 @@ import {
   KafkaAdmin,
   type KafkaCompression,
   type KafkaBuilder,
+  type KafkaConsumerEventPayload,
   type KafkaContext,
   KafkaHandler,
   KafkaListener,
@@ -42,7 +43,10 @@ import { type ReadableSpan, TracerProvider } from '@opentelemetry/sdk-trace'
 import {
   Admin,
   Consumer,
+  COOPERATIVE_STICKY_ASSIGNOR,
   findErrorBy,
+  type GroupPartitionsAssigner,
+  roundRobinAssigner,
   jsonDeserializer,
   ListOffsetTimestamps,
   type Message,
@@ -93,6 +97,10 @@ const KEYS = `caffeine-e2e-concurrency-keys-${RUN}`
 const SPLIT = `caffeine-e2e-concurrency-split-${RUN}`
 const KEPT = `caffeine-e2e-rebalance-kept-${RUN}`
 const WAITED = `caffeine-e2e-rebalance-waited-${RUN}`
+const MEMBER_PAUSED = `caffeine-e2e-member-paused-${RUN}`
+const MEMBER_STATIC = `caffeine-e2e-member-static-${RUN}`
+const MEMBER_ROUND = `caffeine-e2e-member-round-${RUN}`
+const MEMBER_ASSIGNER = `caffeine-e2e-member-assigner-${RUN}`
 const PAIR_A = `caffeine-e2e-pair-a-${RUN}`
 const PAIR_B = `caffeine-e2e-pair-b-${RUN}`
 const PAIR_SHARED = `caffeine-e2e-pair-shared-${RUN}`
@@ -314,6 +322,46 @@ class KeptConsumer {
 @Profile('kafka-waited')
 class WaitedConsumer {
   @KafkaListener({ topics: WAITED })
+  @KafkaParams(k => [k.context()])
+  onRecord(ctx: KafkaContext): Promise<void> {
+    return recorder.record(this, ctx.topic, ctx.value as string, ctx.partition)
+  }
+}
+
+@KafkaHandler()
+@Profile('kafka-member-paused')
+class MemberPausedConsumer {
+  @KafkaListener({ topics: MEMBER_PAUSED })
+  @KafkaParams(k => [k.context()])
+  onRecord(ctx: KafkaContext): Promise<void> {
+    return recorder.record(this, ctx.topic, ctx.value as string, ctx.partition)
+  }
+}
+
+@KafkaHandler()
+@Profile('kafka-member-static')
+class MemberStaticConsumer {
+  @KafkaListener({ topics: MEMBER_STATIC })
+  @KafkaParams(k => [k.context()])
+  onRecord(ctx: KafkaContext): Promise<void> {
+    return recorder.record(this, ctx.topic, ctx.value as string, ctx.partition)
+  }
+}
+
+@KafkaHandler()
+@Profile('kafka-member-round')
+class MemberRoundConsumer {
+  @KafkaListener({ topics: MEMBER_ROUND })
+  @KafkaParams(k => [k.context()])
+  onRecord(ctx: KafkaContext): Promise<void> {
+    return recorder.record(this, ctx.topic, ctx.value as string, ctx.partition)
+  }
+}
+
+@KafkaHandler()
+@Profile('kafka-member-assigner')
+class MemberAssignerConsumer {
+  @KafkaListener({ topics: MEMBER_ASSIGNER })
   @KafkaParams(k => [k.context()])
   onRecord(ctx: KafkaContext): Promise<void> {
     return recorder.record(this, ctx.topic, ctx.value as string, ctx.partition)
@@ -578,7 +626,7 @@ describe.skipIf(!up)('kafka', () => {
     await createTopics([SENT], 1)
     await createTopics([SOURCE], 3)
     await createTopics([ROUNDTRIP, RESTART, MIDBATCH, START, DRAIN, PAUSE, START_AGE, LINGER, DESER], 1)
-    await createTopics([PARTS, KEPT, WAITED], 2)
+    await createTopics([PARTS, KEPT, WAITED, MEMBER_PAUSED, MEMBER_STATIC, MEMBER_ROUND, MEMBER_ASSIGNER], 2)
     await createTopics([SPLIT], 4)
     await createTopics([PAIR_A, PAIR_B, PAIR_SHARED], 2)
     await createTopics([KEYS, INPLACE, TIERS, BYTES, FATAL, RECOVER, ISOLATION], 1)
@@ -1005,6 +1053,223 @@ describe.skipIf(!up)('kafka', () => {
         'w1',
         'w1-next',
       ])
+    })
+  })
+
+  describe('group membership', { timeout: 90_000 }, () => {
+    const cooperative = { protocols: [{ name: COOPERATIVE_STICKY_ASSIGNOR, version: 3 }] }
+    // Calls `onRead` with each value a consumer reads off the wire, handled or not.
+    const observing = (onRead: (value: string) => void) => ({
+      value: (data?: Buffer): unknown => {
+        const value = jsonDeserializer(data) as string
+        onRead(value)
+        return value
+      },
+    })
+
+    it('keeps a paused group paused through a cooperative rebalance', async context => {
+      const group = `caffeine-e2e-member-paused-${RUN}`
+      const read: string[] = []
+      const first = await startDelivery(
+        context,
+        group,
+        k => k.consumer(cooperative).deserializers(observing(value => read.push(value))),
+        'kafka-member-paused',
+      )
+      const firstHandler = first.app.container.get(MemberPausedConsumer)
+      first.engine.pause(group)
+
+      const split = assigned(first.engine, group, 2, [0, 1], AbortSignal.timeout(60_000))
+      const [second] = await Promise.all([
+        startDelivery(context, group, k => k.consumer(cooperative), 'kafka-member-paused'),
+        split,
+      ])
+      const secondHandler = second.app.container.get(MemberPausedConsumer)
+
+      // Catches a resumed stream that reads before the second application handled two rounds. That the stream is paused
+      // again at the rebalance itself is pinned in pause_resume.test.ts.
+      for (const round of [1, 2]) {
+        await sendMessages(
+          [0, 1].map(partition => ({ topic: MEMBER_PAUSED, value: `p${partition}-${round}`, partition })),
+        )
+        await recorder.received(secondHandler, MEMBER_PAUSED, round)
+      }
+      expect(read).toEqual([])
+
+      first.engine.resume(group)
+
+      expect(await recorder.received(firstHandler, MEMBER_PAUSED, 2)).toHaveLength(2)
+    })
+
+    it('gives a restarted static member its partitions back without a rebalance', async context => {
+      const group = `caffeine-e2e-member-static-${RUN}`
+      const joins: Array<{ generationId: number; assignments: Array<{ partitions: number[] }> }> = []
+      const joined = (payload: KafkaConsumerEventPayload): void => {
+        joins.push(payload.detail as (typeof joins)[number])
+      }
+      const first = await startDelivery(
+        context,
+        group,
+        k => k.consumer({ groupInstanceId: 'a' }),
+        'kafka-member-static',
+      )
+      first.engine.on('consumer:group:join', joined)
+      await Promise.all([
+        startDelivery(context, group, k => k.consumer({ groupInstanceId: 'b' }), 'kafka-member-static'),
+        assigned(first.engine, group, 2, [0, 1], AbortSignal.timeout(60_000)),
+        // The broker may report the split before the first application learned of it.
+        expect.poll(() => joins.at(-1)?.assignments[0]?.partitions.length, { timeout: 60_000 }).toBe(1),
+      ])
+      const before = joins.at(-1)!
+      await first.app.close()
+
+      const restarted = createApplication({ profiles: ['kafka-member-static'] }).install(
+        Kafka(k => k.brokers(KAFKA_BROKER).clientID('caffeine-e2e').groupID(group).consumer({ groupInstanceId: 'a' })),
+      )
+      context.onTestFinished(() => restarted.close())
+      await restarted.bootstrap()
+      restarted.container.get(KafkaListenerContainer).on('consumer:group:join', joined)
+      await restarted.run()
+
+      const after = joins.at(-1)!
+      expect(after).not.toBe(before)
+      expect(after.generationId).toBe(before.generationId)
+      expect(after.assignments).toEqual(before.assignments)
+      const described = await app.container.get(KafkaAdmin).describeGroups({ groups: [group] })
+      const instanceIDs = [...described.get(group)!.members.values()].map(member => member.groupInstanceId)
+      expect(new Set(instanceIDs)).toEqual(new Set(['a', 'b']))
+
+      const partition = after.assignments[0]!.partitions[0]!
+      await sendMessages([{ topic: MEMBER_STATIC, value: 'back', partition }])
+      expect(await recorder.received(restarted.container.get(MemberStaticConsumer), MEMBER_STATIC, 1)).toEqual(['back'])
+    })
+
+    it('handles what it reads from a partition gained in the first round of a cooperative rebalance', async context => {
+      const group = `caffeine-e2e-member-round-${RUN}`
+      const values = ['r1', 'r2']
+      const read: string[] = []
+      const bothRead = Promise.withResolvers<void>()
+      context.onTestFinished(() => bothRead.resolve())
+      let swapped = false
+
+      // A lone member owns partition 0 only. A second one makes it give 0 up and gain 1 in one round, and gets 0 in the
+      // next.
+      const swap: GroupPartitionsAssigner = (_current, members) => {
+        const ids = [...members.keys()]
+        const ownerOf = (partition: number): string | undefined =>
+          ids.find(id => members.get(id)?.ownedPartitions?.some(owned => owned.partitions.includes(partition)))
+        const owned = new Map<string, number>()
+        const holder = ownerOf(0)
+        if (ids.length === 1) {
+          owned.set(ids[0]!, 0)
+        } else if (holder !== undefined) {
+          owned.set(holder, 1)
+          swapped = true
+        } else {
+          const keeper = ownerOf(1)
+          for (const id of ids) {
+            owned.set(id, id === keeper ? 1 : 0)
+          }
+        }
+        return ids.map(memberId => {
+          const partition = owned.get(memberId)
+          return {
+            memberId,
+            assignments: new Map(
+              partition === undefined ? [] : [[MEMBER_ROUND, { topic: MEMBER_ROUND, partitions: [partition] }]],
+            ),
+          }
+        })
+      }
+
+      // Nothing is committed on partition 1, so its position is what the first application read.
+      await sendMessages(values.map(value => ({ topic: MEMBER_ROUND, value, partition: 1 })))
+      const first = await startDelivery(
+        context,
+        group,
+        k =>
+          k
+            .consumer({
+              ...cooperative,
+              partitionAssigner: swap,
+              // Awaited before the second round starts: it holds it until the first one's partition was read.
+              protocolsMetadata: async () => {
+                if (swapped) {
+                  await bothRead.promise
+                }
+                return Buffer.alloc(0)
+              },
+            })
+            .deserializers(
+              observing(value => {
+                read.push(value)
+                if (read.length === values.length) {
+                  bothRead.resolve()
+                }
+              }),
+            ),
+        'kafka-member-round',
+      )
+      const readAtJoin = Promise.withResolvers<string[]>()
+      first.engine.on('consumer:group:join', () => readAtJoin.resolve([...read]))
+      await startDelivery(
+        context,
+        group,
+        k => k.consumer({ ...cooperative, partitionAssigner: swap }),
+        'kafka-member-round',
+      )
+
+      // Read after the join, they would say nothing about the first round.
+      expect(await readAtJoin.promise).toEqual(values)
+      expect(await recorder.received(first.app.container.get(MemberRoundConsumer), MEMBER_ROUND, 2)).toEqual(values)
+    })
+
+    it('fails start-up with what a partition assigner throws', async context => {
+      const thrown = new ErrBoom('the assigner broke')
+
+      const starting = startDelivery(
+        context,
+        `caffeine-e2e-member-assigner-start-${RUN}`,
+        k =>
+          k.consumer({
+            partitionAssigner: () => {
+              throw thrown
+            },
+          }),
+        'kafka-member-assigner',
+      )
+
+      await expect(starting).rejects.toBe(thrown)
+    })
+
+    it('recovers a group whose partition assigner threw during a rebalance', async context => {
+      const group = `caffeine-e2e-member-assigner-${RUN}`
+      const thrown = new ErrBoom('the assigner broke')
+      let broken = false
+      const assigning = (k: KafkaBuilder): KafkaBuilder =>
+        k.consumer({
+          partitionAssigner: (...args) => {
+            if (broken) {
+              broken = false
+              throw thrown
+            }
+            return roundRobinAssigner(...args)
+          },
+        })
+      const first = await startDelivery(context, group, assigning, 'kafka-member-assigner')
+      const failed = Promise.withResolvers<unknown>()
+      first.engine.on('error', payload => failed.resolve(payload.error))
+
+      broken = true
+      const [second] = await Promise.all([
+        startDelivery(context, group, assigning, 'kafka-member-assigner'),
+        assigned(first.engine, group, 2, [0, 1], AbortSignal.timeout(60_000)),
+      ])
+      expect(await failed.promise).toBe(thrown)
+
+      await sendMessages([0, 1].map(partition => ({ topic: MEMBER_ASSIGNER, value: `a${partition}`, partition })))
+      const handlers = [first, second].map(({ app: delivery }) => delivery.container.get(MemberAssignerConsumer))
+      expect(await recorder.receivedDistinct(handlers, MEMBER_ASSIGNER, 2)).toEqual(new Set(['a0', 'a1']))
     })
   })
 

@@ -811,6 +811,8 @@ describe('connection and producer options', () => {
     ['consumer.leaveGroupTimeout', { consumer: { leaveGroupTimeout: MAX_TIMER_DELAY + 1 } }],
     ['consumer.commitLinger', { consumer: { commitLinger: -1 } }],
     ['consumer.commitLinger', { consumer: { commitLinger: MAX_TIMER_DELAY + 1 } }],
+    ['consumer.groupLostRejoinDelay', { consumer: { groupLostRejoinDelay: -1 } }],
+    ['consumer.groupLostRejoinDelay', { consumer: { groupLostRejoinDelay: MAX_TIMER_DELAY + 1 } }],
     ['fallbackDuration', { fallbackMode: 'duration' as const, fallbackDuration: -1 }],
     ['fallbackDuration', { fallbackMode: 'duration' as const, fallbackDuration: Number.NaN }],
     ['fallbackDuration', { fallbackMode: 'duration' as const, fallbackDuration: Number.POSITIVE_INFINITY }],
@@ -945,6 +947,13 @@ describe('connection and producer options', () => {
           KAFKA__DEFAULT__CONSUMER__COMMIT_LINGER: '100ms',
           KAFKA__DEFAULT__CONSUMER__KEEP_POSITIONS_ON_REBALANCE: 'true',
           KAFKA__DEFAULT__CONSUMER__WAIT_FOR_PENDING_COMMITS_ON_REBALANCE: 'true',
+          KAFKA__DEFAULT__CONSUMER__GROUP_INSTANCE_ID: 'pod-0',
+          KAFKA__DEFAULT__CONSUMER__GROUP_LOST_REJOIN_DELAY: '5s',
+          KAFKA__DEFAULT__CONSUMER__PROTOCOLS__0__NAME: 'cooperative-sticky',
+          KAFKA__DEFAULT__CONSUMER__PROTOCOLS__0__VERSION: '3',
+          KAFKA__DEFAULT__CONSUMER__PROTOCOLS__1__NAME: 'roundrobin',
+          KAFKA__DEFAULT__CONSUMER__PROTOCOLS__1__VERSION: '1',
+          KAFKA__DEFAULT__CONSUMER__PROTOCOLS__1__METADATA: 'rack-1',
           KAFKA__DEFAULT__CLIENT__RETRIES: '5',
           KAFKA__DEFAULT__CLIENT__RETRY_DELAY: '2s',
         }),
@@ -967,6 +976,12 @@ describe('connection and producer options', () => {
       commitLinger: 100 * Millisecond,
       keepPositionsOnRebalance: true,
       waitForPendingCommitsOnRebalance: true,
+      groupInstanceId: 'pod-0',
+      groupLostRejoinDelay: 5 * Second,
+      protocols: [
+        { name: 'cooperative-sticky', version: 3 },
+        { name: 'roundrobin', version: 1, metadata: 'rack-1' },
+      ],
     })
     expect(config.client).toEqual({ retries: 5, retryDelay: 2 * Second })
 
@@ -1111,19 +1126,18 @@ describe('connection and producer options', () => {
     expect(config.consumer.fetchMaxWait).toBe(0)
   })
 
-  it('accepts 0 for the fetch backoff, the stall timeout, the leave timeout and the commit linger', async () => {
-    const config = await resolveWith(k =>
-      k
-        .brokers('b')
-        .consumer({ fetchErrorBackoff: 0, heartbeatStallTimeout: 0, leaveGroupTimeout: 0, commitLinger: 0 }),
-    )
-
-    expect(config.consumer).toEqual({
+  it('accepts 0 for the fetch backoff, the stall timeout, the leave timeout, the commit linger and the rejoin delay', async () => {
+    const consumer = {
       fetchErrorBackoff: 0,
       heartbeatStallTimeout: 0,
       leaveGroupTimeout: 0,
       commitLinger: 0,
-    })
+      groupLostRejoinDelay: 0,
+    }
+
+    const config = await resolveWith(k => k.brokers('b').consumer(consumer))
+
+    expect(config.consumer).toEqual(consumer)
   })
 
   it('refuses fallbackMode duration without a duration, before any consumer joins', async () => {
@@ -1199,6 +1213,7 @@ describe('connection and producer options', () => {
     ['heartbeatStallTimeout', { heartbeatStallTimeout: MAX_TIMER_DELAY }],
     ['leaveGroupTimeout', { leaveGroupTimeout: MAX_TIMER_DELAY }],
     ['commitLinger', { commitLinger: MAX_TIMER_DELAY }],
+    ['groupLostRejoinDelay', { groupLostRejoinDelay: MAX_TIMER_DELAY }],
   ])('accepts %s up to the longest timer', async (_option, consumer) => {
     const config = await resolveWith(k => k.brokers('b').consumer(consumer))
 

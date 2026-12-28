@@ -521,6 +521,65 @@ describe('pausing a consumer group', () => {
     expect(await journal.received(1)).toEqual(['a'])
   })
 
+  it('holds through a rebalance in which the library resumed the stream', async context => {
+    const { broker, engine, produce, fetched } = await run(context, 'pr-main')
+    engine.pause('pr-main')
+
+    // A cooperative rebalance resumes the streams of the topics it revokes, then reports it, in one tick.
+    broker.streams.find(s => s.groupID === 'pr-main')!.resume()
+    broker.fireEvent('consumer:group:rebalance', 'pr-main')
+    produce('pr-main', 'a')
+    await flush()
+
+    expect(fetched('pr-main')).toEqual([])
+
+    engine.resume('pr-main')
+
+    expect(await journal.received(1)).toEqual(['a'])
+  })
+
+  it('keeps the retry topics of a paused group paused through a rebalance of theirs', async context => {
+    const { broker, engine, fetched } = await run(context, 'pr-retry')
+    const retryGroup = `pr-retry.${RETRY_TOPIC}`
+    engine.pause('pr-retry')
+
+    broker.streams.find(s => s.groupID === retryGroup)!.resume()
+    broker.fireEvent('consumer:group:rebalance', retryGroup)
+    broker.produce({ topic: RETRY_TOPIC, value: 'r1', headers: { [RetryHeaders.ATTEMPT]: '2' } })
+    await flush()
+
+    expect(fetched(RETRY_TOPIC)).toEqual([])
+
+    engine.resume('pr-retry')
+
+    expect(await journal.received(1)).toEqual(['r1#2'])
+  })
+
+  it('leaves a group that is not paused reading through a rebalance', async context => {
+    const { broker, produce } = await run(context, 'pr-main')
+
+    broker.fireEvent('consumer:group:rebalance', 'pr-main')
+    produce('pr-main', 'a')
+
+    expect(await journal.received(1)).toEqual(['a'])
+  })
+
+  it('reads nothing more while the container stops, though a rebalance resumed the stream', async context => {
+    const { broker, engine, produce } = await run(context, 'pr-main')
+    const a = journal.hold('a', context)
+    produce('pr-main', 'a')
+    await a.started
+    const stream = broker.streams.find(s => s.groupID === 'pr-main')!
+
+    const stopping = engine.stop()
+    stream.resume()
+    broker.fireEvent('consumer:group:rebalance', 'pr-main')
+
+    expect(stream.isPaused).toBe(true)
+    a.release()
+    await stopping
+  })
+
   it('keeps reporting running: a pause is not a failure', async context => {
     const { engine } = await run(context, 'pr-main')
 

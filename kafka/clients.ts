@@ -235,6 +235,7 @@ export function consumerOptions(
   set('heartbeatStallTimeout', millis(consumer.heartbeatStallTimeout))
   set('leaveGroupTimeout', millis(consumer.leaveGroupTimeout))
   set('highWaterMark', consumer.highWaterMark)
+  set('groupLostRejoinDelay', millis(consumer.groupLostRejoinDelay))
   return {
     ...connectionOptions(config),
     groupId: groupID,
@@ -247,6 +248,12 @@ export function consumerOptions(
       keepPositionsOnRebalance: consumer.keepPositionsOnRebalance,
       waitForPendingCommitsOnRebalance: consumer.waitForPendingCommitsOnRebalance,
       isolationLevel: consumer.isolationLevel === undefined ? undefined : ISOLATION_LEVELS[consumer.isolationLevel],
+      groupInstanceId: consumer.groupInstanceId,
+      protocols: consumer.protocols === undefined ? undefined : [...consumer.protocols],
+      partitionAssigner: consumer.partitionAssigner,
+      partitionAssignerTopicsSelector: consumer.partitionAssignerTopicsSelector,
+      protocolsMetadata: consumer.protocolsMetadata,
+      assignmentUserData: consumer.assignmentUserData,
     }),
   }
 }
@@ -310,7 +317,28 @@ export const defaultKafkaClients: KafkaClients = {
   },
 
   createConsumer(config: ResolvedKafkaConfig, groupID: string, instance: string): ConsumerClient {
-    const options = { ...consumerOptions(config, groupID), context: new KafkaClientOwner(instance, groupID) }
+    // The library calls the assigner where nothing catches what it throws, which would end the process, and takes no
+    // failure from it. So the group is assigned nothing, and this consumer fails with what was thrown.
+    let refused: { readonly error: unknown } | undefined
+    let opened: { destroy(error: unknown): void } | undefined
+    const { partitionAssigner } = config.consumer
+    const guarded: typeof partitionAssigner =
+      partitionAssigner === undefined
+        ? undefined
+        : (...args) => {
+            try {
+              return partitionAssigner(...args)
+            } catch (error) {
+              refused = { error }
+              opened?.destroy(error)
+              return []
+            }
+          }
+    const options = {
+      ...consumerOptions(config, groupID),
+      ...withoutUnset({ partitionAssigner: guarded }),
+      context: new KafkaClientOwner(instance, groupID),
+    }
     const consumer = new Consumer(options as never)
     const streamListeners: Array<[string, (payload: unknown) => void]> = []
 
@@ -353,9 +381,14 @@ export const defaultKafkaClients: KafkaClients = {
               emitter.on(name, forward)
             }
             const stream = created as unknown as ConsumerStream
-            if (consumer.closed) {
+            if (refused !== undefined) {
+              const { error: thrown } = refused
+              const fail = (): void => reject(thrown)
+              stream.close().then(fail, fail)
+            } else if (consumer.closed) {
               stream.close().then(() => resolve(stream), reject)
             } else {
+              opened = created as unknown as typeof opened
               resolve(stream)
             }
           })
@@ -364,12 +397,19 @@ export const defaultKafkaClients: KafkaClients = {
       close(force?: boolean): Promise<void> {
         return consumer.close(force)
       },
-      on(event: KafkaConsumerEvent | 'consumer:heartbeat:end' | 'lost', listener): void {
+      on(event: KafkaConsumerEvent | 'consumer:heartbeat:end' | 'lost' | 'assignments', listener): void {
         if (event === 'lost') {
           // The library reports a membership it gave up on as `consumer:group:lost`, and as `error` too when a
           // heartbeat started the rejoin. An `error` nobody listens for is thrown.
           consumer.on('consumer:group:lost', ({ error }) => listener({ groupID, error }))
           consumer.on('error', error => listener({ groupID, error }))
+          return
+        }
+        if (event === 'assignments') {
+          consumer.on('consumer:group:rebalance', () => {
+            const { generationId, assignments } = consumer
+            listener({ groupID, detail: { generationId, assignments } })
+          })
           return
         }
         const forward = (payload: unknown): void => listener({ groupID, detail: payload })

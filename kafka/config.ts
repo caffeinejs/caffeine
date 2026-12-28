@@ -8,6 +8,10 @@ import {
   type ConfluentSchemaRegistry,
   defaultConsumerOptions,
   type Deserializers,
+  type GroupPartitionsAssigner,
+  type GroupPartitionsAssignerTopicsSelector,
+  type GroupProtocolsMetadataCallback,
+  type GroupProtocolSubscription,
   idProperty,
   type Message,
   type MessageToProduce,
@@ -265,7 +269,7 @@ export interface KafkaConsumerConfig {
    * A consumer waits for at most `rebalanceTimeout` less two `heartbeatInterval`s, and the rest of the group waits for
    * it, an application that is starting included. Left unset, `rebalanceTimeout` is then `sessionTimeout`. Set well
    * above it, a listener call longer than `sessionTimeout` has the group drop the consumer, and its record is handled
-   * again.
+   * again. With `cooperative-sticky` it waits for the partitions it gives up only, for up to `rebalanceTimeout`.
    *
    * A record not committed in time makes every rebalance wait that long: one a `manual` listener never acks, with none
    * acked after it, one in a long retry backoff, one of a paused group. A smaller `highWaterMark` and `maxBuffered`
@@ -281,9 +285,60 @@ export interface KafkaConsumerConfig {
   heartbeatStallTimeout?: Duration
   /**
    * How long closing a consumer waits for its request to leave the group. Unset: as long as the request takes. At 0 it
-   * sends none, and the group keeps the member until its session expires.
+   * sends none, and the group keeps the member until its session expires. No effect with `groupInstanceId`.
    */
   leaveGroupTimeout?: Duration
+  /**
+   * Makes the consumer a static member of its group. One that comes back before `sessionTimeout`, with the group stable
+   * and its assignor unchanged, gets its partitions back without a rebalance.
+   *
+   * The id must differ between the running processes of a group and stay the same when one restarts, such as the name
+   * of a StatefulSet pod. Two processes with one id take the membership from each other. Listeners that share a group
+   * each set their own on `@KafkaListener`, or start fails with `ErrKafkaInvalidOption`. Two named instances that share
+   * a group on one cluster need different ids too, which is not checked. The consumers of retry topics use the
+   * listener's id, in their own groups.
+   *
+   * A stopped consumer keeps its partitions until `sessionTimeout`, and nobody reads them meanwhile. Give a listener
+   * whose topics change a new id: under the old one it keeps its old partitions, and may read nothing until the group
+   * rebalances.
+   */
+  groupInstanceId?: string
+  /**
+   * The assignors the consumer offers, in order of preference. Default `roundrobin`.
+   * `{ name: 'cooperative-sticky', version: 3 }` moves only the partitions that change owner. The members of a group
+   * must share one, or the broker refuses the join.
+   */
+  protocols?: readonly GroupProtocolSubscription[]
+  /**
+   * Unset or 0, a consumer that lost its membership is closed and reopened after a backoff. Above 0, it stays open and
+   * joins again after this wait, and after each try that fails.
+   *
+   * Until it has joined, the status is `failed`, and only the loss is reported, not the tries that fail. Its listener
+   * may be handed records another consumer now owns. Its commits wait or are dropped, so records may be handled again,
+   * and a stop waits for them up to `drainTimeout`. If its stream fails meanwhile, it is closed and reopened all the
+   * same.
+   */
+  groupLostRejoinDelay?: Duration
+}
+
+/**
+ * What `k.consumer(...)` and the `consumer` of `@KafkaListener` take: {@link KafkaConsumerConfig}, and what only code
+ * can give.
+ */
+export interface KafkaConsumerOptions extends KafkaConsumerConfig {
+  /**
+   * Assigns the partitions to the members, on the group's leader, in place of the built-in assignor of whichever
+   * protocol the group picked. Under `cooperative-sticky` it must not give a member a partition another one still owns,
+   * or both read it. When it throws, start-up fails with that error, or the consumer fails and reopens after a backoff.
+   * The members of the group hold no partition until it closed.
+   */
+  partitionAssigner?: GroupPartitionsAssigner
+  /** Picks the topics whose partitions `partitionAssigner` assigns. Used only with it. */
+  partitionAssignerTopicsSelector?: GroupPartitionsAssignerTopicsSelector
+  /** Its bytes replace the `metadata` of every protocol. */
+  protocolsMetadata?: GroupProtocolsMetadataCallback
+  /** Sent by the group's leader with each member's assignment. */
+  assignmentUserData?: Buffer
 }
 
 /** TCP keep-alive of a broker connection. The system counts in whole seconds: less than one keeps its own default. */
@@ -470,7 +525,7 @@ export interface ResolvedKafkaConfig {
     maxBufferedSize?: ByteSize
     orderedSends?: boolean
   }
-  consumer: KafkaConsumerConfig
+  consumer: KafkaConsumerOptions
   client: KafkaClientOptions
   groupId?: string
   serializers: KafkaSerializers
@@ -503,9 +558,10 @@ export interface ResolvedKafkaConfig {
 }
 
 /** Internal: what {@link resolveConfig} reads, the configuration's data and the values set in code on the builder. */
-export type KafkaSettings = Omit<KafkaConfig, 'deadLetter' | 'tls' | 'client'> & {
+export type KafkaSettings = Omit<KafkaConfig, 'deadLetter' | 'tls' | 'client' | 'consumer'> & {
   tls?: boolean | KafkaTLSOptions
   client?: KafkaClientOptions
+  consumer?: KafkaConsumerOptions
   schemaRegistry?: ConfluentSchemaRegistry<any, any, any, any>
 } & Partial<
     Pick<
@@ -591,11 +647,13 @@ export interface ConsumerClient {
   close(force?: boolean): Promise<void>
   /**
    * Subscribes to a library event of the consumer or of the streams it opens, to `consumer:heartbeat:end`, a heartbeat
-   * the group accepted, or to `lost`, a group membership the client gave up on, whose payload is `{ groupID, error }`. A
-   * stream event reaches only a listener subscribed before `consume()`. Optional — fakes may omit it.
+   * the group accepted, to `lost`, a group membership the client gave up on, whose payload is `{ groupID, error }`, or to
+   * `assignments`, the partitions the consumer holds as a rebalance is reported, whose `detail` is
+   * `{ generationId, assignments }`. A stream event reaches only a listener subscribed before `consume()`. Optional —
+   * fakes may omit it.
    */
   on?(
-    event: KafkaConsumerEvent | 'consumer:heartbeat:end' | 'lost',
+    event: KafkaConsumerEvent | 'consumer:heartbeat:end' | 'lost' | 'assignments',
     listener: (payload: KafkaConsumerEventPayload) => void,
   ): void
   /** Reports the lag of the given topics every `interval`, as `consumer:lag` events, until the consumer closes. Optional — fakes may omit it. */
@@ -906,7 +964,7 @@ function resolveProducer(producer: KafkaProducerConfig = {}): ResolvedKafkaConfi
   }
 }
 
-function resolveConsumer(consumer: KafkaConsumerConfig = {}, at = 'consumer'): KafkaConsumerConfig {
+function resolveConsumer(consumer: KafkaConsumerOptions = {}, at = 'consumer'): KafkaConsumerOptions {
   const timeouts = [
     [`${at}.sessionTimeout`, consumer.sessionTimeout, 'such as 45 * Second'],
     [`${at}.rebalanceTimeout`, consumer.rebalanceTimeout, 'such as 60 * Second'],
@@ -947,6 +1005,12 @@ function resolveConsumer(consumer: KafkaConsumerConfig = {}, at = 'consumer'): K
     0,
     `Set ${at}.commitLinger to a duration such as 100 * Millisecond`,
   )
+  checkDuration(
+    `${at}.groupLostRejoinDelay`,
+    consumer.groupLostRejoinDelay,
+    0,
+    `Set ${at}.groupLostRejoinDelay to a duration such as 5 * Second`,
+  )
   checkGroupTimeouts(consumer, at)
 
   checkSize(`${at}.fetchMinSize`, consumer.fetchMinSize, 0, `Set ${at}.fetchMinSize to a size such as 1 * KiB`)
@@ -972,10 +1036,10 @@ function resolveConsumer(consumer: KafkaConsumerConfig = {}, at = 'consumer'): K
  * @throws ErrKafkaInvalidOption when a count is out of its range.
  */
 export function resolveListenerConsumer(
-  instance: KafkaConsumerConfig,
-  own: KafkaConsumerConfig,
+  instance: KafkaConsumerOptions,
+  own: KafkaConsumerOptions,
   listener: string,
-): KafkaConsumerConfig {
+): KafkaConsumerOptions {
   return resolveConsumer({ ...instance, ...withoutUnset(own) }, `@KafkaListener "${listener}" consumer`)
 }
 
