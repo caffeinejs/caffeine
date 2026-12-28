@@ -1,3 +1,4 @@
+name: ${CAFFEINE_EXAMPLES_PROJECT:+${CAFFEINE_EXAMPLES_PROJECT}-}04-spa-dashboard
 services:
   spa-dashboard:
     # Docker's built-in init (tini) becomes PID 1: it forwards SIGTERM to the app and reaps zombies. Without it
@@ -19,7 +20,7 @@ services:
     # to the Kubernetes default, because a process cannot read its own grace period.
     stop_grace_period: 30s
     ports:
-      - '9010:9010'
+      - '${CAFFEINE_EXAMPLES_SPA_DASHBOARD_PORT:-${CAFFEINE_EXAMPLES_PORT_PREFIX:-}9010}:9010'
     healthcheck:
       # The application's own readiness probe, which is what turns false while it drains. node -e rather than
       # curl, which bookworm-slim does not ship.

@@ -109,6 +109,9 @@ Either way:
 
 Tempo publishes no port: query it through Grafana. Grafana, Prometheus and the collector are published on `127.0.0.1` only.
 
+Clones of this repository share these containers unless each has a name: [CONTRIBUTING.md](../../CONTRIBUTING.md) says
+how to name them and move their ports. From this directory, that is `docker compose --env-file ../../.env up --build`.
+
 Then:
 
 ```bash
@@ -180,7 +183,7 @@ The `bare` profile calls every DSP with no policy at all. Start the exchange wit
 which reports without failing:
 
 ```bash
-CAFFEINE_PROFILES=docker,bare docker compose up --build   # or, with the DSPs of `make example:ad-exchange`: CAFFEINE_PROFILES=telemetry,bare npm start
+CAFFEINE_PROFILES=docker,bare docker compose up --build   # or, from the repository root: CAFFEINE_PROFILES=telemetry,bare make example:ad-exchange
 BASELINE=1 make example:ad-exchange-load
 ```
 

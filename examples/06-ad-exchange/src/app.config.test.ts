@@ -1,9 +1,16 @@
 import { loadConfig } from '@caffeinejs/application/config'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { configuration } from './app.config.js'
 
 // Each profile the example documents loads and passes the schema, with the values that make it what it is.
+
+// `make` exports the variables of a clone's `.env` to the tests it runs. Empty, a placeholder takes its default.
+beforeEach(() => {
+  vi.stubEnv('CAFFEINE_EXAMPLES_PORT_PREFIX', '')
+  vi.stubEnv('CAFFEINE_EXAMPLES_AD_EXCHANGE_PORT', '')
+  vi.stubEnv('CAFFEINE_EXAMPLES_AD_EXCHANGE_COLLECTOR_PORT', '')
+})
 
 afterEach(() => {
   vi.unstubAllEnvs()
@@ -48,6 +55,27 @@ describe('the configuration', () => {
       serviceName: 'ad-exchange',
       endpoint: 'http://127.0.0.1:9503',
     })
+  })
+
+  it('moves the exchange, its DSPs and its collector with the variables make passes', async () => {
+    vi.stubEnv('CAFFEINE_EXAMPLES_PORT_PREFIX', '1')
+    vi.stubEnv('CAFFEINE_EXAMPLES_AD_EXCHANGE_PORT', '29500')
+    vi.stubEnv('CAFFEINE_EXAMPLES_AD_EXCHANGE_COLLECTOR_PORT', '29503')
+
+    const config = await load('telemetry')
+
+    expect(config.server.port).toBe(29500)
+    expect(config.dsps.map(dsp => dsp.url)).toEqual([
+      'http://127.0.0.1:18101',
+      'http://127.0.0.1:18102',
+      'http://127.0.0.1:18103',
+      'http://127.0.0.1:18104',
+      'http://127.0.0.1:18105',
+      'http://127.0.0.1:18106',
+      'http://127.0.0.1:18107',
+      'http://127.0.0.1:18108',
+    ])
+    expect(config.telemetry.endpoint).toBe('http://127.0.0.1:29503')
   })
 
   it('calls the DSPs by their compose service names under the docker profile', async () => {

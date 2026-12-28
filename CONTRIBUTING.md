@@ -48,6 +48,11 @@ Clones of this repository share these containers unless each has a name. To run 
 `CAFFEINE_E2E_PORT_PREFIX` to a digit: with 1, Redis is on 16379. The file lists every port, to move one alone. Start and
 stop the services with their `make` targets, which read `.env`.
 
+The examples that run in Docker (`03-petstore`, `04-spa-dashboard` and `06-ad-exchange`) work the same way, with
+`CAFFEINE_EXAMPLES_PROJECT` and `CAFFEINE_EXAMPLES_PORT_PREFIX`. Their `make example:*` targets read `.env`. A
+`docker compose` command run by hand, to start or to stop one, reads it only with `--env-file .env`: without it, the
+command acts on the containers of the clones that have no name.
+
 Tests that take more than half a minute each are skipped unless `CAFFEINE_E2E_LONG=1` is set, as in
 `CAFFEINE_E2E_LONG=1 make test-e2e`. The `E2E` workflow runs them on Mondays and Thursdays, and a run you start by
 hand includes them unless you untick `long`.
