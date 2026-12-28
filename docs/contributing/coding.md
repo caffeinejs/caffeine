@@ -82,6 +82,7 @@ The types say how a feature and a plugin are built and when each runs: read them
 - A start-up callback added to an application, a feature or a plugin takes the kit of the phase it runs in. It defines no context type of its own.
 - Output that only decorates start-up, such as a banner or a report, never fails it: what goes wrong is a warning on the application's logger.
 - **A feature's configuration schema** lives in `_spectypes/` at the package root, one per file, named `<Feature>ConfigSchema`. It declares no default, because the feature owns its defaults, and it asserts `SchemaSatisfies` against the feature's options at compile time. `make spec` regenerates its JSON Schema.
+- **When an instrumentation starts is the application's job.** Code, a test or a doc never covers an `instrument…()` function that is called too late or in the wrong place.
 
 ## Third-party libraries
 
