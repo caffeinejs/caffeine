@@ -1,5 +1,4 @@
 import { ErrFeatureNotInstalled } from '@caffeinejs/application'
-import { contextKey, ContextStorage, type ExecutionContext } from '@caffeinejs/di'
 import {
   ErrConfiguration,
   ErrHTTP,
@@ -76,9 +75,6 @@ const kBuild: unique symbol = Symbol('caffeine.o11y.http.build')
 const kRequestContext: unique symbol = Symbol('caffeine.o11y.http.context')
 /** In the OpenTelemetry context of a request, and so in each one derived from it: what tells that request from others. */
 const kRequestMark = createContextKey('caffeine.o11y.http.request')
-/** In each frame of a request: the context it runs in. The server empties the request from its frames, not this. */
-const kFrameContext = contextKey<Context>('@caffeinejs/o11y:context')
-const kUnwrap: unique symbol = Symbol('caffeine.o11y.http.unwrap')
 /** On each hook an `o11y()` adds to do its work, which gets no span from any of them. */
 const kOwnHook: unique symbol = Symbol('caffeine.o11y.http.own_hook')
 const METHODS: ReadonlySet<string> = new Set([
@@ -220,55 +216,6 @@ function guarded<T>(point: string, fn: (ctx: IContext, arg: T) => void): (ctx: I
   return Object.assign(run, { [kOwnHook]: true })
 }
 
-// Entering a frame of a request also makes that request's OpenTelemetry context the active one, through whichever context
-// manager is registered. A context that derives from it, such as a nested span's, stays active. The frame alone does not
-// tell: an SDK instrumentation runs the events of the response in its own context, whatever the frame. Returns what stops
-// it: the storage may outlive the application.
-function traceFrames(storage: ContextStorage, contextOf: (frame: ExecutionContext) => Context | undefined): () => void {
-  const before = Object.getOwnPropertyDescriptor(storage, 'run')
-  const enter = storage.run.bind(storage) as <A extends unknown[], R>(
-    frame: ExecutionContext | undefined,
-    fn: (...args: A) => R,
-    ...args: A
-  ) => R
-  let contextIn: typeof contextOf | undefined = contextOf
-
-  // An `AsyncLocalStorage` hands its callback the arguments after it, and its `exit()` enters no frame.
-  const traced = <A extends unknown[], R>(
-    frame: ExecutionContext | undefined,
-    fn: (...args: A) => R,
-    ...args: A
-  ): R => {
-    const held = frame?.get(kFrameContext)
-    const own = held ?? (frame === undefined ? undefined : contextIn?.(frame))
-    const entering = own === undefined || held !== undefined ? frame : frame?.with(kFrameContext, own)
-    const run = (): R => enter(entering, fn, ...args)
-    return own === undefined || derivesFrom(own) ? run() : runWithin(own, run)
-  }
-  // Removes this wrapper, once it is stopped and the outermost one. Whether it did.
-  const unwrap = (): boolean => {
-    if (contextIn !== undefined) {
-      return false
-    }
-    if (before === undefined) {
-      Reflect.deleteProperty(storage, 'run')
-    } else {
-      Object.defineProperty(storage, 'run', before)
-    }
-    return true
-  }
-  storage.run = Object.assign(traced, { [kUnwrap]: unwrap })
-
-  return () => {
-    contextIn = undefined
-    // Registrations stop in any order: the last one also removes those it wraps.
-    const wrapped = storage as { readonly run: { readonly [kUnwrap]?: () => boolean } }
-    while (wrapped.run[kUnwrap]?.() === true) {
-      // Each turn removes one.
-    }
-  }
-}
-
 // Runs `run` with `active` as the active context. A context manager that fails before it runs the work costs the context,
 // never the work.
 function runWithin<R>(active: Context, run: () => R): R {
@@ -333,7 +280,7 @@ interface Arrival {
 // active on arrival is that instrumentation's for this request. Its suppression wins. The instrumentation takes the
 // route, when there is one.
 function arrivalOf(ctx: IContext, route: string | undefined): Arrival {
-  const context = activeContext('onContext')
+  const context = activeContext('wrap')
   if (ctx.platform.name !== 'node') {
     return { context, sdkServer: false, continued: false, kind: SpanKind.SERVER }
   }
@@ -400,7 +347,6 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
 
   const telemetry = context.container.get(Telemetry)
   const owners = context.container.get(ServerOwners)
-  const key = context.server.contextKey
   const serverName = context.server.name
   const tracer = telemetry.tracer(SCOPE)
   const options: MetricOptions = {
@@ -669,17 +615,18 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
   const done = guarded('onResponse', (ctx: IContext) => finish(ctx, false))
   const gone = guarded('onRequestAborted', (ctx: IContext) => finish(ctx, true))
 
-  // The server span is the active context of everything that runs in its request's frame. A request nothing traces keeps
-  // the context it arrived in: the one active as its frame is first entered.
-  const stopTracing = traceFrames(context.container.get(ContextStorage), frame => {
-    const ctx = frame.get(key)
-    return ctx === undefined ? undefined : (ctx.vars[kRequestContext] ?? runsIn(ctx, activeContext('context')))
-  })
-  context.server.onClose(stopTracing)
-
   // Before the request's frame opens, so all of the request runs under its span: guards, other plugins' hooks, and the
   // error handlers of a request refused before its hooks ran. Server-wide whatever the settings.
-  context.server.onContext(guarded('onContext', beginOwned))
+  //
+  // Every entry into the request is in the context it runs in: that of its span or, when nothing traces it, the one it
+  // arrived in. The first registration records a request, so what it set is there for those after it.
+  context.server.wrap(ctx => {
+    attempt('wrap', () => beginOwned(ctx))
+    const own = ctx.vars[kRequestContext] ?? runsIn(ctx, activeContext('wrap'))
+
+    // A context that derives from it, such as a nested span's or one an `onRequest` hook set, stays active.
+    return next => (derivesFrom(own) ? next() : runWithin(own, next))
+  })
   context.server.onError(
     guarded('onError', (ctx: IContext, err: Error) => {
       const state = stateIn(ctx)
@@ -762,7 +709,7 @@ export function RouteTelemetry(options: TelemetryRouteConfig | boolean) {
  * non-empty one. A request with no trace when its ID is first read gets a random UUID.
  *
  * The ID is kept from the first read of `ctx.req.id`: a hook that reads it before `o11y()` has seen the request,
- * such as an `onContext` hook added ahead of `.use(o11y())`, gets it before the trace exists.
+ * such as a `wrap` hook added ahead of `.use(o11y())`, gets it before the trace exists.
  */
 export const traceCorrelationID: CorrelationIDFunction = ctx =>
   activeTraceID(ctx.vars[kRequestContext]) ?? activeTraceID() ?? crypto.randomUUID()

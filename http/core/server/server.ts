@@ -83,13 +83,13 @@ export interface RouteStore {
   readonly input: RouteInput | undefined
   /** The serializer an answer of a status is written with, when the route's response schema declares one. */
   readonly serializerFor: SerializerLookup
-  /** The `onContext` hooks a request to this route runs: the root's, then each scope's of its mount chain. */
-  readonly onContext: readonly ContextHook[]
+  /** The `wrap` hooks a request to this route runs: the root's, then each scope's of its mount chain. */
+  readonly wrap: readonly WrapHook[]
 }
 
-/** An `onContext` hook, with the kit of the plugin or application that added it. */
-interface ContextHook {
-  readonly fn: ServerHooks['onContext']
+/** A `wrap` hook, with the kit of the plugin or application that added it. */
+interface WrapHook {
+  readonly fn: ServerHooks['wrap']
   readonly kit: HTTPSetupContext
 }
 
@@ -214,7 +214,7 @@ export class HTTPServer {
       twin: false,
       input: undefined,
       serializerFor: NO_SERIALIZER,
-      onContext: contextHooks(input.levels.root),
+      wrap: wrapHooks(input.levels.root),
     }
     this.routes = this.#register(input.routeGroups, settings)
   }
@@ -242,7 +242,7 @@ export class HTTPServer {
       )
     }
 
-    const flight = new InFlight(this.#drain, this.#storage, this.#contextKey)
+    const flight = new InFlight(this.#drain, this.#contextKey)
     this.#drain.admit(flight)
 
     try {
@@ -297,35 +297,57 @@ export class HTTPServer {
         !closing,
       )
       flight.ctx = current
-      const hooks = store.hooks
-      flight.hooks = hooks
+      flight.hooks = store.hooks
 
       // Before the request's frame opens: a hook reads the continuation that handed the server the request.
-      if (store.onContext.length > 0) {
-        failure = runContextHooks(store.onContext, current, failure)
+      if (store.wrap.length > 0) {
+        failure = runWraps(store.wrap, current, failure)
       }
 
       const pipeline = new Pipeline<N, R>(this.#shared, platform, native, current, store, flight, method === 'HEAD')
 
-      // One frame per request, holding its context and its request scope, built from the root so no slot of the caller
-      // leaks into it. A request served inside an open request scope is still refused. The scope ends in `sent`, once
-      // the answer has left, and the request is emptied from the frame once it is over.
-      // A promise only when the work turned asynchronous: the pipeline's completion, which a forced close rejects.
-      return this.#container.requestScopeManager.enter(
-        end => {
-          flight.scope = end
-          flight.frame = this.#storage?.getStore()
-          if (hooks.onRequestAborted.length > 0) {
-            flight.watch(current)
-          }
-          return pipeline.run(failure)
-        },
-        ExecutionContext.ROOT.with(this.#contextKey, current),
-      )
+      const wrapper = current.wrapper
+      if (wrapper === undefined) {
+        return this.#open(pipeline, flight, current, failure)
+      }
+
+      let entered = false
+      try {
+        return wrapper(() => {
+          entered = true
+          return this.#open(pipeline, flight, current, failure)
+        })
+      } catch (err) {
+        if (entered) {
+          throw err
+        }
+
+        // Outside from here on: it would throw at each entry.
+        current.wrapper = undefined
+        return this.#open(pipeline, flight, current, failure ?? asError(err))
+      }
     } catch (err) {
       failed(this.#shared, flight, err)
       throw err
     }
+  }
+
+  // One frame per request, holding its context and its request scope, built from the root so no slot of the caller
+  // leaks into it. A request served inside an open request scope is still refused. The scope ends in `sent`, once
+  // the answer has left, and the request is emptied from the frame once it is over.
+  // A promise only when the work turned asynchronous: the pipeline's completion, which a forced close rejects.
+  #open<N, R>(pipeline: Pipeline<N, R>, flight: InFlight, ctx: Context, failure: Error | undefined): R | Promise<R> {
+    return this.#container.requestScopeManager.enter(
+      end => {
+        flight.scope = end
+        flight.frame = this.#storage?.getStore()
+        if (flight.hooks!.onRequestAborted.length > 0) {
+          flight.watch(ctx)
+        }
+        return pipeline.run(failure)
+      },
+      ExecutionContext.ROOT.with(this.#contextKey, ctx),
+    )
   }
 
   /** Runs every `onReady`, the root's plugins' first, then each scope's, in the order they registered. */
@@ -561,7 +583,7 @@ export class HTTPServer {
           }),
           definition,
           twin: false,
-          onContext: contextHooks(batches.flat()),
+          wrap: wrapHooks(batches.flat()),
         }
 
         for (const method of methods) {
@@ -694,11 +716,9 @@ class InFlight implements SendHooks, WorkKeeper, Drainable {
   /** The answer has gone, and the end hooks and the request scope are over. */
   #released = false
 
-  readonly #storage: ContextStorage | undefined
   readonly #contextKey: ContextKey<Context>
 
-  constructor(drain: Drain, storage: ContextStorage | undefined, contextKey: ContextKey<Context>) {
-    this.#storage = storage
+  constructor(drain: Drain, contextKey: ContextKey<Context>) {
     this.#contextKey = contextKey
     this.#drain = drain
   }
@@ -764,17 +784,11 @@ class InFlight implements SendHooks, WorkKeeper, Drainable {
     const frame = this.frame
     const hooks = this.hooks
 
-    if (
-      ctx === undefined ||
-      frame === undefined ||
-      hooks === undefined ||
-      this.#storage === undefined ||
-      hooks[point].length === 0
-    ) {
+    if (ctx === undefined || frame === undefined || hooks === undefined || hooks[point].length === 0) {
       return
     }
 
-    return this.#storage.run(frame, () =>
+    return ctx.enter(frame, () =>
       runAll(hooks[point], ctx, err => {
         try {
           ctx.logger.error({ reqId: ctx.req.id, err }, `${point} hook failed`)
@@ -869,7 +883,9 @@ class InFlight implements SendHooks, WorkKeeper, Drainable {
 
   // A destroy hook that fails is logged: the answer has left by now. What it returns never rejects.
   #endScope(): void | Promise<void> {
-    const ending = this.scope?.()
+    const end = this.scope
+    const wrapper = this.ctx?.wrapper
+    const ending = end === undefined || wrapper === undefined ? end?.() : wrapper(end)
     if (!isThenable(ending)) {
       return
     }
@@ -1756,41 +1772,35 @@ function queryAfter(url: string, end: number): string {
   return hash === -1 ? url.slice(end + 1) : url.slice(end + 1, hash)
 }
 
-// The `onContext` hooks of these batches, in order, each with the kit it was added with.
-function contextHooks(batches: Iterable<HookBatch>): readonly ContextHook[] {
-  const hooks: ContextHook[] = []
+// The `wrap` hooks of these batches, in order, each with the kit it was added with.
+function wrapHooks(batches: Iterable<HookBatch>): readonly WrapHook[] {
+  const hooks: WrapHook[] = []
   for (const batch of batches) {
-    for (const fn of batch.onContext) {
+    for (const fn of batch.wrap) {
       hooks.push({ fn, kit: batch.kit })
     }
   }
   return hooks
 }
 
-// Runs every hook. The first failure wins: one set before them, then a throw, a returned promise, an answer. An answer
-// is dropped and taken back whatever else the hook did, so the error handler answers instead.
-function runContextHooks(hooks: readonly ContextHook[], ctx: Context, failure: Error | undefined): Error | undefined {
+// Runs every hook, and leaves on `ctx` what they returned. The first failure wins: one set before them, then a throw, an
+// answer. An answer is dropped and taken back whatever else the hook did, so the error handler answers instead.
+function runWraps(hooks: readonly WrapHook[], ctx: Context, failure: Error | undefined): Error | undefined {
   let first = failure
   for (const { fn, kit } of hooks) {
     let refused: Error | undefined
     try {
-      const result: unknown = fn(ctx, kit)
-      if (isThenable(result)) {
-        // Observed, so a rejection the hook may still make is not reported as unhandled.
-        Promise.resolve(result).catch(() => undefined)
-        refused = configurationError(
-          'Cannot run an onContext hook: it returned a promise',
-          'Make onContext synchronous: it runs before the request frame opens',
-        )
-      }
+      const inner = fn(ctx, kit)
+      const outer = ctx.wrapper
+      ctx.wrapper = outer === undefined ? inner : next => outer(() => inner(next))
     } catch (err) {
       refused = asError(err)
     }
     if (ctx.sent) {
       dropped(ctx.payload)
       refused ??= configurationError(
-        'Cannot run an onContext hook: it answered the request',
-        'Answer from onRequest or the handler: onContext reads the arrival and sets ctx.vars',
+        'Cannot run a wrap hook: it answered the request',
+        'Answer from onRequest or the handler: wrap only returns what the request runs in',
       )
       ctx.startError(refused)
     }

@@ -23,8 +23,8 @@ export type RequestHook<V = Record<never, never>, C = Record<never, never>> = (
 ) => void | Promise<void>
 
 /**
- * Runs the rest of a request in a callback, such as that of `AsyncLocalStorage.run`: calls `next` once, before it returns,
- * and returns what `next` returned.
+ * Runs `next` in a callback, such as that of `AsyncLocalStorage.run`: calls it once, before it returns, and returns what it
+ * returned.
  */
 export type RequestWrapper = <T>(next: () => T) => T
 
@@ -35,7 +35,8 @@ export type RequestWrapper = <T>(next: () => T) => T
  *
  * These run outside it: the `onRequest` hooks before this one; the answer to a timeout; `onRequestAborted`, when the client
  * leaves; and, for a caller of `request()`, what a generator yields after its first chunk. Where an `onRequestEnd` that
- * follows an abort runs is not fixed. The function is not called for a request answered or expired by then.
+ * follows an abort runs is not fixed. The function is not called for a request answered or expired by then. A plugin or an
+ * application that must cover those too uses {@link ServerHooks.wrap}.
  *
  * On Node, the `onResponse` and `onRequestEnd` hooks of a streamed answer run outside it over HTTP/2, and inside that of
  * another request when a client pipelines its requests. Keep what they read on `ctx.vars`, which is always this request's.
@@ -170,17 +171,38 @@ export interface RequestHooks<V = Record<never, never>, C = Record<never, never>
 /** The server lifecycle, handed the context of the plugin or application that added the hook. */
 export interface ServerHooks<C = unknown> {
   /**
-   * Runs for every request to the scope's routes, and on the server for requests no route matched too, as soon as its
-   * context exists: before guards, and before the request's frame and request scope open, in the continuation that
-   * handed the server the request. That is where to read what was active when the request arrived, such as an
-   * instrumentation's span, and keep it on `ctx.vars`. Inject nothing request-scoped here: use `ctx`.
+   * Runs once for every request to the scope's routes, and on the server for requests no route matched too, as soon as its
+   * context exists, and returns the function the whole request runs in: a call to `AsyncLocalStorage.run`, say. It runs
+   * before guards, and before the request's frame and request scope open, in the continuation that handed the server the
+   * request. That is where to read what was active when the request arrived, such as an instrumentation's span. Inject
+   * nothing request-scoped here: use `ctx`.
    *
-   * Synchronous and cheap. A throw, a returned promise or an answer such as `ctx.body(...)` fails the request
-   * (`ErrConfiguration` for the last two); the other `onContext` hooks still run, the handler and the request hooks
-   * before it do not, and the error handler answers. Work a returned promise goes on to do is not awaited, and must not
-   * answer the request. A server that has closed answers 503 before any context exists, and runs none.
+   * The server calls the function it returned each time it enters the request, sometimes from inside the request itself: as it
+   * starts; for each read of a generator or another async iterable the handler returned, though not of a stream; for a
+   * trailer; for the answer to a timeout; for `onRequestAborted`, `onResponse` and `onRequestEnd`; and as the request scope
+   * ends. So it only enters a context: time or count a request in `onRequest` and `onResponse`. Give it a store of its own,
+   * since one that an `onRequest` hook also sets goes back to this value at the next of these calls.
+   *
+   * An answer given from outside the request, such as `ctx.body(...)` in the listener of an event another request emits,
+   * runs its `onBeforeSerialization` and `onSend` hooks where it was given. Keep what they read on `ctx.vars`.
+   *
+   * The first one added is the outermost, a server's around a router's.
+   *
+   * Synchronous and cheap. A throw or an answer such as `ctx.body(...)` fails the request (`ErrConfiguration` for the
+   * second); the other `wrap` hooks still run, the handler and the request hooks before it do not, and the error handler
+   * answers. So it does when the function returned throws before it calls `next` as the request starts, outside every such
+   * function. That function must not throw at any other time: nothing answers it. A server that has closed answers 503
+   * before any context exists, and runs none.
+   *
+   * @example
+   * ```ts
+   * app.wrap(ctx => {
+   *   const tenant = ctx.req.header('x-tenant')
+   *   return next => tenancy.run(tenant, next)
+   * })
+   * ```
    */
-  onContext: (ctx: IContext<Record<never, never>, C>, kit: HTTPSetupContext<C>) => void
+  wrap: (ctx: IContext<Record<never, never>, C>, kit: HTTPSetupContext<C>) => RequestWrapper
   /**
    * Runs once for each route, after every plugin has registered and before the server reads the route. It reads the
    * route, writes the fields of {@link RouteDefinition} the server reads afterwards, and may add hooks to it with its
@@ -269,10 +291,10 @@ export interface RequestHookMethods<V = Record<never, never>, C = Record<never, 
 /** One method per server hook point. */
 export interface ServerHookMethods<C = unknown> {
   /**
-   * Adds a hook that runs for every request to the scope's routes as soon as its context exists. It is synchronous:
-   * see {@link ServerHooks.onContext}.
+   * Adds a function that runs for every request to the scope's routes as soon as its context exists, and returns what the
+   * whole request runs in. It is synchronous: see {@link ServerHooks.wrap}.
    */
-  onContext(fn: ServerHooks<C>['onContext']): this
+  wrap(fn: ServerHooks<C>['wrap']): this
   /** Adds a hook that runs once for each route, before it serves. It is synchronous: see {@link ServerHooks}. */
   onRoute(fn: ServerHooks<C>['onRoute']): this
   /** Adds a hook that runs once the server is built, before it serves a request. */
@@ -349,8 +371,8 @@ export abstract class HookAdder<C = unknown>
   extends RequestHookAdder<Record<never, never>, C>
   implements ServerHookMethods<C>, BodyParserMethods
 {
-  onContext(fn: ServerHooks<C>['onContext']): this {
-    this[kAddHook]('onContext', fn)
+  wrap(fn: ServerHooks<C>['wrap']): this {
+    this[kAddHook]('wrap', fn)
     return this
   }
 

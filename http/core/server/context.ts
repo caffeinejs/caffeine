@@ -27,7 +27,7 @@ import type { ErrorHandlerProvider } from '../error/handler.js'
 import { ErrHTTPBadRequest } from '../error/http.js'
 import { newProblem } from '../error/problem.js'
 import type { ValidationSlot } from '../error/validation.js'
-import { asError, isThenable, type SendPayload, type ValueEntry } from '../lifecycle/lifecycle.js'
+import { asError, isThenable, type RequestWrapper, type SendPayload, type ValueEntry } from '../lifecycle/lifecycle.js'
 import { kNoRouteOptions, type RouteOptions } from '../routing/options.js'
 import type { Route } from '../routing/route.js'
 import type { AuthenticationState } from '../security/auth/authentication_state.js'
@@ -183,6 +183,9 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
 
   /** The controller instance a decorated group's `onRequest` resolved. */
   routeTarget: Record<string | symbol, (...args: unknown[]) => unknown> | null = null
+
+  /** What the `wrap` hooks returned, as one: the first added is the outermost. `undefined` for none. */
+  wrapper: RequestWrapper | undefined
 
   readonly #shared: ServerShared
   readonly #platform: ServerPlatform<unknown, ContextPlatform, unknown>
@@ -402,11 +405,17 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     return this.#returned
   }
 
+  /** Runs `fn` in `frame`, inside {@link wrapper}: every entry into the request after its start. */
+  enter<R>(frame: ExecutionContext, fn: () => R): R {
+    const storage = this.#shared.storage!
+    const wrapper = this.wrapper
+    return wrapper === undefined ? storage.run(frame, fn) : wrapper(() => storage.run(frame, fn))
+  }
+
   /** Runs `fn` in the request's frame as it is now: for what the answer runs after the handler, such as an iterable's reads. */
   requestFrame(): <R>(fn: () => R) => R {
-    const storage = this.#shared.storage
-    const frame = storage?.getStore()
-    return <R>(fn: () => R): R => (storage === undefined || frame === undefined ? fn() : storage.run(frame, fn))
+    const frame = this.#shared.storage?.getStore()
+    return <R>(fn: () => R): R => (frame === undefined ? fn() : this.enter(frame, fn))
   }
 
   /** See {@link IContext.signal}. Aborts when the client leaves and when the request's timeout fires. */
@@ -620,7 +629,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     const storage = this.#shared.storage
     const frame = storage?.getStore() ?? ExecutionContext.ROOT
     ;(this.#trailers ??= new Map<string, TrailerValue>()).set(lower, payload =>
-      storage === undefined ? value(payload) : storage.run(frame, () => value(payload)),
+      storage === undefined ? value(payload) : this.enter(frame, () => value(payload)),
     )
     return this
   }
@@ -797,15 +806,14 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
    * may write from a callback that lost its own.
    */
   answerTimeout(frame: ExecutionContext | undefined, answer: () => void): void {
-    const storage = this.#shared.storage
-    if (storage === undefined || frame === undefined) {
+    if (frame === undefined) {
       answer()
       return
     }
 
     const mark = {}
     this.#timeoutAnswer = mark
-    storage.run(frame.with(kTimeoutAnswer, mark), answer)
+    this.enter(frame.with(kTimeoutAnswer, mark), answer)
   }
 
   /**

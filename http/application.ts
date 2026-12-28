@@ -14,7 +14,13 @@ import { resolveCorrelationIDProvider, type CorrelationIDSource } from './core/c
 import { ErrConfiguration } from './core/error/common.js'
 import { ErrorHandlingBuilder } from './core/error/error.js'
 import { hookPlugin } from './core/lifecycle/batch.js'
-import type { HookFn, HookName, RequestHookMethods, ServerHookMethods } from './core/lifecycle/lifecycle.js'
+import type {
+  HookFn,
+  HookName,
+  RequestHookMethods,
+  ServerHookMethods,
+  ServerHooks,
+} from './core/lifecycle/lifecycle.js'
 import { Listeners, type HTTPFeatureConfigureKit, type ListenerConfigurer } from './core/listener/listener.js'
 import { listenerServers } from './core/listener/servers.js'
 import { ControllerRouteSource } from './core/routing/decorated.js'
@@ -314,7 +320,7 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   /**
    * Adds a hook that runs once the request is routed, for a request no route matched too, with `ctx.route` undefined.
    * Like every `on…` method, it adds to the application's own server, at its place among the `.use(...)` calls: a
-   * request hook covers every route the server serves, and a server hook runs at its point, `onContext` for every
+   * request hook covers every route the server serves, and a server hook runs at its point, `wrap` for every
    * request as soon as its context exists, `onRoute` once for each route, `onReady`, `onListen`, `onBeforeClose` and `onClose` once. A listener takes its own, `.listener(name, l => l.onRequest(...))`. A hook
    * runs at its point, answers with `ctx.body(...)`, and fails by throwing. This one may also return a function the rest
    * of the request runs in: see {@link RequestHookMethods.onRequest}.
@@ -422,13 +428,14 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   }
 
   /**
-   * Adds a synchronous hook to the application's own server that runs for every request as soon as its context exists,
-   * before guards and before its frame and request scope open. See {@link ServerHookMethods.onContext}.
+   * Adds a synchronous function to the application's own server that runs for every request as soon as its context exists,
+   * and returns what the whole request runs in: guards, hooks, handler, answer and error handlers. See
+   * {@link ServerHooks.wrap}.
    *
    * @throws ErrApplicationStarted when {@link bootstrap} has already started.
    */
-  onContext(fn: HookFn<'onContext', C>): this {
-    return this.#hook('onContext', fn)
+  wrap(fn: HookFn<'wrap', C>): this {
+    return this.#hook('wrap', fn)
   }
 
   /**
