@@ -1,5 +1,5 @@
 import type { StandardSchemaV1 } from '@standard-schema/spec'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 
 import { isStandardSchema, isTypeBoxSchema, schemaVendor, type AnySchema, type InferSchema } from './schema.js'
@@ -58,6 +58,32 @@ describe('validateSchema with TypeBox', () => {
     validateSchema(schema, input)
 
     expect(input).toEqual({ port: '3000' })
+  })
+
+  it('reads an exponent, so a configured limit is the number the operator wrote', () => {
+    expect(validateSchema($t.Object({ limit: $t.Integer() }), { limit: '1e6' })).toEqual({
+      ok: true,
+      value: { limit: 1_000_000 },
+    })
+  })
+
+  it('refuses a fraction where an integer is declared, rather than cut it off', () => {
+    const result = validateSchema($t.Object({ limit: $t.Integer() }), { limit: '1.9' })
+
+    expect(result.ok === false && result.issues.map(issue => issue.path)).toEqual(['limit'])
+  })
+
+  it('converts and decodes where generating code is forbidden, as on Cloudflare Workers', ({ onTestFinished }) => {
+    onTestFinished(() => void vi.unstubAllGlobals())
+    vi.stubGlobal('Function', () => {
+      throw new EvalError('Code generation from strings disallowed for this context')
+    })
+    const config = $t.Object({ limit: $t.Integer(), ports: $t.List($t.Integer()) })
+
+    expect(validateSchema(config, { limit: '1e6', ports: '80,443' }, { decode: true })).toEqual({
+      ok: true,
+      value: { limit: 1_000_000, ports: [80, 443] },
+    })
   })
 })
 
@@ -187,6 +213,12 @@ describe('compileValidator with TypeBox', () => {
     expect(run(Query, { timeout: '5s', tags: 'a,b', page: '2' })).toEqual({
       value: { timeout: 5000, tags: ['a', 'b'], page: 2 },
     })
+  })
+
+  it('refuses a fraction where an integer is declared, rather than cut it off', () => {
+    const { issues } = run($t.Object({ quantity: $t.Integer() }), { quantity: 1.9 })
+
+    expect(issues?.map(issue => [issue.path, (issue as { code?: string }).code])).toEqual([[['quantity'], 'type']])
   })
 
   // A large invalid value must not cost a list of every failure: the first is all a caller gets.

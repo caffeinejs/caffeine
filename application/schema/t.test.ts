@@ -1,5 +1,5 @@
 import type { ByteSize } from '@caffeinejs/std/bytes'
-import { Value } from '@sinclair/typebox/value'
+import { TransformDecodeError, Value } from '@sinclair/typebox/value'
 import { describe, expect, expectTypeOf, it } from 'vitest'
 
 import type { InferSchema } from './schema.js'
@@ -112,6 +112,14 @@ describe('$t.List', () => {
   it('converts the elements to the declared item type', () => {
     // Elements of a decoded list are text like everything else from an environment variable.
     expect(Value.Decode($t.List($t.Number()), '80,443')).toEqual([80, 443])
+  })
+
+  it('reads an exponent in a list of integers', () => {
+    expect(Value.Decode($t.List($t.Integer()), '1e3,2')).toEqual([1000, 2])
+  })
+
+  it('refuses a fraction in a list of integers, rather than cut it off', () => {
+    expect(() => Value.Decode($t.List($t.Integer()), '1.9,2')).toThrow(TransformDecodeError)
   })
 
   it('reads an empty string as an empty list', () => {

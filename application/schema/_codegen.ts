@@ -85,10 +85,11 @@ export function newProgram(): Program {
   }
 }
 
-// What `Value.Convert(schema, value)` does, compiled. A value is converted in place, an array into a new one.
+// What `Value.Convert(schema, value)` does, compiled, but for an integer: see `TryConvertInteger`. A value is converted
+// in place, an array into a new one. A schema holding a reference is not compiled: `convertValue` converts it.
 export function compileConvert(schema: TSchema): Pass {
   if (holdsReference(schema)) {
-    return value => Value.Convert(schema, value)
+    return value => convertValue(schema, value)
   }
 
   const program = newProgram()
@@ -124,7 +125,7 @@ function holdsReference(schema: TSchema): boolean {
   return holds(schema)
 }
 
-// TypeBox 0.34.52 `value/convert/convert.mjs`, case for case.
+// TypeBox 0.34.52 `value/convert/convert.mjs`, case for case, but for an integer: see `TryConvertInteger`.
 
 function convertNode(program: Program, node: Node): string {
   return program.fn(node, () => convertBody(program, node))!
@@ -157,7 +158,7 @@ function convertBody(program: Program, node: Node): string {
     case 'Symbol':
     case 'Tuple':
     case 'Undefined':
-      return `return ${program.ext((value: unknown) => Value.Convert(node, value))}(v)`
+      return `return ${program.ext((value: unknown) => convertValue(node, value))}(v)`
     default:
       return 'return v'
   }
@@ -223,6 +224,94 @@ function convertUnion(program: Program, variants: readonly Node[]): string {
 
   lines.push('return v')
   return lines.join('\n')
+}
+
+// What a pass of `compileConvert` does, with no code generated: for configuration, which must load on a runtime that
+// forbids generating code, such as Cloudflare Workers, and for what `compileConvert` does not compile. TypeBox 0.34.52
+// `value/convert/convert.mjs`, case for case, but for an integer: see `TryConvertInteger`.
+export function convertValue(schema: TSchema, value: unknown, references: TSchema[] = []): unknown {
+  const node = schema as Node
+  // Added to the one list every node shares, as TypeBox does: a reference reaches a schema met anywhere before it.
+  if (typeof node.$id === 'string' && !references.some(known => known.$id === node.$id)) {
+    references.push(node)
+  }
+
+  switch (node[Kind]) {
+    case 'Array':
+      return (IsArray(value) ? value : [value]).map(item => convertValue(node.items as Node, item, references))
+    case 'Import': {
+      const definitions = node.$defs as Record<string, Node>
+      return convertValue(definitions[node.$ref as string], value, [...references, ...Object.values(definitions)])
+    }
+    case 'Integer':
+      return TryConvertInteger(value)
+    case 'Intersect':
+      return (node.allOf as Node[]).reduce((converted, member) => convertValue(member, converted, references), value)
+    case 'Object':
+      return convertProperties(node.properties as Record<string, Node>, value, references)
+    case 'Record':
+      return convertEntries(node.patternProperties as Record<string, Node>, value, references)
+    case 'Ref':
+    case 'This': {
+      const target = references.find(known => known.$id === node.$ref)
+      // Left to TypeBox when none is found: its error names the reference.
+      return target === undefined ? Value.Convert(node, references, value) : convertValue(target, value, references)
+    }
+    case 'Tuple':
+      return convertItems(node.items as Node[] | undefined, value, references)
+    case 'Union':
+      return convertVariant(node.anyOf as Node[], value, references)
+    default:
+      return Value.Convert(node, value)
+  }
+}
+
+function convertProperties(properties: Record<string, Node>, value: unknown, references: TSchema[]): unknown {
+  if (!IsObject(value) || IsArray(value)) {
+    return value
+  }
+
+  for (const name of Object.getOwnPropertyNames(properties)) {
+    if (name in value) {
+      value[name] = convertValue(properties[name], value[name], references)
+    }
+  }
+  return value
+}
+
+// Every key by the schema of the record's one pattern, whether or not the pattern matches it, as TypeBox does.
+function convertEntries(patterns: Record<string, Node>, value: unknown, references: TSchema[]): unknown {
+  if (!IsObject(value) || IsArray(value)) {
+    return value
+  }
+
+  const [schema] = Object.values(patterns)
+  for (const [name, item] of Object.entries(value)) {
+    value[name] = convertValue(schema, item, references)
+  }
+  return value
+}
+
+function convertItems(schemas: readonly Node[] | undefined, value: unknown, references: TSchema[]): unknown {
+  if (!IsArray(value) || schemas === undefined) {
+    return value
+  }
+
+  return value.map((item, i) => (i < schemas.length ? convertValue(schemas[i], item, references) : item))
+}
+
+function convertVariant(variants: readonly Node[], value: unknown, references: TSchema[]): unknown {
+  if (variants.some(variant => Value.Check(variant, references, value))) {
+    return value
+  }
+
+  for (const variant of variants) {
+    const converted = convertValue(variant, Value.Clone(value), references)
+    if (Value.Check(variant, references, converted)) {
+      return converted
+    }
+  }
+  return value
 }
 
 // TypeBox 0.34.52 `value/default/default.mjs`, case for case.
@@ -403,7 +492,7 @@ function defaultCopy(program: Program, value: unknown): string {
 }
 
 // The conversions of TypeBox 0.34.52 `value/convert/convert.mjs`, which it does not export, so the generated code calls
-// them directly.
+// them directly, but for an integer: see `TryConvertInteger`.
 
 function IsStringNumeric(value: unknown): value is string {
   return typeof value === 'string' && !Number.isNaN(Number(value)) && !Number.isNaN(Number.parseFloat(value))
@@ -450,14 +539,16 @@ function TryConvertNumber(value: unknown): unknown {
   return IsValueFalse(value) ? 0 : value
 }
 
+// Not as TypeBox, which cuts a fraction off and reads `'1e3'` as 1: text is converted only when it spells a safe
+// integer, and a number is never changed, so the check refuses the rest.
 function TryConvertInteger(value: unknown): unknown {
   if (IsStringNumeric(value)) {
-    // No radix, as TypeBox: `'0x1A'` reads as 26.
-    return Number.parseInt(value)
+    const number = Number(value)
+    return Number.isSafeInteger(number) ? number : value
   }
 
   if (typeof value === 'number') {
-    return Math.trunc(value)
+    return value
   }
   if (IsValueTrue(value)) {
     return 1
