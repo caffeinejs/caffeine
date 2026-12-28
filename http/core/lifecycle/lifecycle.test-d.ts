@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+
 import { KiB } from '@caffeinejs/std/bytes'
 import { expectTypeOf } from 'vitest'
 
@@ -38,6 +40,17 @@ expectTypeOf<Parameters<HookFn<'onContext', AppConfig>>>().toEqualTypeOf<
 expectTypeOf<ReturnType<HookFn<'onContext'>>>().toEqualTypeOf<void>()
 
 expectTypeOf<Parameters<HookFn<'onRequest'>>[0]['platform']>().toEqualTypeOf<ContextPlatform>()
+
+/** An `onRequest` hook may return what the rest of the request runs in, which returns what `next` did. */
+const storage = new AsyncLocalStorage<number>()
+export const wraps: HookFn<'onRequest'> = () => next => storage.run(1, next)
+export const wrapsLater: HookFn<'onRequest'> = async () => next => storage.run(1, next)
+// @ts-expect-error -- it never calls next
+export const forgets: HookFn<'onRequest'> = () => () => undefined
+// @ts-expect-error -- it returns a promise of what next returned
+export const wrapsAsync: HookFn<'onRequest'> = () => async next => next()
+// @ts-expect-error -- no other point takes one
+export const elsewhere: HookFn<'onBeforeHandler'> = () => next => next()
 
 // @ts-expect-error -- preValidation is not a hook point
 type _NotAHook = HookFn<'preValidation'>

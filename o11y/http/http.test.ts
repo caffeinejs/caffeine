@@ -2902,6 +2902,30 @@ describe('o11y()', () => {
       expect(await recorded(2)).toEqual(['GET /x > handler', 'GET /x'])
     })
 
+    // A span that held the rest of the request would end after the handler's.
+    it('keep what an onRequest hook set around the request, once the span of that hook has ended', async () => {
+      const kTenant = createContextKey('tenant')
+      let tenant: unknown
+      const booted = build({
+        customize: a =>
+          a.onRequest(function loadTenant() {
+            return next => context.with(context.active().setValue(kTenant, 'acme'), next)
+          }) as TestApp,
+        routers: [
+          new Router('/x').get('/', () => {
+            tenant = context.active().getValue(kTenant)
+            return 'ok'
+          }),
+        ],
+      })
+      await booted.bootstrap()
+
+      await booted.request('/x')
+
+      expect(await recorded(3)).toEqual(['GET /x > onRequest loadTenant', 'GET /x > handler', 'GET /x'])
+      expect(tenant).toBe('acme')
+    })
+
     const every = ['GET /x > onRequest audit', 'GET /x > guard gate', 'GET /x > handler', 'GET /x']
     const handlerOnly = ['GET /x > handler', 'GET /x']
 

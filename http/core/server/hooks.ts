@@ -7,6 +7,7 @@ import {
   REQUEST_HOOK_NAMES,
   type ErrorEntry,
   type HookEntry,
+  type RequestEntry,
   type RequestHookName,
   type SendEntry,
   type ValueEntry,
@@ -18,7 +19,7 @@ import type { Context } from './context.js'
 
 /** One flat array per request point: what a route runs. */
 export interface StoreHooks {
-  readonly onRequest: readonly HookEntry<Context>[]
+  readonly onRequest: readonly RequestEntry<Context>[]
   readonly onBeforeValidation: readonly ValueEntry<Context>[]
   readonly onBeforeHandler: readonly HookEntry<Context>[]
   readonly onBeforeSerialization: readonly ValueEntry<Context>[]

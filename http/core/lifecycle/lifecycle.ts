@@ -23,6 +23,40 @@ export type RequestHook<V = Record<never, never>, C = Record<never, never>> = (
 ) => void | Promise<void>
 
 /**
+ * Runs the rest of a request in a callback, such as that of `AsyncLocalStorage.run`: calls `next` once, before it returns,
+ * and returns what `next` returned.
+ */
+export type RequestWrapper = <T>(next: () => T) => T
+
+/**
+ * Runs once the request is routed, and answers or fails as a {@link RequestHook} does. It may return a
+ * {@link RequestWrapper}, at once or from a promise: the rest of the request then runs inside that function, from the
+ * `onRequest` hooks after this one to `onRequestEnd`, with the handler, the answer and what answers an error of theirs.
+ *
+ * These run outside it: the `onRequest` hooks before this one; the answer to a timeout; `onRequestAborted`, when the client
+ * leaves; and, for a caller of `request()`, what a generator yields after its first chunk. Where an `onRequestEnd` that
+ * follows an abort runs is not fixed. The function is not called for a request answered or expired by then.
+ *
+ * On Node, the `onResponse` and `onRequestEnd` hooks of a streamed answer run outside it over HTTP/2, and inside that of
+ * another request when a client pipelines its requests. Keep what they read on `ctx.vars`, which is always this request's.
+ *
+ * What the function throws is answered by the error handlers, outside it, or logged once the request is answered.
+ *
+ * @example
+ * ```ts
+ * app.onRequest(ctx => next => tenancy.run(ctx.req.header('x-tenant'), next))
+ *
+ * app.onRequest(async ctx => {
+ *   const tenant = await tenants.find(ctx.req.header('x-tenant'))
+ *   return next => tenancy.run(tenant, next)
+ * })
+ * ```
+ */
+export type OnRequestHook<V = Record<never, never>, C = Record<never, never>> = (
+  ctx: IContext<V, C>,
+) => void | RequestWrapper | Promise<void | RequestWrapper>
+
+/**
  * Runs once the request is answered, before the answer goes out: may write the status and headers, and replace the
  * body. Returning `undefined` keeps the payload; returning `null` sends no body.
  *
@@ -122,7 +156,7 @@ export type OnBeforeSerializationHook<V = Record<never, never>, C = Record<never
  * `onRequestEnd`.
  */
 export interface RequestHooks<V = Record<never, never>, C = Record<never, never>, H = V> {
-  onRequest: RequestHook<H, C>
+  onRequest: OnRequestHook<H, C>
   onBeforeValidation: OnBeforeValidationHook<V, C>
   onBeforeHandler: RequestHook<V, C>
   onBeforeSerialization: OnBeforeSerializationHook<H, C>
@@ -199,9 +233,9 @@ export type HookFn<K extends HookName, C = unknown> = (RequestHooks<Record<never
 export interface RequestHookMethods<V = Record<never, never>, C = Record<never, never>, H = V> {
   /**
    * Adds a hook that runs once the request is routed. A hook added to a server runs for a request no route matched too,
-   * with `ctx.route` undefined.
+   * with `ctx.route` undefined. It may return a function the rest of the request runs in: see {@link OnRequestHook}.
    */
-  onRequest(fn: RequestHook<H, C>): this
+  onRequest(fn: OnRequestHook<H, C>): this
   /**
    * Adds a hook that runs once the body is read, before the request is validated, and may replace the body: see
    * {@link OnBeforeValidationHook}.
@@ -262,7 +296,7 @@ export abstract class RequestHookAdder<
   C = Record<never, never>,
   H = V,
 > implements RequestHookMethods<V, C, H> {
-  onRequest(fn: RequestHook<H, C>): this {
+  onRequest(fn: OnRequestHook<H, C>): this {
     this[kAddHook]('onRequest', fn)
     return this
   }
@@ -422,6 +456,15 @@ export function assertHookName<K extends string>(name: string, names: readonly K
 /** One entry of a request hook point: answers with nothing, or a thenable the runner waits on. Fails by throwing. */
 export type HookEntry<X> = (ctx: X) => void | PromiseLike<void>
 
+/** One entry of `onRequest`: as a {@link HookEntry}, or answers with what the rest of the request runs in. */
+export type RequestEntry<X> = (ctx: X) => void | RequestWrapper | PromiseLike<void | RequestWrapper>
+
+/** What an entry of `onRequest` returned to run the rest in, and the entry to go on with inside it. */
+export interface Wrapping {
+  readonly wrap: RequestWrapper
+  readonly next: number
+}
+
 /** One entry of `onSend`: `undefined` keeps the payload. */
 export type SendEntry<X> = (ctx: X, payload: SendPayload) => SendPayload | void | PromiseLike<SendPayload | void>
 
@@ -434,7 +477,10 @@ export type ErrorEntry<X> = (ctx: X, err: Error) => void | PromiseLike<void>
 /** What a runner stops at: a request already answered, or whose first pass is over. */
 export interface Answerable {
   readonly sent: boolean
-  /** Whether its first pass is over: its timeout fired, a forced close cut it, or its answer was taken back. */
+  /**
+   * Whether its first pass is over: its timeout fired, a forced close cut it, its answer was taken back, or what an
+   * `onRequest` hook wrapped it in failed.
+   */
   readonly expired?: boolean
 }
 
@@ -456,6 +502,30 @@ function runFrom<X extends Answerable>(entries: readonly HookEntry<X>[], ctx: X,
 
     if (isThenable(result)) {
       return Promise.resolve(result).then(() => runFrom(entries, ctx, i + 1))
+    }
+  }
+}
+
+/** As {@link runHooks} from the entry at `from`, but stops at one that returns a {@link RequestWrapper}. */
+export function runRequestHooks<X extends Answerable>(
+  entries: readonly RequestEntry<X>[],
+  ctx: X,
+  from: number,
+): void | Wrapping | Promise<void | Wrapping> {
+  for (let i = from; i < entries.length; i++) {
+    if (ctx.sent || ctx.expired === true) {
+      return
+    }
+
+    const result = entries[i](ctx)
+
+    if (isThenable(result)) {
+      return Promise.resolve(result).then(wrap =>
+        typeof wrap === 'function' ? { wrap, next: i + 1 } : runRequestHooks(entries, ctx, i + 1),
+      )
+    }
+    if (typeof result === 'function') {
+      return { wrap: result, next: i + 1 }
     }
   }
 }
