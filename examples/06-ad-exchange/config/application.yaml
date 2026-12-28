@@ -1,11 +1,14 @@
 # Everything the application reads, validated against the schema in src/app.config.ts. A profile file beside this
 # one, application-<profile>.yaml, is layered over it when CAFFEINE_PROFILES names the profile. A list, such as
 # `dsps`, is replaced whole by a profile that sets it.
+#
+# The ports are placeholders, with the default each one names: `make example:ad-exchange` sets their variables from the
+# `.env` at the repository root, so that two clones can run the example at once.
 
 # What the server listens on. Handed to `.server(...)` as `listen`, so the keys are node:net's listen options.
 server:
   host: 127.0.0.1
-  port: 9500
+  port: '${env:CAFFEINE_EXAMPLES_AD_EXCHANGE_PORT:-9500}'
 
 # trace, debug, info, warn, error or fatal.
 log:
@@ -19,22 +22,22 @@ exchange:
 # agreed to take; above it, the exchange skips that DSP rather than send what it would drop.
 dsps:
   - id: dsp-alpha
-    url: http://127.0.0.1:8101
+    url: 'http://127.0.0.1:${env:CAFFEINE_EXAMPLES_PORT_PREFIX:-}8101'
   - id: dsp-bravo
-    url: http://127.0.0.1:8102
+    url: 'http://127.0.0.1:${env:CAFFEINE_EXAMPLES_PORT_PREFIX:-}8102'
   - id: dsp-charlie
-    url: http://127.0.0.1:8103
+    url: 'http://127.0.0.1:${env:CAFFEINE_EXAMPLES_PORT_PREFIX:-}8103'
   - id: dsp-delta
-    url: http://127.0.0.1:8104
+    url: 'http://127.0.0.1:${env:CAFFEINE_EXAMPLES_PORT_PREFIX:-}8104'
   - id: dsp-echo
-    url: http://127.0.0.1:8105
+    url: 'http://127.0.0.1:${env:CAFFEINE_EXAMPLES_PORT_PREFIX:-}8105'
     qps: 500
   - id: dsp-dead
-    url: http://127.0.0.1:8106
+    url: 'http://127.0.0.1:${env:CAFFEINE_EXAMPLES_PORT_PREFIX:-}8106'
   - id: dsp-slow
-    url: http://127.0.0.1:8107
+    url: 'http://127.0.0.1:${env:CAFFEINE_EXAMPLES_PORT_PREFIX:-}8107'
   - id: dsp-flaky
-    url: http://127.0.0.1:8108
+    url: 'http://127.0.0.1:${env:CAFFEINE_EXAMPLES_PORT_PREFIX:-}8108'
 
 resilience:
   # The options every DSP's policies start from. Each DSP is a preset named after its id, which src/app.ts defines;
@@ -74,4 +77,4 @@ resilience:
 telemetry:
   enabled: false
   serviceName: ad-exchange
-  endpoint: http://127.0.0.1:9503
+  endpoint: 'http://127.0.0.1:${env:CAFFEINE_EXAMPLES_AD_EXCHANGE_COLLECTOR_PORT:-9503}'

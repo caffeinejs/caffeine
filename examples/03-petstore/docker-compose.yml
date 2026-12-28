@@ -1,3 +1,4 @@
+name: ${CAFFEINE_EXAMPLES_PROJECT:+${CAFFEINE_EXAMPLES_PROJECT}-}03-petstore
 services:
   postgres:
     image: postgres:19-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
@@ -6,7 +7,7 @@ services:
       POSTGRES_PASSWORD: petstore
       POSTGRES_DB: petstore
     ports:
-      - '5432:5432'
+      - '${CAFFEINE_EXAMPLES_PETSTORE_POSTGRES_PORT:-${CAFFEINE_EXAMPLES_PORT_PREFIX:-}5432}:5432'
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U petstore -d petstore']
       interval: 5s
@@ -32,7 +33,7 @@ services:
       # Layers config/application-docker.yaml over config/application.yaml.
       CAFFEINE_PROFILES: docker
     ports:
-      - '3000:3000'
+      - '${CAFFEINE_EXAMPLES_PETSTORE_DOCKER_PORT:-${CAFFEINE_EXAMPLES_PORT_PREFIX:-}3000}:3000'
 
   # Every port below is published on loopback only: Grafana lets anonymous visitors view, and none of these is meant
   # to be reached from the network.
@@ -48,7 +49,7 @@ services:
       - prometheus
       - tempo
     ports:
-      - '127.0.0.1:4318:4318'
+      - '127.0.0.1:${CAFFEINE_EXAMPLES_PETSTORE_COLLECTOR_PORT:-${CAFFEINE_EXAMPLES_PORT_PREFIX:-}4318}:4318'
 
   # Stores the metrics the collector pushes to its OTLP receiver; it scrapes nothing.
   prometheus:
@@ -61,7 +62,7 @@ services:
       - '--query.lookback-delta=5s'
     # 9090 and 9091 are the devtools and their UI on the host.
     ports:
-      - '127.0.0.1:9092:9090'
+      - '127.0.0.1:${CAFFEINE_EXAMPLES_PETSTORE_PROMETHEUS_PORT:-${CAFFEINE_EXAMPLES_PORT_PREFIX:-}9092}:9090'
 
   # Stores the traces the collector pushes. Only the collector and Grafana reach it, so it publishes no port.
   tempo:
@@ -88,7 +89,7 @@ services:
       - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
     # 3000 is the petstore.
     ports:
-      - '127.0.0.1:3001:3000'
+      - '127.0.0.1:${CAFFEINE_EXAMPLES_PETSTORE_GRAFANA_PORT:-${CAFFEINE_EXAMPLES_PORT_PREFIX:-}3001}:3000'
 
 volumes:
   petstore-pgdata:

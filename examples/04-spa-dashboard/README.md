@@ -91,6 +91,9 @@ One service and no database: the image builds the workspace packages and the fro
 **<http://localhost:9010>** with the same two accounts. `SPA_SERVER__HOST` is `0.0.0.0` there — the schema
 default `127.0.0.1` binds an interface nothing outside the container can reach.
 
+Clones of this repository share this container unless each has a name: [CONTRIBUTING.md](../../CONTRIBUTING.md) says
+how to name it and move its port.
+
 The healthcheck polls the application's own `/readyz`, so `docker compose ps` calls the container healthy only
 once it is accepting traffic, and unhealthy while it drains on `docker compose stop`.
 

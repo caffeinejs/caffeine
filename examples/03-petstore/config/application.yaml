@@ -3,11 +3,14 @@
 #
 # Secrets are never written here: each is read from the environment variable its placeholder names, and falls back
 # to a demo value so the example runs with nothing set. Quote a value that holds a placeholder.
+#
+# The ports are placeholders too: `make example:petstore` sets their variables from the `.env` at the repository root,
+# so that two clones can run the example at once.
 
 # What the server listens on. Handed to `.server(...)` as `listen`, so the keys are node:net's listen options.
 server:
   host: 0.0.0.0
-  port: 9999
+  port: '${env:CAFFEINE_EXAMPLES_PETSTORE_PORT:-9999}'
 
 # trace, debug, info, warn, error or fatal.
 log:
@@ -17,7 +20,7 @@ log:
 # `make example:petstore-devtools` starts the UI that reads them.
 devtools:
   host: 127.0.0.1
-  port: 9090
+  port: '${env:CAFFEINE_EXAMPLES_PETSTORE_DEVTOOLS_PORT:-9090}'
 
 # HTTP Basic credentials for /docs.
 docs:
@@ -33,7 +36,7 @@ auth:
     # Also the host to browse the application from. The sign-in sets its state cookie for the host the browser is
     # on, and GitHub sends the browser back here; `localhost` and `127.0.0.1` are different hosts to a browser, so a
     # sign-in started on the other one comes back without its cookie.
-    callbackUrl: http://localhost:9999/login/github/callback
+    callbackUrl: 'http://localhost:${env:CAFFEINE_EXAMPLES_PETSTORE_PORT:-9999}/login/github/callback'
     # Seals the OAuth state and session cookies: at least 32 characters.
     sessionSecret: '${env:PETSTORE_GITHUB_SESSION_SECRET:-petstore-dev-session-secret-32-chars!!}'
 
@@ -41,4 +44,4 @@ auth:
 telemetry:
   enabled: false
   serviceName: petstore
-  endpoint: http://localhost:4318
+  endpoint: 'http://localhost:${env:CAFFEINE_EXAMPLES_PETSTORE_COLLECTOR_PORT:-4318}'
