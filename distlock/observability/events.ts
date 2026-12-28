@@ -19,6 +19,8 @@ const sources: Record<LockEventName, string> = {
   release: `tracing:${DIST_LOCK_CHANNELS.release}:asyncEnd`,
   contended: DIST_LOCK_CHANNELS.contended,
   lost: DIST_LOCK_CHANNELS.lost,
+  leadershipAcquired: DIST_LOCK_CHANNELS.leadershipAcquired,
+  leadershipLost: DIST_LOCK_CHANNELS.leadershipLost,
 }
 
 function isLockEvent(event: string | symbol): event is LockEventName {

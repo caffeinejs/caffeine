@@ -3,7 +3,7 @@ import { once } from 'node:events'
 
 import { createApplication } from '@caffeinejs/application'
 import { CaffeineIoC, Scopes, type OnBootstrap } from '@caffeinejs/di'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { MemoryLockBackend } from '../backend/memory/index.js'
 import type { DistLockBuilder } from '../builder.js'
@@ -95,6 +95,23 @@ describe('DistLock.events', () => {
 
     const [ctx] = await released
     expect(ctx).toMatchObject({ key: 'a', leaseID: held.leaseID, lapsed: false })
+  })
+})
+
+describe('DistLock.events leadership', () => {
+  it('emits the leadership a service gains and gives up, with its lease', async () => {
+    const { lock } = await newApp()
+    const lost = vi.fn()
+    lock.events.on('leadershipLost', lost)
+
+    const acquired = once(lock.events, 'leadershipAcquired')
+    const election = lock.lead('reports')
+    const [gained] = await acquired
+    const { leaseID, fencingToken } = election.lock!
+    await election.stop()
+
+    expect(gained).toEqual({ service: lock, key: 'reports', leaseID, fencingToken })
+    expect(lost.mock.calls).toEqual([[{ service: lock, key: 'reports', leaseID, fencingToken, reason: 'released' }]])
   })
 })
 

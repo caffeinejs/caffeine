@@ -19,6 +19,8 @@ import {
   type AcquireContext,
   type ContendedMessage,
   type ExtendContext,
+  type LeadershipAcquiredMessage,
+  type LeadershipLostMessage,
   type LockEventBase,
   type LostMessage,
   type OnceContext,
@@ -67,16 +69,20 @@ export interface DistLockInstrumentationOptions {
  * acquisition does not.
  *
  * Metrics: `distlock.acquire.duration` and `distlock.acquire.attempts` (histograms, by outcome and mode),
- * `distlock.hold.duration` (histogram, by whether the lease lapsed), and the counters `distlock.contended`,
- * `distlock.lease.lost`, `distlock.backend.errors` and `distlock.once`.
+ * `distlock.hold.duration` (histogram, by whether the lease lapsed), the up-down counter `distlock.leading`, and the
+ * counters `distlock.contended`, `distlock.lease.lost`, `distlock.backend.errors` and `distlock.once`.
  *
  * `distlock.acquire.attempts` and `distlock.contended` count attempts. For `acquire` and `withLock` their pause grows the
  * longer a key stays held, so fewer of them are made per second the longer a caller waits. `distlock.acquire.duration`
  * measures the wait itself: alert on it for the mode `wait`.
  *
  * A replica that takes part in an election with `lead` and does not lead makes an attempt about every third of its `ttl`,
- * for as long as it follows. Each is an acquisition of its own with the mode `try`, and one that finds the key held counts
- * in `distlock.contended`, which carries no mode.
+ * for as long as it follows. Each is an acquisition of its own with the mode `lead`; one that finds the key held has the
+ * outcome `held` and does not count in `distlock.contended`.
+ *
+ * For one election, `distlock.leading` is 1 while this process leads and 0 otherwise, from its first attempt on. Added up
+ * over the replicas it is 0 when nobody leads, but a leader that crashed keeps its 1 until the metrics store drops its
+ * series. `keyLabel` tells several elections apart.
  *
  * A handler that throws is reported to `diag.error` and never reaches the lock or the process.
  */
@@ -177,7 +183,11 @@ export function instrumentDistLock(options: DistLockInstrumentationOptions = {})
     })
     const contended = meter.createCounter('distlock.contended', {
       unit: '{attempt}',
-      description: 'Attempts that found the key held by someone else',
+      description: 'Attempts that found the key held by someone else, except those of lead',
+    })
+    const leading = meter.createUpDownCounter('distlock.leading', {
+      unit: '{election}',
+      description: 'Elections this process leads now',
     })
     const leaseLost = meter.createCounter('distlock.lease.lost', {
       unit: '{lease}',
@@ -194,6 +204,11 @@ export function instrumentDistLock(options: DistLockInstrumentationOptions = {})
 
       acquireDuration.record((ctx.waited ?? 0) / Second, attributes)
       acquireAttempts.record(ctx.attempts ?? 0, attributes)
+
+      // An election nobody has won reads 0, not as missing data.
+      if (ctx.mode === 'lead') {
+        leading.add(0, label(ctx.key))
+      }
 
       if (ctx.outcome === 'error') {
         backendErrors.add(1, { 'distlock.operation': 'acquire', ...label(ctx.key) })
@@ -226,6 +241,14 @@ export function instrumentDistLock(options: DistLockInstrumentationOptions = {})
 
     on<ContendedMessage>(DIST_LOCK_CHANNELS.contended, message => {
       contended.add(1, label(message.key))
+    })
+
+    on<LeadershipAcquiredMessage>(DIST_LOCK_CHANNELS.leadershipAcquired, message => {
+      leading.add(1, label(message.key))
+    })
+
+    on<LeadershipLostMessage>(DIST_LOCK_CHANNELS.leadershipLost, message => {
+      leading.add(-1, label(message.key))
     })
 
     on<LostMessage>(DIST_LOCK_CHANNELS.lost, message => {

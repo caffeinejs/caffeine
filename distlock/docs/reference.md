@@ -35,7 +35,8 @@ Details that the table does not carry:
 3. `once` does not wait. When the function throws, it releases the key unless `releaseOnError` is `false`, then rethrows.
 4. `lead` makes one attempt at once and then one about every third of its `ttl`, for as long as this replica does not
    lead. A failed attempt is logged and tried again. In an application started with `run()`, a replica that does not lead
-   stops trying before the components are destroyed, and in any other once the service is disposed.
+   stops trying before the components are destroyed, and in any other once the service is disposed. A second `lead` for
+   a key on one lock service, while the first was not stopped, logs a warning.
 
 `Election` is one replica's part in a leader election:
 
@@ -149,7 +150,8 @@ So keep `backendTimeout` below a third of `ttl` when the work calls `lock.extend
 
 The logger writes a record for each lock operation. Routine records are at `debug`, and `trace` for an attempt that found
 the key held. A `warn` is written for each timed-out acquisition, each backend failure, each key granted after its lease
-ran out, each lost lease, each `once` function that outlived its lease and each election callback that fails.
+ran out, each lost lease, each `once` function that outlived its lease, each election callback that fails and each
+second election for a key.
 
 ### Configuration tree
 
@@ -378,15 +380,22 @@ nothing. Listeners run synchronously, and the event for a call reaches them befo
 listener that throws or rejects is logged once per event on the service's logger and never reaches the lock. There is no
 `error` event. Every payload is shared with the service's other subscribers, so read it and never write to it.
 
-| Event       | Payload            | Channel                         | Emitted                                                             |
-| ----------- | ------------------ | ------------------------------- | ------------------------------------------------------------------- |
-| `acquire`   | `AcquireContext`   | `caffeinejs:distlock:acquire`   | When an acquisition settles; tracing channel                        |
-| `withLock`  | `WithLockContext`  | `caffeinejs:distlock:with-lock` | When a `withLock` call settles; tracing channel                     |
-| `once`      | `OnceContext`      | `caffeinejs:distlock:once`      | When a `once` call settles; tracing channel                         |
-| `extend`    | `ExtendContext`    | `caffeinejs:distlock:extend`    | When an extension, background or explicit, settles; tracing channel |
-| `release`   | `ReleaseContext`   | `caffeinejs:distlock:release`   | When a release settles; tracing channel                             |
-| `contended` | `ContendedMessage` | `caffeinejs:distlock:contended` | Each attempt that finds the key held                                |
-| `lost`      | `LostMessage`      | `caffeinejs:distlock:lost`      | A lease this process believed it held is gone                       |
+| Event                | Payload                     | Channel                                   | Emitted                                                             |
+| -------------------- | --------------------------- | ----------------------------------------- | ------------------------------------------------------------------- |
+| `acquire`            | `AcquireContext`            | `caffeinejs:distlock:acquire`             | When an acquisition settles; tracing channel                        |
+| `withLock`           | `WithLockContext`           | `caffeinejs:distlock:with-lock`           | When a `withLock` call settles; tracing channel                     |
+| `once`               | `OnceContext`               | `caffeinejs:distlock:once`                | When a `once` call settles; tracing channel                         |
+| `extend`             | `ExtendContext`             | `caffeinejs:distlock:extend`              | When an extension, background or explicit, settles; tracing channel |
+| `release`            | `ReleaseContext`            | `caffeinejs:distlock:release`             | When a release settles; tracing channel                             |
+| `contended`          | `ContendedMessage`          | `caffeinejs:distlock:contended`           | Each attempt that finds the key held, except one of `lead`          |
+| `lost`               | `LostMessage`               | `caffeinejs:distlock:lost`                | A lease this process believed it held is gone                       |
+| `leadershipAcquired` | `LeadershipAcquiredMessage` | `caffeinejs:distlock:leadership-acquired` | This replica became the leader, before `onAcquired` runs            |
+| `leadershipLost`     | `LeadershipLostMessage`     | `caffeinejs:distlock:leadership-lost`     | This replica stopped leading, before `onLost` runs                  |
+
+Both leadership payloads carry the `leaseID` and the `fencingToken`. The `reason` on `leadershipLost` is `'taken'` or
+`'lapsed'` when the lease was lost, as in `LostReason`, and `'released'` when this replica gives the lock up: its holder
+released it, `Election.stop` was called, `onAcquired` failed or the lock service is disposed. The release only starts
+then, so the key may not be free yet, and a loss the release finds is reported as a `lost` event.
 
 `DIST_LOCK_CHANNELS`, `LockEventMap` and the payload types are exported from `@caffeinejs/distlock/observability`. A
 tracing channel publishes `start`, `end`, `asyncStart` and `asyncEnd` around one context object, and `error` before
@@ -395,7 +404,7 @@ sub-event every call reaches, and by then the context carries its outcome.
 
 | Union            | Values                                                      | Meaning                                                                                                                                                                 |
 | ---------------- | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `AcquireMode`    | `'try'`, `'wait'`, `'once'`                                 | Which call the acquisition came from. `try` is `tryAcquire` or one attempt of `lead`, `wait` is `acquire` or `withLock`, and `once` is the one inside `once`.           |
+| `AcquireMode`    | `'try'`, `'wait'`, `'once'`, `'lead'`                       | Which call the acquisition came from. `try` is `tryAcquire`, `wait` is `acquire` or `withLock`, `once` is the one inside `once`, and `lead` is one attempt of `lead`.   |
 | `AcquireOutcome` | `'acquired'`, `'held'`, `'timeout'`, `'aborted'`, `'error'` | `held` is a single attempt that found the key taken. `timeout` is `acquire` spending its whole `wait`. `aborted` is the caller's signal, or the service being disposed. |
 | `ExtendOutcome`  | `'extended'`, `'lost'`, `'error'`                           | `lost` means the backend no longer holds the key under this lease's holder ID.                                                                                          |
 | `LostReason`     | `'taken'`, `'lapsed'`                                       | `taken`: the backend refused to extend the lease, or no longer had the key for this holder at the release. `lapsed`: it ran out with no renewal confirmed.              |
@@ -435,15 +444,16 @@ Metrics never carry the key itself, because it is chosen per call and may be unb
 A timeout, a backend failure, a lost lease and a function that outran its lease set the span status to `ERROR`; an
 aborted acquisition does not.
 
-| Metric                      | Kind      | Unit        | Attributes                            |
-| --------------------------- | --------- | ----------- | ------------------------------------- |
-| `distlock.acquire.duration` | Histogram | `s`         | `distlock.outcome`, `distlock.mode`   |
-| `distlock.acquire.attempts` | Histogram | `{attempt}` | `distlock.outcome`, `distlock.mode`   |
-| `distlock.hold.duration`    | Histogram | `s`         | `distlock.lapsed`                     |
-| `distlock.contended`        | Counter   | `{attempt}` | None                                  |
-| `distlock.lease.lost`       | Counter   | `{lease}`   | `distlock.reason`, `distlock.renewal` |
-| `distlock.backend.errors`   | Counter   | `{error}`   | `distlock.operation`                  |
-| `distlock.once`             | Counter   | `{call}`    | `distlock.outcome`, `distlock.lapsed` |
+| Metric                      | Kind            | Unit         | Attributes                            |
+| --------------------------- | --------------- | ------------ | ------------------------------------- |
+| `distlock.acquire.duration` | Histogram       | `s`          | `distlock.outcome`, `distlock.mode`   |
+| `distlock.acquire.attempts` | Histogram       | `{attempt}`  | `distlock.outcome`, `distlock.mode`   |
+| `distlock.hold.duration`    | Histogram       | `s`          | `distlock.lapsed`                     |
+| `distlock.contended`        | Counter         | `{attempt}`  | None                                  |
+| `distlock.lease.lost`       | Counter         | `{lease}`    | `distlock.reason`, `distlock.renewal` |
+| `distlock.backend.errors`   | Counter         | `{error}`    | `distlock.operation`                  |
+| `distlock.once`             | Counter         | `{call}`     | `distlock.outcome`, `distlock.lapsed` |
+| `distlock.leading`          | Up-down counter | `{election}` | None                                  |
 
 Every metric also carries `distlock.key.label` when `keyLabel` returns one. `distlock.acquire.attempts` and
 `distlock.contended` count attempts. For `acquire` and `withLock` their pause grows the longer a key stays held, so fewer
@@ -451,5 +461,9 @@ of them are made per second the longer a caller waits. `distlock.acquire.duratio
 for the mode `wait`.
 
 A replica that takes part in an election with `lead` and does not lead makes an attempt about every third of its `ttl`,
-for as long as it follows. Each is an acquisition of its own with the mode `try`, and one that finds the key held counts
-in `distlock.contended`, which carries no mode.
+for as long as it follows. Each is an acquisition of its own with the mode `lead`; one that finds the key held has the
+outcome `held` and does not count in `distlock.contended`.
+
+For one election, `distlock.leading` is 1 while this process leads and 0 otherwise, from its first attempt on. Added up
+over the replicas it is 0 when nobody leads, but a leader that crashed keeps its 1 until the metrics store drops its
+series. `keyLabel` tells several elections apart.

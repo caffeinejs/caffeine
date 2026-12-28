@@ -5,6 +5,8 @@ import {
   type AcquireContext,
   type ContendedMessage,
   type ExtendContext,
+  type LeadershipAcquiredMessage,
+  type LeadershipLostMessage,
   type LostMessage,
   type OnceContext,
   type ReleaseContext,
@@ -22,6 +24,8 @@ export const releaseChannel = tracingChannel<Writable<ReleaseContext>>(DIST_LOCK
 
 const contendedChannel = channel(DIST_LOCK_CHANNELS.contended)
 const lostChannel = channel(DIST_LOCK_CHANNELS.lost)
+const leadershipAcquiredChannel = channel(DIST_LOCK_CHANNELS.leadershipAcquired)
+const leadershipLostChannel = channel(DIST_LOCK_CHANNELS.leadershipLost)
 
 // Runs `fn` inside the tracing channel, or bare when nobody listens: no context is built and no wrapper runs.
 export function traced<C extends object, R>(
@@ -47,5 +51,17 @@ export function publishContended(message: () => ContendedMessage): void {
 export function publishLost(message: () => LostMessage): void {
   if (lostChannel.hasSubscribers) {
     lostChannel.publish(message())
+  }
+}
+
+export function publishLeadershipAcquired(message: () => LeadershipAcquiredMessage): void {
+  if (leadershipAcquiredChannel.hasSubscribers) {
+    leadershipAcquiredChannel.publish(message())
+  }
+}
+
+export function publishLeadershipLost(message: () => LeadershipLostMessage): void {
+  if (leadershipLostChannel.hasSubscribers) {
+    leadershipLostChannel.publish(message())
   }
 }

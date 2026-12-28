@@ -246,7 +246,8 @@ export interface DistLock {
    * {@link Election.stop} as it is destroyed. Disposal also releases the key of the one that leads.
    *
    * Name `key` after the role, such as `"reports:hourly"`, not after an item: it is held or tried for until the election
-   * ends. Call this once for each key and share the election: two calls in one process compete like two replicas.
+   * ends. Call this once for each key and share the election: two calls in one process compete like two replicas, and
+   * the second on one lock service logs a warning.
    *
    * @throws ErrDistLockConfiguration when the key is empty, or `ttl` is not a finite duration above 0.
    */
@@ -303,6 +304,8 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
   // The callers waiting for each key, the one that has waited longest first, so that a lock on it that ends here wakes
   // that one.
   readonly #waiters = new Map<string, Set<Waiter>>()
+  // The elections that were not stopped, so that a second one for a key is warned about.
+  readonly #elections = new Set<LeaseElection>()
   // Aborts when disposal begins: nothing is granted from then on, and the callers waiting to try again wake.
   readonly #disposal = new AbortController()
   // Aborts when this service takes part in no more elections, which is before disposal under an application.
@@ -368,15 +371,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
     const ttl = options.ttl ?? this.options.ttl
     requireTTL(key, ttl)
 
-    return traced(
-      acquireChannel,
-      () => this.#acquireContext(key, 'try', ttl, 0),
-      async ctx => {
-        const lock = await this.#tryAcquire(key, ttl, options.renew !== false, this.#held, options.signal, ctx)
-
-        return typeof lock === 'string' ? undefined : lock
-      },
-    )
+    return this.#tryAcquireTraced(key, 'try', ttl, options.renew !== false, options.signal)
   }
 
   async acquire(key: string, options: AcquireOptions = {}): Promise<Lock> {
@@ -413,12 +408,32 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
     // Here, not left to the attempts: the election swallows what they reject with.
     requireTTL(key, options.ttl ?? this.options.ttl)
 
-    return new LeaseElection(this, this.#clock, key, options, this.#withdrawal.signal)
+    return new LeaseElection(this, this.#clock, key, options, this.#withdrawal.signal, this.#elections, ttl =>
+      this.#tryAcquireTraced(key, 'lead', ttl, true, undefined),
+    )
   }
 
   // Called when the application stops its features: a replica that does not lead by now never will.
   [kWithdraw](): void {
     this.#withdrawal.abort()
+  }
+
+  #tryAcquireTraced(
+    key: string,
+    mode: AcquireMode,
+    ttl: Duration,
+    renew: boolean,
+    signal: AbortSignal | undefined,
+  ): Promise<Lock | undefined> {
+    return traced(
+      acquireChannel,
+      () => this.#acquireContext(key, mode, ttl, 0),
+      async ctx => {
+        const lock = await this.#tryAcquire(key, mode, ttl, renew, this.#held, signal, ctx)
+
+        return typeof lock === 'string' ? undefined : lock
+      },
+    )
   }
 
   #acquireTraced(key: string, options: AcquireOptions, parent?: WithLockContext): Promise<HeldLock> {
@@ -456,6 +471,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
   // The lock joins `live`, which disposal settles.
   async #tryAcquire(
     key: string,
+    mode: AcquireMode,
     ttl: Duration,
     renew: boolean,
     live: Set<HeldLock> | undefined,
@@ -471,7 +487,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
 
     let lock: HeldLock | NotAcquired
     try {
-      lock = await this.#attempt(key, ttl, signal, 1, renew, live)
+      lock = await this.#attempt(key, mode, ttl, signal, 1, renew, live)
     } catch (error) {
       this.#settleAcquire(ctx, key, signal?.aborted === true ? 'aborted' : 'error', 1, started)
       throw error
@@ -537,7 +553,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
         signal?.throwIfAborted()
 
         tally.attempts += 1
-        const lock = await this.#attempt(key, ttl, signal, tally.attempts, renew, this.#held)
+        const lock = await this.#attempt(key, 'wait', ttl, signal, tally.attempts, renew, this.#held)
         if (lock !== 'taken') {
           return lock
         }
@@ -573,6 +589,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
   // The one place the backend is asked for a key.
   async #attempt(
     key: string,
+    mode: AcquireMode,
     ttl: Duration,
     signal: AbortSignal | undefined,
     attempt: number,
@@ -621,7 +638,10 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
 
     if (lease === undefined) {
       this.log.trace({ key, attempt }, 'lock contended')
-      publishContended(() => ({ service: this, key, attempt }))
+      // A follower finds the key held for as long as the election is healthy: its acquire event says so.
+      if (mode !== 'lead') {
+        publishContended(() => ({ service: this, key, attempt }))
+      }
       return 'taken'
     }
 
@@ -710,7 +730,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
         acquireChannel,
         () => this.#acquireContext(key, 'once', ttl, 0, ctx),
         // Only a window that renews has anything for disposal to stop.
-        actx => this.#tryAcquire(key, ttl, renew, renew ? this.#windows : undefined, options.signal, actx),
+        actx => this.#tryAcquire(key, 'once', ttl, renew, renew ? this.#windows : undefined, options.signal, actx),
       )
     } catch (error) {
       this.#settleOnce(ctx, key, 'failed')

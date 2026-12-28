@@ -2,7 +2,7 @@ import { tracingChannel } from 'node:diagnostics_channel'
 
 import { createApplication } from '@caffeinejs/application'
 import { CaffeineIoC } from '@caffeinejs/di'
-import { Millisecond, Minute } from '@caffeinejs/std/duration'
+import { Millisecond, Minute, Second } from '@caffeinejs/std/duration'
 import {
   context,
   diag,
@@ -25,8 +25,10 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import type { DistLockBackend } from '../../backend.js'
 import { FaultyBackend } from '../../backend.testkit.js'
 import { MemoryLockBackend } from '../../backend/memory/index.js'
+import { systemClock, type LockClock } from '../../clock.js'
 import { DistLock } from '../../distlock.js'
 import { DistributedLock } from '../../plugin.js'
+import { ManualClock } from '../../testing/index.js'
 import { DIST_LOCK_CHANNELS } from '../channels.js'
 import { instrumentDistLock, type DistLockInstrumentationOptions } from './otel.js'
 
@@ -51,9 +53,12 @@ afterEach(async () => {
   }
 })
 
-async function newLock(backend: DistLockBackend = new MemoryLockBackend()): Promise<DistLock> {
+async function newLock(
+  backend: DistLockBackend = new MemoryLockBackend(),
+  clock: LockClock = systemClock,
+): Promise<DistLock> {
   const app = createApplication({ container: new CaffeineIoC({ decorators: false }), logger: false }).install(
-    DistributedLock(d => d.backend(backend)),
+    DistributedLock(d => d.backend(backend).clock(clock)),
   )
 
   await app.bootstrap()
@@ -345,6 +350,118 @@ describe('instrumentDistLock metrics', () => {
     expect(await otel.points('distlock.lease.lost')).toEqual([
       expect.objectContaining({ attributes: { 'distlock.reason': 'lapsed', 'distlock.renewal': false }, value: 1 }),
     ])
+  })
+
+  it("records a follower's attempt with the mode lead, and does not count it as contended", async () => {
+    const clock = new ManualClock(0)
+    const backend = new MemoryLockBackend({ clock })
+    const leader = await newLock(backend, clock)
+    const follower = await newLock(backend, clock)
+    leader.lead('reports')
+    await clock.advance(0)
+    const otel = instrument({ service: follower })
+
+    follower.lead('reports')
+    await clock.advance(0)
+
+    expect((await otel.points('distlock.acquire.duration')).map(point => point.attributes)).toEqual([
+      { 'distlock.outcome': 'held', 'distlock.mode': 'lead' },
+    ])
+    expect(
+      otel
+        .spans()
+        .filter(span => span.name === 'distlock.acquire')
+        .map(span => span.attributes['distlock.mode']),
+    ).toEqual(['lead'])
+    expect(await otel.points('distlock.contended')).toEqual([])
+  })
+
+  it('reads 0 in distlock.leading while a replica follows, 1 while it leads and 0 after it stepped down', async () => {
+    const clock = new ManualClock(0)
+    const backend = new MemoryLockBackend({ clock })
+    const leader = await newLock(backend, clock)
+    const follower = await newLock(backend, clock)
+    const otel = instrument({ service: follower, keyLabel: key => key.split(':')[0] })
+    const reading = (value: number) => [
+      expect.objectContaining({ attributes: { 'distlock.key.label': 'reports' }, value }),
+    ]
+
+    const leading = leader.lead('reports:hourly')
+    await clock.advance(0)
+    const following = follower.lead('reports:hourly')
+    await clock.advance(0)
+    expect(await otel.points('distlock.leading')).toEqual(reading(0))
+
+    await leading.stop()
+    await clock.advance(10 * Second)
+    expect(await otel.points('distlock.leading')).toEqual(reading(1))
+    expect((await otel.points('distlock.acquire.duration')).map(point => point.attributes)).toContainEqual({
+      'distlock.outcome': 'acquired',
+      'distlock.mode': 'lead',
+      'distlock.key.label': 'reports',
+    })
+
+    await following.stop()
+    expect(await otel.points('distlock.leading')).toEqual(reading(0))
+  })
+
+  it('reads 0 in distlock.leading for an election no attempt could win', async () => {
+    const clock = new ManualClock(0)
+    const backend = new FaultyBackend()
+    backend.failAcquire = true
+    const lock = await newLock(backend, clock)
+    const otel = instrument({ service: lock })
+
+    lock.lead('reports')
+    await clock.advance(0)
+
+    expect(await otel.points('distlock.leading')).toEqual([expect.objectContaining({ attributes: {}, value: 0 })])
+  })
+
+  it('reads 0 in distlock.leading after a lost lease, and 1 once the replica leads again', async () => {
+    const clock = new ManualClock(0)
+    const backend = new MemoryLockBackend({ clock })
+    const extend = vi.spyOn(backend, 'extend').mockRejectedValue(new Error('backend down'))
+    const lock = await newLock(backend, clock)
+    const otel = instrument({ service: lock })
+    const values = async () => (await otel.points('distlock.leading')).map(point => point.value)
+
+    lock.lead('reports', { ttl: 45 * Second })
+    await clock.advance(0)
+    expect(await values()).toEqual([1])
+    await clock.advance(45 * Second)
+    expect(await values()).toEqual([0])
+
+    extend.mockRestore()
+    await clock.advance(15 * Second)
+    expect(await values()).toEqual([1])
+  })
+
+  it('has no reading of distlock.leading for a key that has no election', async () => {
+    const lock = await newLock()
+    const otel = instrument({ service: lock })
+
+    await lock.tryAcquire('orders')
+    await lock.withLock('stock', () => undefined)
+    await lock.once('jobs', () => undefined)
+
+    expect(await otel.points('distlock.acquire.duration')).toHaveLength(3)
+    expect(await otel.points('distlock.leading')).toEqual([])
+  })
+
+  it('counts each election the process leads in distlock.leading', async () => {
+    const clock = new ManualClock(0)
+    const lock = await newLock(new MemoryLockBackend({ clock }), clock)
+    const otel = instrument({ service: lock })
+    const values = async () => (await otel.points('distlock.leading')).map(point => point.value)
+
+    const election = lock.lead('reports')
+    lock.lead('stock')
+    await clock.advance(0)
+    expect(await values()).toEqual([2])
+
+    await election.stop()
+    expect(await values()).toEqual([1])
   })
 })
 

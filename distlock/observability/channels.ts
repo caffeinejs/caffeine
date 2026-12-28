@@ -8,7 +8,7 @@ import type { DistLock } from '../distlock.js'
  * `acquire`, `withLock`, `once`, `extend` and `release` are tracing channels: subscribe with
  * `tracingChannel(name)` and each call publishes `start`, `end`, `asyncStart` and `asyncEnd` around one context
  * object, with `error` before `asyncEnd` when the call rejects. `asyncEnd` is the one sub-event every call
- * reaches, and by then the context carries its outcome. `contended` and `lost` are plain channels.
+ * reaches, and by then the context carries its outcome. The others are plain channels.
  *
  * Channels are process-wide, so every context names the lock service that published it in `service`.
  */
@@ -20,13 +20,15 @@ export const DIST_LOCK_CHANNELS = {
   release: 'caffeinejs:distlock:release',
   contended: 'caffeinejs:distlock:contended',
   lost: 'caffeinejs:distlock:lost',
+  leadershipAcquired: 'caffeinejs:distlock:leadership-acquired',
+  leadershipLost: 'caffeinejs:distlock:leadership-lost',
 } as const
 
 /**
- * Which call an acquisition came from. `try` is `tryAcquire` or one attempt of `lead`, `wait` is `acquire` or `withLock`,
- * and `once` is the one inside `once`.
+ * Which call an acquisition came from. `try` is `tryAcquire`, `wait` is `acquire` or `withLock`, `once` is the one inside
+ * `once`, and `lead` is one attempt of `lead`.
  */
-export type AcquireMode = 'try' | 'wait' | 'once'
+export type AcquireMode = 'try' | 'wait' | 'once' | 'lead'
 
 /**
  * How an acquisition ended. `held` is a single attempt that found the key taken; `timeout` is `acquire` spending
@@ -128,7 +130,10 @@ export interface ReleaseContext extends LockEventBase, TracedFailure {
   readonly lapsed?: boolean
 }
 
-/** One attempt that found the key held by someone else. */
+/**
+ * One attempt that found the key held by someone else. An attempt of `lead` publishes none: its `acquire` event says
+ * `held`.
+ */
 export interface ContendedMessage extends LockEventBase {
   /** 1-based, within the call that made it. */
   readonly attempt: number
@@ -146,6 +151,24 @@ export interface LostMessage extends LockEventBase {
   readonly renewal: boolean
 }
 
+/** This replica became the leader of an election it takes part in with `lead`. */
+export interface LeadershipAcquiredMessage extends LockEventBase {
+  readonly leaseID: number
+  readonly fencingToken: number
+}
+
+/** This replica stopped leading an election. */
+export interface LeadershipLostMessage extends LockEventBase {
+  readonly leaseID: number
+  readonly fencingToken: number
+  /**
+   * `taken` and `lapsed` say how the lease was lost, as in {@link LostReason}. `released`: this replica gives the lock up,
+   * because its holder released it, `Election.stop` was called, `onAcquired` failed or the lock service is disposed. The
+   * release only starts then: the key may not be free yet, and a loss the release finds is reported as a `lost` event.
+   */
+  readonly reason: LostReason | 'released'
+}
+
 /**
  * What `DistLock.events` emits: each tracing channel's context as it stands at `asyncEnd`, and each plain
  * channel's message, under the same names as {@link DIST_LOCK_CHANNELS}.
@@ -158,4 +181,6 @@ export interface LockEventMap {
   release: [ReleaseContext]
   contended: [ContendedMessage]
   lost: [LostMessage]
+  leadershipAcquired: [LeadershipAcquiredMessage]
+  leadershipLost: [LeadershipLostMessage]
 }
