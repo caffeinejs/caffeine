@@ -8,7 +8,8 @@ export interface Waiter {
 }
 
 // Resolves after `ms`, as soon as one of `signals` aborts, or when `waiter.wake`, if given a waiter, is called: it is
-// set for as long as the pause lasts. Never rejects: the caller looks at what ended it.
+// set for as long as the pause lasts. A pause with a waiter keeps the process alive, because a caller is waiting for its
+// end. Never rejects: the caller looks at what ended it.
 export function sleep(
   clock: LockClock,
   ms: Duration,
@@ -32,7 +33,7 @@ export function sleep(
       resolve()
     }
 
-    const timer = clock.setTimeout(wake, ms)
+    const timer = clock.setTimeout(wake, ms, { ref: waiter !== undefined })
     if (waiter !== undefined) {
       waiter.wake = wake
     }

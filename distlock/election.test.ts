@@ -23,11 +23,13 @@ const TTL = 45 * Second
 const BEAT = 15 * Second
 
 /**
- * One replica's view of a shared {@link ManualClock}: it counts the timers this replica has waiting, and can read a later
- * time than the timers were fired for, as a process whose event loop was blocked does.
+ * One replica's view of a shared {@link ManualClock}: it counts the timers this replica has waiting and those that asked
+ * to keep the process alive, and can read a later time than the timers were fired for, as a process whose event loop was
+ * blocked does.
  */
 class TimerClock implements LockClock {
   offset: Duration = 0
+  refs = 0
 
   readonly #base: ManualClock
   readonly #waiting = new Set<number>()
@@ -44,7 +46,11 @@ class TimerClock implements LockClock {
     return this.#base.now() + this.offset
   }
 
-  setTimeout(callback: () => void, delay: Duration): number {
+  setTimeout(callback: () => void, delay: Duration, options?: { ref?: boolean }): number {
+    if (options?.ref === true) {
+      this.refs += 1
+    }
+
     const id = this.#base.setTimeout(() => {
       this.#waiting.delete(id)
       callback()
@@ -170,6 +176,22 @@ describe('lead', () => {
 
     expect(election.lock).toBe(lock)
     expect(onLost).not.toHaveBeenCalled()
+  })
+
+  it('never asks the clock to keep the process alive, whether it leads or follows', async () => {
+    const { clock, join } = newFleet()
+    const leader = join()
+    const follower = join()
+
+    const election = leader.locks.lead(KEY)
+    await clock.advance(0)
+    follower.locks.lead(KEY)
+    await clock.advance(1 * Minute)
+
+    expect(election.lock?.lost).toBe(false)
+    expect(follower.refused).toHaveBeenCalledTimes(5)
+    expect(leader.clock.refs).toBe(0)
+    expect(follower.clock.refs).toBe(0)
   })
 
   // The worst case: the follower's attempt lands just before the lease of a leader that died runs out.
