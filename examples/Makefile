@@ -57,6 +57,7 @@ example\:petstore-devtools: export CAFFEINE_DEVTOOLS_TARGET__URL ?= http://127.0
 example\:petstore-devtools: export CAFFEINE_DEVTOOLS_SERVER__PORT ?= $(call example_port,PETSTORE_DEVTOOLS_UI,9091)
 example\:petstore-devtools: ## run the devtools UI for a running petstore example (UI at http://127.0.0.1:9091)
 	@npm run build
+	@npm run build:static -w @caffeinejs/devtools-ui
 	@node devtools-ui/dist/main.js
 
 .PHONY: example\:spa-dashboard
