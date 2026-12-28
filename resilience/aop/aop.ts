@@ -1,6 +1,7 @@
 import {
   $aop,
   type AnyClass,
+  type BindingDescriptor,
   type ContextStorage,
   ExecutionContext,
   type JoinPoint,
@@ -19,7 +20,7 @@ import { ANNOTATIONS, Fallback } from './annotations.js'
 import { Attempt, kResilienceAttempt } from './context.js'
 import { kAddFallback, labelOf, type ResilienceKind, type ResilienceRegistry } from './registry.js'
 import { checkClassPresets, stagesOf, woven, wovenMembers } from './stages.js'
-import type { ResilienceTransport } from './transport.js'
+import { ENTRYPOINT_LABELS, type ResilienceTransport } from './transport.js'
 
 type Member = string | symbol
 
@@ -81,12 +82,22 @@ export const RESILIENCE_ASPECT_ORDER = 0
 
 /**
  * Every method that carries a resilience annotation, and every method a class-level one reaches, in every class the
- * container builds.
+ * container builds and every instance a function, a `@Provides` method or a value supplies.
+ *
+ * A request entrypoint, such as a controller, is selected only by the class its binding names.
  */
-export const resiliencePointcut: Pointcut = $aop.pointcut(
-  (_descriptor, cls) => wovenMembers(cls).size > 0,
-  (member, _descriptor, cls) => woven(cls, member),
-)
+export const resiliencePointcut: Pointcut = {
+  ...$aop.pointcut(
+    (descriptor, cls) => isChecked(descriptor, cls) && wovenMembers(cls).size > 0,
+    (member, _descriptor, cls) => woven(cls, member),
+  ),
+  annotations: [...ANNOTATIONS.keys()],
+}
+
+// Start-up checks a request entrypoint by the class its binding names. An instance of another one is left unwoven.
+function isChecked({ key, binding }: BindingDescriptor, cls: AnyClass): boolean {
+  return cls === (binding.type ?? key) || !binding.labels.some(label => ENTRYPOINT_LABELS.includes(label))
+}
 
 // What one method runs through, built once, the first time it is needed. The call is the input.
 type Plan = Operation<unknown, Call>

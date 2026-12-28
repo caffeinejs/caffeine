@@ -42,8 +42,8 @@ export interface IdempotentOptions<A extends unknown[] = never[], R = unknown> {
   codec?: IdempotencyCodec<R>
   /**
    * The instance whose service runs the method, as named in `Idempotency(name, ...)`. Default: the unnamed one. When
-   * idempotency is installed and this instance is not, start-up fails with `ErrIdempotencyConfiguration` for a class the
-   * container builds.
+   * idempotency is installed and this instance is not, start-up fails with `ErrIdempotencyConfiguration`. For a class only
+   * the instance names, such as one a function supplies under a token, resolving the instance fails instead.
    */
   instance?: string
 }
@@ -125,7 +125,7 @@ export function idempotentAspectName(instance: string): NamedToken<IdempotentAsp
 export function idempotentPointcut(instance: string, isInstalled: (instance: string) => boolean): Pointcut {
   const instanceOf = (options: StoredIdempotentOptions): string => options.instance ?? DEFAULT_INSTANCE
 
-  return $aop.pointcut(
+  const selected = $aop.pointcut(
     (_descriptor, cls) => {
       const methods = [...reflect.members(cls, Idempotent)]
       for (const [member, options] of methods) {
@@ -141,6 +141,7 @@ export function idempotentPointcut(instance: string, isInstalled: (instance: str
       return options !== undefined && instanceOf(options) === instance
     },
   )
+  return { ...selected, annotations: [Idempotent] }
 }
 
 function notInstalled(method: string, instance: string): ErrIdempotencyConfiguration {

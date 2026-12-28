@@ -1,8 +1,16 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import { createAnnotation } from './annotations.js'
 import { $aop, type JoinPoint, type MethodAspect, type Pointcut } from './aop.js'
+import type { BindingSpec } from './binding_spec.js'
 import { CaffeineIoC } from './container.js'
+import { Configuration } from './decorators/configuration.js'
+import { Lazy } from './decorators/lazy.js'
+import { Profile } from './decorators/profile.js'
+import { Provides } from './decorators/provides.js'
 import { ErrInvalidAspect } from './errors.js'
+import { $i } from './injection.js'
+import { type InjectionToken, token } from './key.js'
 import { Scopes } from './scope.js'
 
 // An aspect that records each call it advises, by the method's name or by its own `name` when it has one.
@@ -564,5 +572,1284 @@ describe('after its aspect is reset', () => {
     expect(ran).toHaveLength(2)
     expect(ran[0]).toBe(di.get(Recorder))
     expect(ran[1]).toBe(first)
+  })
+})
+
+// The container builds a class it is bound to. Any other instance is supplied: by a function, by a `@Provides` method or
+// as a value. Its binding may name a base of its class, or none, so its own annotations are read from the instance.
+describe('an instance the container did not build', () => {
+  const Audited = createAnnotation.on('method')()
+  const Marked = createAnnotation.on('method')()
+
+  class Payments {
+    @Audited()
+    charge(): string {
+      return 'charged'
+    }
+  }
+
+  // Records `Class.method` for each call an aspect advises, whatever it is built from.
+  function audit(di: CaffeineIoC, pointcut: Pointcut = $aop.annotatedWith(Audited), order = 0): string[] {
+    const seen: string[] = []
+    class Audit implements MethodAspect {
+      around(jp: JoinPoint) {
+        seen.push(`${jp.ctor.name}.${String(jp.methodName)}`)
+        return jp.proceed(...jp.args)
+      }
+    }
+    di.aspect(Audit, t => t.toSelf().pointcuts(pointcut).order(order))
+    return seen
+  }
+
+  const container = () => new CaffeineIoC({ decorators: false })
+  const kPayments = token<Payments>('payments')
+
+  const ways: Array<[string, (t: BindingSpec<Payments>) => unknown]> = [
+    ['toFunction', t => t.toFunction(() => new Payments())],
+    ['toFactory', t => t.toFactory(() => new Payments())],
+    ['toValue', t => t.toValue(new Payments())],
+    ['toAsyncFactory', t => t.toAsyncFactory(async () => new Payments())],
+  ]
+
+  describe('advised by the annotations of its own class', () => {
+    it.each(ways)('advises a class bound under itself with %s, once per call', async (_way, supply) => {
+      const di = container()
+      di.bind(Payments, supply)
+      const seen = audit(di)
+      await di.init()
+
+      expect(di.get(Payments).charge()).toBe('charged')
+      expect(seen).toEqual(['Payments.charge'])
+    })
+
+    it.each(ways)('advises a class bound under a token with %s, once per call', async (_way, supply) => {
+      const di = container()
+      di.bind(kPayments, supply)
+      const seen = audit(di)
+      await di.init()
+
+      expect(di.get(kPayments).charge()).toBe('charged')
+      expect(seen).toEqual(['Payments.charge'])
+    })
+
+    it('advises a subclass that inherits the annotation', async () => {
+      class Refundable extends Payments {}
+      const di = container()
+      di.bind(kPayments, t => t.toFunction(() => new Refundable()))
+      const seen = audit(di)
+      await di.init()
+
+      di.get(kPayments).charge()
+
+      expect(seen).toEqual(['Refundable.charge'])
+    })
+
+    it('advises each class a factory returns in turn', async () => {
+      class Transfers {
+        @Audited()
+        charge(): string {
+          return 'transferred'
+        }
+      }
+      let turn = 0
+      const di = container()
+      di.bind(kPayments, t =>
+        t.toFunction(() => (turn++ % 2 === 0 ? new Payments() : new Transfers())).lifetime(Scopes.TRANSIENT),
+      )
+      const seen = audit(di)
+      await di.init()
+
+      expect([di.get(kPayments), di.get(kPayments), di.get(kPayments)].map(p => p.charge())).toEqual([
+        'charged',
+        'transferred',
+        'charged',
+      ])
+      expect(seen).toEqual(['Payments.charge', 'Transfers.charge', 'Payments.charge'])
+    })
+
+    it('advises an instance bound under a token with $aop.forClass', async () => {
+      const di = container()
+      di.bind(kPayments, t => t.toFunction(() => new Payments()))
+      const seen = audit(di, $aop.forClass(Payments))
+      await di.init()
+
+      di.get(kPayments).charge()
+
+      expect(seen).toEqual(['Payments.charge'])
+    })
+
+    it('tests a pointcut that lists its annotations once per class, not once per instance', async () => {
+      const tested: unknown[] = []
+      const di = container()
+      di.bind(kPayments, t => t.toFunction(() => new Payments()).lifetime(Scopes.TRANSIENT))
+      audit(di, {
+        ...$aop.pointcut((_descriptor, cls) => {
+          tested.push(cls)
+          return cls === Payments
+        }),
+        annotations: [Audited],
+      })
+      await di.init()
+      tested.length = 0
+
+      for (let i = 0; i < 3; i++) {
+        di.get(kPayments)
+      }
+
+      expect(tested).toEqual([Payments])
+    })
+
+    it('does not test a class that carries none of the annotations a pointcut lists', async () => {
+      class Ledger {
+        @Marked()
+        write(): void {}
+      }
+      const kLedger = token<Ledger>('ledger')
+      const di = container()
+      di.bind(kLedger, t => t.toFunction(() => new Ledger()))
+      const seen = audit(di, { ...$aop.pointcut((_descriptor, cls) => cls === Ledger), annotations: [Audited] })
+      await di.init()
+
+      di.get(kLedger).write()
+
+      expect(seen).toEqual([])
+    })
+
+    // A pointcut refuses a class it cannot protect. Remembered as "nothing to weave", the next instance would run bare.
+    it('refuses every instance a pointcut throws for, not only the first', async () => {
+      const refusal = new Error('refused')
+      const di = container()
+      di.bind(kPayments, t => t.toFunction(() => new Payments()).lifetime(Scopes.TRANSIENT))
+      audit(di, {
+        ...$aop.pointcut((_descriptor, cls) => {
+          if (cls === Payments) {
+            throw refusal
+          }
+          return false
+        }),
+        annotations: [Audited],
+      })
+      await di.init()
+
+      const outcomes = [0, 1].map(() => {
+        try {
+          return di.get(kPayments)
+        } catch (error) {
+          return error
+        }
+      })
+
+      expect(outcomes[0]).toBe(refusal)
+      expect(outcomes[1]).toBe(refusal)
+    })
+  })
+
+  describe('added to what the class its binding names asks for', () => {
+    class Gateway {
+      @Audited()
+      charge(): string {
+        return 'charged'
+      }
+    }
+    class PlainStripe extends Gateway {}
+    class Stripe extends Gateway {
+      @Audited()
+      capture(): string {
+        return 'captured'
+      }
+    }
+
+    @Configuration()
+    @Profile('aop-supplied-plain')
+    class PlainConfig {
+      @Provides(Gateway)
+      gateway(): Gateway {
+        return new PlainStripe()
+      }
+    }
+    void PlainConfig
+
+    @Configuration()
+    @Profile('aop-supplied-annotated')
+    class AnnotatedConfig {
+      @Provides(Gateway)
+      gateway(): Gateway {
+        return new Stripe()
+      }
+    }
+    void AnnotatedConfig
+
+    it('keeps the join point of a method the named class annotates', async () => {
+      const di = new CaffeineIoC({ profiles: ['aop-supplied-plain'] })
+      const seen = audit(di)
+      await di.init()
+
+      di.get(Gateway).charge()
+
+      expect(seen).toEqual(['Gateway.charge'])
+    })
+
+    it('adds the methods only the instance’s class annotates', async () => {
+      const di = new CaffeineIoC({ profiles: ['aop-supplied-annotated'] })
+      const seen = audit(di)
+      await di.init()
+
+      const gateway = di.get(Gateway) as Stripe
+      gateway.charge()
+      gateway.capture()
+
+      expect(seen).toEqual(['Gateway.charge', 'Stripe.capture'])
+    })
+
+    it('runs added aspects in their order among the others', async () => {
+      class Base {
+        @Audited()
+        run(): void {}
+      }
+      class Extended extends Base {
+        @Marked()
+        override run(): void {}
+      }
+      const order: string[] = []
+      const named = (name: string) =>
+        class implements MethodAspect {
+          before() {
+            order.push(name)
+          }
+        }
+      const di = container()
+      di.bind(Base, t => t.toFunction(() => new Extended()))
+      di.aspect(named('third'), t => t.toSelf().pointcuts($aop.forClass(Base)).order(3))
+      di.aspect(named('first'), t => t.toSelf().pointcuts($aop.annotatedWith(Marked)).order(1))
+      di.aspect(named('second'), t => t.toSelf().pointcuts($aop.annotatedWith(Audited)).order(2))
+      await di.init()
+
+      di.get(Base).run()
+
+      expect(order).toEqual(['first', 'second', 'third'])
+    })
+
+    it('names the class in the join point of $aop.forClass on a factory binding', async () => {
+      const di = container()
+      di.bind(Gateway, t => t.toFunction(() => new Gateway()))
+      const seen = audit(di, $aop.forClass(Gateway))
+      await di.init()
+
+      di.get(Gateway).charge()
+
+      expect(seen).toEqual(['Gateway.charge'])
+    })
+  })
+
+  describe('reached through more than one binding', () => {
+    it('advises a class bound twice once per call', async () => {
+      const kSecond = token<Payments>('second')
+      const di = container()
+      di.bind(kPayments, t => t.toClass(Payments))
+      di.bind(kSecond, t => t.toClass(Payments))
+      const seen = audit(di)
+      await di.init()
+
+      di.get(kPayments).charge()
+
+      expect(seen).toEqual(['Payments.charge'])
+    })
+
+    it('starts and advises once when a class has a factory and a token its class', async () => {
+      const di = container()
+      di.bind(kPayments, t => t.toClass(Payments))
+      di.bind(Payments, t => t.toFunction(() => new Payments()))
+      const seen = audit(di)
+      await di.init()
+
+      di.get(Payments).charge()
+
+      expect(seen).toEqual(['Payments.charge'])
+    })
+
+    it('advises an instance once when a token hands on that of a class', async () => {
+      const di = container()
+      di.bind(Payments, t => t.toFunction(() => new Payments()))
+      di.bind(kPayments, t => t.toFunction(payments => payments, [Payments]))
+      const seen = audit(di)
+      await di.init()
+
+      di.get(kPayments).charge()
+
+      expect(seen).toEqual(['Payments.charge'])
+    })
+
+    it('advises once a class that freezes itself when a token hands it on', async () => {
+      class Sealed extends Payments {
+        constructor() {
+          super()
+          Object.freeze(this)
+        }
+      }
+      const di = container()
+      di.bind(Sealed, t => t.toSelf())
+      di.bind(kPayments, t => t.toFunction(sealed => sealed, [Sealed]))
+      const seen = audit(di)
+      await di.init()
+
+      di.get(kPayments).charge()
+
+      expect(seen).toEqual(['Sealed.charge'])
+    })
+
+    // The token resolves first and is advised by annotation alone; what the class key asks for must still join.
+    // What a function hands on is then a stand-in: reading it would resolve the class, which here waits for the token.
+    it('starts when a token hands on a deferred class that is injected with that token', async () => {
+      class Orders extends Payments {
+        constructor(readonly gateway: { charge(): string }) {
+          super()
+        }
+      }
+      const kGateway = token<Payments>('gateway')
+      const di = container()
+      di.bind(Orders, t => t.toSelf([kGateway]))
+      di.bind(kGateway, t => t.toFunction((orders: Payments) => orders, [$i.defer(() => Orders)]))
+      const seen = audit(di)
+      await di.init()
+
+      expect(di.get(kGateway).charge()).toBe('charged')
+      expect(seen).toEqual(['Orders.charge'])
+    })
+
+    it.each<[string, (t: BindingSpec<Payments>) => unknown]>([
+      ['the container builds', t => t.toClass(Payments)],
+      ['a function supplies', t => t.toFunction(() => new Payments())],
+    ])('advises once an instance %s when a token hands it on deferred', async (_name, supply) => {
+      const di = container()
+      di.bind(Payments, supply as never)
+      di.bind(kPayments, t => t.toFunction(payments => payments, [$i.defer(() => Payments)]))
+      const seen = audit(di)
+      await di.init()
+
+      di.get(kPayments).charge()
+      di.get(Payments).charge()
+
+      expect(seen).toEqual(['Payments.charge', 'Payments.charge'])
+    })
+
+    // `$aop.forClass` already reaches the instance through the class key that hands it on.
+    it('advises once an instance its class key hands on deferred', async () => {
+      const di = container()
+      di.bind(kPayments, t => t.toFunction(() => new Payments()))
+      di.bind(Payments, t => t.toFunction(payments => payments, [$i.defer(() => kPayments)]))
+      const seen = audit(di, $aop.forClass(Payments))
+      await di.init()
+
+      di.get(Payments).charge()
+      di.get(kPayments).charge()
+
+      expect(seen).toEqual(['Payments.charge', 'Payments.charge'])
+    })
+
+    it('advises once an instance handed on deferred by its class key, then by a token', async () => {
+      const kAlias = token<Payments>('alias')
+      const di = container()
+      di.bind(kPayments, t => t.toFunction(() => new Payments()).lazy())
+      di.bind(Payments, t => t.toFunction(payments => payments, [$i.defer(() => kPayments)]).lazy())
+      di.bind(kAlias, t => t.toFunction(payments => payments, [kPayments]).lazy())
+      const seen = audit(di, $aop.forClass(Payments))
+      await di.init()
+
+      di.get(Payments).charge()
+      di.get(kAlias).charge()
+      di.get(Payments).charge()
+
+      expect(seen).toEqual(['Payments.charge', 'Payments.charge', 'Payments.charge'])
+    })
+
+    it('keeps the aspects of both classes when a key names another class for a deferred instance', async () => {
+      class Gateway {}
+      const seen: string[] = []
+      const di = container()
+      di.bind(Payments, t => t.toFunction(() => new Payments()))
+      di.bind(Gateway, t => t.toFunction(payments => payments, [$i.defer(() => Payments)]))
+      for (const [name, cls] of Object.entries({ Gateway, Payments })) {
+        class Named implements MethodAspect {
+          before() {
+            seen.push(name)
+          }
+        }
+        di.aspect(Named, t => t.toSelf().pointcuts($aop.forClass(cls)))
+      }
+      await di.init()
+
+      ;(di.get(Gateway) as Payments).charge()
+
+      expect(seen).toEqual(['Gateway', 'Payments'])
+    })
+
+    it('still adds the aspects of a second binding to an instance a first one advised', async () => {
+      const di = container()
+      di.bind(kPayments, t => t.toValue(new Payments()))
+      di.bind(Gate, t => t.toFunction(payments => payments as unknown as Gate, [kPayments]))
+      const annotated = audit(di)
+      const targeted = audit(di, $aop.forClass(Gate))
+      await di.init()
+      di.get(kPayments)
+
+      ;(di.get(Gate) as unknown as Payments).charge()
+
+      expect(annotated).toEqual(['Payments.charge'])
+      expect(targeted).toEqual(['Gate.charge'])
+    })
+
+    class Gate {
+      charge(): string {
+        return 'gate'
+      }
+    }
+  })
+
+  // An aspect may be built from an async binding resolved after what it advises.
+  describe('before its aspect exists', () => {
+    const kPool = token<{ readonly open: boolean }>('pool')
+
+    class Audit implements MethodAspect {
+      static seen: string[] = []
+
+      constructor(readonly dependency: unknown) {}
+
+      before(jp: JoinPoint) {
+        Audit.seen.push(String(jp.methodName))
+      }
+    }
+
+    function auditWith<T>(di: CaffeineIoC, dependency: InjectionToken<T>): string[] {
+      Audit.seen = []
+      di.aspect(Audit, t => t.toSelf([dependency]).pointcuts($aop.annotatedWith(Audited)))
+      return Audit.seen
+    }
+
+    it('starts with an async instance whose aspect needs a later async binding, and advises it', async () => {
+      const di = container()
+      di.bind(kPayments, t => t.toAsyncFactory(async () => new Payments()))
+      di.bind(kPool, t => t.toAsyncFactory(async () => ({ open: true })))
+      const seen = auditWith(di, kPool)
+      await di.init()
+
+      di.get(kPayments).charge()
+
+      expect(seen).toEqual(['charge'])
+    })
+
+    it('runs a call made while the aspect waits for an async binding, unadvised', async () => {
+      const kWarmup = token<string>('warmup')
+      const di = container()
+      di.bind(kPayments, t => t.toFunction(() => new Payments()))
+      di.bind(kWarmup, t => t.toAsyncFactory(async payments => payments.charge(), [kPayments]))
+      di.bind(kPool, t => t.toAsyncFactory(async () => ({ open: true })))
+      const seen = auditWith(di, kPool)
+      await di.init()
+      const early = [...seen]
+
+      di.get(kPayments).charge()
+
+      expect(di.get(kWarmup)).toBe('charged')
+      expect(early).toEqual([])
+      expect(seen).toEqual(['charge'])
+    })
+  })
+
+  // An aspect that saves what it saw through an instance its own annotation is on would call itself without end if it
+  // advised that instance.
+  describe('that its aspect depends on', () => {
+    class Trail {
+      readonly saved: string[] = []
+
+      @Audited()
+      async save(entry: string): Promise<void> {
+        await Promise.resolve()
+        this.saved.push(entry)
+      }
+    }
+    class Archive {
+      constructor(readonly trail: Trail) {}
+    }
+    const kTrail = token<Trail>('trail')
+
+    const reaches: Array<[string, unknown, (dep: any) => Trail]> = [
+      ['injected', Trail, dep => dep],
+      ['injected through a second key', kTrail, dep => dep],
+      ['taken from a provider', $i.provide(Trail), dep => dep.get()],
+      ['taken from a provider of a second key', $i.provide(kTrail), dep => dep.get()],
+      ['injected once it is first used', $i.defer(() => Trail), dep => dep],
+      ['injected in what the aspect injects', Archive, dep => dep.trail],
+      ['collected with others', $i.allOf(Trail), dep => dep[0]],
+    ]
+
+    it.each(reaches)('is left alone by it, and everything else advised: %s', async (_name, dependency, find) => {
+      class Audit implements MethodAspect {
+        constructor(readonly dep: unknown) {}
+
+        async around(jp: JoinPoint) {
+          const result = await jp.proceed(...jp.args)
+          await Promise.resolve()
+          await find(this.dep).save(String(jp.methodName))
+          return result
+        }
+      }
+      const di = container()
+      di.bind(Trail, t => t.toFunction(() => new Trail()))
+      di.bind(kTrail, t => t.toFunction(own => own, [Trail]))
+      di.bind(Archive, t => t.toSelf([Trail]))
+      di.bind(kPayments, t => t.toFunction(() => new Payments()))
+      di.aspect(Audit, t => t.toSelf([dependency] as never).pointcuts($aop.annotatedWith(Audited)))
+      await di.init()
+
+      await di.get(kPayments).charge()
+      await di.get(Trail).save('by hand')
+      await di.get(kTrail).save('by hand, second key')
+
+      expect(di.get(Trail).saved).toEqual(['charge', 'by hand', 'by hand, second key'])
+    })
+
+    @Configuration([kTrail])
+    @Profile('aop-supplied-archive')
+    class ArchiveConfig {
+      constructor(readonly trail: Trail) {}
+
+      @Provides(Archive)
+      archive(): Archive {
+        return new Archive(this.trail)
+      }
+    }
+    void ArchiveConfig
+
+    it('is left alone when a configuration class hands it to what the aspect injects', async () => {
+      class Audit implements MethodAspect {
+        constructor(readonly archive: Archive) {}
+
+        before() {
+          void this.archive.trail.save('by the aspect')
+        }
+      }
+      const di = new CaffeineIoC({ profiles: ['aop-supplied-archive'] })
+      di.bind(kTrail, t => t.toFunction(() => new Trail()))
+      di.aspect(Audit, t => t.toSelf([Archive]).pointcuts($aop.annotatedWith(Audited)))
+      await di.init()
+
+      await di.get(kTrail).save('by hand')
+
+      expect(di.get(kTrail).saved).toEqual(['by hand'])
+    })
+
+    it('is left alone when the aspect receives it in a property', async () => {
+      class Audit implements MethodAspect {
+        trail!: Trail
+
+        before() {
+          void this.trail.save('by the aspect')
+        }
+      }
+      const di = container()
+      di.bind(kTrail, t => t.toFunction(() => new Trail()))
+      di.aspect(Audit, t => t.toSelf().injectProperty('trail', kTrail).pointcuts($aop.annotatedWith(Audited)))
+      await di.init()
+
+      await di.get(kTrail).save('by hand')
+
+      expect(di.get(kTrail).saved).toEqual(['by hand'])
+    })
+
+    it('is left alone when the aspect injects it as a field of an object', async () => {
+      class Audit implements MethodAspect {
+        constructor(readonly tools: { readonly trail: Trail }) {}
+
+        before() {
+          void this.tools.trail.save('by the aspect')
+        }
+      }
+      const di = container()
+      di.bind(kTrail, t => t.toFunction(() => new Trail()))
+      di.aspect(Audit, t => t.toSelf([$i.object({ trail: kTrail })]).pointcuts($aop.annotatedWith(Audited)))
+      await di.init()
+
+      await di.get(kTrail).save('by hand')
+
+      expect(di.get(kTrail).saved).toEqual(['by hand'])
+    })
+
+    it('is left alone when a key the aspect does not depend on supplied it first', async () => {
+      const trail = new Trail()
+      class Audit implements MethodAspect {
+        constructor(readonly own: Trail) {}
+
+        async before(jp: JoinPoint) {
+          await this.own.save(String(jp.methodName))
+        }
+      }
+      const di = container()
+      di.bind(kTrail, t => t.toFunction(() => trail))
+      di.bind(Trail, t => t.toFunction(() => trail))
+      di.aspect(Audit, t => t.toSelf([Trail]).pointcuts($aop.annotatedWith(Audited)))
+      await di.init()
+
+      di.get(Trail)
+      await di.get(kTrail).save('by hand')
+
+      expect(trail.saved).toEqual(['by hand'])
+    })
+
+    it('is still advised by the other aspects its class asks for', async () => {
+      const seen: string[] = []
+      class Both {
+        @Audited()
+        @Marked()
+        note(): void {}
+      }
+      class OnAudited implements MethodAspect {
+        constructor(readonly both: Both) {}
+
+        before() {
+          seen.push('audited')
+        }
+      }
+      class OnMarked implements MethodAspect {
+        before() {
+          seen.push('marked')
+        }
+      }
+      const di = container()
+      di.bind(Both, t => t.toFunction(() => new Both()))
+      di.aspect(OnAudited, t => t.toSelf([Both]).pointcuts($aop.annotatedWith(Audited)))
+      di.aspect(OnMarked, t => t.toSelf().pointcuts($aop.annotatedWith(Marked)))
+      await di.init()
+
+      di.get(Both).note()
+
+      expect(seen).toEqual(['marked'])
+    })
+
+    // Called, the class the container builds never returns: the aspect saves through it, and advises that too.
+    it('is spared an aspect that already calls itself through a class the container builds', async () => {
+      class Audit implements MethodAspect {
+        constructor(readonly trail: { get(): Trail }) {}
+
+        before(jp: JoinPoint) {
+          void this.trail.get().save(String(jp.methodName))
+        }
+      }
+      const di = container()
+      di.bind(Trail, t => t.toSelf())
+      di.bind(kPayments, t => t.toFunction(() => new Payments()))
+      di.aspect(Audit, t => t.toSelf([$i.provide(Trail)]).pointcuts($aop.annotatedWith(Audited)))
+      await di.init()
+
+      expect(di.get(kPayments).charge()).toBe('charged')
+    })
+
+    class Metrics {
+      count(_name: string): void {}
+    }
+
+    // Both cover the class they call, and neither ever calls itself: one by its pointcut, one by its hook.
+    it.each([
+      ['selects another method', $aop.methodHasPrefix('find'), () => false],
+      ['skips the call in its hook', undefined, (jp: JoinPoint) => jp.ctor === Metrics],
+    ])('is advised by an aspect that another one advises, which %s', async (_name, methods, skips) => {
+      const seen: string[] = []
+      class Ledger {
+        add(entry: string): void {
+          seen.push(entry)
+        }
+      }
+      class Audit implements MethodAspect {
+        constructor(readonly ledger: Ledger) {}
+
+        before(jp: JoinPoint) {
+          this.ledger.add(String(jp.methodName))
+        }
+      }
+      class Trace implements MethodAspect {
+        constructor(readonly metrics: { get(): Metrics }) {}
+
+        before(jp: JoinPoint) {
+          if (!skips(jp)) {
+            this.metrics.get().count(String(jp.methodName))
+          }
+        }
+      }
+      const di = container()
+      di.bind(Metrics, t => t.toSelf())
+      di.bind(Ledger, t => t.toSelf())
+      di.bind(kPayments, t => t.toFunction(() => new Payments()))
+      di.aspect(Audit, t => t.toSelf([Ledger]).pointcuts($aop.annotatedWith(Audited)))
+      di.aspect(Trace, t =>
+        t
+          .toSelf([$i.provide(Metrics)])
+          .pointcuts($aop.pointcut((_d, cls) => cls === Metrics || cls === Ledger, methods)),
+      )
+      await di.init()
+
+      di.get(kPayments).charge()
+
+      expect(seen).toEqual(['charge'])
+    })
+
+    class Gateway {
+      charge(): void {}
+    }
+    const kOwnGateway = token<Gateway>('own-gateway')
+
+    @Configuration()
+    @Profile('aop-supplied-handed-on')
+    class HandedOnConfig {
+      @Provides(Gateway, [kOwnGateway])
+      gateway(own: Gateway): Gateway {
+        return own
+      }
+    }
+    void HandedOnConfig
+
+    @Configuration()
+    @Profile('aop-supplied-handed-on-late')
+    class HandedOnLateConfig {
+      @Provides(Gateway, [kOwnGateway])
+      @Lazy()
+      gateway(own: Gateway): Gateway {
+        return own
+      }
+    }
+    void HandedOnLateConfig
+
+    // The class key hands on the very object the token supplies, so the advice of the class reaches the token too.
+    it.each([
+      ['before the first call', 'aop-supplied-handed-on', ['gateway']],
+      ['after a first call', 'aop-supplied-handed-on-late', ['index', 'gateway']],
+    ])('ends when a second key brings, %s, the advice that leads back to the aspect', async (_when, profile, calls) => {
+      class Index {
+        @Audited()
+        note(): void {}
+      }
+      const kIndex = token<Index>('index')
+      const seen: string[] = []
+      class OnGateway implements MethodAspect {
+        constructor(readonly index: { get(): Index }) {}
+
+        before() {
+          seen.push('gateway')
+          this.index.get().note()
+        }
+      }
+      class OnIndex implements MethodAspect {
+        constructor(readonly own: { get(): Gateway }) {}
+
+        before() {
+          seen.push('index')
+          this.own.get().charge()
+        }
+      }
+      const di = new CaffeineIoC({ profiles: [profile] })
+      di.bind(kIndex, t => t.toFunction(() => new Index()))
+      di.bind(kOwnGateway, t => t.toFunction(() => new Gateway()))
+      di.aspect(OnGateway, t => t.toSelf([$i.provide(kIndex)]).pointcuts($aop.pointcut($aop.matchClass(Gateway))))
+      di.aspect(OnIndex, t => t.toSelf([$i.provide(kOwnGateway)]).pointcuts($aop.annotatedWith(Audited)))
+      await di.init()
+
+      di.get(kIndex).note()
+      di.get(Gateway).charge()
+
+      expect(seen).toEqual(calls)
+    })
+
+    // What an instance is built from is not the instance: the aspect may use that too.
+    it('is told apart from what a function is injected with to build it', async () => {
+      class Log {
+        write(): void {}
+      }
+      const kLog = token<Log>('log')
+      const seen: string[] = []
+      class Audit implements MethodAspect {
+        constructor(readonly log: Log) {}
+
+        before(jp: JoinPoint) {
+          this.log.write()
+          seen.push(String(jp.methodName))
+        }
+      }
+      const di = container()
+      di.bind(kLog, t => t.toFunction(() => new Log()))
+      di.bind(Payments, t => t.toFunction(() => new Payments(), [kLog]))
+      di.bind(kPayments, t => t.toFunction(() => new Payments(), [kLog]))
+      di.aspect(Audit, t => t.toSelf([kLog]).pointcuts($aop.annotatedWith(Audited)))
+      await di.init()
+
+      di.get(Payments).charge()
+      di.get(kPayments).charge()
+
+      expect(seen).toEqual(['charge', 'charge'])
+    })
+
+    it('ends when two aspects each inject what the other advises', async () => {
+      const calls: string[] = []
+      class Left {
+        @Audited()
+        note(): void {
+          calls.push('left')
+        }
+      }
+      class Right {
+        @Marked()
+        note(): void {
+          calls.push('right')
+        }
+      }
+      class OnAudited implements MethodAspect {
+        constructor(readonly right: Right) {}
+
+        before() {
+          this.right.note()
+        }
+      }
+      class OnMarked implements MethodAspect {
+        constructor(readonly left: Left) {}
+
+        before() {
+          this.left.note()
+        }
+      }
+      const di = container()
+      di.bind(Left, t => t.toFunction(() => new Left()))
+      di.bind(Right, t => t.toFunction(() => new Right()))
+      di.aspect(OnAudited, t => t.toSelf([Right]).pointcuts($aop.annotatedWith(Audited)))
+      di.aspect(OnMarked, t => t.toSelf([Left]).pointcuts($aop.annotatedWith(Marked)))
+      await di.init()
+
+      di.get(Left).note()
+      const fromLeft = calls.splice(0)
+      di.get(Right).note()
+
+      expect(fromLeft).toEqual(['right', 'left'])
+      expect(calls).toEqual(['right'])
+    })
+  })
+
+  // No injection tells that the aspect uses the instance, so it is advised like any other.
+  describe('that a hook of its aspect gets from the container', () => {
+    class Trail {
+      @Audited()
+      save(): void {}
+    }
+
+    async function auditedBy(hooks: (trail: () => Trail) => MethodAspect): Promise<CaffeineIoC> {
+      const di = container()
+      class AuditAspect {}
+      Object.assign(
+        AuditAspect.prototype,
+        hooks(() => di.get(Trail)),
+      )
+      di.bind(Trail, t => t.toFunction(() => new Trail()))
+      di.bind(kPayments, t => t.toFunction(() => new Payments()))
+      di.aspect(AuditAspect as new () => MethodAspect, t => t.toSelf().pointcuts($aop.annotatedWith(Audited)))
+      await di.init()
+      return di
+    }
+
+    const endless: Array<[string, (trail: () => Trail) => MethodAspect]> = [
+      ['before', trail => ({ before: () => trail().save() })],
+      ['before, async', trail => ({ before: async () => trail().save() })],
+      [
+        'around',
+        trail => ({
+          around: jp => {
+            const result = jp.proceed(...jp.args)
+            trail().save()
+            return result
+          },
+        }),
+      ],
+      ['afterReturn', trail => ({ afterReturn: () => trail().save() })],
+    ]
+
+    it.each(endless)('refuses a call that would never end, naming both: %s', async (_name, hooks) => {
+      const di = await auditedBy(hooks)
+
+      const outcome = (async () => di.get(kPayments).charge())()
+
+      await expect(outcome).rejects.toThrow(ErrInvalidAspect)
+      await expect(outcome).rejects.toThrow('Trail.save')
+      await expect(outcome).rejects.toThrow('AuditAspect')
+    })
+
+    // The guard stops the hook at `save`, and `save` brings it back through a second method the aspect advises.
+    it('refuses a call that would never end through a method of the instance the hook calls', async () => {
+      class Journal {
+        @Audited()
+        save(): void {
+          this.write()
+        }
+
+        @Audited()
+        write(): void {}
+      }
+      const kJournal = token<Journal>('journal')
+      class AuditAspect implements MethodAspect {
+        before(jp: JoinPoint) {
+          if (jp.methodName !== 'save') {
+            di.get(kJournal).save()
+          }
+        }
+      }
+      const di = container()
+      di.bind(kJournal, t => t.toFunction(() => new Journal()))
+      di.bind(kPayments, t => t.toFunction(() => new Payments()))
+      di.aspect(AuditAspect, t => t.toSelf().pointcuts($aop.annotatedWith(Audited)))
+      await di.init()
+
+      expect(() => di.get(kPayments).charge()).toThrow(ErrInvalidAspect)
+    })
+
+    // `after` also runs when `before` throws: tried again at each level, a refusal would double the calls 100 times.
+    it('refuses at once when both the before and the after hook call it', async () => {
+      let hooks = 0
+      let stopped = false
+      const di = await auditedBy(trail => {
+        const save = () => {
+          stopped ||= ++hooks > 10_000
+          if (!stopped) {
+            trail().save()
+          }
+        }
+        return { before: save, after: save }
+      })
+
+      expect(() => di.get(kPayments).charge()).toThrow(ErrInvalidAspect)
+      expect(stopped).toBe(false)
+    })
+
+    it('lets a hook that stops call what it advises 100 levels deep, and no deeper', async () => {
+      let left = 0
+      const di = await auditedBy(trail => ({
+        before() {
+          if (left > 0) {
+            left--
+            trail().save()
+          }
+        },
+      }))
+
+      left = 99
+      di.get(Trail).save()
+      const after = left
+      left = 100
+
+      expect(after).toBe(0)
+      expect(() => di.get(Trail).save()).toThrow(ErrInvalidAspect)
+    })
+
+    it('runs the hook that stops by itself, and again after a refused call', async () => {
+      const seen: string[] = []
+      let guarded = false
+      const di = await auditedBy(trail => ({
+        before(jp) {
+          seen.push(String(jp.methodName))
+          if (!guarded || jp.methodName !== 'save') {
+            trail().save()
+          }
+        },
+      }))
+      expect(() => di.get(kPayments).charge()).toThrow(ErrInvalidAspect)
+      seen.length = 0
+      guarded = true
+
+      expect(di.get(kPayments).charge()).toBe('charged')
+      expect(seen).toEqual(['charge', 'save'])
+    })
+  })
+
+  it('runs the rebuilt aspect in an instance created after its aspect was reset, and the old one in an earlier', async () => {
+    const ran: number[] = []
+    let built = 0
+    class Audit implements MethodAspect {
+      readonly id = ++built
+
+      before() {
+        ran.push(this.id)
+      }
+    }
+    const di = container()
+    di.bind(kPayments, t => t.toFunction(() => new Payments()).lifetime(Scopes.TRANSIENT))
+    di.aspect(Audit, t => t.toSelf().pointcuts($aop.annotatedWith(Audited)))
+    await di.init()
+    const earlier = di.get(kPayments)
+    earlier.charge()
+
+    await di.resetInstance(Audit)
+    const later = di.get(kPayments)
+    const builtAtResolution = built
+    later.charge()
+    earlier.charge()
+
+    expect(ran).toEqual([1, 2, 1])
+    expect(builtAtResolution).toBe(1)
+  })
+
+  it('advises every level of a method that calls itself deeply', async () => {
+    class Tree {
+      @Audited()
+      depth(left: number): number {
+        return left === 0 ? 0 : 1 + this.depth(left - 1)
+      }
+    }
+    const di = container()
+    di.bind(Tree, t => t.toFunction(() => new Tree()))
+    const seen = audit(di)
+    await di.init()
+
+    expect(di.get(Tree).depth(300)).toBe(300)
+    expect(seen).toHaveLength(301)
+  })
+
+  it('advises any number of calls in flight at once', async () => {
+    class Slow {
+      @Audited()
+      async run(): Promise<string> {
+        await Promise.resolve()
+        return 'done'
+      }
+    }
+    let started = 0
+    class Waiting implements MethodAspect {
+      async around(jp: JoinPoint) {
+        started++
+        await Promise.resolve()
+        return jp.proceed(...jp.args)
+      }
+    }
+    const di = container()
+    di.bind(Slow, t => t.toFunction(() => new Slow()))
+    di.aspect(Waiting, t => t.toSelf().pointcuts($aop.annotatedWith(Audited)))
+    await di.init()
+
+    const results = await Promise.all(Array.from({ length: 1000 }, () => di.get(Slow).run()))
+
+    expect(new Set(results)).toEqual(new Set(['done']))
+    expect(started).toBe(1000)
+  })
+
+  it('advises a call its method makes to another advised instance, and calls made meanwhile', async () => {
+    class Outer {
+      constructor(readonly inner: Payments) {}
+
+      @Audited()
+      async run(): Promise<string> {
+        await Promise.resolve()
+        return this.inner.charge()
+      }
+    }
+    const di = container()
+    di.bind(kPayments, t => t.toFunction(() => new Payments()))
+    di.bind(Outer, t => t.toFunction(payments => new Outer(payments), [kPayments]))
+    const seen = audit(di)
+    await di.init()
+
+    const running = di.get(Outer).run()
+    di.get(kPayments).charge()
+
+    expect(await running).toBe('charged')
+    expect(seen).toEqual(['Outer.run', 'Payments.charge', 'Payments.charge'])
+  })
+
+  // A value belongs to whoever made it: a test, a second application, or the code that keeps a reference to it.
+  describe('a value its owner keeps', () => {
+    it('leaves a spy set before resolution a spy, which sees each call', async () => {
+      const payments = new Payments()
+      vi.spyOn(payments, 'charge').mockReturnValue('stubbed')
+      const di = container()
+      di.bind(Payments, t => t.toValue(payments))
+      const seen = audit(di)
+      await di.init()
+
+      expect(di.get(Payments)).toBe(payments)
+      expect(di.get(Payments).charge()).toBe('stubbed')
+      expect(payments.charge).toHaveBeenCalledTimes(1)
+      expect(seen).toEqual(['Payments.charge'])
+    })
+
+    it('runs the aspects of the application that supplies it now, not those of one that closed', async () => {
+      const payments = new Payments()
+      const first = container()
+      first.bind(Payments, t => t.toValue(payments))
+      const before = audit(first)
+      await first.init()
+      await first.dispose()
+
+      const second = container()
+      second.bind(Payments, t => t.toValue(payments))
+      const after = audit(second)
+      await second.init()
+      second.get(Payments).charge()
+
+      expect(before).toEqual([])
+      expect(after).toEqual(['Payments.charge'])
+    })
+
+    it('is left alone once its application closed', async () => {
+      const payments = new Payments()
+      const di = container()
+      di.bind(Payments, t => t.toValue(payments))
+      const seen = audit(di)
+      await di.init()
+      await di.dispose()
+
+      expect(payments.charge()).toBe('charged')
+      expect(seen).toEqual([])
+    })
+  })
+
+  // What nothing asked an aspect for stays out of its reach, however broad the pointcut: a logger, a list, a double.
+  describe('left alone', () => {
+    it('is not selected by a pointcut that lists no annotation, even when its class carries one', async () => {
+      class Log {
+        @Marked()
+        info(): void {}
+      }
+      class Service {
+        run(): string {
+          return 'ran'
+        }
+      }
+      const kLog = token<Log>('log')
+      const seen: string[] = []
+      class Everything implements MethodAspect {
+        before(jp: JoinPoint) {
+          seen.push(String(jp.methodName))
+        }
+      }
+      const di = container()
+      di.bind(Log, t => t.toValue(new Log()))
+      di.bind(kLog, t => t.toFunction(() => new Log()))
+      di.bind(Service, t => t.toSelf())
+      di.aspect(Everything, t => t.toSelf().pointcuts($aop.pointcut((_descriptor, cls) => cls !== Everything)))
+      await di.init()
+
+      di.get(Log).info()
+      di.get(kLog).info()
+      di.get(Service).run()
+
+      expect(seen).toEqual(['run'])
+    })
+
+    // A frozen instance takes no wrapper, and a proxy of it would lose its private members.
+    it('is not advised when it is frozen, and keeps its private members', async () => {
+      class Vault {
+        readonly #code = 'secret'
+
+        @Audited()
+        open(): string {
+          return this.#code
+        }
+      }
+      const vault = new Vault()
+      Object.freeze(vault)
+      const di = container()
+      di.bind(Vault, t => t.toValue(vault))
+      const seen = audit(di)
+      await di.init()
+
+      expect(di.get(Vault)).toBe(vault)
+      expect(di.get(Vault).open()).toBe('secret')
+      expect(seen).toEqual([])
+    })
+
+    it('is not advised for the annotations of a class it does not extend', async () => {
+      class Fake {
+        charge(): string {
+          return 'faked'
+        }
+      }
+      const doubles: Payments[] = [new Fake(), { charge: () => 'literal' }]
+
+      for (const double of doubles) {
+        const di = container()
+        di.bind(Payments, t => t.toValue(double))
+        const seen = audit(di)
+        await di.init()
+
+        di.get(Payments).charge()
+
+        expect(di.get(Payments)).toBe(double)
+        expect(seen).toEqual([])
+      }
+    })
+
+    // A remote client is often a proxy of a function that turns each read into a call.
+    it('is not read when it is a function', async () => {
+      const read: unknown[] = []
+      const client = new Proxy(() => 'called', {
+        get(_target, prop) {
+          read.push(prop)
+          return undefined
+        },
+      })
+      const kClient = token<() => string>('client')
+      const di = container()
+      di.bind(kClient, t => t.toFunction(() => client).lazy())
+      audit(di)
+      await di.init()
+
+      expect(di.get(kClient)()).toBe('called')
+      expect(read).toEqual([])
+    })
+
+    it('comes back as supplied when it is no object of an annotated class', async () => {
+      const frozen = Object.freeze({ a: 1 })
+      const bare = Object.assign(Object.create(null) as object, { b: 2 })
+      const values: unknown[] = [null, 'text', 8080, frozen, bare, [1, 2], () => 1]
+      const di = container()
+      const keys = values.map((value, i) => {
+        const key = token<string>(`value${i}`)
+        di.bind(key, t => t.toFactory(() => value as string))
+        return key
+      })
+      audit(di)
+      await di.init()
+
+      expect(keys.every((key, i) => di.get(key) === values[i])).toBe(true)
+    })
+  })
+
+  it('still advises a function supplied for a class $aop.forClass names', async () => {
+    class Task {
+      run(): string {
+        return 'task'
+      }
+    }
+    const di = container()
+    di.bind(Task, t => t.toValue(Object.assign(() => undefined, { run: () => 'function' })))
+    const seen = audit(di, $aop.forClass(Task, 'run'))
+    await di.init()
+
+    expect(di.get(Task).run()).toBe('function')
+    expect(seen).toHaveLength(1)
+  })
+
+  it('still injects a provider of a class the aspect advises', async () => {
+    class Report {
+      send(): void {}
+    }
+    const seen: string[] = []
+    class Everything implements MethodAspect {
+      constructor(readonly reports: { get(): Report }) {}
+
+      before(jp: JoinPoint) {
+        seen.push(String(jp.methodName))
+      }
+    }
+    const di = container()
+    di.bind(Report, t => t.toSelf())
+    di.aspect(Everything, t =>
+      t.toSelf([$i.provide(Report)]).pointcuts($aop.pointcut((_descriptor, cls) => cls !== Everything)),
+    )
+    await di.init()
+
+    di.get(Report).send()
+
+    expect(seen).toEqual(['send'])
   })
 })

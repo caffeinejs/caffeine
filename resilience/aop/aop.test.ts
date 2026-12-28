@@ -80,6 +80,24 @@ async function containerWith(
 
 const never = () => new Promise<never>(() => undefined)
 
+class Quotes {
+  reads = 0
+
+  @Fallback('stored')
+  async current(): Promise<string> {
+    throw new Error('no quote')
+  }
+
+  @Retry('inventory')
+  async stored(): Promise<string> {
+    this.reads++
+    if (this.reads < 3) {
+      throw new Error('blip')
+    }
+    return 'stored'
+  }
+}
+
 class Inventory {
   attempts = 0
   received: unknown[][] = []
@@ -209,6 +227,16 @@ describe('resilience annotations on a class the container builds', () => {
 
     await expect(di.get(Inventory).failing('42')).resolves.toBe('cached 42 after no stock for 42')
     expect(registry.fallbacks().map(stale => stale.name)).toEqual(['Inventory.failing'])
+  })
+
+  it.each([
+    ['the container builds', (di: CaffeineIoC) => void di.bind(Quotes, t => t.toSelf())],
+    ['a function supplies', (di: CaffeineIoC) => void di.bind(Quotes, t => t.toFunction(() => new Quotes()))],
+  ])('retries the @Fallback method of an instance %s by its own @Retry', async (_name, supply) => {
+    const { di } = await containerWith(supply)
+
+    await expect(di.get(Quotes).current()).resolves.toBe('stored')
+    expect(di.get(Quotes).reads).toBe(3)
   })
 
   it('leaves an unannotated method as it is, synchronous', async () => {
@@ -718,7 +746,7 @@ describe('what is woven', () => {
     expect(own.attempts).toBe(1)
   })
 
-  it('leaves alone a value or a factory bound without a class', async () => {
+  it('weaves a value or a factory bound under a token', async () => {
     const kValue = token<Inventory>('value')
     const kFactory = token<Inventory>('factory')
     const { di } = await containerWith(di => {
@@ -726,8 +754,9 @@ describe('what is woven', () => {
       di.bind(kFactory, t => t.toFactory(() => new Inventory()))
     })
 
-    await expect(di.get(kValue).flaky()).rejects.toThrow('blip')
-    await expect(di.get(kFactory).flaky()).rejects.toThrow('blip')
+    await expect(di.get(kValue).flaky()).resolves.toBe('ok')
+    await expect(di.get(kFactory).flaky()).resolves.toBe('ok')
+    expect([di.get(kValue).attempts, di.get(kFactory).attempts]).toEqual([3, 3])
   })
 
   @Injectable()

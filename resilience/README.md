@@ -628,9 +628,11 @@ r.defaults(p =>
   each attempt receives one of its own in its place, which the limiter aborts at its limit. A caller that passes none
   still gets the limit, but the method is never told.
 - **What is woven.** Every class the container builds: decorated with `@Injectable`, bound by hand, in any scope,
-  and subclasses, which inherit the annotations of the methods they do not redeclare. A call through `this` goes
-  through the policies too. An instance built with `new`, and a value or a factory bound without a class, is not
-  woven.
+  and subclasses, which inherit the annotations of the methods they do not redeclare. An instance that a function, a
+  `@Provides` method or a value supplies is woven too, by its own class, even under a token. A call through `this` goes
+  through the policies too. An instance the container never supplies, a frozen one that no `@Provides` method declares
+  the class of, and a request entrypoint whose binding does not name the class that carries the annotation are not
+  woven. Such an entrypoint stays unwoven when a function supplies the same instance under another key.
 - **Other aspects.** Aspects run outermost first by ascending order, and the resilience aspect's order is `0`. It
   wraps every aspect with a positive order or none, so a retry runs a transaction aspect once per attempt. An aspect
   with a negative order wraps the whole call instead. An aspect with order `0` ties with it, and the order they were
@@ -642,7 +644,8 @@ r.defaults(p =>
   `r.health(...)` is called twice or its `critical` names a breaker it cannot watch, the order does not list each
   kind once, or a bulkhead or rate limiter inside a method's time limiter may wait as long as its limit. An
   annotation on a static or a `#`-private method fails earlier, with `ErrInvalidDecorator` when the class is
-  defined; one written past the decorator, with `reflect.set`, fails here.
+  defined; one written past the decorator, with `reflect.set`, fails here. A class that no binding names, such as one a
+  function supplies under a token, cannot be checked at start-up: the first call of its method fails instead.
 
 ```text
 ErrInvalidOption: Cannot weave "LedgerClient.post": preset "ledger" defines no time limiter

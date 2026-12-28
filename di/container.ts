@@ -6,7 +6,7 @@ import {
   compileInjectionResolvers,
   type UnresolvedInjection,
 } from './_compile.js'
-import { buildAOPInterceptors, buildWeavingMap, kAspectLabel, type MethodAspect } from './aop.js'
+import { buildWeaving, kAspectLabel, type MethodAspect, type Weaving, weavingInterceptor } from './aop.js'
 import { AspectSpec } from './aspect_spec.js'
 import { newBinding, Binding, configurationOf, receivedBindings, selectedBindings } from './binding.js'
 import { BindingSpec, kBuildBinding } from './binding_spec.js'
@@ -137,7 +137,7 @@ export class CaffeineIoC implements Container {
   private _sortedAsyncEntries: [InjectionToken, Binding][] = []
   private _aspectScopeCache: Set<NamedToken<Scope>> | null = null
   // The aspects compile wove into each class; start-up orders async bindings by the same map.
-  private _weavingMap: ReturnType<typeof buildWeavingMap> | undefined
+  private _weaving: Weaving | undefined
   private _hasRequestScope = false
   private _contextStorage: ContextStorage | undefined
   private _hasAsync = false
@@ -1329,6 +1329,9 @@ export class CaffeineIoC implements Container {
       }
     } finally {
       this._ready = false
+      if (this._weaving !== undefined) {
+        this._weaving.closed = true
+      }
       this.hooks.emit('onDisposed')
     }
 
@@ -1744,15 +1747,17 @@ export class CaffeineIoC implements Container {
     checkAspects(aspects ?? [])
 
     if (aspects !== undefined) {
-      this._weavingMap = buildWeavingMap(this)
-      const aopInterceptors = buildAOPInterceptors(this, this._weavingMap)
+      const cachedInstance = (binding: Binding): unknown => this.scopes.get(binding.scopeID)?.cachedInstance(binding)
+      this._weaving = buildWeaving(this, {
+        dependenciesOf: start => this.dependenciesOf(start, this._weaving),
+        cachedInstance,
+        holdersOf: (binding, instance) =>
+          [...this.dependenciesOf(binding, undefined)].filter(held => cachedInstance(held) === instance),
+      })
       for (const [key, binding] of this.registry.entries()) {
-        const ctor = binding.type ?? (typeof key === 'function' ? (key as Function) : null)
-        if (ctor) {
-          const interceptor = aopInterceptors.get(ctor)
-          if (interceptor) {
-            binding.interceptors.unshift(interceptor)
-          }
+        const interceptor = weavingInterceptor(this._weaving, { key, binding })
+        if (interceptor !== undefined) {
+          binding.interceptors.unshift(interceptor)
         }
       }
     }
@@ -2103,7 +2108,7 @@ export class CaffeineIoC implements Container {
     const asyncKeys = new Map<Binding, InjectionToken>(asyncEntries.map(([key, binding]) => [binding, key]))
     return this.topoSortEntries(
       asyncEntries,
-      binding => this.asyncReach(binding, asyncKeys, this._weavingMap),
+      binding => this.asyncReach(binding, asyncKeys, this._weaving),
       kAspectLabel,
     )
   }
@@ -2112,10 +2117,40 @@ export class CaffeineIoC implements Container {
   private asyncReach(
     start: Binding,
     asyncKeys: Map<Binding, InjectionToken>,
-    weaving: ReturnType<typeof buildWeavingMap> | undefined,
+    weaving: Weaving | undefined,
   ): InjectionToken[] {
     const reached: InjectionToken[] = []
-    const seen = new Set<Binding>([start])
+    this.walkDependencies(start, weaving, false, binding => {
+      const key = asyncKeys.get(binding)
+      if (key !== undefined) {
+        reached.push(key)
+      }
+      return key === undefined
+    })
+    return reached
+  }
+
+  /** Every binding `start` reaches through its injections, now or later. It holds `start` when they lead back to it. */
+  private dependenciesOf(start: Binding, weaving: Weaving | undefined): ReadonlySet<Binding> {
+    const found = new Set<Binding>()
+    this.walkDependencies(start, weaving, true, binding => {
+      found.add(binding)
+      return true
+    })
+    return found
+  }
+
+  /**
+   * Visits once each binding that resolving `start` reaches, and goes on past one when `visit` returns true. With
+   * `later`, also through what resolves after `start` does: a provider, a deferred key, an aspect added to an instance.
+   */
+  private walkDependencies(
+    start: Binding,
+    weaving: Weaving | undefined,
+    later: boolean,
+    visit: (binding: Binding) => boolean,
+  ): void {
+    const seen = new Set<Binding>(later ? [] : [start])
 
     const reach = (binding: Binding): void => {
       if (seen.has(binding)) {
@@ -2123,12 +2158,9 @@ export class CaffeineIoC implements Container {
       }
       seen.add(binding)
 
-      const key = asyncKeys.get(binding)
-      if (key !== undefined) {
-        reached.push(key)
-        return
+      if (visit(binding)) {
+        dependencies(binding)
       }
-      dependencies(binding)
     }
 
     const follow = (owner: Binding, injection: ObjectInjection): void => {
@@ -2138,7 +2170,7 @@ export class CaffeineIoC implements Container {
         }
         return
       }
-      if (injection.resolvers?.some(resolver => resolver.name === BuiltInResolvers.PROVIDER)) {
+      if (!later && injection.resolvers?.some(resolver => resolver.name === BuiltInResolvers.PROVIDER)) {
         return
       }
       const object = injection.resolvers?.find(resolver => resolver.name === BuiltInResolvers.OBJECT)
@@ -2147,7 +2179,7 @@ export class CaffeineIoC implements Container {
         return
       }
       // A lone, required deferred key resolves through a proxy, later; an optional or collected one resolves at once.
-      if (injection.key instanceof DeferredCtor && !collectsMany(injection) && !injection.optional) {
+      if (!later && injection.key instanceof DeferredCtor && !collectsMany(injection) && !injection.optional) {
         return
       }
       this.builtFor(injection, owner).forEach(reach)
@@ -2166,7 +2198,8 @@ export class CaffeineIoC implements Container {
         }
       }
       const ctor = binding.type ?? (typeof binding.ctx?.key === 'function' ? binding.ctx.key : undefined)
-      for (const entry of (ctor === undefined ? undefined : weaving?.get(ctor)) ?? []) {
+      const named = (ctor === undefined ? undefined : weaving?.byClass.get(ctor)) ?? []
+      for (const entry of later ? [...named, ...(weaving?.added.get(binding) ?? [])] : named) {
         for (const aspect of this.getBindings(entry.aspectKey)) {
           reach(aspect)
         }
@@ -2174,8 +2207,6 @@ export class CaffeineIoC implements Container {
     }
 
     dependencies(start)
-
-    return reached
   }
 
   private sortBootstrapBindings(): [InjectionToken, Binding][] {

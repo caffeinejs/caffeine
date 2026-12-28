@@ -385,11 +385,13 @@ export class ResilienceBuilder<C = unknown> extends FeatureBuilder<C> {
     // The transport that claims each entrypoint class, which tells its client errors apart.
     const served = new Map<AnyClass, ResilienceTransport>()
     // A controller from `@Controller` carries both labels: one binding, checked once.
-    const entrypoints = new Set(
-      ENTRYPOINT_LABELS.flatMap(label => kit.container.getBindingsByLabel(label).map(({ binding }) => binding)),
+    const entrypoints = new Map(
+      ENTRYPOINT_LABELS.flatMap(label =>
+        kit.container.getBindingsByLabel(label).map(({ key, binding }) => [binding, key] as const),
+      ),
     )
-    for (const binding of entrypoints) {
-      const cls = binding.type as AnyClass | undefined
+    for (const [binding, key] of entrypoints) {
+      const cls = (binding.type ?? (typeof key === 'function' ? key : undefined)) as AnyClass | undefined
       if (cls === undefined) {
         continue
       }
@@ -435,6 +437,12 @@ export class ResilienceBuilder<C = unknown> extends FeatureBuilder<C> {
           classes.add(binding.type as AnyClass)
         }
       }
+    }
+
+    for (const { key } of kit.container.getBindingsBy(
+      d => d.binding.type === undefined && typeof d.key === 'function',
+    )) {
+      classes.add(key as AnyClass)
     }
 
     for (const cls of classes) {
