@@ -10,7 +10,7 @@ import type { VaryReply } from '../../vary.js'
 import { ErrCaffeineWebApplication } from '../error/common.js'
 import { withCharset } from '../error/encode.js'
 import { mediaTypeEssence } from '../error/serializer.js'
-import { isThenable, type SendPayload, type ValueEntry } from '../lifecycle/lifecycle.js'
+import { andThen, isThenable, type SendPayload, type ValueEntry } from '../lifecycle/lifecycle.js'
 import type { IRoute } from '../routing/route.js'
 import { checkRouteResponse } from '../routing/spec.js'
 import type { CompiledSerializer, SchemaCompiler } from '../validation/validation.js'
@@ -401,7 +401,9 @@ export function compileSerializers(
 
 /**
  * What `value` goes out as on the engine, with the headers it carries written to `ctx`: {@link payloadOf}, then text,
- * bytes and a stream as they are, and JSON written by the route's serializer for `status`. `null` for no body.
+ * bytes and a stream as they are, and JSON written by the route's serializer for `status`, once the
+ * `onBeforeSerialization` hooks have run over the value: a promise when one of them answers with one, or fails. `null` for
+ * no body.
  *
  * @throws ErrInvalidPayloadType for a value that is not text, bytes or a stream under a type that is not JSON.
  * @throws ErrResponseBodyConsumed for a `Response` whose body was read.
@@ -411,7 +413,7 @@ export function shapeAnswer(
   value: unknown,
   keepStatus: boolean,
   status: number,
-): SendPayload | HeldStream {
+): SendPayload | HeldStream | PromiseLike<SendPayload> {
   if (typeof value === 'object' && value !== null && isPlainJSON(value)) {
     const type = ctx.getHeader('content-type')
     return serializeJSON(ctx, value, status, type, type === undefined || isJSONType(type))
@@ -461,52 +463,32 @@ export function answer(ctx: Context, result: unknown, unwrapped = false, firstPa
 }
 
 /**
- * Hands `value` through the `onAfterHandler` entries in order, sync-first, and returns what they leave of it: a
- * promise only when an entry answers with one. An entry answering with `undefined`, or with `ctx`, keeps the
- * value. None runs once the request is answered, or its first pass is over.
+ * Hands `value` through the `onBeforeSerialization` entries in order, sync-first, and returns what they leave of it: a
+ * promise only when an entry answers with one. An entry answering with `undefined`, or with `ctx`, keeps the value. None
+ * runs once another answer stands.
  *
- * A throw or a rejection is left to the caller, once the value that entry was handed is let go: a stream or a
- * source it holds would otherwise stay open. A request the entry answered keeps the value, which may be its answer,
- * unless its first pass is over.
- *
- * `from` and `heard`, the value whose failures are heard already, are for its own calls, after an entry waited on.
+ * `expired` is whether the first pass was over at the start; `from` is for its own calls.
  */
-export function runAfterHandler(
+function runBeforeSerialization(
   ctx: Context,
   entries: readonly ValueEntry<Context>[],
   value: unknown,
+  expired: boolean,
   from = 0,
-  heard?: unknown,
 ): unknown {
   let current = value
 
   for (let i = from; i < entries.length; i++) {
-    if (ctx.sent || ctx.expired) {
+    if (superseded(ctx, expired)) {
       break
     }
 
-    // It may fail while the hook runs, or after it, once the hook has answered in its place.
-    if (current !== heard) {
-      heard = current
-      onStreamError(current, noop)
-    }
-
-    let result: unknown
-    try {
-      result = entries[i](ctx, current)
-    } catch (err) {
-      letGo(ctx, current)
-      throw err
-    }
+    const result = entries[i](ctx, current)
 
     if (isThenable(result)) {
       const before = current
-      return Promise.resolve(result).then(
-        settled => runAfterHandler(ctx, entries, valueAfter(ctx, before, settled), i + 1, before),
-        (err: unknown) => {
-          letGo(ctx, before)
-          throw err
-        },
+      return Promise.resolve(result).then(settled =>
+        runBeforeSerialization(ctx, entries, valueAfter(ctx, before, settled), expired, i + 1),
       )
     }
 
@@ -516,17 +498,15 @@ export function runAfterHandler(
   return current
 }
 
-// The context is what its chained methods return, never a value to answer with.
-function valueAfter(ctx: Context, current: unknown, result: unknown): unknown {
-  return result === undefined || result === ctx ? current : result
+// Whether the answer being written is no longer the one to send: a timeout fired since `expired` was read, or a server
+// close cut the request.
+function superseded(ctx: Context, expired: boolean): boolean {
+  return ctx.responded || ctx.expired !== expired
 }
 
-// An answered request may be answering with this very value, but for one whose first pass is over: the timeout's
-// answer stands there, and nobody reads this one.
-function letGo(ctx: Context, value: unknown): void {
-  if (ctx.expired || !ctx.sent) {
-    discardChunk(value, dropReporter(ctx))
-  }
+// The context is what its chained methods return, never a value to write.
+function valueAfter(ctx: Context, current: unknown, result: unknown): unknown {
+  return result === undefined || result === ctx ? current : result
 }
 
 /**
@@ -628,7 +608,11 @@ export class HeldStream {
 }
 
 // What goes out for what `payloadOf` hands it.
-function serialize(ctx: Context, payload: unknown, status: number): SendPayload | HeldStream {
+function serialize(
+  ctx: Context,
+  payload: unknown,
+  status: number,
+): SendPayload | HeldStream | PromiseLike<SendPayload> {
   if (payload === undefined) {
     return null
   }
@@ -667,14 +651,15 @@ function serialize(ctx: Context, payload: unknown, status: number): SendPayload 
   return serializeJSON(ctx, payload, status, type, json)
 }
 
-// JSON, under the route's serializer for `status`; refused under a type that is not JSON.
+// JSON, under the route's serializer for `status`, or for the one the `onBeforeSerialization` hooks leave; refused under a
+// type that is not JSON.
 function serializeJSON(
   ctx: Context,
   payload: unknown,
   status: number,
   type: string | undefined,
   json: boolean,
-): SendPayload {
+): SendPayload | PromiseLike<SendPayload> {
   if (!json) {
     throw new ErrInvalidPayloadType(
       errMessage(
@@ -686,10 +671,34 @@ function serializeJSON(
     )
   }
 
-  const write = ctx.serializerFor(status, type ?? 'application/json')
-  ctx.header('content-type', type === undefined ? 'application/json; charset=utf-8' : withCharset(type))
+  const sent = type === undefined ? 'application/json; charset=utf-8' : withCharset(type)
+  const hooks = ctx.beforeSerialization
+  if (hooks.length === 0) {
+    const write = ctx.serializerFor(status, type ?? 'application/json')
+    ctx.header('content-type', sent)
+    return write === undefined ? JSON.stringify(payload) : write(payload)
+  }
 
-  return write === undefined ? JSON.stringify(payload) : write(payload)
+  // Before the hooks, which read it. The serializer after them: they may change the status and the type.
+  ctx.header('content-type', sent)
+  const expired = ctx.expired
+  let left: unknown
+  try {
+    left = runBeforeSerialization(ctx, hooks, payload, expired)
+  } catch (err) {
+    // It fails the request, as an async one does, and is not thrown to who answered.
+    return Promise.reject(err)
+  }
+
+  return andThen(left, value => {
+    // Nobody reads it, and `ctx` holds the other answer's status and type.
+    if (superseded(ctx, expired)) {
+      return null
+    }
+
+    const write = ctx.serializerFor(ctx.statusCode, ctx.getHeader('content-type') ?? 'application/json')
+    return write === undefined ? JSON.stringify(value) : write(value)
+  })
 }
 
 /**

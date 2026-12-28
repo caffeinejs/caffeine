@@ -180,8 +180,8 @@ tenanted
   .onBeforeHandler(ctx => {
     expectTypeOf(ctx.vars.tenant).toEqualTypeOf<Tenant>()
   })
-  .onAfterHandler(ctx => {
-    expectTypeOf(ctx.vars.tenant).toEqualTypeOf<Tenant>()
+  .onBeforeSerialization(ctx => {
+    expectTypeOf(ctx.vars.tenant).toEqualTypeOf<Tenant | undefined>()
   })
   .group('/nested', nested =>
     nested

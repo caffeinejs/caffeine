@@ -73,33 +73,39 @@ export type OnBeforeValidationHook<V = Record<never, never>, C = Record<never, n
 ) => unknown
 
 /**
- * Runs once the handler has returned, before its value is turned into the answer: it is handed that value, or what
- * the hook before it left of it, and what it returns is answered in its place, as a value a handler returns is.
- * Returning `undefined` keeps the value, and so does returning the context, which its chained methods return;
- * `null` is a value.
+ * Runs right before a value is written as JSON, whoever answered with it: the handler, by returning it or through
+ * `ctx.body(...)` or an error helper such as `ctx.badRequest(...)`, a hook, a guard or an error handler. It is handed that
+ * value, or what the hook before it left of it, and what it returns is written in its place. Returning `undefined` keeps
+ * the value, and so does returning the context, which its chained methods return; `null` is a value.
  *
- * It is handed whatever the handler returned, once settled: text, bytes, a stream, a `Response` or a `Responder`
- * as well as an object, and `undefined` from a handler that returned nothing. It runs for every route it is added
- * over, a plugin's among them, and a `Responder` put inside another object is written as that object's JSON, its
- * own fields included: a hook that rewrites objects returns nothing for any other value.
+ * It does not run for what goes out as it is: text, bytes, a `Blob`, a stream, a `Response`, or no body at all. The rows of
+ * a generator, of a stream or of `NDJSON(...)` do not go through it either. A `Responder` is not handed to it, but the
+ * object its `respond()` returns is. The problem that answers an error by default, or an error helper given no value, is
+ * text already.
  *
- * A value the hook answers in place of is the hook's to release: a stream is read or cancelled. When it throws
- * with the request unanswered, or timed out, a stream, a `Response` or a generator it was handed is released; what
- * a `Responder` holds is not. It does not run for a request answered through the context, as `ctx.body(...)` and
- * `ctx.redirect(...)` do, by the handler or by a hook before it, nor for an error's answer.
+ * It may write the status and headers, and a route's response schema for that status writes what it leaves. It answers
+ * with what it returns: `ctx.sent` is `true` in it, and `ctx.body(...)` changes nothing.
  *
- * A route's declared output, which a typed client reads, stays its handler's or its response schema's: it does
- * not follow what the hook returns.
+ * A hook that throws or rejects is answered by the error handlers, and its failure is never thrown to the code that
+ * answered. Over an answer given through the context, it ends the request's first pass: see {@link IContext.expired}. What
+ * the hooks leave and JSON or the response schema refuses is thrown from `ctx.body(...)`, as it is with no hook; once a hook
+ * is asynchronous that call has returned, and the error handlers answer it too.
+ *
+ * A controller's method decorated as this hook runs once the request has reached the controller, so not over the answer
+ * of a hook before that.
+ *
+ * A route's declared output, which a typed client reads, stays its handler's or its response schema's: it does not follow
+ * what the hook returns.
  */
-export type OnAfterHandlerHook<V = Record<never, never>, C = Record<never, never>> = (
+export type OnBeforeSerializationHook<V = Record<never, never>, C = Record<never, never>> = (
   ctx: IContext<V, C>,
   value: unknown,
 ) => unknown
 
 /**
  * The request lifecycle, in the order a request meets it: `onRequest` once the request is routed,
- * `onBeforeValidation` once its body is read, `onBeforeHandler` right before the handler, `onAfterHandler` once the
- * handler has returned, `onSend` before the answer goes out, and `onResponse` once it has left. `onError` runs when the
+ * `onBeforeValidation` once its body is read, `onBeforeHandler` right before the handler, `onBeforeSerialization` before
+ * the answer is written as JSON, when it is, `onSend` before the answer goes out, and `onResponse` once it has left. `onError` runs when the
  * request fails at any point up to `onSend`, or when an answer that is not an error's cannot go out: an `onSend` hook
  * fails over it, the runtime refuses its headers, or it is a stream that fails before its first chunk.
  *
@@ -112,14 +118,14 @@ export type OnAfterHandlerHook<V = Record<never, never>, C = Record<never, never
  * either.
  *
  * `V` is what `ctx.vars` holds once the route's `.vars(...)` functions have run. `H` is what it holds at the points that
- * also run for a request they did not run for: `onRequest`, `onSend`, `onResponse`, `onError`, `onRequestAborted` and
+ * also run for a request they did not run for: `onRequest`, `onBeforeSerialization`, `onSend`, `onResponse`, `onError`, `onRequestAborted` and
  * `onRequestEnd`.
  */
 export interface RequestHooks<V = Record<never, never>, C = Record<never, never>, H = V> {
   onRequest: RequestHook<H, C>
   onBeforeValidation: OnBeforeValidationHook<V, C>
   onBeforeHandler: RequestHook<V, C>
-  onAfterHandler: OnAfterHandlerHook<V, C>
+  onBeforeSerialization: OnBeforeSerializationHook<H, C>
   onSend: OnSendHook<H, C>
   onResponse: RequestHook<H, C>
   onError: OnErrorHook<H, C>
@@ -204,10 +210,10 @@ export interface RequestHookMethods<V = Record<never, never>, C = Record<never, 
   /** Adds a hook that runs right before the handler, once the request is validated. */
   onBeforeHandler(fn: RequestHook<V, C>): this
   /**
-   * Adds a hook that runs once the handler has returned, before its value is turned into the answer, and may replace
-   * that value: see {@link OnAfterHandlerHook}.
+   * Adds a hook that runs right before a value is written as JSON, whoever answered with it, and may replace that value:
+   * see {@link OnBeforeSerializationHook}.
    */
-  onAfterHandler(fn: OnAfterHandlerHook<V, C>): this
+  onBeforeSerialization(fn: OnBeforeSerializationHook<H, C>): this
   /** Adds a hook that runs before the answer goes out, and may replace its body: see {@link OnSendHook}. */
   onSend(fn: OnSendHook<H, C>): this
   /** Adds a hook that runs once the answer has left. It does not run for an aborted request. */
@@ -271,8 +277,8 @@ export abstract class RequestHookAdder<
     return this
   }
 
-  onAfterHandler(fn: OnAfterHandlerHook<V, C>): this {
-    this[kAddHook]('onAfterHandler', fn)
+  onBeforeSerialization(fn: OnBeforeSerializationHook<H, C>): this {
+    this[kAddHook]('onBeforeSerialization', fn)
     return this
   }
 
@@ -387,7 +393,7 @@ export const REQUEST_HOOK_NAMES: readonly RequestHookName[] = [
   'onRequest',
   'onBeforeValidation',
   'onBeforeHandler',
-  'onAfterHandler',
+  'onBeforeSerialization',
   'onSend',
   'onResponse',
   'onError',
@@ -419,7 +425,7 @@ export type HookEntry<X> = (ctx: X) => void | PromiseLike<void>
 /** One entry of `onSend`: `undefined` keeps the payload. */
 export type SendEntry<X> = (ctx: X, payload: SendPayload) => SendPayload | void | PromiseLike<SendPayload | void>
 
-/** One entry of a point that hands a value on, `onBeforeValidation` or `onAfterHandler`: `undefined` keeps it. */
+/** One entry of a point that hands a value on, `onBeforeValidation` or `onBeforeSerialization`: `undefined` keeps it. */
 export type ValueEntry<X> = (ctx: X, value: unknown) => unknown
 
 /** One entry of `onError`. */

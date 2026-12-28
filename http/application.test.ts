@@ -20,6 +20,7 @@ import { type AnyServerAdapter, fetchAdapter, kHosting } from './core/server/hos
 import { ErrConfiguration, Router } from './index.js'
 import { adapter, type NodeAdapter } from './platform/adapter.testkit.js'
 import { on } from './platform/runtime.testkit.js'
+import type { ActionResult } from './response.js'
 
 let app: WebApplication | undefined
 
@@ -209,16 +210,20 @@ describe('WebApplication on… methods', () => {
     }
   })
 
-  // Every request hook but `onBeforeValidation`, `onAfterHandler`, `onSend` and `onError` has one function type: a
+  // Every request hook but `onBeforeValidation`, `onBeforeSerialization`, `onSend` and `onError` has one function type: a
   // method wired to another point would still compile. Each hook pushes its method's name, and they are added in
-  // reverse, so a wrong point changes the trace. The second request ends aborted: its caller cancels the body.
+  // reverse, so a wrong point changes the trace. The first request fails, the second is answered with an object, and the
+  // third ends aborted: its caller cancels the body.
   it('runs each hook at the point its method names', async () => {
     const trace: string[] = []
     let ended = Promise.withResolvers<void>()
     let calls = 0
-    const failing = new Router().get('/fail', (): ReadableStream<Uint8Array> => {
+    const failing = new Router().get('/fail', (): ActionResult => {
       if (++calls === 1) {
         throw new Error('boom')
+      }
+      if (calls === 2) {
+        return { a: 1 }
       }
       // Never ends: the caller cancels it.
       return new ReadableStream<Uint8Array>({ start: c => c.enqueue(new Uint8Array(1)) })
@@ -236,7 +241,7 @@ describe('WebApplication on… methods', () => {
       .onResponse(() => void trace.push('onResponse'))
       .onSend(() => void trace.push('onSend'))
       .onError(() => void trace.push('onError'))
-      .onAfterHandler(() => void trace.push('onAfterHandler'))
+      .onBeforeSerialization(() => void trace.push('onBeforeSerialization'))
       .onBeforeHandler(() => void trace.push('onBeforeHandler'))
       .onBeforeValidation(() => void trace.push('onBeforeValidation'))
       .onRequest(() => void trace.push('onRequest'))
@@ -246,6 +251,10 @@ describe('WebApplication on… methods', () => {
       await fetchApp.bootstrap()
 
       expect((await fetchApp.request('/fail')).status).toBe(500)
+      await ended.promise
+
+      ended = Promise.withResolvers<void>()
+      expect(await (await fetchApp.request('/fail')).json()).toEqual({ a: 1 })
       await ended.promise
 
       ended = Promise.withResolvers<void>()
@@ -268,7 +277,13 @@ describe('WebApplication on… methods', () => {
       'onRequest',
       'onBeforeValidation',
       'onBeforeHandler',
-      'onAfterHandler',
+      'onBeforeSerialization',
+      'onSend',
+      'onResponse',
+      'onRequestEnd',
+      'onRequest',
+      'onBeforeValidation',
+      'onBeforeHandler',
       'onSend',
       'onRequestAborted',
       'onRequestEnd',

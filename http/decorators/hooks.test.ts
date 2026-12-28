@@ -9,7 +9,7 @@ import { Keys } from '../symbols.js'
 import { Args } from './args.js'
 import { Controller } from './controller.js'
 import {
-  OnAfterHandler,
+  OnBeforeSerialization,
   OnBeforeHandler,
   OnBeforeValidation,
   OnRequest,
@@ -171,8 +171,8 @@ describe('hook decorators', () => {
     expect(await res.json()).toEqual({ wrapped: { a: 1 } })
   })
 
-  it('answers with what a class-level @OnAfterHandler hook returns', async () => {
-    @OnAfterHandler((_ctx, value) => ({ wrapped: value }))
+  it('answers with what a class-level @OnBeforeSerialization hook returns', async () => {
+    @OnBeforeSerialization((_ctx, value) => ({ wrapped: value }))
     @Controller('/after-class')
     class AfterClass {
       @Get('/')
@@ -186,7 +186,7 @@ describe('hook decorators', () => {
     expect(await res.json()).toEqual({ wrapped: { a: 1 } })
   })
 
-  it('runs a controller method decorated @OnAfterHandler() as the hook', async () => {
+  it('runs a controller method decorated @OnBeforeSerialization() as the hook', async () => {
     @Controller('/after-method')
     class AfterMethod {
       @Get('/')
@@ -194,7 +194,7 @@ describe('hook decorators', () => {
         return { a: 1 }
       }
 
-      @OnAfterHandler()
+      @OnBeforeSerialization()
       wrap(_ctx: IContext, value: unknown) {
         return { wrapped: value }
       }

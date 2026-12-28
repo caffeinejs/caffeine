@@ -1122,16 +1122,19 @@ describe('Attachment() serves the clients that ask for parts of a download', () 
   })
 })
 
-// A file that cannot open fails after it was destroyed, or while a hook the answer waits on runs.
+// A file that cannot open fails after it was destroyed, or while the handler that answers with it still runs.
 describe('Attachment() over a Node stream that fails', () => {
-  async function get(source: Readable, headers: Record<string, string>, hook?: () => Promise<void>) {
+  async function get(source: Readable, headers: Record<string, string>, meanwhile?: () => Promise<void>) {
     const seen: Error[] = []
     const served = createWebApplication({ adapter: adapter() })
       .onError((_ctx, err) => void seen.push(err))
-      .mount(new Router('/f').get('/').handler(() => Attachment(source, { etag: ETAG })))
-    if (hook !== undefined) {
-      served.onAfterHandler(hook)
-    }
+      .mount(
+        new Router('/f').get('/').handler(async () => {
+          const attachment = Attachment(source, { etag: ETAG })
+          await meanwhile?.()
+          return attachment
+        }),
+      )
     await served.bootstrap()
     let status: number | undefined
     try {
@@ -1155,7 +1158,7 @@ describe('Attachment() over a Node stream that fails', () => {
     expect(status).toBe(expected)
   })
 
-  it('answers 500 through onError when it failed while an async onAfterHandler hook ran', async () => {
+  it('answers 500 through onError when it failed before its async handler returned it', async () => {
     const failure = new Error('the file is not there')
     const source = failing(failure)
 

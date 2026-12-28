@@ -134,7 +134,7 @@ class AttachmentResult extends Responder {
     readonly options: AttachmentOptions,
   ) {
     super()
-    // It may fail before it is answered with, while an async `onAfterHandler` hook runs.
+    // It may fail before it is answered with, while an async handler still runs.
     onStreamError(body, noop)
   }
 

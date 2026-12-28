@@ -48,7 +48,6 @@ import {
   kUnlinkClient,
   NO_SERIALIZER,
   readAhead,
-  runAfterHandler,
   type SerializerLookup,
 } from './answer.js'
 import { BODY_METHODS } from './body.js'
@@ -939,7 +938,9 @@ class Pipeline<N, R> {
       return this.#rejectable(this.#errorThenRespond(err))
     }
 
-    return waits || this.#unstarted() !== undefined ? this.#settle(startedAt) : this.#rejectable(this.#respond())
+    return waits || this.#ctx.serializing !== undefined || this.#unstarted() !== undefined
+      ? this.#settle(startedAt)
+      : this.#rejectable(this.#respond())
   }
 
   // Work that turned asynchronous after the handler, such as an async `onSend` hook or error handler: the request's
@@ -1113,16 +1114,11 @@ class Pipeline<N, R> {
     }
 
     const result = store.handle(ctx, ctx)
-    return isThenable(result) ? this.#wait(result, value => this.#afterHandler(value)) : this.#afterHandler(result)
+    return isThenable(result) ? this.#wait(result, value => this.#answer(value)) : this.#answer(result)
   }
 
-  // What the `onAfterHandler` hooks leave of the handler's value is answered.
-  #afterHandler(result: unknown): boolean {
-    return this.#answer(runAfterHandler(this.#ctx, this.#store.hooks.onAfterHandler, result))
-  }
-
-  // What the handler or an `onAfterHandler` hook settles with once the first pass is over is dropped: the timeout's or
-  // the error handlers' answer stands, whoever is writing it.
+  // What the handler settles with once the first pass is over is dropped: the timeout's or the error handlers' answer
+  // stands, whoever is writing it.
   #answer(result: unknown): boolean {
     const answered = answer(this.#ctx, result, false, true)
     return isThenable(answered) ? this.#wait(answered, () => false) : false
@@ -1162,15 +1158,44 @@ class Pipeline<N, R> {
   // wait, and a failure before that chunk is answered as a throw is.
   #answered(): void {
     // What an error handler answers with is waited for once, by `#respondHandled`.
-    const body = this.#done ? undefined : this.#unstarted()
-    if (body === undefined) {
+    const ready = this.#done ? undefined : this.#unready()
+    if (ready === undefined) {
       this.#finish(false)
     } else {
-      bodyStarted(this.#ctx, body).then(
+      ready.then(
         () => this.#finish(false),
         (err: unknown) => this.#finish(true, err),
       )
     }
+  }
+
+  // What the answer waits for before it goes out: its `onBeforeSerialization` hooks, or the first chunk of a streamed body.
+  // `undefined` when it is ready.
+  #unready(): Promise<void> | undefined {
+    const serializing = this.#ctx.serializing
+    if (serializing === undefined) {
+      const body = this.#unstarted()
+      return body === undefined ? undefined : bodyStarted(this.#ctx, body)
+    }
+
+    // A timeout or a server close may end the first pass meanwhile: what the hooks settle with is then late.
+    const firstPass = !this.#answeringError
+    return serializing.then(
+      () => {
+        if (firstPass && this.#done && this.#timedOut) {
+          this.#late()
+        }
+      },
+      (err: unknown) => {
+        if (firstPass && this.#done) {
+          this.#workFailed(err)
+        } else if (firstPass && this.#ctx.returned) {
+          // Failed, not taken back: the request stays open to the error handlers, as after a throw of the handler.
+          this.#ctx.startError(asError(err))
+        }
+        throw err
+      },
+    )
   }
 
   // The streamed body of the answer, unless its first chunk was read ahead already, or none of it is sent.
@@ -1243,11 +1268,11 @@ class Pipeline<N, R> {
       return Promise.resolve(handled).then(() => this.#respondHandled())
     }
 
-    const body = this.#unstarted()
-    if (body === undefined) {
+    const ready = this.#unready()
+    if (ready === undefined) {
       return this.#respond()
     }
-    return bodyStarted(this.#ctx, body).then(
+    return ready.then(
       () => this.#respond(),
       (err: unknown) => this.#bodyFailed(err),
     )

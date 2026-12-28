@@ -3639,21 +3639,24 @@ describe('HTTPServer hooks', () => {
   })
 })
 
-describe('onAfterHandler', () => {
-  it('runs onAfterHandler after the handler and before onSend', async () => {
+describe('onBeforeSerialization', () => {
+  it('runs onBeforeSerialization after the handler and before onSend', async () => {
     const trace: string[] = []
     const served = await serve(
       new Router('/s')
         .get('/')
         .onSend(() => void trace.push('onSend'))
-        .onAfterHandler(() => void trace.push('onAfterHandler'))
+        .onBeforeSerialization(() => void trace.push('onBeforeSerialization'))
         .onBeforeHandler(() => void trace.push('onBeforeHandler'))
-        .handler(() => void trace.push('handler')),
+        .handler(() => {
+          trace.push('handler')
+          return {}
+        }),
     )
 
     await fetchOn(served, '/s')
 
-    expect(trace).toEqual(['onBeforeHandler', 'handler', 'onAfterHandler', 'onSend'])
+    expect(trace).toEqual(['onBeforeHandler', 'handler', 'onBeforeSerialization', 'onSend'])
   })
 
   it.each<[string, () => ActionResult]>([
@@ -3669,9 +3672,9 @@ describe('onAfterHandler', () => {
         throw new Error('boom')
       },
     ],
-  ])('runs no onAfterHandler hook when the handler %s', async (_name, handler) => {
+  ])('runs no onBeforeSerialization hook when the handler %s', async (_name, handler) => {
     const hook = vi.fn()
-    const served = await serve(new Router('/s').get('/').onAfterHandler(hook).handler(handler))
+    const served = await serve(new Router('/s').get('/').onBeforeSerialization(hook).handler(handler))
 
     const res = await fetchOn(served, '/s')
 
@@ -3680,119 +3683,531 @@ describe('onAfterHandler', () => {
   })
 
   const err = new Error('boom')
+  const throwing = (): never => {
+    throw err
+  }
+  const rejecting = async (): Promise<never> => {
+    throw err
+  }
 
-  it.each<[string, () => unknown]>([
+  const returned = (): ActionResult => ({ a: 1 })
+  const given = (ctx: IContext): ActionResult => ctx.body({ a: 1 })
+
+  it.each<[string, string, () => unknown, (ctx: IContext) => ActionResult]>([
+    ['throws', 'returned', throwing, returned],
+    ['throws', 'given to ctx.body', throwing, given],
+    ['rejects with', 'returned', rejecting, returned],
+    ['rejects with', 'given to ctx.body', rejecting, given],
+  ])(
+    'hands what an onBeforeSerialization hook %s over a value %s to onError and the error handlers',
+    async (_name, _how, fail, handler) => {
+      const onError = vi.fn()
+      const handled = vi.fn()
+      @Catch(Error)
+      class Handling implements ErrorHandler<Error> {
+        handle(ctx: IContext, failure: unknown): string {
+          handled(failure)
+          ctx.status(418)
+          return 'handled'
+        }
+      }
+      const served = await serve(
+        new Router('/s').get('/').onBeforeSerialization(fail).onError(onError).handler(handler),
+        a => a.errorHandling(e => e.globalHandlers(Handling)),
+      )
+
+      const res = await fetchOn(served, '/s')
+
+      expect(res.status).toBe(418)
+      expect(await res.text()).toBe('handled')
+      expect(onError).toHaveBeenCalledTimes(1)
+      expect(onError.mock.calls[0]![1]).toBe(err)
+      expect(handled).toHaveBeenCalledTimes(1)
+      expect(handled.mock.calls[0]![0]).toBe(err)
+    },
+  )
+
+  class Responding extends Responder {
+    constructor(private readonly how: (ctx: IContext) => ActionResult | Promise<ActionResult>) {
+      super()
+    }
+
+    respond(ctx: IContext): ActionResult {
+      return this.how(ctx) as ActionResult
+    }
+  }
+
+  // Over an answer given through the context, the handler may still be running: nothing of it may answer any more.
+  it.each<[string, string, () => unknown, (ctx: IContext) => Promise<ActionResult>, boolean]>([
+    ['throws', 'returned', throwing, async () => ({ a: 1 }), false],
+    ['rejects', 'returned', rejecting, async () => ({ a: 1 }), false],
+    ['throws', 'given to ctx.body', throwing, async ctx => ctx.body({ a: 1 }), true],
+    ['rejects', 'given to ctx.body', rejecting, async ctx => ctx.body({ a: 1 }), true],
+    ['throws', 'respond() returned', throwing, async () => new Responding(returned), false],
+    ['throws', 'an async respond() returned', throwing, async () => new Responding(async () => ({ a: 1 })), false],
+    ['throws', 'respond() gave ctx.body', throwing, async () => new Responding(ctx => void given(ctx)), true],
     [
       'throws',
-      () => {
-        throw err
-      },
+      'an async respond() gave ctx.body',
+      throwing,
+      async () => new Responding(async ctx => void given(ctx)),
+      true,
     ],
-    [
-      'rejects with',
-      async () => {
-        throw err
-      },
-    ],
-  ])('hands what an onAfterHandler hook %s to onError and the error handlers', async (_name, fail) => {
-    const onError = vi.fn()
-    const handled = vi.fn()
+  ])(
+    'ends the first pass only over an answer given through the context, when a hook %s over a value %s',
+    async (_name, _how, fail, handler, over) => {
+      const seen: unknown[] = []
+      const served = await serve(
+        new Router('/s')
+          .get('/')
+          .onBeforeSerialization(fail)
+          .onError(ctx => {
+            seen.push(ctx.expired)
+            try {
+              ctx.server.waitUntil!(Promise.resolve())
+              seen.push('accepted')
+            } catch (refusal) {
+              seen.push((refusal as { code?: unknown }).code)
+            }
+          })
+          .handler(handler),
+      )
+
+      expect((await served.request('/s')).status).toBe(500)
+
+      expect(seen).toEqual(over ? [true, 'ERR_WAIT_UNTIL_CLOSED'] : [false, 'accepted'])
+    },
+  )
+
+  it("sends the error handler's answer though a Responder that answered through the context settles first", async () => {
+    const responding = latch()
+    const settled = latch()
+    const handling = latch()
+    const answer = latch()
+    class Answering extends Responder {
+      async respond(ctx: IContext): Promise<ActionResult> {
+        ctx.body({ a: 1 })
+        await responding.promise
+        settled.release()
+        return undefined
+      }
+    }
     @Catch(Error)
-    class Handling implements ErrorHandler<Error> {
-      handle(ctx: IContext, failure: unknown): object {
-        handled(failure)
+    class Held implements ErrorHandler<Error> {
+      async handle(ctx: IContext): Promise<ActionResult> {
+        handling.release()
+        await answer.promise
         ctx.status(418)
-        return {}
+        return 'handled'
       }
     }
     const served = await serve(
       new Router('/s')
         .get('/')
-        .onAfterHandler(fail)
-        .onError(onError)
-        .handler(() => 'handler'),
+        .onBeforeSerialization(rejecting)
+        .handler(() => new Answering()),
+      a => a.errorHandling(e => e.globalHandlers(Held)),
+    )
+
+    const pending = fetchOn(served, '/s')
+    await handling.promise
+    responding.release()
+    await settled.promise
+    await tick()
+    answer.release()
+    const res = await pending
+
+    expect(res.status).toBe(418)
+    expect(await res.text()).toBe('handled')
+  })
+
+  it('runs once over the object an error handler answers with', async () => {
+    const seen: unknown[] = []
+    @Catch(Error)
+    class Handling implements ErrorHandler<Error> {
+      handle(ctx: IContext): object {
+        ctx.status(418)
+        return { handled: true }
+      }
+    }
+    const served = await serve(
+      new Router('/s')
+        .get('/')
+        .onBeforeSerialization((_ctx, value) => {
+          seen.push(value)
+          return { wrapped: value }
+        })
+        .handler(throwing),
       a => a.errorHandling(e => e.globalHandlers(Handling)),
     )
 
     const res = await fetchOn(served, '/s')
 
     expect(res.status).toBe(418)
-    expect(onError.mock.calls[0]![1]).toBe(err)
-    expect(handled.mock.calls[0]![0]).toBe(err)
+    expect(await res.json()).toEqual({ wrapped: { handled: true } })
+    expect(seen).toEqual([{ handled: true }])
   })
 
-  it('runs no later onAfterHandler hook after the timeout while a catch handler still answers it, and releases what the first settles with', async () => {
-    const catching = latch()
-    const catchHeld = latch()
+  it.each<[string, () => unknown]>([
+    ['throws', throwing],
+    ['rejects', rejecting],
+  ])("answers the default problem when a hook %s over an error handler's object too", async (_name, fail) => {
+    @Catch(Error)
+    class Handling implements ErrorHandler<Error> {
+      handle(ctx: IContext): object {
+        ctx.status(418)
+        return { handled: true }
+      }
+    }
+    const served = await serve(new Router('/s').get('/').onBeforeSerialization(fail).handler(returned), a =>
+      a.errorHandling(e => e.globalHandlers(Handling)),
+    )
+
+    const res = await fetchOn(served, '/s')
+
+    expect(res.status).toBe(500)
+    expect(((await res.json()) as { code: string }).code).toBe('ERR_INTERNAL')
+  })
+
+  it('keeps the first answer while an async hook runs over it', async () => {
+    const held = latch()
+    const hook = vi.fn(async (ctx: IContext) => {
+      await held.promise
+      ctx.header('x-hook', '1')
+    })
+    let sent: boolean | undefined
+    const served = await serve(
+      new Router('/s')
+        .get('/')
+        .onBeforeSerialization(hook)
+        .handler(async ctx => {
+          ctx.badRequest({ first: true })
+          sent = ctx.sent
+          await Promise.resolve()
+          ctx.body({ second: true })
+          held.release()
+        }),
+    )
+
+    const res = await fetchOn(served, '/s')
+
+    expect(sent).toBe(true)
+    expect(res.status).toBe(400)
+    expect(res.headers.get('x-hook')).toBe('1')
+    expect(await res.json()).toEqual({ first: true })
+    expect(hook).toHaveBeenCalledTimes(1)
+  })
+
+  it.each<[string, () => unknown]>([
+    ['a synchronous', () => ({ hooked: true })],
+    ['an asynchronous', async () => ({ hooked: true })],
+  ])('sends what %s hook leaves of an answer whose handler still runs', async (_name, hook) => {
+    const held = latch()
+    const served = await serve(
+      new Router('/s')
+        .get('/')
+        .onBeforeSerialization(hook)
+        .handler(async ctx => {
+          ctx.body({ a: 1 })
+          await held.promise
+        }),
+    )
+
+    const res = await fetchOn(served, '/s')
+    const answered: unknown = await res.json()
+    held.release()
+
+    expect(answered).toEqual({ hooked: true })
+  })
+
+  it('sends what an async hook leaves of an answer whose handler then throws', async () => {
+    const served = await serve(
+      new Router('/s')
+        .get('/')
+        .onBeforeSerialization(async (_ctx, value) => ({ wrapped: value }))
+        .handler(ctx => {
+          ctx.body({ a: 1 })
+          throw err
+        }),
+    )
+
+    const res = await fetchOn(served, '/s')
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ wrapped: { a: 1 } })
+  })
+
+  it('writes a cookie the hook sets', async () => {
+    const served = await serve(
+      new Router('/s')
+        .get('/')
+        .onBeforeSerialization(async ctx => void ctx.cookie('seen', '1'))
+        .handler(given),
+    )
+
+    expect((await fetchOn(served, '/s')).headers.get('set-cookie')).toBe('seen=1; Path=/; SameSite=Lax')
+  })
+
+  it.each<[string, (ctx: IContext) => ActionResult]>([
+    ['returned', returned],
+    ['given to ctx.body', given],
+  ])(
+    'runs no later onBeforeSerialization hook over a value %s after the timeout, while a catch handler still answers it',
+    async (_name, handler) => {
+      const catching = latch()
+      const catchHeld = latch()
+      const started = latch()
+      const held = latch()
+      const second = vi.fn()
+      @Catch(ErrHTTPServiceUnavailable)
+      class SlowTimeoutHandler implements ErrorHandler<ErrHTTPServiceUnavailable> {
+        async handle(ctx: IContext): Promise<unknown> {
+          catching.release()
+          await catchHeld.promise
+          return ctx.status(503).body('caught')
+        }
+      }
+      const served = await serve(
+        new Router('/s')
+          .get('/')
+          .timeout(50 * Millisecond)
+          .onBeforeSerialization(() => {
+            started.release()
+            return held.promise.then(() => ({ late: true }))
+          })
+          .onBeforeSerialization(second)
+          .handler(handler),
+        a => a.errorHandling(e => e.globalHandlers(SlowTimeoutHandler)),
+      )
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+      const pending = fetchOn(served, '/s')
+      await started.promise
+      await vi.advanceTimersByTimeAsync(50)
+      await catching.promise
+      held.release()
+      await vi.advanceTimersByTimeAsync(0)
+      catchHeld.release()
+      const res = await pending
+
+      expect(res.status).toBe(503)
+      expect(await res.text()).toBe('caught')
+      expect(second).toHaveBeenCalledTimes(0)
+    },
+  )
+
+  it.each<[string, () => unknown, object]>([
+    ['settles', () => undefined, {}],
+    ['fails', throwing, { err }],
+  ])('logs an async hook that %s after the timeout answered', async (_name, end, fields) => {
+    const logger = capturing()
     const started = latch()
     const held = latch()
-    const cancel = vi.fn()
-    const second = vi.fn()
+    const served = await serve(
+      new Router('/s')
+        .get('/')
+        .timeout(50 * Millisecond)
+        .onBeforeSerialization(() => {
+          started.release()
+          return held.promise.then(end)
+        })
+        .handler(given),
+      a => a.logger(b => b.use(logger)),
+    )
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const pending = fetchOn(served, '/s')
+    await started.promise
+    await vi.advanceTimersByTimeAsync(50)
+    expect((await pending).status).toBe(503)
+    const before = logger.error.mock.calls.length
+    held.release()
+    await vi.advanceTimersByTimeAsync(0)
+
+    const late = logger.error.mock.calls.slice(before)
+    expect(late.length).toBe(1)
+    expect((late[0]![0] as { err?: unknown }).err).toBe((fields as { err?: unknown }).err)
+  })
+
+  // A failure over a route's own error handling goes on to the global handlers.
+  it.each<[string, () => unknown]>([
+    ['throws', throwing],
+    ['rejects', rejecting],
+  ])("asks the global handlers when a hook %s over the object of a router's error handler", async (_name, fail) => {
+    const failure = new Error('the handler failed')
+    const asked: unknown[] = []
+    const onError = vi.fn()
+    @Catch(Error)
+    class Scoped implements ErrorHandler<Error> {
+      handle(_ctx: IContext, thrown: Error): object {
+        asked.push('scoped', thrown)
+        return { scoped: true }
+      }
+    }
+    @Catch(Error)
+    class Global implements ErrorHandler<Error> {
+      handle(ctx: IContext, thrown: Error): string {
+        asked.push('global', thrown)
+        ctx.status(418)
+        return 'global'
+      }
+    }
+    const served = await serve(
+      new Router('/s')
+        .catchBy([Scoped])
+        .get('/')
+        .onBeforeSerialization(fail)
+        .onError(onError)
+        .handler(() => {
+          throw failure
+        }),
+      a => a.errorHandling(e => e.globalHandlers(Global)),
+    )
+
+    const res = await fetchOn(served, '/s')
+
+    expect(res.status).toBe(418)
+    expect(await res.text()).toBe('global')
+    expect(asked.length).toBe(4)
+    expect([asked[0], asked[2]]).toEqual(['scoped', 'global'])
+    expect(asked[1]).toBe(failure)
+    expect(asked[3]).toBe(err)
+    expect(onError).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends the header and the status a handler writes while an async hook runs, and drops its second answer', async () => {
+    const held = latch()
+    const served = await serve(
+      new Router('/s')
+        .get('/')
+        .onBeforeSerialization(() => held.promise)
+        .handler(async ctx => {
+          ctx.body({ first: true })
+          await Promise.resolve()
+          ctx.status(202).header('x-late', '1')
+          ctx.redirect('/elsewhere')
+          ctx.badRequest()
+          held.release()
+        }),
+    )
+
+    const res = await fetchOn(served, '/s')
+
+    expect([res.status, res.headers.get('x-late'), res.headers.get('location')]).toEqual([202, '1', null])
+    expect(await res.json()).toEqual({ first: true })
+  })
+
+  it("runs over an ErrHTTP's own body", async () => {
+    const hook = vi.fn((_ctx: IContext, value: unknown) => ({ wrapped: value }))
+    const served = await serve(
+      new Router('/s')
+        .get('/')
+        .onBeforeSerialization(hook)
+        .handler(() => {
+          throw new ErrHTTP(409, 'taken', { body: { taken: true } })
+        }),
+    )
+
+    const res = await fetchOn(served, '/s')
+
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({ wrapped: { taken: true } })
+    expect(hook).toHaveBeenCalledTimes(1)
+  })
+
+  // Both passes run the hooks at once: what the first leaves must not take the place of the second's.
+  it("answers the timeout with what the hooks leave of its handler's object, though the first pass's hook settles meanwhile", async () => {
+    const started = latch()
+    const first = latch()
+    const second = latch()
+    const again = latch()
+    const seen: unknown[] = []
+    // Nobody reads what the first pass leaves, so it is not written either.
+    const toJSON = vi.fn(() => ({ late: true }))
     @Catch(ErrHTTPServiceUnavailable)
-    class SlowTimeoutHandler implements ErrorHandler<ErrHTTPServiceUnavailable> {
-      async handle(ctx: IContext): Promise<unknown> {
-        catching.release()
-        await catchHeld.promise
-        return ctx.status(503).body({ caught: true })
+    class TimedOut implements ErrorHandler<ErrHTTPServiceUnavailable> {
+      handle(ctx: IContext): object {
+        ctx.status(503)
+        return { timedOut: true }
       }
     }
     const served = await serve(
       new Router('/s')
         .get('/')
         .timeout(50 * Millisecond)
-        .onAfterHandler(() => {
-          started.release()
-          return held.promise.then(() => new ReadableStream<Uint8Array>({ cancel }))
+        .onBeforeSerialization(async (ctx, value) => {
+          if ((value as { timedOut?: boolean }).timedOut === undefined) {
+            started.release()
+            await first.promise
+            ctx.status(201).header('x-first', '1')
+            return { toJSON }
+          }
+          again.release()
+          await second.promise
+          ctx.header('x-second', '1')
+          return { wrapped: value }
         })
-        .onAfterHandler(second)
-        .handler(() => 'handler'),
-      a => a.errorHandling(e => e.globalHandlers(SlowTimeoutHandler)),
+        .onBeforeSerialization((_ctx, value) => void seen.push(value))
+        .handler(ctx => ctx.body({ a: 1 })),
+      a => a.errorHandling(e => e.globalHandlers(TimedOut)),
     )
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 
     const pending = fetchOn(served, '/s')
     await started.promise
     await vi.advanceTimersByTimeAsync(50)
-    await catching.promise
-    held.release()
+    await again.promise
+    first.release()
     await vi.advanceTimersByTimeAsync(0)
-    catchHeld.release()
+    second.release()
     const res = await pending
 
-    expect(res.status).toBe(503)
-    expect(await res.json()).toEqual({ caught: true })
-    expect(second).toHaveBeenCalledTimes(0)
-    expect(cancel).toHaveBeenCalledTimes(1)
+    expect([res.status, res.headers.get('x-first'), res.headers.get('x-second')]).toEqual([503, null, '1'])
+    expect(await res.json()).toEqual({ wrapped: { timedOut: true } })
+    expect(seen).toEqual([{ wrapped: { timedOut: true } }])
+    expect(toJSON).toHaveBeenCalledTimes(0)
   })
 
-  it('releases the stream an onAfterHandler hook rejects over after the timeout answered', async () => {
-    const started = latch()
-    const held = latch()
-    const cancel = vi.fn()
+  it('answers a HEAD with the length of what an async hook leaves', async () => {
     const served = await serve(
       new Router('/s')
         .get('/')
-        .timeout(50 * Millisecond)
-        .onAfterHandler(() => {
-          started.release()
-          return held.promise.then(() => {
-            throw new Error('boom')
-          })
-        })
-        .handler(() => new ReadableStream<Uint8Array>({ cancel })),
+        .onBeforeSerialization(async () => ({ much: 'longer than before' }))
+        .handler(ctx => ctx.body({ a: 1 })),
     )
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 
-    const pending = fetchOn(served, '/s')
-    await started.promise
-    await vi.advanceTimersByTimeAsync(50)
-    const res = await pending
-    held.release()
-    vi.useRealTimers()
-    await tick()
+    const left = '{"much":"longer than before"}'
+    const got = await fetchOn(served, '/s')
+    const head = await fetchOn(served, '/s', { method: 'HEAD' })
 
-    expect(res.status).toBe(503)
-    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(await got.text()).toBe(left)
+    expect(head.headers.get('content-length')).toBe(String(left.length))
+    expect(head.headers.get('content-type')).toBe('application/json; charset=utf-8')
+    expect(await head.text()).toBe('')
+  })
+
+  it.each<[string, () => unknown]>([
+    ['throws', throwing],
+    ['rejects', rejecting],
+  ])('answers an early answer whose hook %s with the error handlers, and runs no handler', async (_name, fail) => {
+    const seen: unknown[] = []
+    const handler = vi.fn(() => 'handler')
+    const served = await serve(
+      new Router('/s')
+        .get('/')
+        .onRequest(ctx => void ctx.status(401).body({ error: 'no token' }))
+        .onBeforeSerialization(fail)
+        .onError((ctx, failure) => void seen.push(failure, ctx.expired))
+        .handler(handler),
+    )
+
+    const res = await fetchOn(served, '/s')
+
+    expect(res.status).toBe(500)
+    expect(seen.length).toBe(2)
+    expect(seen[0]).toBe(err)
+    expect(seen[1]).toBe(true)
+    expect(handler).toHaveBeenCalledTimes(0)
   })
 })
 
@@ -4675,6 +5090,73 @@ describe('HTTPServer completion', () => {
     const late = logger.error.mock.calls.filter(([fields]) => (fields as { err?: unknown }).err === failure)
     expect(late).toHaveLength(1)
     app = undefined
+  })
+
+  it('logs an async onBeforeSerialization hook that fails after a forced close cut its request, and runs no onError for it', async () => {
+    const logger = capturing()
+    const started = latch()
+    const held = latch()
+    const onError = vi.fn()
+    const failure = new Error('the hook failed late')
+    const served = await serve(
+      new Router('/s')
+        .get('/')
+        .onBeforeSerialization(() => {
+          started.release()
+          return held.promise.then(() => {
+            throw failure
+          })
+        })
+        .handler(ctx => ctx.body({ a: 1 })),
+      a =>
+        a
+          .logger(b => b.use(logger))
+          .onError(onError)
+          .shutdown(s => s.drainDelay(0).shutdownTimeout(200 * Millisecond)),
+    )
+    const pending = settledOf(fetchOn(served, '/s'))
+    await started.promise
+
+    await closedPastBudget(served)
+    app = undefined
+    expect(await pending).toBeInstanceOf(ErrHTTPServiceUnavailable)
+    vi.useRealTimers()
+    held.release()
+    await tick()
+
+    expect(onError).toHaveBeenCalledTimes(0)
+    expect(logger.error.mock.calls.filter(([fields]) => (fields as { err?: unknown }).err === failure)).toHaveLength(1)
+  })
+
+  it('runs no later onBeforeSerialization hook once a forced close cut the request', async () => {
+    const started = latch()
+    const held = latch()
+    const second = vi.fn()
+    const onSend = vi.fn()
+    const served = await serve(
+      new Router('/s')
+        .get('/')
+        .onBeforeSerialization(() => {
+          started.release()
+          return held.promise
+        })
+        .onBeforeSerialization(second)
+        .onSend(onSend)
+        .handler(ctx => ctx.body({ a: 1 })),
+      a => a.shutdown(s => s.drainDelay(0).shutdownTimeout(200 * Millisecond)),
+    )
+    const pending = settledOf(fetchOn(served, '/s'))
+    await started.promise
+
+    await closedPastBudget(served)
+    app = undefined
+    expect(await pending).toBeInstanceOf(ErrHTTPServiceUnavailable)
+    vi.useRealTimers()
+    held.release()
+    await tick()
+
+    expect(second).toHaveBeenCalledTimes(0)
+    expect(onSend).toHaveBeenCalledTimes(0)
   })
 
   // Reporting the failure fails too: the request still ends, once, rather than staying in flight.
@@ -5685,8 +6167,8 @@ describe('a Node stream the answer holds or drops', () => {
     expect(uncaught).toEqual([])
   })
 
-  /** Serves a stream that fails while `hook` runs: what `onError` and the error handler saw. */
-  async function failingDuring(hook: 'onSend' | 'onAfterHandler', answered?: string) {
+  /** Serves a stream that fails while an `onSend` hook runs: what `onError` and the error handler saw. */
+  async function failingDuringSend(answered?: string) {
     const source = failing(failure)
     source.push('first')
     const seen: Error[] = []
@@ -5707,7 +6189,8 @@ describe('a Node stream the answer holds or drops', () => {
     const served = await serve(
       new Router('/s').get('/').handler(() => source),
       a =>
-        (hook === 'onSend' ? a.onSend(fail) : a.onAfterHandler(fail))
+        a
+          .onSend(fail)
           .onError((_ctx, err) => void seen.push(err))
           .errorHandling(e => e.globalHandlers(Answering)),
     )
@@ -5718,19 +6201,16 @@ describe('a Node stream the answer holds or drops', () => {
     return { res, seen, handled, uncaught }
   }
 
-  it.each(['onSend', 'onAfterHandler'] as const)(
-    'answers 500 through the error handlers for a stream that failed while an async %s hook ran',
-    async hook => {
-      const { res, seen, handled, uncaught } = await failingDuring(hook)
+  it('answers 500 through the error handlers for a stream that failed while an async onSend hook ran', async () => {
+    const { res, seen, handled, uncaught } = await failingDuringSend()
 
-      expect(uncaught).toEqual([])
-      expect(res.status).toBe(500)
-      expect(await res.text()).toBe('from the handler')
-      expect([seen.length, handled.length]).toEqual([1, 1])
-      expect(seen[0]).toBe(failure)
-      expect(handled[0]).toBe(failure)
-    },
-  )
+    expect(uncaught).toEqual([])
+    expect(res.status).toBe(500)
+    expect(await res.text()).toBe('from the handler')
+    expect([seen.length, handled.length]).toEqual([1, 1])
+    expect(seen[0]).toBe(failure)
+    expect(handled[0]).toBe(failure)
+  })
 
   const own = (): Readable => failing(failure)
   // As `readable-stream` 3 makes them: only the `error` event tells of the failure.
@@ -5784,62 +6264,13 @@ describe('a Node stream the answer holds or drops', () => {
     },
   )
 
-  it.each(['onSend', 'onAfterHandler'] as const)(
-    'sends what an async %s hook answered in place of a stream that failed',
-    async hook => {
-      const { res, seen, uncaught } = await failingDuring(hook, 'kept')
-
-      expect(uncaught).toEqual([])
-      expect(res.status).toBe(200)
-      expect(await res.text()).toBe('kept')
-      expect(seen).toEqual([])
-    },
-  )
-
-  it('sends what a sync onAfterHandler hook answered in place of a stream that fails', async () => {
-    const source = failing(failure)
-    const served = await serve(
-      new Router('/s').get('/').handler(() => source),
-      a => a.onAfterHandler(() => 'kept'),
-    )
-
-    const uncaught = await uncaughtDuring(async () => {
-      expect(await (await fetchOn(served, '/s')).text()).toBe('kept')
-      source.destroy()
-      await lost(source)
-    })
+  it('sends what an async onSend hook answered in place of a stream that failed', async () => {
+    const { res, seen, uncaught } = await failingDuringSend('kept')
 
     expect(uncaught).toEqual([])
-  })
-
-  // Node warns of a leak, on every request, once a stream has more than 10 listeners of one event.
-  it('raises no listener warning for a stream that many async onAfterHandler hooks leave as it is', async () => {
-    const source = Readable.from(['whole'])
-    const warned: unknown[] = []
-    const hear = (warning: Error & { emitter?: unknown }): void => {
-      if (warning.emitter === source) {
-        warned.push(warning)
-      }
-    }
-    const served = await serve(
-      new Router('/s').get('/').handler(() => source),
-      a => {
-        for (let i = 0; i < 12; i++) {
-          a.onAfterHandler(async () => undefined)
-        }
-        return a
-      },
-    )
-
-    process.on('warning', hear)
-    try {
-      expect(await (await fetchOn(served, '/s')).text()).toBe('whole')
-      await tick()
-    } finally {
-      process.off('warning', hear)
-    }
-
-    expect(warned).toEqual([])
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('kept')
+    expect(seen).toEqual([])
   })
 
   it('answers a plain 500 for an error handler whose own stream failed while an async onSend hook ran', async () => {

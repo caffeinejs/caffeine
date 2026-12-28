@@ -1,4 +1,4 @@
-import { Injectable } from '@caffeinejs/di'
+import { CaffeineIoC, Injectable } from '@caffeinejs/di'
 import {
   AuthenticateResult,
   Authentication,
@@ -10,6 +10,7 @@ import {
   Identity,
   Post,
   Principal,
+  Router,
   UseGuards,
   authentication,
   type Guard,
@@ -19,7 +20,7 @@ import {
 } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
 import { Second } from '@caffeinejs/std/duration'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { MemoryHTTPCacheStore } from '../store/memory/index.js'
 import { CacheControl, CacheInvalidate, HTTPCaching } from './index.js'
@@ -191,6 +192,34 @@ class TracedController {
   }
 }
 void [TracedController]
+
+// The hook runs before the store hook, and a hit replays the text it left.
+it('stores what an onBeforeSerialization hook left of a value given to ctx.body, and serves it without running the hook', async () => {
+  const hook = vi.fn((_ctx: IContext, value: unknown) => ({ id: (value as { id: number }).id }))
+  const app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
+    .use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    .onBeforeSerialization(hook)
+    .mount(
+      new Router('/cache-user')
+        .get('/')
+        .config({ cache: { ttl: 60 * Second } })
+        .handler(ctx => ctx.body({ id: 1, password: 'secret' })),
+    )
+  await app.bootstrap()
+
+  try {
+    const miss = await app.request('/cache-user')
+    const hit = await app.request('/cache-user')
+
+    expect(miss.headers.get('x-cache')).toBe('MISS')
+    expect(await miss.text()).toBe('{"id":1}')
+    expect(hit.headers.get('x-cache')).toBe('HIT')
+    expect(await hit.text()).toBe('{"id":1}')
+    expect(hook).toHaveBeenCalledTimes(1)
+  } finally {
+    await app.close()
+  }
+})
 
 // A trace names each hook after its function: one with no name says nothing about what was slow.
 it('names the hooks it adds after the decorator that asked for them', async () => {

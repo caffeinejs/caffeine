@@ -27,7 +27,7 @@ import type { ErrorHandlerProvider } from '../error/handler.js'
 import { ErrHTTPBadRequest } from '../error/http.js'
 import { newProblem } from '../error/problem.js'
 import type { ValidationSlot } from '../error/validation.js'
-import { asError, isThenable, type SendPayload } from '../lifecycle/lifecycle.js'
+import { asError, isThenable, type SendPayload, type ValueEntry } from '../lifecycle/lifecycle.js'
 import { kNoRouteOptions, type RouteOptions } from '../routing/options.js'
 import type { Route } from '../routing/route.js'
 import type { AuthenticationState } from '../security/auth/authentication_state.js'
@@ -220,8 +220,11 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   #onAnswered: (() => void) | undefined
   #connectionFields = false
   #trailers: Map<string, TrailerValue> | undefined
-  /** While `onSend` runs: the status and headers may still be written. */
+  /** While `onBeforeSerialization` or `onSend` hooks run: the status and headers may still be written. */
   #sending = false
+  /** The async `onBeforeSerialization` hooks over the answer, until they have settled. */
+  #serializing: Promise<void> | undefined
+  #returned = false
   /** Whether the `onSend` hook running now wrote `Content-Length`: it stands for the payload that hook answers with. */
   #lengthWritten = false
 
@@ -379,6 +382,24 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   /** The route's serializer for an answer of `status` and media type `type`, when its schema declares one. */
   serializerFor(status: number, type?: string): CompiledSerializer | undefined {
     return this.#store.serializerFor(status, type)
+  }
+
+  /** The hooks a value goes through before it is written as JSON. */
+  get beforeSerialization(): readonly ValueEntry<Context>[] {
+    return this.#store.hooks.onBeforeSerialization
+  }
+
+  /** Settles once the async `onBeforeSerialization` hooks over the answer have, and fails as they do; `undefined` for none. */
+  get serializing(): Promise<void> | undefined {
+    return this.#serializing
+  }
+
+  /**
+   * Whether the answer is a value the handler, or its `Responder`, returned: nothing of it still runs, unlike one that
+   * answered through this context.
+   */
+  get returned(): boolean {
+    return this.#returned
   }
 
   /** Runs `fn` in the request's frame as it is now: for what the answer runs after the handler, such as an iterable's reads. */
@@ -647,6 +668,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   }
 
   [kAnswer](body: unknown): this {
+    this.#returned = true
     return this.#answerWith(body)
   }
 
@@ -785,7 +807,10 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     storage.run(frame.with(kTimeoutAnswer, mark), answer)
   }
 
-  /** Opens the `onSend` window: the status and headers may be written again, a body still may not. */
+  /**
+   * Opens the window of the `onBeforeSerialization` and the `onSend` hooks: the status and headers may be written again, a
+   * body still may not.
+   */
   openSending(): void {
     this.#sending = true
     this.#lengthWritten = false
@@ -816,7 +841,9 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
    */
   startError(err: Error): void {
     this.#payload = undefined
+    this.#serializing = undefined
     this.#answered = false
+    this.closeSending()
     for (const name of REPRESENTATION_HEADERS) {
       delete this.#headers[name]
     }
@@ -961,17 +988,57 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
       return this
     }
 
-    // Shaped first: an answer that cannot be sent at all throws with nothing written, and the context stays
-    // unanswered for a catch handler to answer instead.
-    const payload = shapeAnswer(this, body, statusCode !== undefined, statusCode ?? this.#status)
-
-    if (statusCode !== undefined) {
-      this.status(statusCode)
+    const status = this.#status
+    const hooked = this.beforeSerialization.length > 0
+    if (hooked) {
+      // Answered already for the `onBeforeSerialization` hooks, which write the status and headers and do not answer.
+      this.#answered = true
+      this.openSending()
     }
 
-    this.#payload = payload
+    // Shaped first, but for the status those hooks read: an answer that cannot be sent at all throws with nothing written,
+    // and the context stays unanswered for a catch handler to answer instead.
+    let payload: ReturnType<typeof shapeAnswer>
+    try {
+      if (hooked && statusCode !== undefined) {
+        this.status(statusCode)
+      }
+      payload = shapeAnswer(this, body, statusCode !== undefined, statusCode ?? this.#status)
+      if (!hooked && statusCode !== undefined) {
+        this.status(statusCode)
+      }
+    } catch (err) {
+      if (hooked) {
+        this.#status = status
+        this.#answered = false
+        this.closeSending()
+      }
+      throw err
+    }
+
+    if (isThenable(payload)) {
+      this.#serialize(payload)
+    } else {
+      this.#payload = payload
+      this.closeSending()
+    }
     this.#markAnswered()
     return this
+  }
+
+  // Answers with what `writing` settles with, once it has: the engine waits for it.
+  #serialize(writing: PromiseLike<SendPayload>): void {
+    const serializing: Promise<void> = Promise.resolve(writing).then(payload => {
+      // Another answer may have taken its place.
+      if (this.#serializing === serializing) {
+        this.#serializing = undefined
+        this.#payload = payload
+        this.closeSending()
+      }
+    })
+    // Heard here: the engine may start to wait only after it has failed.
+    serializing.catch(noop)
+    this.#serializing = serializing
   }
 }
 

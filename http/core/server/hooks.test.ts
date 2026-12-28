@@ -3,8 +3,11 @@ import { Millisecond } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../../application.js'
-import { Controller, Get, OnBeforeHandler, OnSend, UseGuards } from '../../decorators/index.js'
+import type { IContext } from '../../context.js'
+import { Catch, Controller, Get, OnBeforeHandler, OnSend, UseGuards } from '../../decorators/index.js'
 import { type HTTPPlugin } from '../../plugin.js'
+import type { ErrorHandler } from '../error/handler.js'
+import { ErrHTTPNotFound } from '../error/http.js'
 import type { Guard } from '../guards/guard.js'
 import type { RouteDefinition } from '../lifecycle/route_definition.js'
 import { Router } from '../routing/programmatic/programmatic.js'
@@ -47,14 +50,14 @@ describe('composeRouteHooks', () => {
     expect(trace).toEqual(['hook', 'plugin'])
   })
 
-  it("hands a route's onAfterHandler hook what the server's left", async () => {
+  it("hands a route's onBeforeSerialization hook what the server's left", async () => {
     const a = createWebApplication()
-      .onAfterHandler(() => ({ step: 1 }))
+      .onBeforeSerialization(() => ({ step: 1 }))
       .mount(
         new Router('/x')
           .get('/')
-          .onAfterHandler((_ctx, value) => ({ ...(value as object), next: true }))
-          .handler(() => 'x'),
+          .onBeforeSerialization((_ctx, value) => ({ ...(value as object), next: true }))
+          .handler(() => ({ from: 'x' })),
       )
     app = a
     await a.bootstrap()
@@ -271,11 +274,51 @@ describe('compileLevel', () => {
     expect(seen).toEqual([undefined])
   })
 
-  it('runs no onAfterHandler hook of a server on a request no route matches', async () => {
+  it.each(['onRequest', 'onBeforeValidation', 'onBeforeHandler'] as const)(
+    'runs onBeforeSerialization once over an object an %s hook answers with',
+    async point => {
+      const handler = vi.fn()
+      const hook = vi.fn((_ctx: IContext, value: unknown) => ({ wrapped: value }))
+      app = createWebApplication()
+        .onBeforeSerialization(hook)
+        [point](ctx => void ctx.status(404).body({ error: 'no tenant' }))
+        .mount(new Router('/x').get('/').handler(handler))
+      await app.bootstrap()
+
+      const res = await app.request('/x')
+
+      expect(res.status).toBe(404)
+      expect(await res.json()).toEqual({ wrapped: { error: 'no tenant' } })
+      expect(hook).toHaveBeenCalledTimes(1)
+      expect(handler).toHaveBeenCalledTimes(0)
+    },
+  )
+
+  it("runs a server's onBeforeSerialization hook over the object that answers a request no route matches", async () => {
+    @Catch(ErrHTTPNotFound)
+    class Missing implements ErrorHandler<ErrHTTPNotFound> {
+      handle(ctx: IContext): object {
+        ctx.status(404)
+        return { missing: true }
+      }
+    }
+    app = createWebApplication()
+      .errorHandling(e => e.globalHandlers(Missing))
+      .onBeforeSerialization((_ctx, value) => ({ wrapped: value }))
+      .mount(new Router('/x').get('/').handler(() => 'x'))
+    await app.bootstrap()
+
+    const res = await app.request('/nowhere')
+
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ wrapped: { missing: true } })
+  })
+
+  it('runs no onBeforeSerialization hook of a server over the default answer to a request no route matches', async () => {
     const hook = vi.fn()
     app = createWebApplication()
       .mount(new Router('/x').get('/').handler(() => 'x'))
-      .onAfterHandler(hook)
+      .onBeforeSerialization(hook)
     await app.bootstrap()
 
     const res = await app.request('/nowhere')

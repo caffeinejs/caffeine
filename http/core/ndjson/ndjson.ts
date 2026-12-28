@@ -31,7 +31,7 @@ export function NDJSON(rows: ChunkSource): Responder {
 class NDJSONResult extends Responder {
   constructor(readonly rows: ChunkSource) {
     super()
-    // It may fail before it is answered with, while an async `onAfterHandler` hook runs.
+    // It may fail before it is answered with, while an async handler still runs.
     onStreamError(rows, noop)
   }
 
