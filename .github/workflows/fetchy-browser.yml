@@ -1,4 +1,4 @@
-name: Browser tests
+name: Tests - Browser
 
 on:
   workflow_dispatch:

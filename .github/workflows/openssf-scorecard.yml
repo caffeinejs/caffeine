@@ -1,4 +1,4 @@
-name: OpenSSF - Scorecard
+name: Security - OpenSSF - Scorecard
 
 on:
   workflow_dispatch:
