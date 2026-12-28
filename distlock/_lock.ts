@@ -145,7 +145,14 @@ export class HeldLock implements Lock {
         parent: this.within,
       }),
       ctx => this.#releaseLease(ctx),
-    )
+    ).catch((error: unknown) => {
+      // Logged and on the event by now. Of a lock whose loss was announced it would only hide why the work stopped.
+      if (this.#lost) {
+        return false
+      }
+
+      throw error
+    })
 
     // A lock whose loss was announced already said the key may be free.
     if (!this.#lost) {

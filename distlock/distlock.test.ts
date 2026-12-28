@@ -2265,6 +2265,74 @@ describe('what a release answers', () => {
     expect(lost).toHaveLength(1)
   })
 
+  it('resolves false from a lock already lost when the backend fails the release, and logs the failure', async () => {
+    const { to } = fakeClock()
+    const backend = new FaultyBackend()
+    const log = new RecordingLogger()
+    const service = new CaffeineDistLock(backend, DEFAULT_DIST_LOCK_OPTIONS, log)
+    const held = (await service.tryAcquire('k', { ttl: 20 * Millisecond, renew: false }))!
+    const down = new Error('backend down')
+    backend.release = () => Promise.reject(down)
+    await to(20)
+
+    expect(await held.release()).toBe(false)
+    const failures = log.at('warn').filter(record => record.fields.operation === 'release')
+    expect(failures).toHaveLength(1)
+    expect(failures[0].fields.err).toBe(down)
+  })
+
+  it('resolves false from a lock already lost when the backend does not answer the release', async () => {
+    const { service, to } = stalledService(['release'])
+    const held = (await service.tryAcquire('k', { ttl: 20 * Millisecond, renew: false }))!
+    await to(20)
+
+    const releasing = track(held.release())
+    await to(20 + T)
+
+    expect(releasing).toEqual({ settled: true, value: false })
+  })
+
+  it('lets the loss out of an `await using` block when the release after it fails', async () => {
+    const { to } = fakeClock()
+    const backend = new FaultyBackend()
+    const log = new RecordingLogger()
+    const service = new CaffeineDistLock(backend, DEFAULT_DIST_LOCK_OPTIONS, log)
+    backend.failRelease = true
+    const work = async (): Promise<void> => {
+      await using held = await service.acquire('k', { ttl: 20 * Millisecond, renew: false })
+      await to(20)
+      held.signal.throwIfAborted()
+    }
+
+    await expect(work()).rejects.toBeInstanceOf(ErrLockLost)
+    // The release was sent, and failed.
+    expect(log.at('warn').filter(record => record.fields.operation === 'release')).toHaveLength(1)
+  })
+
+  // Nobody was told of the loss, so the failure hides nothing.
+  it('rejects from a lock that ran out unnoticed when the backend fails the release', async () => {
+    const { start } = fakeClock()
+    const backend = new FaultyBackend()
+    const service = new CaffeineDistLock(backend, DEFAULT_DIST_LOCK_OPTIONS, new RecordingLogger())
+    const held = (await service.tryAcquire('k', { ttl: 20 * Millisecond, renew: false }))!
+    const down = new Error('backend down')
+    backend.release = () => Promise.reject(down)
+    vi.setSystemTime(start + 40)
+
+    await expect(held.release()).rejects.toBe(down)
+  })
+
+  it('resolves false from a lock whose key was taken when the backend fails the release', async () => {
+    const backend = new FaultyBackend()
+    const service = new CaffeineDistLock(backend, DEFAULT_DIST_LOCK_OPTIONS, new RecordingLogger())
+    const held = (await service.tryAcquire('k', { ttl: 1 * Minute, renew: false }))!
+    backend.stolen = true
+    expect(await held.extend()).toBe(false)
+    backend.failRelease = true
+
+    expect(await held.release()).toBe(false)
+  })
+
   it('resolves false from a lock whose once action has ended', async () => {
     const lock = await newLock()
     const ran = await lock.once('job', held => held, { ttl: 1 * Minute })
