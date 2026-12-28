@@ -361,24 +361,12 @@ interface AddedAdvice {
   readonly barred: ReadonlySet<WeavingEntry>
 }
 
-// What the class of a supplied instance adds to `named`, found once per class: `null` for nothing.
-function addedAdvice(
+// The aspects the class of a supplied instance asks for, and those kept from the instance.
+function aspectsFor(
   weaving: Weaving,
   descriptor: BindingDescriptor,
-  instance: object,
-  proto: object | null,
-  named: AdviceMap | undefined,
-  byProto: WeakMap<object, AddedAdvice | null>,
-): AddedAdvice | null {
-  if (proto === null) {
-    return null
-  }
-  const known = byProto.get(proto)
-  if (known !== undefined) {
-    return known
-  }
-
-  const cls = (proto as { constructor?: unknown }).constructor as AnyClass
+  cls: AnyClass,
+): { selected: Set<WeavingEntry>; barred: Set<WeavingEntry> } {
   const selected = new Set(weaving.targets.get(cls))
   const barred = new Set<WeavingEntry>()
   if (typeof cls === 'function') {
@@ -398,6 +386,28 @@ function addedAdvice(
     }
   }
 
+  return { selected, barred }
+}
+
+// What the class of a supplied instance adds to `named`, found once per class: `null` for nothing.
+function addedAdvice(
+  weaving: Weaving,
+  descriptor: BindingDescriptor,
+  instance: object,
+  proto: object | null,
+  named: AdviceMap | undefined,
+  byProto: WeakMap<object, AddedAdvice | null>,
+): AddedAdvice | null {
+  if (proto === null) {
+    return null
+  }
+  const known = byProto.get(proto)
+  if (known !== undefined) {
+    return known
+  }
+
+  const cls = (proto as { constructor?: unknown }).constructor as AnyClass
+  const { selected, barred } = aspectsFor(weaving, descriptor, cls)
   const methods = new Map<string | symbol, WeavingEntry[]>()
   if (selected.size > 0) {
     for (const [method, list] of buildMethodMap(instance, [...selected].sort(byOrder), descriptor, cls)) {
@@ -427,6 +437,28 @@ function addedAdvice(
         }
   byProto.set(proto, added)
   return added
+}
+
+// Registers each aspect for the classes that bindings name and its pointcut selects.
+function selectNamed(
+  container: Container,
+  selectors: readonly ClassSelector[],
+  map: Map<Function, WeavingEntry[]>,
+): void {
+  for (const [key, binding] of container.entries()) {
+    const cls = binding.type
+    if (!cls) {
+      continue
+    }
+
+    const descriptor: BindingDescriptor = { key, binding }
+
+    for (const { predicate, entry } of selectors) {
+      if (predicate(descriptor, cls as AnyClass)) {
+        registerEntry(map, cls, entry)
+      }
+    }
+  }
 }
 
 export function buildWeaving(container: Container, graph: WeavingGraph): Weaving {
@@ -461,20 +493,7 @@ export function buildWeaving(container: Container, graph: WeavingGraph): Weaving
   }
 
   if (selectors.length > 0) {
-    for (const [key, binding] of container.entries()) {
-      const cls = binding.type
-      if (!cls) {
-        continue
-      }
-
-      const descriptor: BindingDescriptor = { key, binding }
-
-      for (let i = 0; i < selectors.length; i++) {
-        if (selectors[i].predicate(descriptor, cls as AnyClass)) {
-          registerEntry(map, cls, selectors[i].entry)
-        }
-      }
-    }
+    selectNamed(container, selectors, map)
   }
 
   for (const list of map.values()) {

@@ -80,8 +80,9 @@ export class DeferredCtor<T> {
       }
       return value
     }
-    const proxy = new Proxy<any>(deferredObject, DeferredCtor._handler)
-    new DeferredMark(proxy, {
+
+    // The mark is the proxy itself.
+    return new DeferredMark(new Proxy(deferredObject, DeferredCtor._handler), {
       target: deferredObject,
       onResolved: then => {
         if (init) {
@@ -90,9 +91,7 @@ export class DeferredCtor<T> {
           waiting.push(then)
         }
       },
-    })
-
-    return proxy
+    }) as T
   }
 
   unwrap(): InjectionToken<T> {
