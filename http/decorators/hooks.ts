@@ -5,6 +5,7 @@ import type {
   OnBeforeSerializationHook,
   OnBeforeValidationHook,
   OnErrorHook,
+  OnRequestHook,
   OnSendHook,
   RequestHook,
   RequestHookName,
@@ -59,11 +60,14 @@ function hookDecorator<K extends RequestHookName>(point: K, fns: readonly Reques
  * }
  * ```
  *
+ * It may return a function the rest of the request runs in: see {@link OnRequestHook}. A method that does declares
+ * `RequestWrapper` as its return type, which checks that function: the decorator does not.
+ *
  * @throws ErrInvalidDecorator for `@OnRequest()` on a class, which names no hook.
  */
 export function OnRequest(): MethodDecorator
-export function OnRequest(fn: RequestHook, ...fns: RequestHook[]): ClassOrMethodDecorator
-export function OnRequest(...fns: RequestHook[]): ClassOrMethodDecorator {
+export function OnRequest(fn: OnRequestHook, ...fns: OnRequestHook[]): ClassOrMethodDecorator
+export function OnRequest(...fns: OnRequestHook[]): ClassOrMethodDecorator {
   return hookDecorator('onRequest', fns)
 }
 

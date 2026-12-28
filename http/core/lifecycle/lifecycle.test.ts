@@ -11,9 +11,11 @@ import {
   runAll,
   runErrorHooks,
   runHooks,
+  runRequestHooks,
   runSendHooks,
   type ErrorEntry,
   type HookEntry,
+  type RequestWrapper,
   type SendEntry,
 } from './lifecycle.js'
 
@@ -100,6 +102,37 @@ describe('runHooks', () => {
     )
 
     await expect(result).rejects.toBe(err)
+  })
+})
+
+describe('runRequestHooks', () => {
+  const wrap: RequestWrapper = next => next()
+
+  it('hands over the function an entry returned, and the entry to go on with', () => {
+    const ctx = newCtx()
+
+    const result = runRequestHooks([step(1), () => wrap, step(3)], ctx, 0)
+
+    expect(result).toEqual({ wrap, next: 2 })
+    expect(ctx.log).toEqual([1])
+  })
+
+  it('hands over the function an asynchronous entry resolves to', async () => {
+    const ctx = newCtx()
+
+    const result = await runRequestHooks([step(1), () => Promise.resolve(wrap), step(3)], ctx, 0)
+
+    expect(result).toEqual({ wrap, next: 2 })
+    expect(ctx.log).toEqual([1])
+  })
+
+  it('goes on from the entry it is given', () => {
+    const ctx = newCtx()
+
+    const result = runRequestHooks([step(1), () => wrap, step(3)], ctx, 2)
+
+    expect(result).toBe(undefined)
+    expect(ctx.log).toEqual([3])
   })
 })
 

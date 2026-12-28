@@ -164,7 +164,8 @@ export interface IContext<
   /**
    * Whether the request's first pass is over: the route's handler timeout fired, a forced close cut the request, or its
    * answer was taken back because an `onSend` hook failed, its cookies could not be signed, its stream failed before
-   * its first chunk or, for one given through the context, an `onBeforeSerialization` hook failed. Another answer is on its way, and what the handler settles with later is not sent. Unlike
+   * its first chunk or, for one given through the context, an `onBeforeSerialization` hook failed, or the
+   * function an `onRequest` hook returned to run the request in failed while the request ran. Another answer is on its way, and what the handler settles with later is not sent. Unlike
    * {@link signal}, a client that left does not set it.
    *
    * From when the error handlers start to answer the timeout, what the handler still writes to the response is refused,

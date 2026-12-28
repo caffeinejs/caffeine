@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { PassThrough, Readable, Stream } from 'node:stream'
 
 import { newNoopLogger, type Logger } from '@caffeinejs/application/logger'
@@ -27,6 +28,7 @@ import { ErrConfiguration } from '../error/common.js'
 import type { ErrorHandler } from '../error/handler.js'
 import { ErrHTTP, ErrHTTPServiceUnavailable } from '../error/http.js'
 import type { Guard } from '../guards/guard.js'
+import type { HookFn, RequestWrapper } from '../lifecycle/lifecycle.js'
 import { ErrRouteConflict } from '../matcher/matcher.js'
 import { NDJSON } from '../ndjson/ndjson.js'
 import { Router } from '../routing/programmatic/programmatic.js'
@@ -6032,6 +6034,509 @@ describe('onContext', () => {
     held.release()
     await first
     await closing
+  })
+})
+
+describe('an onRequest hook that wraps the request', () => {
+  const store = new AsyncLocalStorage<string>()
+
+  // The same hook, returning `wrap` at once and once it has awaited.
+  function forms(wrap: RequestWrapper): Record<'sync' | 'async', HookFn<'onRequest'>> {
+    return {
+      sync: () => wrap,
+      async: async () => {
+        await tick()
+        return wrap
+      },
+    }
+  }
+  const inStore = forms(next => store.run('in', next))
+  const both = ['sync', 'async'] as const
+
+  it.each(both)('runs everything after it inside the function it returned, when it is %s', async form => {
+    const seen: Record<string, string | undefined> = {}
+    const note = (where: string) => {
+      seen[where] = store.getStore()
+    }
+    const ended = latch()
+    const served = await serve(
+      new Router('/s').post('/').handler(async () => {
+        await tick()
+        note('handler')
+        return { ok: true }
+      }),
+      a =>
+        a
+          .onRequest(() => note('before'))
+          .onRequest(inStore[form])
+          .onRequest(() => note('onRequest'))
+          .onBeforeValidation(() => note('onBeforeValidation'))
+          .onBeforeHandler(() => note('onBeforeHandler'))
+          .onBeforeSerialization(() => note('onBeforeSerialization'))
+          .onSend(() => note('onSend'))
+          .onResponse(() => note('onResponse'))
+          .onRequestEnd(() => {
+            note('onRequestEnd')
+            ended.release()
+          }),
+    )
+
+    const res = await served.request('/s', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    })
+    note('caller')
+    await ended.promise
+
+    expect(await res.json()).toEqual({ ok: true })
+    expect(seen).toStrictEqual({
+      before: undefined,
+      onRequest: 'in',
+      onBeforeValidation: 'in',
+      onBeforeHandler: 'in',
+      handler: 'in',
+      onBeforeSerialization: 'in',
+      onSend: 'in',
+      onResponse: 'in',
+      onRequestEnd: 'in',
+      caller: undefined,
+    })
+  })
+
+  it('nests the wrappers in the order of their hooks', async () => {
+    const order: string[] = []
+    const around = (name: string): HookFn<'onRequest'> => {
+      return () => next => {
+        order.push(`${name} in`)
+        const rest = next()
+        order.push(`${name} out`)
+        return rest
+      }
+    }
+    const served = await serve(
+      new Router('/s').get('/').handler(() => {
+        order.push('handler')
+        return 'ok'
+      }),
+      a => a.onRequest(around('a')).onRequest(around('b')),
+    )
+
+    expect(await (await served.request('/s')).text()).toBe('ok')
+
+    expect(order).toEqual(['a in', 'b in', 'handler', 'b out', 'a out'])
+  })
+
+  it.each(both)('runs what answers a failing handler inside it, when it is %s', async form => {
+    const seen: (string | undefined)[] = []
+    @Catch(ErrBoom)
+    class Handler implements ErrorHandler<ErrBoom> {
+      handle(ctx: IContext): string {
+        seen.push(store.getStore())
+        ctx.status(418)
+        return 'handled'
+      }
+    }
+    const served = await serve(
+      new Router('/s').get('/').handler(() => {
+        throw new ErrBoom('boom')
+      }),
+      a =>
+        a
+          .errorHandling(e => e.globalHandlers(Handler))
+          .onRequest(inStore[form])
+          .onError(() => void seen.push(store.getStore())),
+    )
+
+    const res = await served.request('/s')
+
+    expect(res.status).toBe(418)
+    expect(await res.text()).toBe('handled')
+    expect(seen).toEqual(['in', 'in'])
+  })
+
+  it.each(both)(
+    'answers a wrapper that throws before the rest through the error handlers, when it is %s',
+    async form => {
+      const thrown = new ErrBoom('boom')
+      const caught: unknown[] = []
+      const handler = vi.fn(() => 'ok')
+      @Catch(ErrBoom)
+      class Handler implements ErrorHandler<ErrBoom> {
+        handle(_ctx: IContext, err: unknown): string {
+          caught.push(err)
+          return 'handled'
+        }
+      }
+      const throwing = forms(() => {
+        throw thrown
+      })
+      const served = await serve(new Router('/s').get('/').handler(handler), a =>
+        a.errorHandling(e => e.globalHandlers(Handler)).onRequest(throwing[form]),
+      )
+
+      const res = await served.request('/s')
+
+      expect(await res.text()).toBe('handled')
+      expect(caught).toHaveLength(1)
+      expect(caught[0]).toBe(thrown)
+      expect(handler).not.toHaveBeenCalled()
+    },
+  )
+
+  // The error handler is still at work when the handler settles: what that returned must not go out in its place.
+  it.each(both)(
+    'answers a wrapper that throws while the handler runs, not with what that returns, when it is %s',
+    async form => {
+      const thrown = new ErrBoom('boom')
+      const caught: unknown[] = []
+      const catching = latch()
+      const handlerHeld = latch()
+      const catchHeld = latch()
+      @Catch(ErrBoom)
+      class Handler implements ErrorHandler<ErrBoom> {
+        async handle(_ctx: IContext, err: unknown): Promise<string> {
+          caught.push(err)
+          catching.release()
+          await catchHeld.promise
+          return 'handled'
+        }
+      }
+      const throwing = forms(next => {
+        next()
+        throw thrown
+      })
+      const served = await serve(
+        new Router('/s').get('/').handler(async () => {
+          await handlerHeld.promise
+          return 'late'
+        }),
+        a => a.errorHandling(e => e.globalHandlers(Handler)).onRequest(throwing[form]),
+      )
+
+      const pending = served.request('/s')
+      await catching.promise
+      handlerHeld.release()
+      await tick()
+      catchHeld.release()
+      const res = await pending
+
+      expect(await res.text()).toBe('handled')
+      expect(caught).toHaveLength(1)
+      expect(caught[0]).toBe(thrown)
+    },
+  )
+
+  it.each(both)(
+    'keeps the answer of a request whose wrapper throws after it, and logs it, when it is %s',
+    async form => {
+      const thrown = new ErrBoom('boom')
+      const logger = capturing()
+      const failed = vi.fn()
+      const throwing = forms(next => {
+        next()
+        throw thrown
+      })
+      const engine = await serveEngine(
+        new Router('/s').get('/').handler(() => 'ok'),
+        { logger, configure: a => a.onRequest(throwing[form]).onError(failed) },
+      )
+
+      const res = await engine.serve(fetchPlatform, new Request('http://localhost/s'), [])
+
+      expect(res.status).toBe(200)
+      expect(await res.text()).toBe('ok')
+      expect(failed).not.toHaveBeenCalled()
+      expect(logger.error).toHaveBeenCalledTimes(1)
+      expect((logger.error.mock.calls[0]![0] as { err: unknown }).err).toBe(thrown)
+    },
+  )
+
+  it('answers a wrapped request that times out with a 503', async () => {
+    const held = latch()
+    let seen: string | undefined
+    const served = await serve(
+      new Router('/s')
+        .get('/')
+        .timeout(50 * Millisecond)
+        .handler(async () => {
+          seen = store.getStore()
+          await held.promise
+          return 'late'
+        }),
+      a => a.onRequest(inStore.sync),
+    )
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const pending = fetchOn(served, '/s')
+    await vi.advanceTimersByTimeAsync(50)
+    const res = await pending
+    held.release()
+
+    expect(res.status).toBe(503)
+    expect(seen).toBe('in')
+  })
+
+  it('never calls a wrapper that comes after the timeout', async () => {
+    const held = latch()
+    const wrapper = vi.fn()
+    const handler = vi.fn(() => 'ok')
+    const served = await serve(
+      new Router('/s')
+        .get('/')
+        .timeout(50 * Millisecond)
+        .handler(handler),
+      a =>
+        a.onRequest(async () => {
+          await held.promise
+          return next => {
+            wrapper()
+            return next()
+          }
+        }),
+    )
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const pending = fetchOn(served, '/s')
+    await vi.advanceTimersByTimeAsync(50)
+    const res = await pending
+    held.release()
+    await tick()
+
+    expect(res.status).toBe(503)
+    expect(wrapper).not.toHaveBeenCalled()
+    expect(handler).not.toHaveBeenCalled()
+  })
+
+  // On the runtime's own timer: a faked one runs in the context of the test, wherever it was started.
+  it.each(both)('answers a timeout outside the wrapper, when it is %s', async form => {
+    const held = latch()
+    const ended = latch()
+    const seen: Record<string, string | undefined> = {}
+    const note = (where: string) => {
+      seen[where] = store.getStore()
+    }
+    const served = await serve(
+      new Router('/s')
+        .get('/')
+        .timeout(50 * Millisecond)
+        .handler(async () => {
+          await held.promise
+          return 'late'
+        }),
+      a =>
+        a
+          .onRequest(inStore[form])
+          .onError(() => note('onError'))
+          .onSend(() => note('onSend'))
+          .onResponse(() => note('onResponse'))
+          .onRequestEnd(() => {
+            note('onRequestEnd')
+            ended.release()
+          }),
+    )
+
+    const res = await fetchOn(served, '/s')
+    held.release()
+    await ended.promise
+
+    expect(res.status).toBe(503)
+    expect(seen).toStrictEqual({
+      onError: undefined,
+      onSend: undefined,
+      onResponse: undefined,
+      onRequestEnd: undefined,
+    })
+  })
+
+  // Only the route's timeout can answer it: nothing of the request is left to run.
+  it.each(both)('answers a request whose wrapper never calls next with the timeout, when it is %s', async form => {
+    const handler = vi.fn(() => 'ok')
+    const forgetful = forms((() => undefined) as unknown as RequestWrapper)
+    const served = await serve(
+      new Router('/s')
+        .get('/')
+        .timeout(50 * Millisecond)
+        .handler(handler),
+      a => a.onRequest(forgetful[form]),
+    )
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const pending = fetchOn(served, '/s')
+    await tick()
+    await vi.advanceTimersByTimeAsync(50)
+
+    expect((await pending).status).toBe(503)
+    expect(handler).not.toHaveBeenCalled()
+  })
+
+  it.each(both)('never calls the wrapper of a hook that answered the request, when it is %s', async form => {
+    const wrapper = vi.fn()
+    const handler = vi.fn(() => 'ok')
+    const wrap: RequestWrapper = next => {
+      wrapper()
+      return next()
+    }
+    const answering: Record<'sync' | 'async', HookFn<'onRequest'>> = {
+      sync: ctx => {
+        ctx.body('from the hook')
+        return wrap
+      },
+      async: async ctx => {
+        await tick()
+        ctx.body('from the hook')
+        return wrap
+      },
+    }
+    const served = await serve(new Router('/s').get('/').handler(handler), a => a.onRequest(answering[form]))
+
+    const res = await served.request('/s')
+
+    expect(await res.text()).toBe('from the hook')
+    expect(wrapper).not.toHaveBeenCalled()
+    expect(handler).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { when: 'before the rest starts', started: false },
+    { when: 'while the rest runs', started: true },
+  ])('answers a wrapper that throws $when inside the wrapper around it alone', async ({ started }) => {
+    const held = latch()
+    const ended = latch()
+    const seen: Record<string, string | undefined> = {}
+    const note = (where: string) => {
+      seen[where] = store.getStore()
+    }
+    const handler = vi.fn(() => 'ok')
+    let expired: boolean | undefined
+    let refused: unknown
+    @Catch(ErrBoom)
+    class Handler implements ErrorHandler<ErrBoom> {
+      handle(ctx: IContext): string {
+        note('error handler')
+        expired = ctx.expired
+        try {
+          ctx.server.waitUntil!(Promise.resolve())
+        } catch (err) {
+          refused = err
+        }
+        return 'handled'
+      }
+    }
+    const served = await serve(new Router('/s').get('/').handler(handler), a =>
+      a
+        .errorHandling(e => e.globalHandlers(Handler))
+        .onRequest(() => next => store.run('outer', next))
+        .onRequest(
+          () => next =>
+            store.run('inner', () => {
+              if (started) {
+                next()
+              }
+              throw new ErrBoom('boom')
+            }),
+        )
+        .onRequest(() => held.promise)
+        .onBeforeHandler(() => note('onBeforeHandler'))
+        .onError(() => note('onError'))
+        .onResponse(() => note('onResponse'))
+        .onRequestEnd(() => {
+          note('onRequestEnd')
+          ended.release()
+        }),
+    )
+
+    const res = await served.request('/s')
+    await ended.promise
+    held.release()
+    await tick()
+
+    expect(await res.text()).toBe('handled')
+    expect(seen).toEqual({
+      onError: 'outer',
+      'error handler': 'outer',
+      onResponse: 'outer',
+      onRequestEnd: 'outer',
+    })
+    expect(handler).not.toHaveBeenCalled()
+    expect(expired).toBe(started)
+    if (started) {
+      expect(refused).toBeInstanceOf(ErrWaitUntilClosed)
+    } else {
+      expect(refused).toBe(undefined)
+    }
+  })
+
+  it('keeps the answer of a request whose wrapper throws while its onBeforeSerialization hook runs', async () => {
+    const thrown = new ErrBoom('boom')
+    const logger = capturing()
+    const engine = await serveEngine(
+      new Router('/s').get('/').handler(() => ({ ok: true })),
+      {
+        logger,
+        configure: a =>
+          a
+            .onRequest(() => next => {
+              next()
+              throw thrown
+            })
+            .onBeforeSerialization(async (_ctx, value) => {
+              await tick()
+              return value
+            }),
+      },
+    )
+
+    const res = await engine.serve(fetchPlatform, new Request('http://localhost/s'), [])
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ ok: true })
+    expect(logger.error).toHaveBeenCalledTimes(1)
+    expect((logger.error.mock.calls[0]![0] as { err: unknown }).err).toBe(thrown)
+  })
+
+  it('fails a wrapped request a forced close cuts, and never calls a wrapper that comes after it', async () => {
+    const started = latch()
+    const held = latch()
+    const wrapper = vi.fn()
+    const engine = await serveEngine(
+      new Router('/s').get('/').handler(() => 'ok'),
+      {
+        configure: a =>
+          a.onRequest(inStore.sync).onRequest(async () => {
+            started.release()
+            await held.promise
+            return next => {
+              wrapper()
+              return next()
+            }
+          }),
+      },
+    )
+
+    const pending = Promise.resolve(engine.serve(fetchPlatform, new Request('http://localhost/s'), []))
+    await started.promise
+    const closing = engine.close()
+    engine.forceClose()
+
+    await expect(pending).rejects.toBeInstanceOf(ErrHTTPServiceUnavailable)
+    held.release()
+    await closing
+    await tick()
+    expect(wrapper).not.toHaveBeenCalled()
+  })
+
+  it('wraps only the route it is on', async () => {
+    const router = new Router('/s')
+    router
+      .get('/wrapped')
+      .onRequest(inStore.sync)
+      .handler(() => store.getStore() ?? 'none')
+    router.get('/sibling').handler(() => store.getStore() ?? 'none')
+    const served = await serve(router)
+
+    expect(await (await served.request('/s/wrapped')).text()).toBe('in')
+    expect(await (await served.request('/s/sibling')).text()).toBe('none')
   })
 })
 

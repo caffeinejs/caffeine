@@ -25,9 +25,11 @@ import {
   runAll,
   runErrorHooks,
   runHooks,
+  runRequestHooks,
   runSendHooks,
   type SendPayload,
   type ServerHooks,
+  type Wrapping,
 } from '../lifecycle/lifecycle.js'
 import { callOnRoute, groupOf, openDefinition, routeOf, type RouteDefinition } from '../lifecycle/route_definition.js'
 import { ErrRouteConflict, type DerivedConstraints, type RouteMatch, type RouteMatcher } from '../matcher/matcher.js'
@@ -929,13 +931,30 @@ class Pipeline<N, R> {
       return this.#rejectable(this.#errorThenRespond(failure))
     }
 
+    // Hooks, the route's statics, then the handler and its answer: whether the request waits for one of them.
+    // Each step goes on in the same call when the one before it stayed synchronous: no closure on that path.
     const startedAt = this.#store.timeout === undefined ? 0 : performance.now()
-    let waits: boolean
+    let waits = false
+    let wrapping: Wrapping | undefined
 
     try {
-      waits = this.#work()
+      const ran = runRequestHooks(this.#store.hooks.onRequest, this.#ctx, 0)
+      if (isThenable(ran)) {
+        waits = this.#wait(ran, next => this.#goOn(next))
+      } else if (ran === undefined) {
+        waits = this.#afterOnRequest()
+      } else {
+        wrapping = ran
+      }
     } catch (err) {
       return this.#rejectable(this.#errorThenRespond(err))
+    }
+
+    // As a request that waits: what runs inside the wrapper answers it there.
+    if (wrapping !== undefined) {
+      const completion = this.#settle(startedAt)
+      this.#resume(next => this.#goOn(next), wrapping)
+      return completion
     }
 
     return waits || this.#ctx.serializing !== undefined || this.#unstarted() !== undefined
@@ -1027,11 +1046,31 @@ class Pipeline<N, R> {
     }
   }
 
-  // Hooks, the route's statics, then the handler and its answer: whether the request waits for one of them.
-  // Each step goes on in the same call when the one before it stayed synchronous: no closure on that path.
-  #work(): boolean {
-    const ran = runHooks(this.#store.hooks.onRequest, this.#ctx)
-    return isThenable(ran) ? this.#wait(ran, () => this.#afterOnRequest()) : this.#afterOnRequest()
+  // What follows the `onRequest` hooks or, inside what one of them returned, the hooks after it and what follows: that
+  // resumes, and answers, in there, so nothing is left to do once it returns.
+  #goOn(wrapping: void | Wrapping): boolean {
+    // Answered or expired meanwhile: nothing is left to wrap, and `#afterOnRequest` stops too.
+    if (wrapping === undefined || this.#ctx.sent || this.#ctx.expired) {
+      return this.#afterOnRequest()
+    }
+
+    let started = false
+    try {
+      wrapping.wrap(() => {
+        started = true
+        this.#resume(() => {
+          const ran = runRequestHooks(this.#store.hooks.onRequest, this.#ctx, wrapping.next)
+          return isThenable(ran) ? this.#wait(ran, next => this.#goOn(next)) : this.#goOn(ran)
+        }, undefined)
+      })
+    } catch (err) {
+      // The error handlers answer from here on: what the rest still settles with is dropped.
+      if (started && !this.#done && !this.#ctx.sent) {
+        this.#ctx.expire()
+      }
+      throw err
+    }
+    return true
   }
 
   // Expired as well as answered: the timeout expires the request at once, while its 503 may still be on its way.

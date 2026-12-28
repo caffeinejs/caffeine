@@ -1,8 +1,11 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+
 import { CaffeineIoC, ErrInvalidDecorator, type Ctor } from '@caffeinejs/di'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../application.js'
 import type { IContext } from '../context.js'
+import type { RequestWrapper } from '../core/lifecycle/index.js'
 import { $p } from '../core/routing/picker.js'
 import { adapter, type NodeAdapter } from '../platform/adapter.testkit.js'
 import { Keys } from '../symbols.js'
@@ -80,6 +83,46 @@ describe('hook decorators', () => {
     const res = await (await serve(MethodHooks)).request('/method')
 
     expect(res.headers.get('x-tag')).toBe('from-controller')
+  })
+
+  it('runs the rest of the request inside what a controller method decorated @OnRequest() returns', async () => {
+    const storage = new AsyncLocalStorage<string>()
+
+    @Controller('/wrapped')
+    class WrappedByMethod {
+      readonly tag = 'from-controller'
+
+      @Get('/')
+      get() {
+        return storage.getStore() ?? 'none'
+      }
+
+      @OnRequest()
+      wrap(): RequestWrapper {
+        return next => storage.run(this.tag, next)
+      }
+    }
+
+    const res = await (await serve(WrappedByMethod)).request('/wrapped')
+
+    expect(await res.text()).toBe('from-controller')
+  })
+
+  it('runs the rest of the request inside what a hook given to @OnRequest(fn) returns', async () => {
+    const storage = new AsyncLocalStorage<string>()
+
+    @OnRequest(() => next => storage.run('from-hook', next))
+    @Controller('/wrapped-by-hook')
+    class WrappedByHook {
+      @Get('/')
+      get() {
+        return storage.getStore() ?? 'none'
+      }
+    }
+
+    const res = await (await serve(WrappedByHook)).request('/wrapped-by-hook')
+
+    expect(await res.text()).toBe('from-hook')
   })
 
   it('runs a route-level hook on that route alone, after the class-level one', async () => {

@@ -1,5 +1,6 @@
-import { Controller, Get, Router } from '@caffeinejs/http'
+import { Controller, Get, Router, type HookFn } from '@caffeinejs/http'
 import { Second } from '@caffeinejs/std/duration'
+import { context } from '@opentelemetry/api'
 
 import { o11y, RouteTelemetry } from './http.js'
 
@@ -35,3 +36,6 @@ RouteTelemetry({ tracing: 'no' })
 RouteTelemetry({ spans: true })
 // @ts-expect-error the settings are required
 RouteTelemetry()
+
+/** An `onRequest` hook runs the rest of the request in an OpenTelemetry context. */
+export const inContext: HookFn<'onRequest'> = () => next => context.with(context.active(), next)

@@ -316,7 +316,8 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
    * Like every `on…` method, it adds to the application's own server, at its place among the `.use(...)` calls: a
    * request hook covers every route the server serves, and a server hook runs at its point, `onContext` for every
    * request as soon as its context exists, `onRoute` once for each route, `onReady`, `onListen`, `onBeforeClose` and `onClose` once. A listener takes its own, `.listener(name, l => l.onRequest(...))`. A hook
-   * runs at its point, answers with `ctx.body(...)`, and fails by throwing.
+   * runs at its point, answers with `ctx.body(...)`, and fails by throwing. This one may also return a function the rest
+   * of the request runs in: see {@link RequestHookMethods.onRequest}.
    *
    * ```ts
    * // With `started: number` declared on ContextVariableMap.
