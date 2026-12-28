@@ -2,12 +2,13 @@ import { createApplication, ErrFeatureAlreadyInstalled, newConfiguration } from 
 import { InlineConfigSource } from '@caffeinejs/application/config/inline'
 import { newNoopLogger } from '@caffeinejs/application/logger'
 import { $t, type InferSchema } from '@caffeinejs/application/schema'
-import { CaffeineIoC, ErrScopeMismatch, Scopes } from '@caffeinejs/di'
+import { CaffeineIoC, ErrScopeMismatch, Scopes, type OnBootstrap } from '@caffeinejs/di'
 import { formatDuration, MAX_TIMER_DELAY, Minute, Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { DistLockConfigSchema } from './_spectypes/index.js'
 import { DistLockBackend } from './backend.js'
+import { track } from './backend.testkit.js'
 import { MemoryLockBackend } from './backend/memory/index.js'
 import type { DistLockBuilder } from './builder.js'
 import { CaffeineDistLock, DistLock, IDistLock } from './distlock.js'
@@ -301,5 +302,89 @@ describe('closing an application', () => {
 
     expect(app.container.get(DistLock)).toBe(double)
     await expect(app.close()).resolves.toBeUndefined()
+  })
+})
+
+describe('the check of the backend at start-up', () => {
+  const unusable = new Error('the store cannot be used')
+
+  /** A backend whose store cannot be used. */
+  class UnusableBackend extends MemoryLockBackend {
+    checkOnStart(): Promise<void> {
+      return Promise.reject(unusable)
+    }
+  }
+
+  const bootstrap = (container: CaffeineIoC, configure: (d: DistLockBuilder) => void): Promise<unknown> =>
+    createApplication({ container, logger: false })
+      .install(DistributedLock(configure))
+      .bootstrap()
+      .catch((e: unknown) => e)
+
+  // Nothing has asked for the lock by then, so the container has not created it.
+  it('fails start-up in a lazy container too', async () => {
+    const container = new CaffeineIoC({ decorators: false, lazy: true })
+
+    expect(await bootstrap(container, d => d.backend(new UnusableBackend()))).toBe(unusable)
+  })
+
+  it('fails start-up for a backend given by key', async () => {
+    const container = new CaffeineIoC({ decorators: false })
+    container.bind(DistLockBackend, t => t.toFunction(() => new UnusableBackend()))
+
+    expect(await bootstrap(container, d => d.backend(DistLockBackend))).toBe(unusable)
+  })
+
+  // Bound before the feature, so the order of the bindings alone would start it first.
+  it('fails before a component that injects the lock starts', async () => {
+    const started: string[] = []
+    class Reports implements OnBootstrap {
+      constructor(readonly locks: DistLock) {}
+
+      onBootstrap(): void {
+        started.push('reports')
+      }
+    }
+    const container = new CaffeineIoC({ decorators: false })
+    container.bind(Reports, t => t.toClass(Reports, [DistLock]))
+
+    expect(await bootstrap(container, d => d.backend(new UnusableBackend()))).toBe(unusable)
+    expect(started).toEqual([])
+  })
+
+  // A store slower than one lock call may be is still usable, so the check waits for as long as the client does.
+  it('starts when the check takes longer than backendTimeout', async () => {
+    const clock = new ManualClock(0)
+    const started = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    class SlowBackend extends MemoryLockBackend {
+      checkOnStart(): Promise<void> {
+        started.resolve()
+
+        return held.promise
+      }
+    }
+
+    const app = createApplication({ container: new CaffeineIoC({ decorators: false }), logger: false }).install(
+      DistributedLock(d =>
+        d
+          .backend(new SlowBackend())
+          .clock(clock)
+          .backendTimeout(1 * Second),
+      ),
+    )
+
+    const booting = app.bootstrap()
+    const boot = track(booting)
+    opened.push(() => app.close())
+    await started.promise
+    await clock.advance(1 * Minute)
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(boot.settled).toBe(false)
+
+    held.resolve()
+
+    await expect(booting).resolves.toBeUndefined()
   })
 })

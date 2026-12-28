@@ -88,7 +88,10 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
-  /** The longest one backend call may take before it rejects with `ErrLockBackendTimeout`. Defaults to 5 seconds. */
+  /**
+   * The longest one backend call may take before it rejects with `ErrLockBackendTimeout`, the check at start-up aside.
+   * Defaults to 5 seconds.
+   */
   backendTimeout(timeout: Duration): this {
     this.#backendTimeout = timeout
     return this
@@ -237,17 +240,26 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
       return service
     }
 
+    // Asks the service this feature created, as `onStop` does.
+    const check = (): Promise<void> | undefined => this.#service?.backend.checkOnStart?.()
+
     // A class binding lets the container read `onDestroy` off CaffeineDistLock, so disposal releases the locks.
     if (this.#name === DEFAULT_INSTANCE) {
       // Keyed by the class and named by the token, since `DistLock` is an interface.
       kit.container.bind(CaffeineDistLock, t =>
-        t.toClass(CaffeineDistLock, injections).names(DistLock).lifetime(Scopes.SINGLETON).intercept(attach).internal(),
+        t
+          .toClass(CaffeineDistLock, injections)
+          .names(DistLock)
+          .lifetime(Scopes.SINGLETON)
+          .intercept(attach)
+          .bootstrap(check)
+          .internal(),
       )
     } else {
       // Under its key alone: under CaffeineDistLock too, a second instance would collide. Not internal: the key is
       // the public IDistLock(name).
       kit.container.bind(IDistLock(this.#name), t =>
-        t.toClass(CaffeineDistLock, injections).lifetime(Scopes.SINGLETON).intercept(attach),
+        t.toClass(CaffeineDistLock, injections).lifetime(Scopes.SINGLETON).intercept(attach).bootstrap(check),
       )
     }
   }

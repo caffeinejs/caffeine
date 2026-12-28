@@ -16,12 +16,12 @@ export class ErrDistLock extends Error {
 
 /**
  * Thrown when the feature is installed without a backend or with a setting out of range, when a call passes an empty lock
- * key or a `ttl`, `wait` or `retryDelay` out of range, and when the PostgreSQL backend is given a table name that is
- * not an identifier.
+ * key or a `ttl`, `wait` or `retryDelay` out of range, when the PostgreSQL backend is given a table name that is not an
+ * identifier, and when that backend cannot read its table at start-up: the `cause` is what its client rejected with.
  */
 export class ErrDistLockConfiguration extends ErrDistLock {
-  constructor(message: string) {
-    super(message, 'ERR_DIST_LOCK_CONFIGURATION')
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, 'ERR_DIST_LOCK_CONFIGURATION', options)
     this.name = 'ErrDistLockConfiguration'
   }
 }

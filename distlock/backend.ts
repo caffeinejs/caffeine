@@ -78,6 +78,13 @@ export interface DistLockBackend {
    * and `false` when the lease had run out, the key was gone or another holder has it.
    */
   release(lease: LockLease): Promise<boolean>
+
+  /**
+   * Checks that the store can be used. The feature calls it once as an application starts, before the components that
+   * inject the lock service bootstrap, and start-up fails with what it rejects with. Leave it out when there is nothing
+   * to check. `backendTimeout` does not bound it.
+   */
+  checkOnStart?(): Promise<void>
 }
 
 /**

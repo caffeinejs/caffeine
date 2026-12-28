@@ -117,7 +117,7 @@ const backend = new PostgresLockBackend(pool)
 Listen for `error`: the pool emits it when an idle connection fails, and Node.js ends the process on an `error` event
 nobody listens for.
 
-Create the table in a migration that runs once, before any replica takes a lock:
+Create the table in a migration that runs once, before any replica starts:
 
 ```ts
 for (const statement of PostgresLockBackend.schema()) {
@@ -128,6 +128,14 @@ for (const statement of PostgresLockBackend.schema()) {
 The table is `distlock_locks` by default. Another name, optionally schema-qualified, goes to both:
 `PostgresLockBackend.schema('billing.locks')` and `new PostgresLockBackend(pool, { table: 'billing.locks' })`. A name
 that is not an identifier of at most 63 characters is refused with `ErrDistLockConfiguration`.
+
+An application reads the table once as it starts. When it cannot, because the table is missing or the database is away,
+start-up fails with `ErrDistLockConfiguration`, whose `cause` is the client's error. An application that has to start
+while the database is away turns the check off, and its lock calls fail until the database is back:
+
+```ts
+const backend = new PostgresLockBackend(pool, { checkOnStart: false })
+```
 
 What the backend needs:
 
