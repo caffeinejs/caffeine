@@ -161,6 +161,30 @@ class GetterLease implements LockLease {
   }
 }
 
+/** Records the delay of each timer that asks to keep the process alive, and which of them are still waiting. */
+class RefClock extends ManualClock {
+  readonly refs: Duration[] = []
+  readonly waiting = new Set<unknown>()
+
+  override setTimeout(callback: () => void, delay: Duration, options?: { ref?: boolean }): number {
+    const id = super.setTimeout(() => {
+      this.waiting.delete(id)
+      callback()
+    }, delay)
+    if (options?.ref === true) {
+      this.refs.push(delay)
+      this.waiting.add(id)
+    }
+
+    return id
+  }
+
+  override clearTimeout(handle: unknown): void {
+    this.waiting.delete(handle)
+    super.clearTimeout(handle)
+  }
+}
+
 const T = 60 * Millisecond
 
 let close: (() => Promise<unknown>) | undefined
@@ -2937,14 +2961,93 @@ describe('disposal', () => {
 })
 
 describe('on a ManualClock', () => {
-  function manualService(backend?: DistLockBackend) {
-    const clock = new ManualClock(0)
+  function manualService(backend?: DistLockBackend, clock = new ManualClock(0)) {
     const lockBackend = backend ?? new MemoryLockBackend({ clock })
     const service = new CaffeineDistLock(lockBackend, { ...DEFAULT_DIST_LOCK_OPTIONS, clock }, new RecordingLogger())
     close = () => service.onDestroy()
 
     return { clock, backend: lockBackend, service }
   }
+
+  it.each(WAITING)(
+    'asks the clock to keep the process alive in each pause of %s, and for no other timer',
+    async method => {
+      vi.spyOn(Math, 'random').mockReturnValue(0)
+      const clock = new RefClock(0)
+      const { service } = manualService(undefined, clock)
+      const held = await service.tryAcquire('k')
+
+      const waiting = track(ask(service, method))
+      await clock.advance(0)
+      expect(clock.refs).toEqual([100 * Millisecond])
+
+      await clock.advance(100 * Millisecond)
+      expect(clock.refs).toEqual([100 * Millisecond, 200 * Millisecond])
+
+      await held!.release()
+      await clock.advance(0)
+
+      expect(waiting.settled).toBe(true)
+      expect(waiting.error).toBeUndefined()
+    },
+  )
+
+  it('does not ask the clock to keep the process alive while a lock is held, renewed, extended or released', async () => {
+    const clock = new RefClock(0)
+    const { service } = manualService(undefined, clock)
+
+    await service.withLock('k', async lock => {
+      await clock.advance(1 * Minute)
+      expect(lock.lost).toBe(false)
+      expect(await lock.extend()).toBe(true)
+    })
+    await service.once(
+      'w',
+      async lock => {
+        await clock.advance(1 * Minute)
+        expect(lock.lost).toBe(false)
+      },
+      { renew: true },
+    )
+
+    expect(clock.refs).toEqual([])
+  })
+
+  it('does not ask the clock to keep the process alive until a lease that does not renew runs out', async () => {
+    const clock = new RefClock(0)
+    const { service } = manualService(undefined, clock)
+    const lock = await service.tryAcquire('k', { renew: false })
+
+    await clock.advance(DEFAULT_DIST_LOCK_OPTIONS.ttl)
+
+    expect(lock!.lost).toBe(true)
+    expect(clock.refs).toEqual([])
+  })
+
+  it.each(['woken by a release', 'aborted by its signal', 'ended by disposal'])(
+    'leaves nothing keeping the process alive once a pause is %s',
+    async how => {
+      const clock = new RefClock(0)
+      const { service } = manualService(undefined, clock)
+      const held = await service.tryAcquire('k')
+      const abort = new AbortController()
+      const waiting = track(service.acquire('k', { wait: 1 * Minute, retryDelay: 1 * Minute, signal: abort.signal }))
+      await clock.advance(0)
+      expect(clock.waiting.size).toBe(1)
+
+      if (how === 'woken by a release') {
+        await held!.release()
+      } else if (how === 'aborted by its signal') {
+        abort.abort()
+      } else {
+        await service.onDestroy()
+      }
+      await clock.advance(0)
+
+      expect(waiting.settled).toBe(true)
+      expect(clock.waiting.size).toBe(0)
+    },
+  )
 
   it('times a release the backend does not answer out on the clock', async () => {
     const clock = new ManualClock(0)

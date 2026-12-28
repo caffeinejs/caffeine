@@ -9,18 +9,22 @@ export interface LockClock {
   now(): number
   /**
    * Calls `callback` once, after `delay`, and returns a handle other than `undefined` for {@link LockClock.clearTimeout}.
-   * None of the lock service's timers needs to keep the process alive: a clock on real time should not let them.
+   *
+   * A clock on real time lets the timer keep the process alive only when `options.ref` is `true`. The lock service sets
+   * it for the pauses of a caller waiting for a key, so that a script does not exit during one.
    */
-  setTimeout(callback: () => void, delay: Duration): unknown
+  setTimeout(callback: () => void, delay: Duration, options?: { ref?: boolean }): unknown
   clearTimeout(handle: unknown): void
 }
 
-/** The runtime's `Date.now()` and timers. Its timers never keep the process alive. */
+/** The runtime's `Date.now()` and timers. A timer keeps the process alive only when set with `ref`. */
 export const systemClock: LockClock = {
   now: () => Date.now(),
-  setTimeout: (callback, delay) => {
+  setTimeout: (callback, delay, options) => {
     const timer = setTimeout(callback, delay)
-    timer.unref?.()
+    if (options?.ref !== true) {
+      timer.unref?.()
+    }
     return timer
   },
   clearTimeout: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
