@@ -15,6 +15,7 @@ import {
 } from '@sinclair/typebox'
 import { Value } from '@sinclair/typebox/value'
 
+import { convertValue } from './_codegen.js'
 import { DEFAULT_LIST_SEPARATOR, textList } from './text.js'
 
 type LiteralsOf<T extends readonly TLiteralValue[]> = {
@@ -270,7 +271,7 @@ function decodeInto<T extends TSchema>(
     throw new Error(`The value ${how.unreadable}`)
   }
 
-  const decoded = how.convert ? Value.Convert(target, parsed) : parsed
+  const decoded = how.convert ? convertValue(target, parsed) : parsed
 
   if (!Value.Check(target, decoded)) {
     throw new Error(`The value ${how.complaint}`)

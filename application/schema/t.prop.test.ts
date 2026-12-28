@@ -18,3 +18,14 @@ describe('$t.Bytes (property)', () => {
     expect(Value.Decode($t.Bytes(), Value.Encode($t.Bytes(), n))).toBe(n)
   })
 })
+
+describe('$t.List (property)', () => {
+  it.prop([fc.array(fc.maxSafeInteger(), { minLength: 1 })])(
+    'reads a list of integers back from its text, exponents included',
+    numbers => {
+      const text = numbers.map(n => n.toExponential()).join(',')
+
+      expect(Value.Decode($t.List($t.Integer()), text)).toStrictEqual(numbers)
+    },
+  )
+})

@@ -5,7 +5,7 @@ import { HasTransform, TransformDecode, TransformDecodeError, TransformEncode, V
 import type { StandardSchemaV1 } from '@standard-schema/spec'
 
 import { compileAdditional, type CompiledIssue, type CompiledResult } from './_additional.js'
-import { compileConvert, compileDefault } from './_codegen.js'
+import { compileConvert, compileDefault, convertValue } from './_codegen.js'
 import { keywordOf } from './_keywords.js'
 import { materializeObjects } from './_materialize.js'
 import { type AnySchema, type InferSchema, isTypeBoxSchema, type SchemaIssue } from './schema.js'
@@ -59,8 +59,10 @@ export function validateSchema<S extends AnySchema>(
  * alone is done here, once.
  *
  * A TypeBox schema is compiled to code, and each value is then handled in turn. Its declared defaults are filled in.
- * Its types are converted: `'8080'` becomes `8080`, `'a'` becomes `['a']` where an array is declared, and `'1.9'` and
- * `1.9` become `1` where an integer is. A key an object does not declare is dropped where it says
+ * Its types are converted: `'8080'` becomes `8080`, `'a'` becomes `['a']` where an array is declared, and `'1e3'`
+ * becomes `1000` where an integer is. A fraction, or text no safe integer holds, is refused there.
+ *
+ * A key an object does not declare is dropped where it says
  * `additionalProperties: false`, a nullable object included; a key a `patternProperties` pattern matches stays, and is
  * converted and checked against that pattern's schema but never decoded. Inside another union or an intersection
  * nothing is dropped, and a `$t.Object` is checked as TypeBox checks it alone: a key only one of its patterns allows
@@ -236,7 +238,7 @@ function validateTypeBox(
     value = materializeObjects(schema, value)
   }
   value = Value.Default(schema, value)
-  value = Value.Convert(schema, value)
+  value = convertValue(schema, value)
   value = Value.Clean(schema, value)
 
   if (Value.Check(schema, value)) {

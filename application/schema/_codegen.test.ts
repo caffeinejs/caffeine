@@ -1,8 +1,8 @@
-import type { TSchema } from '@sinclair/typebox'
+import { type TSchema, TypeBoxError } from '@sinclair/typebox'
 import { Value } from '@sinclair/typebox/value'
 import { describe, expect, it } from 'vitest'
 
-import { compileConvert, compileDefault } from './_codegen.js'
+import { compileConvert, compileDefault, convertValue } from './_codegen.js'
 import { $t } from './t.js'
 
 describe('compileConvert', () => {
@@ -102,9 +102,13 @@ describe('compileConvert', () => {
     ['a number from true', $t.Number(), 'true', 1],
     ['a number from false', $t.Number(), 'false', 0],
     ['no number from other text', $t.Number(), 'x', 'x'],
-    ['an integer from a fraction', $t.Integer(), 2.7, 2],
     ['an integer from true', $t.Integer(), 'true', 1],
     ['an integer from false', $t.Integer(), 'FALSE', 0],
+    ['an integer from true itself', $t.Integer(), true, 1],
+    ['an integer from false itself', $t.Integer(), false, 0],
+    ['an integer from padded text', $t.Integer(), ' 3 ', 3],
+    ['an integer from negative zero', $t.Integer(), '-0', -0],
+    ['no integer from empty text', $t.Integer(), '', ''],
     ['an integer from no number', $t.Integer(), 'x', 'x'],
     ['a boolean from true', $t.Boolean(), 'true', true],
     ['a boolean from 0', $t.Boolean(), '0', false],
@@ -114,6 +118,66 @@ describe('compileConvert', () => {
   ])('converts to %s, as TypeBox does', (_case, schema, input, expected) => {
     expect(compileConvert(schema)(input)).toBe(expected)
     expect(Value.Convert(schema, input)).toBe(expected)
+  })
+
+  it.each([
+    ['1e3', 1000],
+    ['1.0', 1],
+    ['0b11', 3],
+    ['0o17', 15],
+    ['9007199254740991', 9_007_199_254_740_991],
+  ])('reads whole-number text %j as the integer it spells', (input, expected) => {
+    expect(compileConvert($t.Integer())(input)).toBe(expected)
+  })
+
+  it.each([1.9, '1.9', '5e-1', '9007199254740993', '-9007199254740993', '1e21'])(
+    'leaves %j, which no safe integer holds, as it came, for the check to refuse',
+    input => {
+      expect(compileConvert($t.Integer())(input)).toBe(input)
+    },
+  )
+
+  it.each([
+    ['a record', $t.Record($t.String(), $t.Integer()), { a: '1e3', b: 1.9 }, { a: 1000, b: 1.9 }],
+    ['a tuple', $t.Tuple([$t.Integer(), $t.Integer()]), ['1e3', 1.9, 'x'], [1000, 1.9, 'x']],
+    [
+      'an intersection',
+      $t.Intersect([$t.Object({ a: $t.Integer() }), $t.Object({ b: $t.Integer() })]),
+      { a: '1e3', b: 1.9 },
+      { a: 1000, b: 1.9 },
+    ],
+  ])('converts the integers inside %s by the same rule', (_kind, schema, input, expected) => {
+    expect(compileConvert(schema)(input)).toStrictEqual(expected)
+  })
+
+  it.each([
+    [
+      'a recursive schema',
+      $t.Recursive(self => $t.Object({ n: $t.Integer(), child: $t.Optional(self) })),
+      { n: '1e3', child: { n: 1.9 } },
+      { n: 1000, child: { n: 1.9 } },
+    ],
+    [
+      'a module',
+      $t.Module({ Id: $t.Integer(), Pair: $t.Object({ a: $t.Ref('Id'), b: $t.Ref('Id') }) }).Import('Pair'),
+      { a: '1e3', b: 1.9 },
+      { a: 1000, b: 1.9 },
+    ],
+  ])('converts the integers %s refers to by the same rule', (_kind, schema, input, expected) => {
+    expect(compileConvert(schema)(input)).toStrictEqual(expected)
+  })
+
+  it('leaves the items of a tuple that declares none as they are', () => {
+    expect(compileConvert($t.Tuple([]))(['1'])).toStrictEqual(['1'])
+  })
+
+  it('converts a record value under a key named __proto__ without touching a prototype', () => {
+    const input = JSON.parse('{"__proto__":"1"}') as object
+
+    const output = compileConvert($t.Record($t.String(), $t.Integer()))(input) as object
+
+    expect(Object.getOwnPropertyDescriptor(output, '__proto__')?.value).toBe(1)
+    expect(Object.getPrototypeOf(output)).toBe(Object.prototype)
   })
 
   it('converts a symbol to its description where text is declared, and keeps one with none, as TypeBox does', () => {
@@ -139,6 +203,29 @@ describe('compileConvert', () => {
     note.self = note
 
     expect(compileConvert($t.Object({ a: $t.Integer() }, { note }))({ a: '1' })).toStrictEqual({ a: 1 })
+  })
+})
+
+describe('convertValue', () => {
+  // TypeBox shares one list of the schemas met, so a reference reaches one met beside it.
+  it('follows a reference to a schema met earlier in the same value', () => {
+    const schema = $t.Object({ first: $t.Integer({ $id: 'Id' }), second: $t.Ref('Id') })
+
+    expect(convertValue(schema, { first: '1e3', second: '2e3' })).toStrictEqual({ first: 1000, second: 2000 })
+  })
+
+  it('fails with the error of TypeBox, which names the reference, when a value never reached its schema', () => {
+    const schema = $t.Object({ first: $t.Optional($t.Integer({ $id: 'Id' })), second: $t.Ref('Id') })
+
+    expect(() => convertValue(schema, { second: '2' })).toThrow(TypeBoxError)
+  })
+
+  it('keeps the names of one schema from another, so each reference reaches the schema beside it', () => {
+    const numbers = $t.Object({ first: $t.Integer({ $id: 'Id' }), second: $t.Ref('Id') })
+    const texts = $t.Object({ first: $t.String({ $id: 'Id' }), second: $t.Ref('Id') })
+
+    expect(convertValue(numbers, { first: '1', second: '2' })).toStrictEqual({ first: 1, second: 2 })
+    expect(convertValue(texts, { first: 1, second: 2 })).toStrictEqual({ first: '1', second: '2' })
   })
 })
 
