@@ -20,6 +20,16 @@ export interface PostgresLockBackendOptions extends HolderNameOptions {
    * Default `distlock_locks`. An identifier of at most 63 characters, optionally schema-qualified: `billing.locks`.
    */
   table?: string
+
+  /**
+   * Whether an application that installs `DistributedLock` reads the table once as it starts, before the components that
+   * inject the lock service bootstrap. When the read fails, because the table is missing or the database is away,
+   * start-up fails with `ErrDistLockConfiguration`. Defaults to `true`. With `false` the application starts, and each
+   * lock call fails until the table can be used.
+   *
+   * The read takes as long as the client lets it: `backendTimeout` does not bound it.
+   */
+  checkOnStart?: boolean
 }
 
 const DEFAULT_TABLE = 'distlock_locks'
@@ -49,13 +59,17 @@ const IDENTIFIER = /^[A-Za-z_]\w{0,62}(\.[A-Za-z_]\w{0,62})?$/
  */
 export class PostgresLockBackend implements DistLockBackend {
   readonly #client: PostgresLockClient
+  readonly #table: string
   readonly #sql: ReturnType<typeof statements>
+  readonly #checkOnStart: boolean
   readonly #newHolderID: () => string
 
   /** @throws {@link ErrDistLockConfiguration} when `table` is not an identifier. */
   constructor(client: PostgresLockClient, options?: PostgresLockBackendOptions) {
     this.#client = client
-    this.#sql = statements(checkedTable(options?.table ?? DEFAULT_TABLE))
+    this.#table = checkedTable(options?.table ?? DEFAULT_TABLE)
+    this.#sql = statements(this.#table)
+    this.#checkOnStart = options?.checkOnStart ?? true
     this.#newHolderID = holderIDs(options)
   }
 
@@ -76,6 +90,36 @@ export class PostgresLockBackend implements DistLockBackend {
   expires_at    timestamptz NOT NULL
 )`,
     ]
+  }
+
+  /**
+   * Reads the table once, unless the `checkOnStart` option is `false`.
+   *
+   * @throws {@link ErrDistLockConfiguration} when the table cannot be read.
+   */
+  async checkOnStart(): Promise<void> {
+    if (!this.#checkOnStart) {
+      return
+    }
+
+    try {
+      await this.#client.query(this.#sql.check)
+    } catch (error) {
+      throw new ErrDistLockConfiguration(
+        errMessage(
+          `Cannot use "${this.#table}" as the lock table: reading it at start-up failed, for the reason in the cause of this error`,
+        )
+          .solutions(
+            `Create the table before the application starts, in a migration that runs the statements of PostgresLockBackend.schema("${this.#table}")`,
+            'Or, when the database cannot be reached, correct the connection settings of the client the backend is given',
+            'Or, when the table exists, grant SELECT on it to the role the client connects as',
+            'Or start without the check: add checkOnStart: false to the options of PostgresLockBackend',
+          )
+          .reference('@caffeinejs/distlock', ErrDistLockConfiguration)
+          .build(),
+        { cause: error },
+      )
+    }
   }
 
   async tryAcquire(key: string, ttl: Duration): Promise<LockLease | undefined> {
@@ -113,6 +157,8 @@ export class PostgresLockBackend implements DistLockBackend {
 function statements(t: string) {
   const later = `clock_timestamp() + $3::double precision * interval '1 millisecond'`
   return {
+    // Fails when the table is missing, and reads no row.
+    check: `SELECT key FROM ${t} LIMIT 0`,
     // The insert draws its token before it waits for a row another caller holds, so a takeover draws a new one, once it
     // holds the row. The row's own token is the floor: a sequence that went back cannot hand the key an old one.
     acquire: `INSERT INTO ${t} AS l (key, holder_id, expires_at) VALUES ($1, $2, ${later})
