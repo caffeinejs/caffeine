@@ -14,10 +14,12 @@ import {
   Admin,
   AuthenticationError,
   BufferFullError,
+  type ClusterMetadata,
   ConfluentSchemaRegistry,
   Consumer,
   findErrorBy,
   type GroupOptions,
+  kOptions,
   instancesChannel,
   MessagesStream,
   MultipleErrors,
@@ -329,6 +331,71 @@ describe('defaultKafkaClients consumer', () => {
     } finally {
       await client.close(true)
     }
+  })
+
+  // Calls the assigner of the consumer's options, as the library does for the leader of a group.
+  const assign = (consumer: Consumer): unknown =>
+    (consumer[kOptions] as GroupOptions).partitionAssigner!('m', new Map(), new Set(), {} as ClusterMetadata)
+
+  it('fails the consumer with what its partition assigner throws while it joins, and closes the stream', async () => {
+    const thrown = new Error('the assigner broke')
+    const settings = resolve({
+      consumer: {
+        partitionAssigner: () => {
+          throw thrown
+        },
+      },
+    })
+    const close = vi.fn(() => Promise.resolve())
+    vi.spyOn(Consumer.prototype, 'consume').mockImplementation(function (
+      this: Consumer,
+      _options: unknown,
+      callback: (error: null, stream: object) => void,
+    ) {
+      expect(assign(this)).toEqual([])
+      callback(null, { on: () => undefined, close })
+    } as never)
+    const client = defaultKafkaClients.createConsumer(settings, 'clients-test', 'default')
+
+    await expect(client.consume({ topics: ['t'], fallbackMode: 'earliest' })).rejects.toBe(thrown)
+
+    expect(close).toHaveBeenCalledOnce()
+    await client.close(true)
+  })
+
+  it('fails the stream it reads with what its partition assigner throws during a rebalance', async () => {
+    const thrown = new Error('the assigner broke')
+    const assignments = [{ memberId: 'm', assignments: new Map() }]
+    let broken = false
+    const settings = resolve({
+      consumer: {
+        partitionAssigner: () => {
+          if (broken) {
+            throw thrown
+          }
+          return assignments
+        },
+      },
+    })
+    const destroy = vi.fn()
+    const consume = vi.spyOn(Consumer.prototype, 'consume').mockImplementation(function (
+      this: Consumer,
+      _options: unknown,
+      callback: (error: null, stream: object) => void,
+    ) {
+      expect(assign(this)).toBe(assignments)
+      callback(null, { on: () => undefined, destroy })
+    } as never)
+    const client = defaultKafkaClients.createConsumer(settings, 'clients-test', 'default')
+    await client.consume({ topics: ['t'], fallbackMode: 'earliest' })
+    expect(destroy).not.toHaveBeenCalled()
+
+    broken = true
+
+    expect(assign(consume.mock.contexts[0] as Consumer)).toEqual([])
+    expect(destroy).toHaveBeenCalledOnce()
+    expect(destroy.mock.calls[0]![0]).toBe(thrown)
+    await client.close(true)
   })
 
   it('ends without an error the stream of a consumer closed while it joined its group', async () => {

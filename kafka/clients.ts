@@ -317,7 +317,28 @@ export const defaultKafkaClients: KafkaClients = {
   },
 
   createConsumer(config: ResolvedKafkaConfig, groupID: string, instance: string): ConsumerClient {
-    const options = { ...consumerOptions(config, groupID), context: new KafkaClientOwner(instance, groupID) }
+    // The library calls the assigner where nothing catches what it throws, which would end the process, and takes no
+    // failure from it. So the group is assigned nothing, and this consumer fails with what was thrown.
+    let refused: { readonly error: unknown } | undefined
+    let opened: { destroy(error: unknown): void } | undefined
+    const { partitionAssigner } = config.consumer
+    const guarded: typeof partitionAssigner =
+      partitionAssigner === undefined
+        ? undefined
+        : (...args) => {
+            try {
+              return partitionAssigner(...args)
+            } catch (error) {
+              refused = { error }
+              opened?.destroy(error)
+              return []
+            }
+          }
+    const options = {
+      ...consumerOptions(config, groupID),
+      ...withoutUnset({ partitionAssigner: guarded }),
+      context: new KafkaClientOwner(instance, groupID),
+    }
     const consumer = new Consumer(options as never)
     const streamListeners: Array<[string, (payload: unknown) => void]> = []
 
@@ -360,9 +381,14 @@ export const defaultKafkaClients: KafkaClients = {
               emitter.on(name, forward)
             }
             const stream = created as unknown as ConsumerStream
-            if (consumer.closed) {
+            if (refused !== undefined) {
+              const { error: thrown } = refused
+              const fail = (): void => reject(thrown)
+              stream.close().then(fail, fail)
+            } else if (consumer.closed) {
               stream.close().then(() => resolve(stream), reject)
             } else {
+              opened = created as unknown as typeof opened
               resolve(stream)
             }
           })

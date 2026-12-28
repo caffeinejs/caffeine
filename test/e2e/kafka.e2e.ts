@@ -46,6 +46,7 @@ import {
   COOPERATIVE_STICKY_ASSIGNOR,
   findErrorBy,
   type GroupPartitionsAssigner,
+  roundRobinAssigner,
   jsonDeserializer,
   ListOffsetTimestamps,
   type Message,
@@ -99,6 +100,7 @@ const WAITED = `caffeine-e2e-rebalance-waited-${RUN}`
 const MEMBER_PAUSED = `caffeine-e2e-member-paused-${RUN}`
 const MEMBER_STATIC = `caffeine-e2e-member-static-${RUN}`
 const MEMBER_ROUND = `caffeine-e2e-member-round-${RUN}`
+const MEMBER_ASSIGNER = `caffeine-e2e-member-assigner-${RUN}`
 const PAIR_A = `caffeine-e2e-pair-a-${RUN}`
 const PAIR_B = `caffeine-e2e-pair-b-${RUN}`
 const PAIR_SHARED = `caffeine-e2e-pair-shared-${RUN}`
@@ -350,6 +352,16 @@ class MemberStaticConsumer {
 @Profile('kafka-member-round')
 class MemberRoundConsumer {
   @KafkaListener({ topics: MEMBER_ROUND })
+  @KafkaParams(k => [k.context()])
+  onRecord(ctx: KafkaContext): Promise<void> {
+    return recorder.record(this, ctx.topic, ctx.value as string, ctx.partition)
+  }
+}
+
+@KafkaHandler()
+@Profile('kafka-member-assigner')
+class MemberAssignerConsumer {
+  @KafkaListener({ topics: MEMBER_ASSIGNER })
   @KafkaParams(k => [k.context()])
   onRecord(ctx: KafkaContext): Promise<void> {
     return recorder.record(this, ctx.topic, ctx.value as string, ctx.partition)
@@ -614,7 +626,7 @@ describe.skipIf(!up)('kafka', () => {
     await createTopics([SENT], 1)
     await createTopics([SOURCE], 3)
     await createTopics([ROUNDTRIP, RESTART, MIDBATCH, START, DRAIN, PAUSE, START_AGE, LINGER, DESER], 1)
-    await createTopics([PARTS, KEPT, WAITED, MEMBER_PAUSED, MEMBER_STATIC, MEMBER_ROUND], 2)
+    await createTopics([PARTS, KEPT, WAITED, MEMBER_PAUSED, MEMBER_STATIC, MEMBER_ROUND, MEMBER_ASSIGNER], 2)
     await createTopics([SPLIT], 4)
     await createTopics([PAIR_A, PAIR_B, PAIR_SHARED], 2)
     await createTopics([KEYS, INPLACE, TIERS, BYTES, FATAL, RECOVER, ISOLATION], 1)
@@ -1210,6 +1222,54 @@ describe.skipIf(!up)('kafka', () => {
       // Read after the join, they would say nothing about the first round.
       expect(await readAtJoin.promise).toEqual(values)
       expect(await recorder.received(first.app.container.get(MemberRoundConsumer), MEMBER_ROUND, 2)).toEqual(values)
+    })
+
+    it('fails start-up with what a partition assigner throws', async context => {
+      const thrown = new ErrBoom('the assigner broke')
+
+      const starting = startDelivery(
+        context,
+        `caffeine-e2e-member-assigner-start-${RUN}`,
+        k =>
+          k.consumer({
+            partitionAssigner: () => {
+              throw thrown
+            },
+          }),
+        'kafka-member-assigner',
+      )
+
+      await expect(starting).rejects.toBe(thrown)
+    })
+
+    it('recovers a group whose partition assigner threw during a rebalance', async context => {
+      const group = `caffeine-e2e-member-assigner-${RUN}`
+      const thrown = new ErrBoom('the assigner broke')
+      let broken = false
+      const assigning = (k: KafkaBuilder): KafkaBuilder =>
+        k.consumer({
+          partitionAssigner: (...args) => {
+            if (broken) {
+              broken = false
+              throw thrown
+            }
+            return roundRobinAssigner(...args)
+          },
+        })
+      const first = await startDelivery(context, group, assigning, 'kafka-member-assigner')
+      const failed = Promise.withResolvers<unknown>()
+      first.engine.on('error', payload => failed.resolve(payload.error))
+
+      broken = true
+      const [second] = await Promise.all([
+        startDelivery(context, group, assigning, 'kafka-member-assigner'),
+        assigned(first.engine, group, 2, [0, 1], AbortSignal.timeout(60_000)),
+      ])
+      expect(await failed.promise).toBe(thrown)
+
+      await sendMessages([0, 1].map(partition => ({ topic: MEMBER_ASSIGNER, value: `a${partition}`, partition })))
+      const handlers = [first, second].map(({ app: delivery }) => delivery.container.get(MemberAssignerConsumer))
+      expect(await recorder.receivedDistinct(handlers, MEMBER_ASSIGNER, 2)).toEqual(new Set(['a0', 'a1']))
     })
   })
 
