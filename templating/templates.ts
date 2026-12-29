@@ -6,20 +6,20 @@ import { ErrTemplateNotFound, ErrTemplatingConfiguration } from './errors.js'
 /** What a template renders: the data merged for this render. */
 export type TemplateData = Readonly<Record<string, unknown>>
 
-/** A compiled template. Precompiled ones (`runtime.template(spec)`) are served by `memoryLoader`. */
+/** A compiled template, such as a precompiled one that `memoryLoader` serves. */
 export type TemplateFunction = (data: TemplateData) => string | Promise<string>
 
-/** Runs on every rendered output, after the layout, such as an HTML minifier. */
+/** Changes the final output of a render, such as an HTML minifier. */
 export type TemplateTransform = (output: string) => string | Promise<string>
 
 export interface TemplateSource {
   readonly source: string
-  /** Where it came from, as the loader names it: an absolute path for `fileLoader`, the name for `memoryLoader`. */
+  /** Where the source came from, such as its absolute path. */
   readonly filename: string
 }
 
 export interface TemplateLoader {
-  /** `name` is relative, validated, and carries its extension. Answers `undefined` when there is no such template. */
+  /** Loads the template at the relative path `name`, or gives `undefined` when there is none. */
   load(
     name: string,
   ): TemplateSource | TemplateFunction | undefined | Promise<TemplateSource | TemplateFunction | undefined>
@@ -29,14 +29,15 @@ export interface CompileContext {
   /** The loaded template's `filename`; `undefined` for `renderSource`. */
   readonly filename: string | undefined
   /**
-   * Loads another template of the same engine registration by name, such as a partial.
-   * @throws ErrTemplateNotFound
+   * Loads another template through the same loader, such as a partial.
+   *
+   * @throws ErrTemplateNotFound when the loader has no such template.
    */
   load(name: string): Promise<TemplateSource | TemplateFunction>
 }
 
 export interface TemplateEngine {
-  /** Appended, after a dot, to a name without an extension: `'hbs'`. */
+  /** The default extension of a template name given without one, with no dot, such as `'hbs'`. */
   readonly extension: string
   compile(source: string, context: CompileContext): TemplateFunction | Promise<TemplateFunction>
 }
@@ -44,10 +45,7 @@ export interface TemplateEngine {
 export interface RenderOptions {
   /** The registration's name from `add(name, …)`; the default one when absent. */
   engine?: string
-  /**
-   * Replaces the registration's layout for this render; `false` renders none. The page's output reaches the layout as
-   * `body`, which replaces a `body` key in the data.
-   */
+  /** The layout for this render, or `false` for none. Defaults to the engine's. */
   layout?: string | false
   /** `false` skips the registration's transform. */
   transform?: boolean
@@ -87,10 +85,7 @@ interface Entry {
   readonly registration: TemplateRegistration
 }
 
-/**
- * Renders templates through the engines `Templating()` installed. Built by `Templating()`. Inject it; do not
- * construct it.
- */
+/** Renders templates through the engines `Templating()` installed. Inject it; do not construct it. */
 export class Templates {
   readonly #entries = new Map<string | undefined, Entry>()
   readonly #cache: LRUCache<string, Promise<TemplateFunction>> | undefined
@@ -107,8 +102,9 @@ export class Templates {
 
   /**
    * Renders the template `name` with `data` merged over the engine's default context.
-   * @throws ErrTemplateNotFound
-   * @throws ErrTemplatingConfiguration
+   *
+   * @throws ErrTemplateNotFound when the template or its layout is not found.
+   * @throws ErrTemplatingConfiguration when the chosen engine was not added, or has no loader or compiler it needs.
    */
   async render(name: string, data?: object, options?: RenderOptions): Promise<string> {
     const entry = this.#entry(options?.engine, `template "${name}"`)
@@ -119,7 +115,9 @@ export class Templates {
   /**
    * Renders a template given as a string. `source` is template code that runs on the server: never build it from
    * request input.
-   * @throws ErrTemplatingConfiguration
+   *
+   * @throws ErrTemplateNotFound when the layout is not found.
+   * @throws ErrTemplatingConfiguration when the chosen engine was not added, or has no loader or compiler it needs.
    */
   async renderSource(source: string, data?: object, options?: RenderOptions): Promise<string> {
     const subject = 'a template source'
@@ -130,7 +128,7 @@ export class Templates {
     return this.#finish(entry, page, data, options)
   }
 
-  /** Empties the cache of compiled templates. */
+  /** Drops the compiled templates, so that the next render loads them again. */
   clearCache(): void {
     this.#cache?.clear()
   }
