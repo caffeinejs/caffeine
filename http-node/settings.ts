@@ -33,17 +33,17 @@ import type { NodeResponse } from './platform.js'
 /** What `.server(...)` returns under `node()`. */
 export interface NodeServerSettings extends ListeningServerSettings {
   /**
-   * Where to listen: node:net's options. `run(options)` merges over them, key by key. With no `host` and no `path`,
-   * `localhost`; with nothing at all, also a port the OS assigns.
+   * Where to listen, as node:net's options; `run(options)` merges over it, key by key. Defaults to `localhost` and a
+   * port the OS assigns.
    */
   listen?: ListenOptions
-  /** node:http's server options, for an HTTP/1.1 or HTTPS server. `keepAliveTimeout` defaults to 72 seconds. Refused beside `http2`. */
+  /** node:http's server options, with `keepAliveTimeout` defaulting to 72 seconds. Refused beside `http2`. */
   http?: HTTPServerOptions
   /** Serves TLS: node:https's options, or the TLS options of an HTTP/2 server. */
   https?: HTTPSServerOptions
   /**
-   * Serves HTTP/2: over TLS with `https`, in cleartext without. An object is node:http2's options; `allowHTTP1` needs
-   * `https`. A session idle for 72 seconds is closed.
+   * Serves HTTP/2, in cleartext unless `https` is set. An object is node:http2's options, whose `allowHTTP1` needs
+   * `https`.
    */
   http2?: boolean | HTTP2Section
 }
