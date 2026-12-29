@@ -962,6 +962,75 @@ describe('an instance the container did not build', () => {
       expect(seen).toEqual(['Payments.charge', 'Payments.charge', 'Payments.charge'])
     })
 
+    it('keeps what a deferred instance asks for itself beside what its class key asks for', async () => {
+      class Refunds extends Payments {
+        refund(): string {
+          return 'refunded'
+        }
+      }
+      const kRefunds = token<Refunds>('refunds')
+      const di = container()
+      di.bind(kRefunds, t => t.toFunction(() => new Refunds()))
+      di.bind(Refunds, t => t.toFunction(refunds => refunds, [$i.defer(() => kRefunds)]))
+      const byAnnotation = audit(di)
+      const byClass = audit(di, $aop.forClass(Refunds, ['refund']))
+      await di.init()
+
+      di.get(Refunds).charge()
+      di.get(Refunds).refund()
+
+      expect(byAnnotation).toEqual(['Refunds.charge'])
+      expect(byClass).toEqual(['Refunds.refund'])
+    })
+
+    // A pointcut may refuse a binding for what it is, such as a request entrypoint. The object behind it is one.
+    describe('one of which a pointcut refuses', () => {
+      const kServed = token<Payments>('served')
+      const refusing: Pointcut = {
+        ...$aop.pointcut((descriptor, cls) => descriptor.key !== kServed && cls === Payments),
+        annotations: [Audited],
+      }
+      const kFirst = token<Payments>('first hand')
+      const handedOn: Array<[string, (di: CaffeineIoC) => unknown]> = [
+        ['as it is', di => di.bind(kServed, t => t.toFunction(own => own, [kPayments]))],
+        ['deferred', di => di.bind(kServed, t => t.toFunction(own => own, [$i.defer(() => kPayments)]))],
+        [
+          'deferred twice',
+          di => {
+            di.bind(kFirst, t => t.toFunction(own => own, [$i.defer(() => kPayments)]))
+            di.bind(kServed, t => t.toFunction(own => own, [$i.defer(() => kFirst)]))
+          },
+        ],
+      ]
+
+      it.each(handedOn)('is not advised through any of them when it is handed on %s', async (_name, bind) => {
+        const di = container()
+        di.bind(kPayments, t => t.toFunction(() => new Payments()))
+        bind(di)
+        const seen = audit(di, refusing)
+        await di.init()
+
+        di.get(kServed).charge()
+        di.get(kPayments).charge()
+
+        expect(seen).toEqual([])
+      })
+
+      it('is no longer advised once the refused one is handed a deferred instance already in use', async () => {
+        const di = container()
+        di.bind(kPayments, t => t.toFunction(() => new Payments()))
+        di.bind(kFirst, t => t.toFunction(own => own, [$i.defer(() => kPayments)]))
+        di.bind(kServed, t => t.toFunction(own => own, [kFirst]).lazy())
+        const seen = audit(di, refusing)
+        await di.init()
+
+        di.get(kFirst).charge()
+        di.get(kServed).charge()
+
+        expect(seen).toEqual(['Payments.charge'])
+      })
+    })
+
     it('keeps the aspects of both classes when a key names another class for a deferred instance', async () => {
       class Gateway {}
       const seen: string[] = []
@@ -1052,6 +1121,29 @@ describe('an instance the container did not build', () => {
       expect(di.get(kWarmup)).toBe('charged')
       expect(early).toEqual([])
       expect(seen).toEqual(['charge'])
+    })
+
+    // Only an aspect that is not ready yet lets the call through: a broken one must not switch itself off in silence.
+    it('fails the call with the error of an aspect that cannot be built', async () => {
+      const refused = new Error('no connection')
+      class Broken implements MethodAspect {
+        constructor() {
+          throw refused
+        }
+      }
+      const di = container()
+      di.bind(kPayments, t => t.toFunction(() => new Payments()))
+      di.aspect(Broken, t => t.toSelf().lazy().pointcuts($aop.annotatedWith(Audited)))
+      await di.init()
+
+      let error: unknown
+      try {
+        di.get(kPayments).charge()
+      } catch (reason) {
+        error = reason
+      }
+
+      expect(error).toBe(refused)
     })
   })
 
@@ -1757,6 +1849,38 @@ describe('an instance the container did not build', () => {
       expect(seen).toEqual([])
     })
 
+    it('is still advised by $aop.forClass when it is frozen and bound under its class', async () => {
+      const di = container()
+      di.bind(Payments, t => t.toFunction(() => Object.freeze(new Payments())))
+      const seen = audit(di, $aop.forClass(Payments))
+      await di.init()
+
+      expect(di.get(Payments).charge()).toBe('charged')
+      expect(seen).toEqual(['Payments.charge'])
+    })
+
+    it('is left as its function made it each time when its class asks for nothing', async () => {
+      class Invoice {
+        total(): number {
+          return 7
+        }
+      }
+      const kInvoice = token<Invoice>('invoice')
+      const kKept = token<Invoice>('kept invoice')
+      const kDeferred = token<Invoice>('deferred invoice')
+      const di = container()
+      di.bind(kKept, t => t.toFunction(() => new Invoice()))
+      di.bind(kInvoice, t => t.toFunction(() => new Invoice()).lifetime(Scopes.TRANSIENT))
+      di.bind(kDeferred, t => t.toFunction(invoice => invoice, [$i.defer(() => kKept)]))
+      audit(di)
+      await di.init()
+
+      const invoices = [di.get(kInvoice), di.get(kInvoice), di.get(kInvoice)]
+
+      expect(invoices.map(invoice => Reflect.ownKeys(invoice))).toEqual([[], [], []])
+      expect(di.get(kDeferred).total()).toBe(7)
+    })
+
     it('is not advised for the annotations of a class it does not extend', async () => {
       class Fake {
         charge(): string {
@@ -1800,7 +1924,8 @@ describe('an instance the container did not build', () => {
     it('comes back as supplied when it is no object of an annotated class', async () => {
       const frozen = Object.freeze({ a: 1 })
       const bare = Object.assign(Object.create(null) as object, { b: 2 })
-      const values: unknown[] = [null, 'text', 8080, frozen, bare, [1, 2], () => 1]
+      const classless = Object.assign(Object.create(Object.create(null) as object) as object, { c: 3 })
+      const values: unknown[] = [null, 'text', 8080, frozen, bare, classless, [1, 2], () => 1]
       const di = container()
       const keys = values.map((value, i) => {
         const key = token<string>(`value${i}`)

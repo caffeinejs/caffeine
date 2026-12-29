@@ -263,11 +263,10 @@ export function weavingInterceptor(
         return weaveFunction(instance, advice)
       }
       onDeferredResolved(instance, target => {
-        if (typeof target === 'object' && target !== null && Object.isExtensible(target)) {
-          const found = addedAdvice(weaving, descriptor, target, Object.getPrototypeOf(target), undefined, byProto)
-          if (found !== null) {
-            weaveSupplied(target as Record<string | symbol, unknown>, new Map(), false, found.barred)
-          }
+        const proto = Object.getPrototypeOf(target) as object | null
+        const found = addedAdvice(weaving, descriptor, target as object, proto, undefined, byProto)
+        if (found !== null) {
+          weaveSupplied(target as Record<string | symbol, unknown>, new Map(), false, found.barred)
         }
       })
       return instance
