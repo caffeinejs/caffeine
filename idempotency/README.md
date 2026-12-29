@@ -247,8 +247,9 @@ class PaymentsController {
 }
 ```
 
-With any other library, wrap its transaction as a `PostgresClient`: one `query(text, values)` that runs in the
-transaction and resolves `{ rows }`. With Prisma:
+With any other library, wrap its transaction as a `PostgresClient`: one `query(text, values)` that runs `text` in the
+transaction and resolves `{ rows }`. The placeholders are `$1`, `$2` and so on, the values are strings, numbers and a
+`Uint8Array`, and a `bytea` column comes back as a `Uint8Array`. With Prisma:
 
 ```ts
 import type { PostgresClient } from '@caffeinejs/idempotency/store/postgres'
@@ -272,9 +273,11 @@ which `PostgresIdempotencyStore` refuses. In a request, the body is JSON: the ro
 status writes it, so a field its schema leaves out is never stored. A string, bytes, a `Blob`, a stream, a `Response`,
 a promise and a content type that is not JSON are refused. Set the response headers on the request's context before
 the call: the allowed ones are stored with the body, and a response that goes out under that status sends the same
-bytes a retry replays. In a service method the execution is `IdempotencyContext.execution`, the innermost idempotent
-call's; in a request it is `HTTPIdempotencyContext.execution`, the request's own, read before the handler's first
-`await`.
+bytes a retry replays. `status` defaults to the one the route declares, else 200.
+
+In a service method the execution is `IdempotencyContext.execution`, the innermost idempotent call's; in a request it is
+`HTTPIdempotencyContext.execution`, the request's own, read before the handler's first `await`. A service that is also
+called outside every request takes the execution as a parameter instead of injecting `HTTPIdempotencyContext`.
 
 Once the transactional `complete` succeeds, the transaction decides. The value returned, or the response that goes
 out, is not stored over it, and a rollback lets the lease lapse so a retry runs the work again. In a request that
@@ -398,10 +401,19 @@ class Charges {
 - `idempotency('payments', ...)` makes that instance the default of the routes it covers. One route still takes one
   plugin.
 - Naming an instance that is not installed fails start-up.
+- The instance `idempotency()` runs on must be installed too, even when every route names another.
 - `IdempotencyContext` serves every instance: it holds the innermost idempotent call's execution.
 - Two instances on one store share its records.
 - Moving a route or a method to another instance changes its store, so a retry of a call recorded in the old one runs
   again.
+
+A container built with `decorators: false` binds the two contexts by hand. `IdempotencyContext` needs it only when every
+instance has a name:
+
+```ts
+container.bind(IdempotencyContext, t => t.toSelf([$i.optional(ContextStorage)]).lifetime(Scopes.SINGLETON))
+container.bind(HTTPIdempotencyContext, t => t.toSelf([IContext]).lifetime(Scopes.REQUEST))
+```
 
 ## Encryption at rest
 
@@ -428,9 +440,9 @@ class IdempotencyConfig {
 }
 ```
 
-The first secret seals and every one opens, so a secret rotates by putting the new one first. Each is at least 32
-characters or 32 bytes. A record stored in plain text is refused, not trusted. Call `prune` on the inner store: a
-scheduled job injects `PostgresIdempotencyStore`, which has a key of its own above.
+The first secret seals and every one opens: to rotate a secret, put the new one first and keep the old one until its
+records expire. Each is at least 32 characters or 32 bytes. A record stored in plain text is refused, not trusted. Call
+`prune` on the inner store: a scheduled job injects `PostgresIdempotencyStore`, which has a key of its own above.
 
 ## PostgreSQL
 
@@ -477,9 +489,20 @@ schedule.
 
 ## Custom stores
 
-A store implements `IdempotencyStore`: an atomic `acquire`, and `extend`, `complete` and `release` fenced by the
-lease's owner. A `complete` repeated by the owner that already completed the record answers `true` and changes nothing;
-inside a transaction it answers `false`, so the caller rolls back.
+A store implements `IdempotencyStore`. A record is keyed by an opaque string of at most 64 characters, and its outcome is
+opaque bytes, returned unchanged.
+
+- `acquire` is atomic. It takes a key that has no record, a lapsed lease or an expired completed record, and answers
+  `acquired`. A live lease answers `in-flight` and a live completed record `completed`, each with the fingerprint stored
+  first. It may reject with `ErrIdempotencyRecordUnreadable` for a record it cannot read.
+- A lease belongs to its owner until another `acquire` takes the key, even once it lapsed. `extend`, `complete` and
+  `release` answer `true` when the record is still that owner's lease, and otherwise change nothing and answer `false`, a
+  repeated `complete` aside.
+- `extend` makes the lease lapse `lockTTL` from now, and `release` removes it. `complete` turns it into a completed record,
+  kept for `ttl` from when other callers can see it.
+- A `complete` repeated by the owner that already completed the record answers `true` and changes nothing; inside a
+  transaction it answers `false`, so the caller rolls back.
+- A call given a signal already aborted rejects and changes nothing.
 
 The store decides what a `transaction` is for its database. It receives the one given to `execution.complete`
 unchanged, through `EncryptedIdempotencyStore` too, and rejects one it cannot join.
@@ -493,6 +516,9 @@ for (const c of idempotencyStoreContract(() => harness())) {
   it(c.name, () => c.run())
 }
 ```
+
+Give the harness a `transaction` when the store joins one: without it, the cases that need a transaction pass and check
+nothing.
 
 ## License
 

@@ -2,7 +2,7 @@ import { Injectable } from '@caffeinejs/di'
 
 import { IIdempotencyService } from './index.js'
 
-/** The key the package exports injects into a parameter of its own type. Only the types check it, so `tsc` is the test. */
+/** The key the package exports injects into a parameter of its own type, which only `tsc` checks. */
 
 @Injectable([IIdempotencyService(), IIdempotencyService('payments')])
 class Charges {
