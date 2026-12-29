@@ -7,11 +7,7 @@ export interface Written {
   bindings: Bindings
 }
 
-/**
- * A `Logger` that keeps what it was asked to write. A child shares the records and tags what it writes with its
- * bindings, so a record written through a child bound to a `reqId` is told apart from one written on the logger
- * itself.
- */
+/** A `Logger` that keeps what it was asked to write, each record with the bindings of the logger it went through. */
 export class RecordingLogger implements Logger {
   level = 'trace'
   readonly levels: LevelMapping = {

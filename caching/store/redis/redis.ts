@@ -19,7 +19,7 @@ type BufferMapping = { [RESP_TYPES.BLOB_STRING]: typeof Buffer }
 // One view whose bulk replies are Buffers, so a payload comes back as the bytes that went in.
 const BUFFER_MAPPING: BufferMapping = { [RESP_TYPES.BLOB_STRING]: Buffer }
 
-/** The commands {@link RedisHTTPCacheStore} sends, as node-redis types them. Every one of them names a single key. */
+/** The commands {@link RedisHTTPCacheStore} sends, as node-redis types them. */
 export type RedisHTTPCacheCommands = Pick<RedisClientType<{}, {}, {}, 3, BufferMapping>, 'get' | 'set'>
 
 /** What `withTypeMapping` hands back: the commands, and on a single-server client a way to bind a signal to them. */
@@ -28,13 +28,8 @@ export interface RedisHTTPCacheView extends RedisHTTPCacheCommands {
 }
 
 /**
- * The part of a node-redis client this store calls. A client from `createClient()` and one from
- * `createCluster()` both satisfy it, imported from `@redis/client` or from `redis`, which re-exports it.
- *
- * A call with a signal binds it through `withAbortSignal` where the client has it, which keeps the client's own
- * command options. A cluster client has no `withAbortSignal`, so the signal goes through `withCommandOptions`,
- * which replaces those options: on a cluster, a call runs under the cache's `storeTimeout` and not the client's
- * command timeout.
+ * The part of a node-redis client this store calls. A client from `createClient()` or from `createCluster()` satisfies
+ * it.
  */
 export interface RedisHTTPCacheClient {
   withTypeMapping(typeMapping: BufferMapping): RedisHTTPCacheView
@@ -46,27 +41,10 @@ export interface RedisHTTPCacheClient {
 }
 
 /**
- * An {@link HTTPCacheStore} on one Redis or Valkey server, or on a cluster of them.
+ * Keeps the HTTP cache on a Redis or Valkey server or cluster, with a client the caller connects and closes. Build the
+ * client with `disableOfflineQueue: true`, or requests wait while the server is away.
  *
- * The client is the caller's, from `createClient()` or `createCluster()`: it is expected connected, and this
- * store never connects, closes, or reconnects it.
- *
- * An entry is one string, its payload stored as the bytes it was given. A tag is a marker: an entry records the one
- * each of its tags had when its versions were read, and reads as absent once one of them has changed.
- * `evictByTag` is one `SET` per tag, whatever the tags cover; the entry itself goes when it is next overwritten
- * or expires. No command names more than one key, and nothing walks the keyspace, so a cluster client needs
- * nothing more: a call's commands are sent together and spread over the cluster.
- *
- * One marker stays on the server for each tag, for good unless `tagTtl` is set. A marker that is gone — lapsed past
- * `tagTtl`, or dropped under an `allkeys-*` eviction policy — counts as changed, and hides every entry under its tag.
- * A `put` writes one for a tag that had none when its version was read. When another `put` wrote one first it records
- * that one; when an eviction did, it stores nothing. An eviction in between is missed only when its marker is gone again
- * by then.
- *
- * Give it a `prefix` that no earlier version of this store used: it cannot read the hashes they kept entries in, and those
- * that kept a counter under each tag cannot evict under its markers.
- *
- * @throws ErrRedisCache When `prefix` holds a brace, or `tagTtl` is not a non-negative duration.
+ * @throws ErrRedisCache when `prefix` holds a brace, or `tagTtl` is not a non-negative duration.
  */
 export class RedisHTTPCacheStore implements HTTPCacheStore {
   readonly #client: RedisHTTPCacheClient

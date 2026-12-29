@@ -8,19 +8,10 @@ import type { CacheObserver } from './observer.js'
 import type { HTTPCachingOptions } from './options.js'
 import type { HTTPCacheStore } from './store.js'
 
-/**
- * Materializes a {@link HTTPCachingOptionsBuilder} into the {@link HTTPCachingOptions} it built.
- *
- * A symbol, not a public `.build()` method: the builder's only public surface is the fluent setters, so a
- * plain `.build()` alongside them would read as one more chainable option rather than the terminal call it is.
- */
+/** Reads the {@link HTTPCachingOptions} a {@link HTTPCachingOptionsBuilder} built. */
 export const kBuild = Symbol('caffeine.caching.build')
 
-/**
- * Fluent authoring for {@link HTTPCachingOptions}, e.g. `HTTPCaching(b => b.store(myStore))`.
- *
- * What a fluent method sets is final: {@link config} fills in only what no method set.
- */
+/** Builds {@link HTTPCachingOptions}, as in `HTTPCaching(b => b.store(myStore))`. */
 export class HTTPCachingOptionsBuilder {
   #config: Partial<HTTPCachingOptions> | undefined
   #store: HTTPCacheStore | InjectionToken<HTTPCacheStore> | undefined
@@ -35,9 +26,8 @@ export class HTTPCachingOptionsBuilder {
   #tagHeader: CacheTagHeader | undefined
 
   /**
-   * Reads the settings from a node of the configuration tree, e.g. `config.app.caching`.
-   *
-   * Every other method on this builder wins over what the node carries.
+   * Reads the settings from a node of the configuration tree, such as `config.app.caching`. A setting made on this
+   * builder wins over it.
    */
   config(config: Partial<HTTPCachingOptions>): this {
     this.#config = config
@@ -50,21 +40,23 @@ export class HTTPCachingOptionsBuilder {
     return this
   }
 
-  /** The function hashing a payload into an `ETag`, or a token to resolve one from the container. Default: an internal SHA-1 hash. */
+  /**
+   * The function hashing a payload into an `ETag`, or a `string` or `symbol` token to resolve one from the container.
+   */
 
   etagGenerator(generator: ETagGenerator | InjectionToken<ETagGenerator>): this {
     this.#etagGenerator = generator
     return this
   }
 
-  /** Sets the cache-status response header name (default `X-Cache`), carrying HIT/MISS/STALE/BYPASS. */
+  /** The cache status header's name. */
 
   statusHeader(name: string): this {
     this.#statusHeader = name
     return this
   }
 
-  /** The response header that names each response's tags to a CDN. Off by default. */
+  /** The response header that names each response's tags to a CDN. */
   tagHeader(header: CacheTagHeader): this {
     this.#tagHeader = header
     return this
@@ -76,7 +68,7 @@ export class HTTPCachingOptionsBuilder {
     return this
   }
 
-  /** How long one store call may take before the request goes on without the cache. Default two seconds. */
+  /** How long one store call may take before the request goes on without the cache. */
 
   storeTimeout(timeout: Duration): this {
     this.#storeTimeout = timeout
@@ -84,8 +76,8 @@ export class HTTPCachingOptionsBuilder {
   }
 
   /**
-   * How long a request waits for another's handler run on the same key before running the handler itself. Default ten
-   * seconds. With `lock`, also the longest the cache waits for it.
+   * How long a request waits for another's handler run on the same key, and for the lock, before it runs the handler
+   * itself.
    */
   lockTimeout(timeout: Duration): this {
     this.#lockTimeout = timeout
@@ -98,13 +90,16 @@ export class HTTPCachingOptionsBuilder {
     return this
   }
 
-  /** The query parameters a store key carries, for every route that does not list its own. `[]` leaves the query out. */
+  /**
+   * The query parameters the default store key carries, for every route that does not list its own. `[]` leaves the
+   * query out.
+   */
   varyByQuery(names: readonly string[]): this {
     this.#varyByQuery = names
     return this
   }
 
-  /** The largest payload stored, such as `1 * MiB`; a larger response goes out and is not stored. Default 24 MiB. */
+  /** The largest payload stored, such as `1 * MiB`; a larger response goes out and is not stored. */
 
   maxEntrySize(size: ByteSize): this {
     this.#maxEntrySize = size

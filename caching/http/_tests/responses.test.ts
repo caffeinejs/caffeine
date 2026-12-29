@@ -25,10 +25,7 @@ import {
   type CacheStoreEvent,
 } from '../index.js'
 
-/**
- * What a client, or a cache between it and the server, is told about a response — and what a hit replays. Each
- * case is a response the cache used to mislabel or misreport.
- */
+/** What a client, or a cache between it and the server, is told about a response, and what a hit replays. */
 describe('what the cache says about a response', () => {
   let close: (() => Promise<unknown>) | undefined
 
@@ -739,10 +736,7 @@ describe('what the cache says about a response', () => {
   })
 })
 
-/**
- * A response to an identified client is that client's, whatever proved the identity. The cache used to look for
- * the `Authorization` header alone, so a session cookie's response was stored and handed to everyone.
- */
+/** A response to an identified client is that client's, whatever proved the identity. */
 describe('a request authenticated without an Authorization header', () => {
   let close: (() => Promise<unknown>) | undefined
 

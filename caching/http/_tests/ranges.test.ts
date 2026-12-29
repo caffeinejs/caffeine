@@ -6,10 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { MemoryHTTPCacheStore } from '../../store/memory/index.js'
 import { CacheControl, HTTPCaching, type CacheBypassEvent, type CacheMissEvent, type CacheObserver } from '../index.js'
 
-/**
- * A cached route that serves downloads in ranges. A part of a body answers one request only and is never kept; a
- * stored whole body never stands in for the part a resuming client asked for.
- */
+/** The whole body of a cached route that serves downloads in ranges. */
 
 const REPORT = Uint8Array.from({ length: 4096 }, (_, i) => i % 251)
 const ETAG = '"report-v1"'
