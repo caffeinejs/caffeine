@@ -34,11 +34,8 @@ export interface BullMQConfig {
 }
 
 /**
- * What an instance connects with: BullMQ's own connection options, a client the application owns, or, with
- * `b.backend(withBackend(createPostgresBackend))`, a `pg` pool or its settings.
- *
- * A connection string goes inside an object, `{ url }` or `{ connectionString }`: a bare string would read as a
- * container key.
+ * What an instance connects with: BullMQ's connection options or a client, or a `pg` pool or its settings on the
+ * Postgres backend. Write a connection string as `{ url }` or `{ connectionString }`, not as a bare string.
  */
 export type BullMQConnection = ConnectionOptions | Exclude<PostgresConnectionOptions, string>
 
@@ -48,8 +45,8 @@ export type ConnectionFlags = Pick<QueueBaseOptions, 'skipVersionCheck' | 'skipW
 /** The connection of one BullMQ object, in place of the one it would share, and its flags. */
 export interface ConnectionSettings extends ConnectionFlags {
   /**
-   * What `b.connection(...)` takes: BullMQ's connection options, a client, or the container key of one. BullMQ takes an
-   * ioredis client for a worker or a `QueueEvents`, which may inherit a queue's, only with `maxRetriesPerRequest: null`.
+   * What `b.connection(...)` takes: BullMQ's connection options, a client, or the container key of one. An ioredis
+   * client that a worker or a `QueueEvents` uses needs `maxRetriesPerRequest: null`.
    */
   connection?: BullMQConnection | InjectionToken<BullMQConnection>
 }
@@ -61,8 +58,8 @@ export interface ConnectionSettings extends ConnectionFlags {
 export type QueueSettings = Omit<QueueOptions, 'connection' | 'prefix' | 'telemetry'> &
   ConnectionSettings & {
     /**
-     * Options of every `QueueEvents` of the queue: the one each `@QueueEventsHandler` class listens on, whose own options win
-     * key by key, and `IQueueEvents(...)`'s.
+     * Options of every `QueueEvents` of the queue, the one `IQueueEvents(...)` gives included. A `@QueueEventsHandler`
+     * class's own options win key by key.
      */
     queueEvents?: QueueEventsSettings
     /** The connection of the queue's worker. What the worker names itself wins. */

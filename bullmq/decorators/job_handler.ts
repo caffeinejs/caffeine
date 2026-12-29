@@ -5,10 +5,8 @@ import type { JobRef } from '../contract.js'
 import type { OnMethod } from './on_method.js'
 
 /**
- * Marks the method of a `@QueueProcessor` that runs one job of its queue. What it returns is the job's result.
- *
- * It receives what BullMQ hands a processor: the job, the lock token that `job.moveToDelayed(...)` and its siblings
- * take, and a signal that aborts when the job is cancelled or the application stops waiting for it.
+ * Marks the method of a `@QueueProcessor` that runs one job of its queue and returns the job's result. `signal` aborts
+ * when the job is cancelled or the application stops waiting for it.
  *
  * @example
  * ```ts
