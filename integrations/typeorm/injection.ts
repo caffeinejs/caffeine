@@ -40,11 +40,8 @@ const repositoryResolver: InjectionResolverFactory = (ctx, _next, args) => {
 bindResolver(kRepositoryResolver, repositoryResolver, { terminal: true })
 
 /**
- * The type to inject an entity's repository as, from its row type or from the entity itself: `IRepository<User>` or
- * `IRepository<typeof UserEntity>`.
- *
- * A class generic over its entity takes TypeORM's `Repository<E>` instead: this type resolves only once the entity
- * is known.
+ * The type to inject an entity's repository as: `IRepository<User>` or `IRepository<typeof UserEntity>`. A class
+ * generic over its entity takes TypeORM's `Repository<E>` instead.
  */
 export type IRepository<T extends ObjectLiteral> = (
   T extends EntitySchema<infer E> ? E : T extends AbstractCtor<infer E> ? E : T
@@ -55,17 +52,9 @@ export type IRepository<T extends ObjectLiteral> = (
 /**
  * Injects the TypeORM repository for an entity.
  *
- * The result carries the same mark `$i`'s own helpers do, so `$i.optional(IRepository(User))` and
- * `$i.provide(IRepository(User))` both work.
- *
- * @param target - The entity the repository is for: an `EntitySchema`, a class, or a table name.
- * @param dataSource - The instance name given to `TypeORM(name, ...)`, or a key the DataSource is bound to. The
- *   unnamed instance when left out. A string is always read as an instance name, so a named token of the
- *   application's own has to be a symbol.
- *
- * `init()` fails with `ErrUnresolvableDependencies` when several DataSources are bound to the key and none is primary,
- * or when none is bound and the injection is not optional. Its `errors` hold an {@link ErrNoUniqueDataSource} or an
- * {@link ErrNoDataSource}.
+ * @param target - An `EntitySchema`, a class, or the name of the entity or its table.
+ * @param dataSource - The name given to `TypeORM(name, ...)`, or a key the DataSource is bound to; the unnamed instance
+ *   when left out. A string is read as a name, not as a key.
  */
 export function IRepository<E extends ObjectLiteral>(
   target: EntityTarget<E>,

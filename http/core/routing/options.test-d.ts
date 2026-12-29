@@ -10,10 +10,7 @@ declare module './options.js' {
   }
 }
 
-/**
- * What a route's options accept is checked against what the plugins declared: the built-in ones augment
- * `RouteOptions` from the package root, so `npm run test:typecheck` is the test.
- */
+// Nothing here is checked at run time: `npm run test:typecheck` is the test.
 
 new Router('/a')
   .get('/')

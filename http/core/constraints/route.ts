@@ -4,53 +4,43 @@ import { kVersionHeader, VERSION_CONSTRAINT, type ResolvedRouteConstraint } from
 declare module '../routing/options.js' {
   interface RouteOptions {
     /**
-     * Read by the constraint matcher: the constraints this route selects on, by name. A Map adds to what the route's
-     * groups set, name by name; `null` drops every one of them, for a route that must match whatever its router
-     * selects on, and a Map set after it on the same route or router is then all it selects on.
+     * The constraints the route is matched by, keyed by name and added to those of its groups. `null` drops those of
+     * the groups.
      */
     constraints?: Map<string, ResolvedRouteConstraint> | null
   }
 }
 
 /**
- * Route options that select on a registered route constraint, applied with `.config(constraint(name, value))` on
- * a route or a router. The server matches on it by itself. A route's constraint replaces the same name from its router
- * and keeps the others: a route of a versioned router stays versioned.
+ * Route options that match a route only when the request carries `value` for the constraint `name`, applied with
+ * `.config(...)` on a route or a router. A name other than `version` and `host` needs a strategy in `.server(...)`.
+ *
+ * @param options - `header` is the request header the constraint reads. Set it, so that `Vary` lists it and no cache
+ *   serves one client the answer of another.
  */
 export function constraint(name: string, value: unknown, options?: { header?: string }): Partial<RouteOptions> {
   return { constraints: new Map([[name, { value, header: options?.header }]]) }
 }
 
 /**
- * Selects the route — or every route of the group, on a class — when the request carries `value` for the
- * constraint `name`.
+ * Matches the route, or every route of a controller, only when the request carries `value` for the constraint `name`. A
+ * name other than `version` and `host` needs a strategy in `.server(...)`.
  *
- * Nothing is installed for it; a name other than `version` and `host` needs its strategy in `.server(...)`'s
- * `constraints`. A route whose constraint the request does not satisfy is not matched, and the request is answered
- * 404. The programmatic form is {@link constraint}, applied with `.config(constraint(name, value))`.
+ * @param options - `header` is the request header the constraint reads. Set it, so that `Vary` lists it and no cache
+ *   serves one client the answer of another.
  */
 export function Constraint(name: string, value: unknown, options?: { header?: string }) {
   return RouteOptions(constraint(name, value, options))
 }
 
-/**
- * Route options binding routes to an API version. One implementation behind {@link Version}, applied with
- * `.config(version(v))` on a route or a router.
- */
+/** Route options that bind routes to an API version, applied with `.config(version(v))`: see {@link Version}. */
 export function version(version: string): Partial<RouteOptions> {
   return constraint(VERSION_CONSTRAINT, version, { header: kVersionHeader })
 }
 
 /**
- * Binds the route — or every route of the group, on a class — to an API version selected by the `Accept-Version`
- * request header.
- *
- * `version` is a semver string, e.g. `'1.0.0'`; a request matches it with `Accept-Version: 1`, `1.x` or
- * `1.0.0`, and when several versions satisfy the header the highest wins. A request that sends no
- * `Accept-Version` does not match a versioned route.
- *
- * Sugar for `@Constraint('version', v)`; nothing is installed for it. URI versioning is a separate concern — use
- * `@Prefix('/v1')`.
+ * Binds the route, or every route of a controller, to a semver version, such as `'1.0.0'`, that a request selects with
+ * `Accept-Version: 1.x` or `1.0.0`. A request without that header does not match.
  */
 export function Version(v: string) {
   return Constraint(VERSION_CONSTRAINT, v, { header: kVersionHeader })

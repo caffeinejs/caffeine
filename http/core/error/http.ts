@@ -4,8 +4,7 @@ import { newProblem, type Problem, type ProblemIssue } from './problem.js'
 export interface ErrHTTPOptions {
   cause?: unknown
   /**
-   * The body to send in place of the error's {@link Problem}, unchanged, under the `Content-Type` that `headers` or an
-   * `onError` hook sets, or else the one the body implies. The other problem options here are then not sent. Not a
+   * Sent unchanged in place of the error's {@link Problem}, so the other problem options are not sent. Not a
    * `Responder`: return one from a `@Catch` handler instead.
    */
   body?: unknown
@@ -180,22 +179,7 @@ export class ErrHTTPBuilder {
     return this
   }
 
-  /**
-   * Adds entries to the problem's `errors`, after those added before, such as each rule a business check broke:
-   *
-   * ```ts
-   * throw ErrHTTP.builder()
-   *   .statusCode(422)
-   *   .message('2 items cannot be bought')
-   *   .errors(
-   *     { code: 'ERR_ITEM_UNAVAILABLE', detail: 'Item 7 is sold out', source: { in: 'body', pointer: '/items/0' } },
-   *     { code: 'ERR_QUANTITY_LIMIT', detail: 'At most 3 of item 9', params: { maximum: 3 } },
-   *   )
-   *   .build()
-   * ```
-   *
-   * Every entry is sent, with no cap. `.options({ errors })` replaces what earlier calls added.
-   */
+  /** Adds entries to the problem's `errors`, after those added before, such as each rule a business check broke. */
   errors(...issues: ProblemIssue[]) {
     this.#options.errors = [...(this.#options.errors ?? []), ...issues]
     return this

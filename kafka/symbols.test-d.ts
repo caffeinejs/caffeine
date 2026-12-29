@@ -7,10 +7,7 @@ import type { KafkaListenerContainer } from './consumer/consumer.js'
 import type { KafkaProducer } from './producer.js'
 import { IKafkaAdmin, IKafkaListenerContainer, IKafkaProducer } from './symbols.js'
 
-/**
- * Each key injects into a parameter of its own type and into no other. Only the types check it, so
- * `npm run test:typecheck` is the test.
- */
+/** Each key injects into a parameter of its own type and into no other. */
 
 @Injectable([
   IKafkaProducer(),

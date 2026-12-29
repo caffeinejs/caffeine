@@ -13,9 +13,9 @@ class OpenAPIFeature<C> implements Feature<C> {
 }
 
 /**
- * Binds {@link OpenAPIProvider}, which holds the documents `openapi()` plugins generate. Install it before
- * registering any `.use(openapi(...))`:
+ * Binds {@link OpenAPIProvider}, which every `openapi()` plugin of the application needs.
  *
+ * @example
  * ```ts
  * createWebApplication()
  *   .install(OpenAPI())

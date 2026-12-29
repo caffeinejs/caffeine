@@ -1,9 +1,6 @@
 import { Get } from './verbs.js'
 
-/**
- * A verb decorator takes a method only when its return type, declared or inferred, is assignable to `ActionResult`.
- * Nothing at run time checks it, so this file is what holds it: `npm run test:typecheck` is the test.
- */
+/** A verb decorator takes a method only when it returns an `ActionResult`; `npm run test:typecheck` is the test. */
 
 interface Pet {
   id: string

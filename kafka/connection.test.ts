@@ -389,7 +389,7 @@ describe('tlsFromConfig', () => {
   })
 })
 
-// The API key of ApiVersions, which the library does not export.
+// The API key of ApiVersions.
 const API_VERSIONS = 18
 
 // A broker that takes any handshake, and answers each SaslAuthenticate with `authBytes`.

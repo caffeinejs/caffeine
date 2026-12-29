@@ -12,13 +12,11 @@ import { patterned } from './patterned.js'
  * what RFC 9110 and RFC 8187 have a recipient read — not against how the adapter writes it.
  */
 
-/** Spring's limit: a request for more ranges than this is answered whole (RFC 9110 §14.2: a server MAY ignore Range). */
+/** The most ranges one request is served: past it, the whole body answers. */
 const MOST_RANGES = 100
 
 /**
- * The answer RFC 9110 §14 allows for one `Range` header against a body of `size` bytes, as this server serves
- * ranges: every satisfiable byte range of a body that has bytes, in the order asked for, and every other request
- * answered whole (§14.2: a server MAY ignore Range).
+ * The answer RFC 9110 §14 allows for one `Range` header against a body of `size` bytes, as this server serves ranges.
  */
 function rangeModel(header: string, size: number): RangeAnswer {
   if (size === 0) {
@@ -183,10 +181,7 @@ function conditionalModel(content: Content, request: Conditional, size: number):
   return { status: 200 }
 }
 
-/**
- * The file name RFC 6266 has a client given `name` save: its last `/` or `\\` segment, without control characters or
- * the marks that reorder how it reads. `undefined` when nothing is left a file could be named.
- */
+/** The file name RFC 6266 has a client given `name` save, or `undefined` when nothing is left a file could be named. */
 function savedName(name: string): string | undefined {
   const last = name.toWellFormed().split(/[/\\]/).at(-1)!
   const saved = last.replaceAll(/[\p{Cc}\p{Bidi_Control}\uFEFF]/gu, '')

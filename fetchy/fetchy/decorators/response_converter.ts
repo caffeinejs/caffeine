@@ -2,8 +2,8 @@ import type { ResponseConverter as ResponseConverterInstance } from '../response
 import { classOrMember } from './decorator_util.js'
 
 /**
- * Overrides the response converter used for a method (or every method, at class level), taking
- * precedence over the client-wide default set via `FetchyBuilder.responseConverter()`.
+ * Sets the converter that turns a response into the operation's value, in place of the client's. On a class, it applies
+ * to the operations that set none.
  */
 export function UseResponseConverter(converter: ResponseConverterInstance) {
   return classOrMember('UseResponseConverter', spec => spec.responseConverter(converter))

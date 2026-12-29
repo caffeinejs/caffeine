@@ -43,12 +43,7 @@ type Problem = { detail: string }
 
 const client = brewer<App>('http://localhost')
 
-/**
- * Holds an assertion that is checked by the compiler and never run.
- *
- * These calls would reach the network, and what is under test is the type of the call rather than its result — so
- * the body is built and dropped. `test:typecheck` is what actually reads this file.
- */
+/** Holds an assertion that `npm run test:typecheck` checks and nothing runs. */
 function typeOnly(_assertions: () => unknown): void {}
 
 describe('the route contract', () => {

@@ -8,9 +8,8 @@ import type { ResilienceDefinitions, ResilienceRegistry } from './registry.js'
 /** What `Resilience(r => r.health(...))` takes. */
 export interface ResilienceHealthOptions {
   /**
-   * The presets whose open circuit breaker fails readiness. Any other breaker that is open reports `degraded`, which
-   * keeps the probe passing. Defaults to none: a breaker usually guards a dependency every replica shares, and failing
-   * readiness on it takes the whole service out of the load balancer at once.
+   * The presets whose open circuit breaker fails readiness. Defaults to none: any other open breaker reports
+   * `degraded`, which keeps the probe passing.
    */
   readonly critical?: readonly string[]
 }
@@ -30,11 +29,11 @@ function healthError(message: string, ...solutions: string[]): ErrInvalidOption 
 }
 
 /**
- * The names in `options.critical`, each a preset that defines a circuit breaker able to leave the open state with no
- * call: a probe that fails keeps calls away, so a breaker that waits for one would fail readiness for good.
+ * The names in `options.critical`, each checked to be a preset whose circuit breaker can leave the open state with no
+ * call.
  *
  * @throws {@link ErrInvalidOption} when `critical` is not an array of strings, or names a preset with no circuit
- * breaker or one without `automaticTransitionFromOpenToHalfOpen`.
+ *   breaker or one without `automaticTransitionFromOpenToHalfOpen`.
  */
 export function criticalBreakers(options: ResilienceHealthOptions, definitions: ResilienceDefinitions): Set<string> {
   const critical: unknown = options.critical ?? []
@@ -55,6 +54,7 @@ export function criticalBreakers(options: ResilienceHealthOptions, definitions: 
         'Fix the name in r.health({ critical: [...] })',
       )
     }
+    // A failing probe keeps calls away, so a breaker that waits for one would fail readiness for good.
     if (breaker.automaticTransitionFromOpenToHalfOpen !== true) {
       throw healthError(
         `Cannot report the health of preset "${name}": its circuit breaker leaves the open state only on a call, which a failing readiness probe keeps away`,
@@ -66,11 +66,7 @@ export function criticalBreakers(options: ResilienceHealthOptions, definitions: 
   return new Set(critical as string[])
 }
 
-/**
- * The state of every circuit breaker, as one readiness indicator named `resilience`: `up` while none is open,
- * `degraded` while only breakers outside `critical` are open or any is half open, and `down` while a critical one
- * is open. `data.open` maps each breaker that is not closed to its state.
- */
+/** The state of every circuit breaker, as one readiness indicator named `resilience`. */
 export class ResilienceHealthIndicator extends HealthIndicator {
   readonly #registry: ResilienceRegistry
   readonly #critical: ReadonlySet<string>

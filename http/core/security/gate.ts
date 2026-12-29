@@ -114,8 +114,7 @@ declare module '../routing/options.js' {
 }
 
 /**
- * Records gate `id` as the owner of `route`. Hooks run outermost first, so the innermost gate's `onRoute` runs last
- * and wins.
+ * Records gate `id` as the owner of `route`.
  *
  * @throws ErrConfiguration when another gate under the same label covered the route already.
  */
@@ -137,6 +136,7 @@ export function ownRoute(route: RouteDefinition, id: symbol, label: string): voi
 
   const labels = new Map(previous?.labels)
   labels.set(label, id)
+  // Hooks run outermost first, so the innermost gate runs last and wins.
   route.options[kGateEntry] = { id, labels, gated: gatedRouteOf(route) }
 }
 
@@ -146,8 +146,7 @@ export function gateOf(route: Route): GateEntry | undefined {
 }
 
 /**
- * Refuses a protected route no gate owns: installing `Authentication(...)` is not what gates a request. A route is
- * protected when it compiled an authorizer, the fallback policy's included.
+ * Refuses a protected route no gate owns, one the fallback policy protects included.
  *
  * @throws ErrAuthenticationGateRequired naming each one, one name per route: `GET|HEAD /x`.
  */
@@ -168,12 +167,9 @@ export function assertGated(
 }
 
 /**
- * Establishes `ctx.user`, then runs `authorizer`, the route's authorization as the gate captured it when the route
- * registered. Resolves to whether the request may go on.
+ * Establishes `ctx.user`, runs the route's authorization, and resolves to whether the request may go on.
  *
- * `challengeScheme` is a gate's `defaultScheme(...)` override, when it set one: a route that names no scheme
- * is then challenged by the gate's own default rather than by the application's challenge chain, so the gate
- * that authenticates a route is also the one whose scheme answers it.
+ * @param challengeScheme - The gate's `defaultScheme(...)`, which then challenges a route that names no scheme.
  */
 export async function authenticateAndAuthorize(
   ctx: IContext,
@@ -236,18 +232,8 @@ async function authenticateDefault(
 }
 
 /**
- * Re-authenticates a route that names its own schemes, accepting those and nothing else.
- *
- * **The reset is the security-relevant part.** A route naming schemes never inherits the principal the
- * default scheme would have produced, so a caller holding a valid default-scheme credential cannot sail
- * through a route that demands something else: authorization would otherwise see an authenticated user and
- * allow it, and naming a scheme would *widen* access rather than narrow it. Anything the named schemes do
- * not accept is anonymous by the time authorization looks.
- *
- * Every named scheme runs, and every one that succeeds contributes its identities — not the first that
- * succeeds. A route naming two schemes is describing what it accepts, so which of them the caller satisfied
- * should not decide which claims the policy gets to see, and a caller presenting both credentials should
- * not have one silently discarded because of decorator ordering.
+ * Authenticates a route with every scheme it names, and never with the default scheme's principal, which would widen
+ * access.
  */
 async function authenticateNamed(
   ctx: IContext,

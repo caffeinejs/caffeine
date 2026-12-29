@@ -1,6 +1,6 @@
 import { configurationError, USE_NODE } from '@caffeinejs/http/platform'
 
-/** Bun's server, as `Bun.serve` returns it: what the adapter reads, and what `app.instance` is under `bun()`. */
+/** Bun's server: what `app.instance` is under `bun()` once `run()` has started it. */
 export interface BunServer {
   /** Where it is bound, on a TCP bind. */
   readonly address: { readonly address: string; readonly port: number } | null
@@ -21,7 +21,7 @@ export interface BunHeaders extends Omit<Headers, 'toJSON'> {
   toJSON(): Record<string, string | string[]>
 }
 
-/** What Bun's `tls` takes, in node:https's names: PEM text or bytes, one or several. */
+/** What the `https` section takes under `bun()`. */
 export interface BunTLS {
   readonly key?: string | Buffer | readonly (string | Buffer)[]
   readonly cert?: string | Buffer | readonly (string | Buffer)[]

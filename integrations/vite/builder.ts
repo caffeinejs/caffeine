@@ -29,7 +29,7 @@ export class ViteBuilder {
     return this
   }
 
-  /** Whether Vite serves the front end, rather than the build. Default: unless `NODE_ENV` is `production`. */
+  /** Whether Vite serves the front end, rather than the build. Default: `true`, but `false` in production. */
   dev(dev: boolean): this {
     this.#dev = dev
     return this

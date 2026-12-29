@@ -3,7 +3,7 @@ import { $t } from '@caffeinejs/application/schema'
 
 import type { JWTSchemeConfig } from '../core/security/auth/config.js'
 
-/** A JWT bearer scheme's block. Only the string form of `secret` is configurable. */
+/** A JWT bearer scheme's block, where only the string form of `secret` is configurable. */
 export const JWTSchemeConfigSchema = $t.Object({
   secret: $t.Optional($t.String()),
   issuer: $t.Optional($t.String()),

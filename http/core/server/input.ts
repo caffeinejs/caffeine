@@ -34,8 +34,8 @@ export interface RouteInput {
 }
 
 /**
- * On a route's options: the limits `multipart()` resolved for a route it covers. On such a route the engine leaves a
- * `multipart/form-data` body unread, for `multipartBody(ctx)`.
+ * On a route's options: the limits `multipart()` resolved, set where the engine leaves a `multipart/form-data` body
+ * unread.
  */
 export const kMultipart: unique symbol = Symbol('caffeine.http.multipart')
 
@@ -46,14 +46,12 @@ declare module '../routing/options.js' {
 }
 
 /**
- * Compiles what `route` reads of its request: how its body is read, the limit it is held to, and a validator for each
- * slot its schema declares. `parsers` is the table of the route's scope.
+ * Compiles what `route` reads of its request: how its body is read, its limit, and a validator for each slot its schema
+ * declares.
  *
  * @param name - The route in failures, e.g. `POST /pets`.
- *
- * @throws ErrConfiguration for a `bodyLimit` that is not a whole number of bytes above 0, a body schema on a method
- *   that carries no body or on a route that reads its body with `@Body(...)` or `.body(...)`, a slot that is
- *   neither a TypeBox schema nor a Standard Schema, or one the server's schema compiler refuses.
+ * @param parsers - The table of the route's scope.
+ * @throws ErrConfiguration for a `bodyLimit` or a schema the route cannot be served with.
  */
 export function compileRouteInput(
   route: Pick<IRoute<Context>, 'schema' | 'bodyLimit' | 'bodyAs'> & { readonly method: readonly string[] },
@@ -133,11 +131,8 @@ function slotValidator(
 }
 
 /**
- * Reads the body of a request whose method carries one onto the request, as the route reads it. Whether the body is
- * still to come: `done` is then called once it is stored, or with why it was not. Not called otherwise.
- *
- * No `Content-Type` and no body is no body; a `Content-Type` picks the parser from the route's table before a byte is
- * read, and a parser may answer with a promise.
+ * Reads the request's body as the route asks for it: `true` when it is still to come, and `done` is then called once it
+ * is stored or has failed.
  *
  * @throws ErrHTTPBadRequest, ErrHTTPUnsupportedMediaType, ErrHTTPContentTooLarge, ErrRequestBodyConsumed for a body
  *   refused before it is read; `done` is called with the same.
@@ -263,12 +258,8 @@ function parseWith(ctx: Context, entry: BodyParserEntry, done: (err?: Error) => 
 }
 
 /**
- * Runs the `onBeforeValidation` entries in order, each handed the body as the one before it left it, and stores
- * what an entry answers with as the body: a promise only when an entry answers with one. `undefined` and the
- * context keep the body, and so does any answer over a form left unread for `multipartBody(ctx)`. None runs once
- * the request is answered, or its first pass is over, and what one settles with after that pass is dropped.
- *
- * A throw or a rejection is left to the caller.
+ * Runs the `onBeforeValidation` entries, each handed the body as the one before it left it: a promise only when an
+ * entry answers with one.
  */
 export function runBeforeValidation(
   ctx: Context,
@@ -302,8 +293,8 @@ function replaceBody(ctx: Context, value: unknown): void {
 }
 
 /**
- * Validates each slot in turn, writing what validation produced back onto the request: a promise only when a validator
- * answers with one. It holds the rest until it settles, and none starts once the route timeout expired the request.
+ * Validates each slot, writing what validation produced back onto the request: a promise only when a validator answers
+ * with one.
  *
  * @throws ErrRequestValidation for a slot that fails its schema; a promise rejects with the same.
  */

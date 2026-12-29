@@ -13,30 +13,25 @@ import {
 
 import { ErrKafkaInvalidTLS } from './errors.js'
 
-/** The SASL mechanisms the integration authenticates with: those of `@platformatic/kafka`. */
 export type KafkaSASLMechanism = SASLMechanismValue
 
 type PasswordMechanism = 'PLAIN' | 'SCRAM-SHA-256' | 'SCRAM-SHA-512'
 
 interface KafkaSASLReauthentication {
   /**
-   * The share of a session's lifetime after which the connection authenticates again, above 0 and at most 1. Default
-   * 0.8. A connection authenticates again only when the broker announces a session lifetime.
+   * The share of a session's lifetime after which its connection authenticates again, above 0 and at most 1. Default
+   * 0.8.
    */
   reauthFraction?: number
-  /**
-   * How long before a session ends the connection authenticates again, when that comes before `reauthFraction` of its
-   * lifetime. Ignored when not shorter than the session.
-   */
+  /** How long before its session ends a connection authenticates again, when that is before `reauthFraction` of it. */
   reauthLeadTime?: Duration
-  /** Authenticates again with the first request after that moment, so an idle connection does not. Default `false`. */
+  /** Leaves an idle connection alone, and authenticates it again with its next request. Default `false`. */
   lazyReauthentication?: boolean
 }
 
 /**
- * SASL credentials, or a token, as configuration data. `PLAIN` sends the password and `OAUTHBEARER` the token as they
- * are: without `tls`, anyone on the network path can read them. A token from configuration is fixed: use a function on
- * `k.sasl(...)` for one that expires.
+ * SASL credentials, or a token, as configuration data. `PLAIN` and `OAUTHBEARER` send the secret as it is: without
+ * `tls`, anyone on the network path can read it.
  */
 export type KafkaSASLConfig = KafkaSASLReauthentication &
   (
@@ -45,18 +40,11 @@ export type KafkaSASLConfig = KafkaSASLReauthentication &
   )
 
 /**
- * What `k.sasl(...)` takes: {@link KafkaSASLConfig}, plus what only code can give.
- *
- * Without an `authenticate`, a credential function is called each time a connection authenticates, and again on each
- * re-authentication; when a connection opens, the function's time counts against `client.connectTimeout`; one that
- * throws fails the connection.
- *
- * `GSSAPI` needs `authenticate`, which runs the whole exchange. `authenticate` gets a text password or token as a
- * function. A throw or a rejection of `authenticate` or `authBytesValidator` fails the connection, and the request that
- * opened it is not retried. `authBytesValidator` checks the broker's last answer; for `OAUTHBEARER` it replaces the
- * check that reads a refused token.
+ * What `k.sasl(...)` takes: {@link KafkaSASLConfig}, with credentials that can be functions, or an `authenticate` that
+ * runs the whole exchange, as `GSSAPI` needs.
  */
 export type KafkaSASLOptions = KafkaSASLReauthentication & {
+  /** Checks the broker's last answer. With `OAUTHBEARER`, it replaces the check that finds a refused token. */
   authBytesValidator?: SASLOptions['authBytesValidator']
 } & (
     | { mechanism: PasswordMechanism; username: string | CredentialProvider; password: string | CredentialProvider }
@@ -82,9 +70,8 @@ export interface KafkaTLSFiles {
 }
 
 /**
- * TLS settings a configuration block can carry: PEM text or files, and the key's passphrase.
- * A certificate is always verified: `rejectUnauthorized` and the other Node options are taken from code only, through
- * `k.tls(...)`.
+ * TLS settings a configuration block can carry. Node's other options, such as `rejectUnauthorized`, are taken from code
+ * only, through `k.tls(...)`.
  */
 export interface KafkaTLSConfig extends KafkaTLSFiles {
   ca?: string
@@ -107,10 +94,8 @@ export interface KafkaConnectionOptions {
 }
 
 /**
- * Holds the library's `sasl`, `tls` and `tlsServerName` options in a private field, so printing the resolved
- * configuration, with `JSON.stringify` or `util.inspect`, shows no password, token, key or passphrase. The options
- * themselves hold none as text either: the library keeps them on every client it builds, where `console.dir` prints
- * them.
+ * Holds the library's connection options, so that printing the resolved configuration shows no password, token, key or
+ * passphrase.
  */
 export class KafkaConnection {
   readonly #options: KafkaConnectionOptions
@@ -139,9 +124,7 @@ const FILES = [
 ] as const
 
 /**
- * The `tls` of a configuration block, keeping only the fields {@link KafkaTLSConfig} names. A block read from the
- * environment or a file can carry any key; a Node option such as `rejectUnauthorized` must never reach the socket that
- * way.
+ * Keeps only the fields {@link KafkaTLSConfig} names, so that no configuration block can turn certificate checks off.
  */
 export function tlsFromConfig(tls: boolean | KafkaTLSConfig | undefined): boolean | KafkaTLSConfig | undefined {
   if (tls === undefined || typeof tls === 'boolean') {
@@ -157,9 +140,8 @@ export function tlsFromConfig(tls: boolean | KafkaTLSConfig | undefined): boolea
 }
 
 /**
- * Builds the library's `sasl`, `tls` and `tlsServerName` options, reading each PEM file once. The password and the
- * token go to the library as functions it calls, and a key, its passphrase or a `pfx` are loaded into a secure context
- * here, so no secret stays in the options as text.
+ * Builds the library's connection options, reading each PEM file once, with no password, token, key or passphrase left
+ * in them as text.
  *
  * @throws ErrKafkaInvalidTLS when a value and its file are both set, a file cannot be read, or the key cannot be
  *   loaded.

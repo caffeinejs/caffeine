@@ -2,11 +2,7 @@ import { Configuration } from '../decorators/configuration.js'
 import { Provides } from '../decorators/provides.js'
 import { ProvidesAsync } from '../decorators/provides_async.js'
 
-/**
- * The whole point of splitting `@Provides` from `@ProvidesAsync` is that the container can no longer be handed
- * a factory it would cache unresolved. Nothing at run time can fail when these overloads drift, so this file
- * is what holds them: `npm run test:typecheck` is the test.
- */
+/** `@Provides` refuses an async factory, and `@ProvidesAsync` takes one. */
 
 declare class DataSource {
   query(): void

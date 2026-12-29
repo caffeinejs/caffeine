@@ -9,7 +9,7 @@ import { KiB } from '@caffeinejs/std/bytes'
 
 import type { Encoding } from '../manifest/manifest.js'
 
-/** The smallest file worth a variant: below it, a compressed copy saves less than a request's headers. */
+/** The smallest file worth a variant. */
 export const SMALLEST_COMPRESSED = 1 * KiB
 
 /** A variant is kept only when it is at most this share of the identity's size. */
@@ -21,13 +21,8 @@ export const ZSTD_WINDOW_LOG = 23
 const ZSTD_MAX_LEVEL = 22
 
 /**
- * Compresses the file at `source` of `size` bytes into a new file at `target`, in `encoding` at the highest level,
- * since a file is compressed once and sent many times, and returns the written file's SHA-256 and size. zstd's window
- * stays at 8 MiB, so every decoder takes the frame.
- *
- * Streamed, so memory holds a chunk at a time whatever the file's size. Deterministic for one zlib: gzip writes no
- * time, brotli emits the same bytes for the same parameters, zstd runs on one thread, and the file is read in chunks of
- * the same size every build. `target` must not exist.
+ * Compresses the file at `source`, of `size` bytes, into `target`, which must not exist, and returns the written file's
+ * SHA-256 and size.
  */
 export async function compressFile(
   source: string,
@@ -46,6 +41,7 @@ export async function compressFile(
   })
   let coder: Transform
 
+  // Deterministic, so two builds write the same bytes: no coder here writes a time or runs on several threads.
   switch (encoding) {
     case 'br':
       coder = createBrotliCompress({

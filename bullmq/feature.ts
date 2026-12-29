@@ -7,12 +7,8 @@ import { DEFAULT_INSTANCE } from './symbols.js'
 export type BullMQConfigurer<C = unknown> = FeatureConfigurer<BullMQBuilder<C>, C>
 
 /**
- * Installs BullMQ: a shared connection, the queues it serves, and the workers that run their jobs. A queue, a worker, a
- * queue events object, a queue events producer and the flow producer may each have a connection of their own. A named
- * instance, `BullMQ('reports', b => …)`, is a separate set of queues and settings.
- *
- * Workers start in `Application.run()`, once every component is ready, and drain in `Application.close()`, before any
- * component is destroyed. An application only readied with `bootstrap()` can add jobs and runs none.
+ * Installs one BullMQ instance: its connection, the queues it serves and the workers that run their jobs. A name, as in
+ * `BullMQ('reports', b => …)`, makes it a separate instance with queues and settings of its own.
  *
  * @example
  * ```ts

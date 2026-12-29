@@ -8,12 +8,10 @@ import { mergeInto, mergeValue, ownKeys, ReplacingMap } from './_merge.js'
 import type { RouteGroupLevel } from './spec.js'
 
 /**
- * What a route carries for the plugins that serve it: read with `ctx.options`, or `route.options` in an `onRoute` hook,
- * where a plugin may also add keys of its own.
+ * What a route carries for the plugins that serve it, read with `ctx.options`. A plugin that takes per-route settings
+ * augments it with a field of its own.
  *
- * Empty here. A plugin that takes per-route settings augments it with its own field, so a route that sets it is
- * checked and a reader gets the real type:
- *
+ * @example
  * ```ts
  * import '@caffeinejs/http'
  *
@@ -23,35 +21,18 @@ import type { RouteGroupLevel } from './spec.js'
  *   }
  * }
  * ```
- *
- * The import keeps the file a module, so the block adds to the package's types instead of replacing them.
- *
- * Set with `.config(...)` on a route or a router, and `@RouteOptions(...)` on a controller or a method. Within
- * one of those levels, settings merge key by key: plain objects member by member, arrays joined, Maps merged by key and
- * Sets united, anything else replaced. A more specific level's key replaces a less specific one's whole value, except a
- * Map, which merges by key: a route's constraint keeps its router's version.
  */
 export interface RouteOptions {
-  /**
-   * Never set, and not dead code. An application loads a plugin's field only through a module that declares it, so one
-   * importing `@caffeinejs/http/routing` alone sees no field at all: without this member the interface is empty, and
-   * `.config(42)` or an unknown key would type-check and fail at start-up instead.
-   */
+  // Never set. Where no plugin's field is loaded, the interface would be empty without it, and `.config(42)` or an
+  // unknown key would type-check.
   readonly [kRouteOptions]?: never
 }
 
 declare const kRouteOptions: unique symbol
 
 /**
- * Writes one level's route options from what the application resolved at start-up.
- *
- * It runs while routes compile: once per route for a route's, and once per router or controller for theirs, each time
- * the router is mounted. It sees and writes its own level's object only, and a more specific level's key replaces what
- * it writes. `context.config` is the start-up snapshot, and it has no `server`: the options belong to the route, not to
- * the server serving it. What it throws fails start-up, naming the route, the router or the controller that set it.
- *
- * It must be synchronous. Replace a nested value rather than mutate one it did not create: an input object is shared by
- * every route it covers.
+ * Writes the options of a route, a router or a controller from the start-up configuration. It must be synchronous;
+ * replace a nested value rather than mutate it, since other routes may share it.
  */
 export type RouteOptionsConfigurer<C = unknown> = (
   options: Partial<RouteOptions>,
@@ -62,9 +43,7 @@ export type RouteOptionsConfigurer<C = unknown> = (
 export type RouteOptionsInput<C = unknown> = Partial<RouteOptions> | RouteOptionsConfigurer<C>
 
 /**
- * Sets route options on a method, or on every method of a controller, a method's own key replacing the controller's.
- * Of two stacked on one method, the one written first is applied last, as for every route decorator: its keys win, and
- * objects merge member by member, as within any one level.
+ * Sets route options on a method, or on every method of a controller. The method's own take precedence.
  *
  * @example
  * ```ts
@@ -158,11 +137,7 @@ export function runConfigurer<T>(
   }
 }
 
-/**
- * Folds each level on its own, then lays them over each other, outermost first, a later level's key replacing. A level
- * already in `resolved` is not folded again, so a router's configurer runs once per mount, shared by every group nested
- * under it.
- */
+/** Lays the options of each level over the one above it, folding a level once however many groups share it. */
 export function resolveRouteOptionLevels(
   levels: readonly RouteGroupLevel[],
   context: Omit<HTTPSetupContext, 'server'>,

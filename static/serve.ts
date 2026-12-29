@@ -38,11 +38,9 @@ import {
   type ManifestVariant,
 } from './manifest/manifest.js'
 
-/**
- * Writes a static answer's `Cache-Control`, unless the response already says `no-store`: what wrote it, such as an
- * authentication scheme renewing a session cookie, made the answer one no cache may keep.
- */
+/** Writes a static answer's `Cache-Control`, unless the response already says `no-store`. */
 export function writeCacheControl(ctx: IContext, cacheControl: string): IContext {
+  // What wrote `no-store`, such as a renewed session cookie, made the answer one no cache may keep.
   const written = ctx.getHeader('cache-control')
   return written !== undefined && /(?:^|,)\s*no-store\s*(?:,|$)/i.test(written)
     ? ctx
@@ -91,11 +89,7 @@ export interface PreparedFile {
   readonly path: string
   /** The manifest's base64 SHA-256 of the file's bytes, or `''` for a file a live mount serves. */
   readonly hash: string
-  /**
-   * What a live mount saw of the file when it checked it for one request, or `undefined` for a file checked at
-   * start-up. The open must find that same file, or the request is a `404`; an open that fails for a reason other
-   * than the file's absence is {@link ErrStaticFileUnreadable}.
-   */
+  /** What a live mount saw of the file it checked for one request, or `undefined` for a file checked at start-up. */
   readonly live: LiveCheck | undefined
   readonly identity: Representation
   readonly variants: readonly Representation[]
@@ -145,16 +139,13 @@ export function rootOnDisk(root: string): RootOnDisk {
 }
 
 /**
- * Checks one manifest entry against the disk and computes its headers: every representation is a regular file of
- * the size the manifest says, inside the root.
- *
- * Synchronous: it runs at start-up, before the server listens, where one `lstat` per file costs a fraction of what
- * the thread pool adds to an asynchronous one, and each directory is resolved once.
+ * Checks one manifest entry against the disk and computes its headers.
  *
  * @throws {@link ErrStaticManifest} naming the file that is missing, of another size, not a regular file, or outside
- * the root
+ *   the root
  */
 export function prepareFile(disk: RootOnDisk, path: string, entry: ManifestFile, policy: FilePolicy): PreparedFile {
+  // Synchronous: at start-up, an asynchronous `lstat` per file costs more than it saves.
   const variants = (Object.entries(entry.variants) as Array<[Encoding, ManifestVariant]>).toSorted(
     ([, a], [, b]) => a.size - b.size,
   )
@@ -230,18 +221,11 @@ export function representationOf(
 }
 
 /**
- * Decides the answer to a request for `file`: negotiate the coding, check the preconditions on the representation
- * chosen, take a range of the identity, then open the file. Nothing is written here; the caller writes the decision.
- *
- * A request carrying `Range` gets identity, so offsets mean what the client thinks, unless the client refuses
- * identity, when the range is ignored. One range is a `206`, a range past the end a `416`, and anything else the
- * whole `200`. A client that accepts no representation on disk gets identity, for a plugin that compresses to code.
+ * Decides the answer to a request for `file`, and opens the file it sends; the caller writes the decision.
  *
  * @throws {@link ErrHTTPPreconditionFailed} when `If-Match` or `If-Unmodified-Since` no longer holds
- * @throws ErrStaticManifest for a file checked at start-up that it cannot open: the application's error handler
- * answers it, a 500 by default
- * @throws {@link ErrStaticFileUnreadable} for a live file it cannot open for a reason other than its absence: the
- * application's error handler answers it, a 500 by default
+ * @throws ErrStaticManifest for a file checked at start-up that it cannot open
+ * @throws {@link ErrStaticFileUnreadable} for a live file it cannot open for a reason other than its absence
  */
 export async function serveFile(
   file: PreparedFile,
@@ -298,13 +282,11 @@ export async function serveFile(
   return { status: 200, headers: selected.headers, cacheControl, body: await openFile(selected, file.live) }
 }
 
-/**
- * Writes a decision's headers on a reply. `Vary` is merged with what is already there, which a CORS plugin or the
- * handler may have written: replacing it would let a shared cache answer one `Origin` with another's response.
- */
+/** Writes a decision's headers on a reply, merging `Vary` with what is already there. */
 export function writeHeaders(reply: VaryReply, headers: Readonly<Record<string, string>>): void {
   for (const name of Object.keys(headers)) {
     if (name === 'vary') {
+      // Replacing it would let a shared cache answer one `Origin` with another's response.
       appendVary(
         reply,
         headers.vary!.split(',').map(name => name.trim()),
@@ -318,6 +300,7 @@ export function writeHeaders(reply: VaryReply, headers: Readonly<Record<string, 
 function representationFor(file: PreparedFile, acceptEncoding: string | undefined): Representation {
   const encoding = selectEncoding(acceptEncoding, file.encodings)
 
+  // A client that accepts no representation on disk gets identity, which a plugin that compresses may code.
   return encoding === undefined || encoding === 'identity'
     ? file.identity
     : file.variants[file.encodings.indexOf(encoding)]!
@@ -389,11 +372,7 @@ async function openFile(
   return createReadStream('', { fd, start, end, highWaterMark: HIGH_WATER_MARK })
 }
 
-/**
- * Whether the open file `fd` is the one a live mount checked at `path`: the same file, of the size and change time its
- * headers state, and `path` still reaches it through no symlink. A file renamed into place, or a directory swapped for
- * a symlink, since the check is not.
- */
+/** Whether the open file `fd` is still the one a live mount checked at `path`, reached through no symlink. */
 async function stillChecked(fd: number, path: string, live: LiveCheck): Promise<boolean> {
   try {
     const opened = await statDescriptor(fd)
@@ -490,10 +469,7 @@ function checked(disk: RootOnDisk, file: string, size: number): string {
   return absolute
 }
 
-/**
- * Writes `Vary` into `headers`: what `headers(file)` asked for, merged with `Accept-Encoding`. A file without variants
- * varies too: a plugin that compresses may code it, and a shared cache must not answer one coding with the other.
- */
+/** Writes `Vary` into `headers`: what `headers(file)` asked for, merged with `Accept-Encoding`. */
 function varyOf(headers: Record<string, string>, given: string | undefined): void {
   const reply = {
     getHeader: (name: string) => headers[name],
@@ -506,15 +482,11 @@ function varyOf(headers: Record<string, string>, given: string | undefined): voi
     appendVary(reply, given.split(','))
   }
 
+  // Without variants too: a plugin that compresses may code the file.
   appendVary(reply, ['Accept-Encoding'])
 }
 
-/**
- * Answers with one file a mount lists: from its own route, or from a handler through `sendFile`.
- *
- * A route's answer applies preconditions and a range whatever status the request has; `sendFile`'s applies them to a
- * `GET` or a `HEAD` the handler left at `200`, and keeps a status it set, with the whole file.
- */
+/** Answers with one file a mount lists: from its own route, or from a handler through `sendFile`. */
 export class FileResponder extends Responder {
   constructor(
     readonly file: PreparedFile,

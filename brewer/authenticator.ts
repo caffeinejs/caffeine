@@ -3,34 +3,8 @@ import { ErrBrewFollowUpNotSent, ErrBrewTooManyFollowUps } from './errors.js'
 import { intercept, type Interceptor } from './interceptor.js'
 
 /**
- * Answers a 401 with the request to send in its place, or `null` to let the call resolve with the 401.
- *
- * Set with `BrewOptions.authenticator`, it runs around the interceptors. `request` is a copy of the request that got
- * the 401 as the client built it, before any interceptor, its body ready to be sent again: set the credentials on it
- * and return it, since `new Request(request, { headers })` would replace every header it had. The follow-up goes
- * through the interceptors again, and an interceptor that sets the same header sets it over this one.
- *
- * `attempt` is 1 for the 401 to the request as first sent, and one more for each follow-up. A call sends at most
- * `maxFollowUps` follow-ups, 3 unless set, and rejects on the next 401 with {@link ErrBrewTooManyFollowUps} without
- * asking: return `null` once the credentials you hold are refused.
- *
- * Only the call's own server is answered. A 401 that `fetch` reached by following a redirect to another origin goes to
- * the caller, told by its `url` and `redirected`, which `clone()` keeps: one an interceptor builds with `new Response()`
- * has neither, and counts as the call's own. A follow-up to another origin rejects with
- * {@link ErrBrewFollowUpNotSent}. A redirect is followed as the call's `redirect` says, and on one to another origin
- * `fetch` drops `Authorization` but forwards every other header: carry the credential in `Authorization`, or send with
- * `redirect: 'error'`, to keep it from a server the call's own server redirects to. A stream passed as the body is
- * read as it is sent: `request` comes without it, and a follow-up rejects with the same error. A body given as a
- * function that returns the stream is opened anew instead.
- *
- * `response` is a copy of the 401 while its body is unread, so a body read here is still the caller's when the answer
- * is `null`: release any reader before returning. What is left of the 401 is cancelled before the follow-up goes.
- *
- * Every call in flight when a credential expires is answered at once: share one refresh among them, and refresh only
- * when `request` still carries the credential the server refused. That is why a credential to compare belongs in the
- * client's `headers`, which a follow-up does not resolve again, and not in an interceptor, which this never sees.
- * Never refresh through a client this authenticator serves: a 401 there would wait on the refresh it is part of. A call
- * whose signal aborts has already rejected with its reason, and one aborted before its 401 is not asked about.
+ * Answers a 401 with the request to send in its place, or `null` to keep the 401. Carry the credential in
+ * `Authorization`: on a redirect, `fetch` forwards a header of your own, such as an API key, to another origin.
  */
 export type Authenticator = (
   request: Request,

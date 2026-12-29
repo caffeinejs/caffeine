@@ -5,19 +5,8 @@ import { Ctor } from '../types.js'
 import { extendInjectableAttributes } from './registrar/index.js'
 
 /**
- * Replaces the constructor with a custom factory function for instantiation.
- *
- * The factory is handed a {@link FactoryContext}, which resolves nothing. One that needs dependencies is bound with
- * `toFunction(fn, [deps])`.
- *
- * @param factory - Factory function returning the instance.
- *
- * @example
- * ```ts
- * @UseFactory(() => new UserService({ timeout: 5000 }))
- * @Injectable()
- * class UserService {}
- * ```
+ * Builds the component with a synchronous factory instead of the constructor. A factory that needs dependencies is
+ * bound with `toFunction`.
  */
 export function UseFactory<T>(factory: (ctx: FactoryContext) => T) {
   notNil(factory, `@${UseFactory.name}(): parameter factory is required.`)

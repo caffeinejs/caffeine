@@ -3,10 +3,7 @@ import { ErrFetchyMissingCallbackArgument } from '../errors.js'
 
 type Callback = (error: Error | null, response: unknown) => void
 
-/**
- * Adapts a `Promise`-returning invoker into Node-style callback invocation: the last call
- * argument is called with `(error, response)` instead of the invoker's promise being returned.
- */
+/** Calls the last argument of a call with `(error, response)` instead of returning a promise. */
 export class CallbackCallAdapter implements CallAdapter<(...args: unknown[]) => void> {
   static readonly INSTANCE = new CallbackCallAdapter()
 

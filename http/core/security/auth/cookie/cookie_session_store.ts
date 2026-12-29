@@ -13,10 +13,7 @@ export interface CookieSessionIdentity {
   securityStamp?: string
 }
 
-/**
- * A cookie scheme's session: the principal it restores, identity by identity as it was signed in, sealed in the
- * cookie or kept in a session store.
- */
+/** The principal a cookie scheme restores, sealed in the cookie or kept in a session store. */
 export interface CookieSession {
   /** Whether the principal was authenticated, apart from each of its identities. */
   authenticated: boolean
@@ -36,32 +33,19 @@ export interface StoredCookieSession {
   subject: string
 
   /**
-   * The identity provider's tokens, when the strategy that signed the user in saves them.
-   *
-   * Server-side only, and only ever here: a refresh token is the longest-lived credential in the system, and the
-   * cookie is client-side and size-capped. A cookie scheme without a store refuses a ticket that carries them.
+   * The identity provider's tokens, when the strategy that signed the user in saves them. Keep them on the server: a
+   * refresh token is a long-lived credential.
    */
   tokens?: RemoteAuthenticationTokens
 }
 
 /**
- * Holds a cookie scheme's sessions server-side, so they can be revoked before they expire.
- *
- * Without one the sealed cookie *is* the session: the server keeps no record of it, so signing out clears the cookie
- * from the responding browser and nothing more, and any copy of that cookie stays valid until it expires.
- *
- * No production implementation ships with this package. An in-process store is a footgun once there is more than one
- * instance: sessions break on the wrong node, and `removeBySubject` revokes only where it was called. Supply one
- * backed by whatever the deployment already shares, such as Redis or a database. `TestCookieSessionStore` in
- * `@caffeinejs/testing/http` covers tests.
+ * Holds a cookie scheme's sessions server-side, so that they can be revoked before they expire. Back it with storage
+ * every instance shares, such as Redis or a database: with one store per instance, a revoked session lives on
+ * elsewhere.
  */
 export interface CookieSessionStore {
-  /**
-   * Persists a session under a key the cookie scheme generated.
-   *
-   * Implementations must not derive or replace the key. It is a bearer credential and its entropy is the session's
-   * security; the scheme mints it from `randomBytes(32)`.
-   */
+  /** Keeps a session under `key` for `ttl`. The key is a bearer credential: never derive or replace it. */
   store(key: string, session: StoredCookieSession, ttl: Duration): Promise<void>
 
   /** Returns undefined for an unknown, expired, or revoked key. */
@@ -70,24 +54,16 @@ export interface CookieSessionStore {
   remove(key: string): Promise<void>
 
   /**
-   * Revokes every session belonging to one user, for sign-out-everywhere and erasure requests, matched on the
-   * principal's `sub`. With `issuingScheme`, only the sessions that scheme signed in, matched on the subject that
-   * scheme knows the user by: the session's `loginSubject`, or else its `sub`. Two identity providers may each have
-   * a user with the same subject, and a provider's user may be linked to an application user with another id.
-   *
-   * Implementations need secondary indexes, not just a keyspace: one keyed by `sub`, and one keyed by issuing scheme
-   * plus that subject. A Redis store needs a SET for each alongside the session keys.
+   * Revokes every session of one user, matched on `subject`. With `issuingScheme`, revokes only the sessions that
+   * scheme signed in, matched on their `loginSubject`, or on `subject` when they have none.
    */
   removeBySubject(subject: string, issuingScheme?: string): Promise<void>
 }
 
 /**
- * Asserts that a session read back — from a session store, or from a cookie sealed before its shape changed — is
- * well-formed.
+ * Checks the shape of a session read back from a store or a cookie.
  *
- * A store is supplied by the deployment and its serializer is outside this package's control: a round-trip that
- * drops a field, or returns a partially-deserialized row, must fail closed as an authentication failure rather than
- * throw on a later read of the claims.
+ * @throws TypeError when the session is malformed.
  */
 export function assertValidSession(value: unknown): asserts value is CookieSession {
   if (value === null || typeof value !== 'object') {

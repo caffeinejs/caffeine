@@ -3,11 +3,7 @@ import { OnLifecycle } from '../decorators/on_lifecycle.js'
 import { Provides } from '../decorators/provides.js'
 import { ProvidesAsync } from '../decorators/provides_async.js'
 
-/**
- * `@OnLifecycle` types the instance its callbacks receive from the method it decorates, so a call site needs no
- * type argument and a callback written for another bean does not compile. Nothing at run time can fail when that
- * inference drifts, so this file is what holds it: `npm run test:typecheck` is the test.
- */
+/** `@OnLifecycle` types the instance its callbacks receive from the method it decorates. */
 
 declare class DbConnection {
   open(): void

@@ -6,11 +6,7 @@ import { notNil } from './internal/util/assert/index.js'
 import { Identifier, InjectionToken } from './key.js'
 import type { Provider } from './provider.js'
 
-/**
- * InjectionResolver is used to resolve components injections.
- * For example, the dependencies of a class constructor will be resolved by the container
- * using an InjectionResolver.
- */
+/** Gives the value of an injection, on every resolution. */
 export type InjectionResolver<T = any> = () => T
 
 /**
@@ -23,116 +19,47 @@ export interface ResolverBinding extends Readonly<Pick<Binding, 'id' | 'type' | 
 }
 
 /**
- * What a resolver can do with the container.
- *
- * Read `values` while the {@link InjectionResolverFactory} runs, not inside the function it returns: `init()` and
- * `compile()` then report missing configuration, naming the component that needs it.
+ * What a resolver can do with the container. Read `values` while the {@link InjectionResolverFactory} runs, so that
+ * `init()` reports them when they are missing.
  */
 export interface ResolverOps extends Pick<Container, 'values' | 'hasValues'> {
   /**
-   * Wraps one of the bindings in `ctx.bindings` in a {@link Provider} that resolves it on every `get()`.
-   *
-   * Call `get()` only inside the function the factory returns: nothing is built yet while the factory runs.
-   *
-   * @param binding - A binding taken from `ctx.bindings`. A copy of one is not supported.
+   * Wraps one of `ctx.bindings` in a {@link Provider}. Call its `get()` only inside the function the factory returns:
+   * nothing is built before.
    */
   // Method syntax on purpose: as a property, `ContainerOps` would not be assignable to it.
   wrapBinding<T = unknown>(binding: ResolverBinding): Provider<T>
 }
 
-/**
- * The contextual object passed to the {@link InjectionResolverFactory}.
- */
+/** What an {@link InjectionResolverFactory} receives. */
 export interface InjectionResolverFactoryContext<T = unknown> {
-  /**
-   * What the resolver can do with the container.
-   *
-   * @readonly
-   */
   readonly container: ResolverOps
 
   /**
-   * The bindings selected for this injection, in the order the chain has put them.
-   *
-   * Empty for an injection that asks for nothing, such as a constant. Filter or reorder these objects and pass the
-   * same ones on: a copy of one is not supported. The start-up checks do not know which binding a resolver chooses,
-   * so one it leaves out can still fail them.
-   *
-   * @readonly
+   * The bindings selected so far, which a resolver may filter or reorder. Pass on the same objects: a copy of one is
+   * not supported.
    */
   readonly bindings: readonly ResolverBinding[]
 
-  /**
-   * Describes the injection and how it should be resolved.
-   *
-   * @readonly
-   */
+  /** The injection being resolved. */
   readonly descriptor: InjectionDescriptor<T>
 
-  /**
-   * The {@link InjectionToken} of the component asking for the injection being described.
-   *
-   * @readonly
-   */
+  /** The key of the component asking for the injection, not of the dependency. */
   readonly key?: InjectionToken<T>
 
-  /**
-   * The kind of the injection being described.
-   * Used for debugging and more detailed error messages.
-   *
-   * @readonly
-   */
+  /** Where the injection is declared, for error messages. */
   readonly kind: 'constructor' | 'property'
 
-  /**
-   * The member of the component asking for the injection being described.
-   * The mostly used for debugging and more detailed error messages.
-   * Member is empty for constructor injections.
-   *
-   * @defaultValue ''
-   * @readonly
-   */
+  /** The name of the injected member, empty for a constructor parameter. */
   readonly member: Identifier
 
-  /**
-   * The index of the injection being described.
-   * The mostly used for debugging and more detailed error messages.
-   * Index is -1 when the position is not known.
-   *
-   * @defaultValue -1
-   * @readonly
-   */
+  /** The position of the constructor parameter, `-1` when it is not known. */
   readonly index: number
 }
 
 /**
- * One step in resolving an injection.
- *
- * The chain is folded once, when the container compiles, and `next` returns the {@link InjectionResolver} the rest of
- * the chain produced. So a resolver has three ways to act: pass other `ctx.bindings` to `next`, wrap the function
- * `next` returns, or ignore `next` and decide the value itself, which takes `terminal` in {@link bindResolver}.
- *
- * A resolver that only changes the bindings returns `next(...)` as it is: wrapping it adds a call to every resolution.
- *
- * A resolver reaches nothing but its own injection. One that needs several components goes around an `$i.object`
- * injection, whose fields the container knows and checks.
- *
- * @example
- * ```ts
- * const kFirstOf = Symbol('my-package:resolver.first-of')
- *
- * bindResolver(kFirstOf, (ctx, next) => {
- *   const fields = next(ctx) as () => Record<string, unknown>
- *
- *   return () => Object.values(fields()).find(value => value !== undefined)
- * })
- *
- * function firstOf<T>(first: InjectionToken<T>, second: InjectionToken<T>): InjectionResult<T | undefined> {
- *   const { resolvers = [] } = $i.object({ first: $i.optional(first), second: $i.optional(second) })
- *
- *   return defineInjection({ resolvers: [{ name: kFirstOf }, ...resolvers] })
- * }
- * ```
+ * Compiles one step of an injection into the function that gives its value. Pass other bindings to `next`, wrap the
+ * function it returns, or ignore it and decide the value, which takes `terminal` in {@link bindResolver}.
  */
 export type InjectionResolverFactory<T = unknown> = (
   ctx: InjectionResolverFactoryContext<T>,
@@ -148,13 +75,9 @@ type ResolverRegistration = {
 const registry = new Map<symbol, ResolverRegistration>()
 
 /**
- * Binds an {@link InjectionResolverFactory} to a name a descriptor can reference.
+ * Registers a resolver under a name that injections refer to.
  *
- * @param name - The name descriptors use to reference the resolver.
- * @param factory - The factory to bind.
- * @param options - `terminal` marks a resolver that decides what the injection resolves to, as collecting every
- *   binding into an array does. An injection accepts only one, and it always runs last. Without it, a resolver that
- *   ignores `next` silently wins over a function such as `$i.allOf`, instead of conflicting with it.
+ * @param options - `terminal` marks a resolver that decides the value instead of calling `next`.
  *
  * @example
  * ```ts
@@ -169,7 +92,7 @@ const registry = new Map<symbol, ResolverRegistration>()
  * }
  * ```
  *
- * @throws {@link ErrResolverAlreadyRegistered} if the name is already registered.
+ * @throws {@link ErrResolverAlreadyRegistered} when the name is already registered.
  */
 export function bindResolver(
   name: symbol,
@@ -186,30 +109,18 @@ export function bindResolver(
   registry.set(name, { factory, terminal: options.terminal ?? false })
 }
 
-/**
- * Unbinds the {@link InjectionResolverFactory} bound to the given name.
- *
- * @param name - The name to unbind the factory from.
- */
 export function unbindResolver(name: symbol): void {
   registry.delete(notNil(name))
 }
 
-/**
- * Checks if a {@link InjectionResolverFactory} is bound to the given name.
- *
- * @param name - The name to check if a factory is bound to.
- */
 export function hasResolver(name: symbol): boolean {
   return registry.has(name)
 }
 
 /**
- * Retrieves what is bound to the given name.
+ * The resolver registered under `name`.
  *
- * @param name - The name to retrieve the factory for.
- *
- * @throws {@link ErrUnknownResolver} if the name is not registered.
+ * @throws {@link ErrUnknownResolver} when there is none.
  */
 export function resolverFor(name: symbol): ResolverRegistration {
   const registration = registry.get(name)
@@ -222,10 +133,8 @@ export function resolverFor(name: symbol): ResolverRegistration {
 }
 
 /**
- * The names the built-in resolvers answer to.
- *
- * `SORT` and `PROVIDER` transform what passes through them; the rest are terminal, meaning each decides what the
- * injection resolves to, so an injection may name at most one of them.
+ * The names of the built-in resolvers. An injection may name only one of those besides `SORT` and `PROVIDER`, because
+ * each decides the value.
  */
 export const BuiltInResolvers = {
   CONFIG: Symbol('@caffeinejs/di:resolver.config'),

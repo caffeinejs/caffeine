@@ -16,171 +16,88 @@ function newID() {
   return _id++
 }
 
-/**
- * A Binding describes a component managed by the container
- * It contains information that allows the container to resolve and instantiate the component.
- */
+/** How the container builds and manages one component. */
 export interface Binding<T = any> {
-  /**
-   * The unique identifier of the binding.
-   */
   id: number
 
-  /**
-   * Constructor injections required by the component.
-   */
+  /** The injections of the constructor or the factory, in order. */
   injections: InjectionDescriptor<unknown>[]
 
-  /**
-   * Compiled constructor injection resolvers.
-   */
   injectionResolvers: InjectionResolver<unknown>[]
 
-  /**
-   * Injectable properties for the component.
-   */
+  /** The injected members, by name. */
   injectableProperties: Map<Identifier, InjectionDescriptor<unknown>>
 
-  /**
-   * Compiled injectable property resolvers.
-   */
   propertyResolvers: Map<Identifier, InjectionResolver<unknown>>
 
-  /**
-   * Interceptors to apply to the component after resolution.
-   */
   interceptors: PostResolutionInterceptor[]
 
-  /**
-   * The profiles the binding is associated with.
-   * The container will only consider bindings with profiles that match its active profiles.
-   */
+  /** The profiles the binding is limited to, empty when it is limited to none. */
   profiles: Set<string>
 
-  /**
-   * The scope the binding is associated with.
-   */
   scopeID: NamedToken<Scope>
 
-  /**
-   * The names the binding is associated with.
-   */
+  /** Other keys the binding answers to. */
   names: Identifier[]
 
-  /**
-   * The unscoped factory for the component.
-   */
+  /** Builds an instance without going through the scope. */
   unscopedFactory: Factory<T> | AsyncFactory<T>
 
-  /**
-   * The compiled factory for the component, including the scope and
-   * any interceptors configured to it
-   */
+  /** Resolves an instance through the scope, once the container has compiled. */
   factory: Factory<T> | AsyncFactory<T>
 
-  /**
-   * The conditions this binding must meet to be registered, decided when the container compiles.
-   */
+  /** The conditions that must pass for the binding to register. */
   conditions: Condition[]
 
-  /**
-   * The configuration class that generated this binding.
-   * Used for information only.
-   */
+  /** The `@Configuration` class and method that declare the binding, for display only. */
   configuredBy?: string
 
-  /**
-   * The type of the component.
-   */
+  /** The class of the component, when it is known. */
   type?: Function
 
-  /**
-   * Whether this binding is a configuration binding.
-   */
+  /** Whether the binding is a `@Configuration` class or a component one provides. */
   configuration?: boolean
 
-  /**
-   * The additional binding keys provided by this binding.
-   */
+  /** The keys a `@Configuration` class provides. */
   keysProvided: InjectionToken[]
 
-  /**
-   * Class that this binding extends.
-   */
+  /** The base class the binding also answers to. */
   extend?: InjectionToken
 
-  /**
-   * Whether this binding is the primary binding for the component.
-   */
+  /** Whether the binding is picked when several answer to the same key. */
   primary?: boolean
 
-  /**
-   * Whether this binding is lazy loaded.
-   */
   lazy?: boolean
 
-  /**
-   * The pre-destroy hook for the component.
-   */
   preDestroy?: (value: T) => void | Promise<void>
 
-  /**
-   * The post-construct hook for the component.
-   */
   postConstruct?: (value: T) => void
 
-  /**
-   * The bootstrap hook for the component. Run automatically by init(), after every other binding is resolved.
-   */
+  /** Called during `init()`, which awaits it. */
   bootstrap?: (value: T) => void | Promise<void>
 
-  /**
-   * Whether to bypass post-processors for this binding.
-   */
   byPassPostProcessors?: boolean
 
-  /**
-   * The labels for the binding.
-   * Labels are mostly dedicated for lib/framework builders.
-   */
+  /** Groups the binding with others, for `getBindingsByLabel` and `$i.labeled`. */
   labels: symbol[]
 
-  /**
-   * The tags for the binding.
-   * Tags are mostly dedicated for lib/framework builders.
-   */
+  /** Metadata for tools and frameworks to read. */
   tags: Map<symbol, unknown>
 
-  /**
-   * Whether this binding is internal.
-   */
   internal: boolean
 
-  /**
-   * Detailed information about the source of the binding, including the constructor and method.
-   */
+  /** The `@Configuration` class and method that build the component. */
   source?: { ctor: Ctor; method: string | symbol }
 
-  /**
-   * The order of this binding when injected as part of an ordered collection via {@link ordered}.
-   * Lower values come first. Bindings without an order value are placed last.
-   */
+  /** The position in a sorted collection: the lowest comes first, and a binding without one last. */
   order?: number
 
-  /**
-   * Whether this binding is asynchronous.
-   */
   async?: boolean
 
-  /**
-   * Compiled resolution context for the binding.
-   */
+  /** What the factory is called with, set when the container compiles. */
   ctx?: ResolutionContext
 }
 
-/**
- * Creates a new binding.
- */
 export function newBinding<T>(initial: Partial<Binding<T>> = {}): Binding<T> {
   return {
     id: initial.id === undefined ? newID() : initial.id,
@@ -231,11 +148,8 @@ export function isConfigurationClass(binding: Binding): boolean {
 }
 
 /**
- * The bindings an injection receives out of the candidates answering to its key.
- *
- * A collecting injection receives every candidate but `own`, the consumer's own bindings, which it would otherwise
- * build while being built. Any other injection receives the only candidate, or the primary among several. Several
- * with no primary are ambiguous, and all of them are returned.
+ * The candidates an injection receives: all but `own` for a collecting one, otherwise the only one or the primary, or
+ * all of them when that is ambiguous.
  */
 export function injectedBindings(
   candidates: Iterable<Binding>,
@@ -305,10 +219,7 @@ export function receivedBindings(
   return injectedBindings(selectedBindings(lookup, injection, consumer), collects, own)
 }
 
-/**
- * The only one of the given bindings, or the primary among several, wherever it stands. `undefined` when there is
- * none, or several and none is primary.
- */
+/** The only one of the bindings, or the primary among several, `undefined` when neither exists. */
 export function uniqueBinding<T>(bindings: readonly Binding<T>[]): Binding<T> | undefined {
   return bindings.length === 1 ? bindings[0] : bindings.find(b => b.primary)
 }

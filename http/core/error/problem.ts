@@ -9,25 +9,16 @@ export const PROBLEM_CONTENT_TYPE = 'application/problem+json'
 const PROBLEM_TYPE_BLANK = 'about:blank'
 
 /**
- * Where a {@link ProblemIssue} failed: a place in the request body, or a request parameter.
- *
- * `pointer` is an RFC 6901 JSON pointer: into the body, where `''` is the body itself, or into a parameter's value,
- * such as `/1` for the second value of `?ids=1&ids=x`. A parameter entry leaves it out when the failure is the value
- * as a whole. `name` is the parameter's name, unescaped, and is absent when the failure is the whole slot, such as
- * too few query parameters.
- *
- * `name`, `pointer` and the entry's `detail` can hold a key the client chose: escape them before writing them into
- * HTML.
+ * Where a {@link ProblemIssue} failed; `pointer` is a JSON pointer into the body or into the parameter's value. Escape
+ * `name`, `pointer` and the entry's `detail` before writing them into HTML: they can hold text the client chose.
  */
 export type ProblemIssueSource =
   | { in: 'body'; pointer: string }
   | { in: 'query' | 'path' | 'header' | 'cookie'; name?: string; pointer?: string }
 
 /**
- * One entry of a problem's `errors`: a rule a request broke.
- *
- * The framework lists one per error its validator reported for a request that fails its schema; an application lists
- * its own with `ErrHTTP.builder().errors(...)`.
+ * One entry of a problem's `errors`: a rule a request broke. An application adds its own with
+ * `ErrHTTP.builder().errors(...)`.
  */
 export interface ProblemIssue {
   /** What failed, to branch on, such as `ERR_VALIDATION_MIN_LENGTH`. */
@@ -166,11 +157,8 @@ const MEMBERS = new Set([
 ])
 
 /**
- * Builds a {@link Problem}, for a `@Catch` handler or a helper that answers with one.
- *
- * An extension named like a member of {@link Problem} is dropped, so it can neither replace one nor add a
- * `stacktrace` the application did not turn on. `correlation_id` and `timestamp` describe one response, so the
- * framework adds them when it sends the problem, not here.
+ * Builds a {@link Problem}, for a `@Catch` handler or a helper that answers with one. An extension named like a member
+ * of {@link Problem} is dropped.
  */
 export function newProblem(init: ProblemInit): Problem {
   const title = init.title ?? statusPhrase(init.status) ?? 'Unknown Error'

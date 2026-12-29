@@ -14,9 +14,7 @@ const IDENTIFIER = /^[A-Za-z_$][\w$]*$/
 // The path a matcher is handed holds no query: find-my-way parses none, and allocates nothing for it.
 const NO_QUERY: Record<string, string> = Object.freeze({})
 
-/**
- * The default matcher: find-my-way. It generates code with `new Function`, so it runs where a runtime allows that.
- */
+/** The default matcher. It needs a runtime that allows `new Function`. */
 export const findMyWayMatcher: RouteMatcherFactory = <S>(strategies: Parameters<RouteMatcherFactory>[0]) => {
   for (const strategy of strategies) {
     // find-my-way writes the name into the code it generates.

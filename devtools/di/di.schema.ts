@@ -19,7 +19,7 @@ export const BindingSchema = $t.Object({
   dependents: $t.Array($t.Integer()),
 })
 
-/** The dependency graph, as `buildBindingGraph` from `@caffeinejs/di/graph` builds it, and as a Mermaid flowchart. */
+/** The dependency graph, as nodes and edges and as a Mermaid flowchart. */
 export const DependencyGraphSchema = $t.Object({
   nodes: $t.Array(
     $t.Object({

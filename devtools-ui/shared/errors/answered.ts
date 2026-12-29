@@ -1,7 +1,7 @@
 import { ErrCaffeineWebApplication } from '@caffeinejs/http'
 import { errMessage } from '@caffeinejs/std/err'
 
-/** The devtools answered a resource the UI read with anything but `200`. The UI renders it as a page of its own. */
+/** Thrown when the devtools answer a resource with anything but `200`. */
 export class ErrDevToolsAnswered extends ErrCaffeineWebApplication {
   constructor(
     readonly status: number,

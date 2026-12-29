@@ -17,11 +17,7 @@ const DEFAULT_META: MethodSpec = {
   timeout: undefined,
 }
 
-/**
- * Minimal fake {@link Chain} for unit-testing an interceptor's `intercept()` in isolation,
- * without a real network call or client pipeline. `meta()` returns a fixed default — this
- * package's own interceptor never reads it, it only exists to satisfy the `Chain` interface.
- */
+/** A {@link Chain} over one request, for testing an interceptor's `intercept()` alone. */
 export function fakeChain(request: FetchyRequest, respond: () => Promise<FetchyResponse>): Chain {
   return {
     request: () => request,

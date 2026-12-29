@@ -5,11 +5,7 @@ import { parseBool } from './internal/util/bool/index.js'
 import { errMessage } from './internal/util/errutil/index.js'
 import { Identifier, InjectionToken, isValidKey, keyStr } from './key.js'
 
-/**
- * A condition a binding must meet to be registered, built with {@link $cond}.
- *
- * Conditions are decided when the container compiles. A binding carrying several registers only when all of them pass.
- */
+/** A condition a binding must meet to be registered, built with {@link $cond}. */
 export type Condition =
   | { readonly kind: 'present'; readonly key: InjectionToken }
   | { readonly kind: 'missing'; readonly key: InjectionToken }
@@ -26,12 +22,7 @@ type Runtime = (typeof runtimes)[number]
  */
 export type Conditions = Condition | readonly Condition[]
 
-/**
- * The condition builders {@link $cond} exposes, parameterised by the configuration a `config` test reads.
- *
- * A callback typed `ConditionHelpers<AppConfig>` types `c.config(cfg => cfg.cache.enabled)` without the call naming
- * the type again, which is what `@Conditional<AppConfig>(c => ...)` does. `$cond` itself leaves `C` at `unknown`.
- */
+/** The builders of {@link $cond}, with `C` the configuration a `config` test reads. */
 export interface ConditionHelpers<C = unknown> {
   /**
    * Passes when a binding answers to the key: one registered under it, named after it, or extending it. A condition
@@ -39,58 +30,33 @@ export interface ConditionHelpers<C = unknown> {
    */
   present(key: InjectionToken): Condition
 
-  /**
-   * Passes when no binding answers to the key, which makes the binding a default that yields to any other.
-   */
+  /** Passes when no other binding answers to the key, which makes the binding a default for it. */
   missing(key: InjectionToken): Condition
 
   /**
-   * Passes when the test returns `true` for the values bound with `bindConfig()`. Without values bound, the
-   * container fails to compile with `ErrNoValuesProvider`.
-   *
-   * `T` falls back to `C`, which is what types a test whose call names no type argument.
+   * Passes when `test` returns `true` for the values bound with `bindConfig()`. Without values, the container fails to
+   * compile.
    */
   config<T = C>(test: (config: T) => boolean): Condition
 
   /**
-   * Passes when the environment variable reads as true: `1`, `t`, `true`, `on` or `yes`, in any letter case. `0`,
-   * `f`, `false`, `off`, `no` or an unset variable fail it, and any other value fails the container's compilation with
-   * `ErrInvalidBinding`. With `expected`, passes when the value equals it exactly.
-   *
-   * The variable is read when the container compiles.
+   * Passes when the environment variable equals `expected`. Without `expected`, passes on a true value, such as `1` or
+   * `true`, and fails the compilation on a value that is neither true nor false.
    */
   env(name: string, expected?: string): Condition
 
-  /**
-   * Passes on Bun. A DOM test environment, which defines `window` and `document`, reads as a browser page and fails
-   * it.
-   */
   bun(): Condition
 
-  /**
-   * Passes on Deno, a Deno worker included. A DOM test environment, which defines `window` and `document`, reads as a
-   * browser page and fails it.
-   */
+  /** Passes on Deno, a Deno worker included. */
   deno(): Condition
 
-  /**
-   * Passes on Node.js. Bun, Deno and other hosts that report a Node.js version fail it.
-   *
-   * A DOM test environment such as jsdom, which defines `window` and `document`, reads as a browser page and fails it.
-   */
+  /** Passes on Node.js itself, not on a compatible host such as Bun. */
   node(): Condition
 
-  /**
-   * Passes on a browser page: where `window` and `document` exist. A worker fails it.
-   *
-   * A DOM test environment such as jsdom, which defines both, passes it.
-   */
+  /** Passes where `window` and `document` exist, a DOM test environment such as jsdom included. */
   browser(): Condition
 
-  /**
-   * Passes in a browser's dedicated, shared or service worker. A Deno worker, Cloudflare Workers and a Node.js worker
-   * thread fail it.
-   */
+  /** Passes in a worker of a browser, not in one of Deno, Cloudflare or Node.js. */
   worker(): Condition
 }
 
@@ -165,8 +131,6 @@ function checkedKey(kind: string, key: InjectionToken): InjectionToken {
  * @Conditional([$cond.present(RedisClient), $cond.env('CACHE', 'redis')])
  * @Injectable([RedisClient])
  * class RedisCache extends Cache {}
- *
- * di.bind(Cache, t => t.toClass(InMemoryCache).conditional($cond.missing(Cache)))
  * ```
  */
 export const $cond: ConditionHelpers = {
@@ -207,8 +171,7 @@ function isCondition(value: unknown): value is Condition {
 }
 
 /**
- * Reads what `@Conditional` and `.conditional()` were given: one condition, several, or a callback handed `$cond`
- * that returns either. The callback runs here, once.
+ * Checks the conditions `@Conditional` and `.conditional()` were given, calling a callback once to get them.
  *
  * @param fail - Builds the error for a value that is not a condition.
  */
@@ -270,10 +233,7 @@ export interface ConditionOps {
   drop(key: InjectionToken, binding: Binding): void
 }
 
-/**
- * The held binding without `key` among the names and the base it answers to, the way `rebind(key)` leaves a registered
- * binding answering to its own key alone. A copy, so the binding declared stays as it was.
- */
+/** The held binding without `key` among the names and the base it answers to, leaving the one given as it was. */
 export function detachFrom(entry: HeldBinding, key: InjectionToken): HeldBinding {
   const { binding } = entry
   const names = binding.names.filter(name => name !== key)
@@ -286,24 +246,13 @@ export function detachFrom(entry: HeldBinding, key: InjectionToken): HeldBinding
 }
 
 /**
- * Decides the held bindings, in three steps.
+ * Registers or drops each held binding, by its conditions.
  *
- * 1. What depends on no binding still held is checked first: a `present` or `missing` condition on a key a registered
- *    binding answers to already, then the `env`, `config` and runtime conditions, in the order written. A binding that
- *    fails one is dropped. A `@Provides` is checked once the binding it follows passed, and is dropped with it. While
- *    that binding still waits on a `present` or `missing` condition, the `env`, `config` and runtime conditions of the
- *    `@Provides` wait too.
- * 2. Any other `present` or `missing` condition waits for every other binding still held that answers to its key,
- *    except the `@Provides` that follow its own binding. A `@Provides` waits for the binding it follows.
- * 3. In that order, a binding registers when every `present` and `missing` condition passes and, for a `@Provides`,
- *    the binding it follows registered and any `env`, `config` and runtime conditions it waited with pass. It is
- *    dropped otherwise.
- *
- * A `@Provides` follows its configuration class while that is held. One whose class is registered follows nothing.
- *
- * @throws {@link ErrCircularCondition} when bindings wait for each other
+ * @throws {@link ErrCircularCondition} when bindings wait for each other.
  */
 export function decideConditions(held: readonly HeldBinding[], ops: ConditionOps): void {
+  // Step 1 checks what depends on no binding still held, and drops what fails. Step 2 puts every binding left after the
+  // ones it waits for. Step 3 registers or drops each in that order.
   const pending = checkFirst(held, ops)
   const registered = new Set<HeldBinding>()
 

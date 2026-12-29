@@ -13,28 +13,14 @@ export interface PathParameter {
 
 /** The result of translating one route path into OpenAPI path templates. */
 export interface TranslatedPath {
-  /**
-   * The templates this route answers on. Normally one; an optional parameter (`/:id?`) produces two,
-   * because OpenAPI has no way to mark a path segment optional.
-   */
+  /** The templates the route answers on: one, or two when it has an optional parameter. */
   templates: string[]
   parameters: PathParameter[]
 }
 
 /**
- * Translates a route path, in Caffeine's route syntax, into OpenAPI path templates.
- *
- * The route syntax and OpenAPI disagree about more than the sigil:
- * - `/:id` → `/{id}`, the ordinary case.
- * - `/:id(^\d+$)` → `/{id}`, with the regex lifted onto the parameter's schema as a `pattern`. The anchors
- *   go, because JSON Schema's `pattern` is already an unanchored partial match and Ajv treats `^`/`$` as
- *   literal boundaries — keeping them would be harmless but noisy, and dropping them is what tooling expects.
- * - `/:file.:ext` → `/{file}.{ext}`, two parameters in one segment, which OpenAPI allows.
- * - `/:id?` → two templates, and `/:id.json?` likewise, the whole segment being optional. OpenAPI cannot say
- *   "this segment may be absent", so the honest translation is one path item without the segment and one with it,
- *   both pointing at the same operation.
- * - `/*` → `/{wildcard}`. The router exposes the match as `params['*']`, which is not a legal template name, so
- *   the parameter is renamed and marked for the caller to annotate.
+ * Translates a route path into OpenAPI path templates: `/:id(^\d+$)` becomes `/{id}` with a `pattern`, and `/*` becomes
+ * `/{wildcard}`.
  */
 export function translatePath(path: string): TranslatedPath {
   const parameters: PathParameter[] = []

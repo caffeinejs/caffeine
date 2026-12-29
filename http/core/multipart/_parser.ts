@@ -44,11 +44,8 @@ const LINE_PADDING = 2
 const LINE_CR = 3
 
 /**
- * Reads a multipart body as it arrives, chunk by chunk, and hands each part's header block and body bytes to a
- * {@link PartSink}. Strict: CRLF ends a line, a delimiter line carries nothing but padding, the closing one too, and a
- * body must reach its closing delimiter. The delimiter is found by the runtime's own search, at most its length times the bytes written.
- *
- * After a throw the parser is dead: the caller never calls it again.
+ * Reads a multipart body chunk by chunk and hands its parts to a {@link PartSink}; after a throw, it is not called
+ * again.
  */
 export class MultipartParser {
   /** `CRLF--boundary`: a boundary holds no CR, so CR is its first byte only. */
@@ -56,10 +53,8 @@ export class MultipartParser {
   readonly #sink: PartSink
 
   #state = PREAMBLE
-  /**
-   * How many bytes of the delimiter are matched, across writes. The preamble and a part's body start as if its CRLF
-   * were read: the CRLF that ends a part's headers may start a delimiter (RFC 2046 §5.1.1).
-   */
+  // How many bytes of the delimiter are matched, across writes. The preamble and a part's body start as if its CRLF
+  // were read: the CRLF that ends a part's headers may start a delimiter (RFC 2046 §5.1.1).
   #matched = 2
   /** How many of the matched bytes were not this body's: the CRLF a match started with before the body began. */
   #lent = 2

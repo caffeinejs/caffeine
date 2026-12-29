@@ -2,7 +2,7 @@ import type { Job } from 'bullmq'
 
 import { OnJobError } from './index.js'
 
-/** An error method takes the errors it names and returns nothing. Only the types check it: `npm run test:typecheck`. */
+/** An error method takes the errors it names and returns nothing, which only `npm run test:typecheck` checks. */
 
 class ErrThrottled extends Error {
   readonly retryAfter = 1000

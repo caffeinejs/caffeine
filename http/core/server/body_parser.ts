@@ -13,18 +13,14 @@ export type BodyOf<M extends BodyMode> = M extends 'stream' ? ReadableStream<Uin
 export type BodyParserFunction<B = Uint8Array> = (ctx: IContext, body: B) => unknown
 
 /**
- * A body parser the container manages: the class a parser extends, and the key it is bound under,
+ * A body parser the container manages: extend it, bind the class and pass it as the parser,
  * `.bodyParser('application/xml', XMLParser)`.
- *
- * It is resolved from the container for each request that needs it: the container hands back the one instance of
- * a singleton, and a new one where the binding is scoped to the request. Any other function handed to `bodyParser`
- * is called as the parser.
  */
 export abstract class BodyParser<B = Uint8Array> {
   /** Only a subclass is a parser. */
   declare protected readonly nominal: never
 
-  /** The body it takes: a parser of a stream is no parser of a body that may be bytes. */
+  /** The kind of body the parser takes. */
   declare protected readonly accepts: (body: B) => void
 
   /** The body of the request: returned, or what the returned promise settles with. */
@@ -45,10 +41,7 @@ export interface BodyParserOptions<M extends BodyMode = BodyMode> {
   readonly body: M
 }
 
-/**
- * The options `bodyParser(...)` takes after the parser: required, and never `undefined`, when the parser may be handed
- * a stream.
- */
+/** The options `bodyParser(...)` takes, required when the parser may be handed a stream. */
 export type BodyParserArgs<M extends BodyMode> = 'stream' extends M
   ? [options: BodyParserOptions<M>]
   : [options?: BodyParserOptions<M>]
@@ -56,31 +49,10 @@ export type BodyParserArgs<M extends BodyMode> = 'stream' extends M
 /** What a server, a listener and a plugin's `context.server` add and remove body parsers with. */
 export interface BodyParserMethods {
   /**
-   * Adds a parser for request bodies of `type`: what it answers with, or what its promise settles with, is the body
-   * `ctx.req.body()` returns, an `onBeforeValidation` hook is handed and the route's body schema validates. What a
-   * parser throws goes through the error handlers as any other error: an `ErrHTTP`, such as `ErrHTTPBadRequest`,
-   * for a body it cannot read.
+   * Adds a parser for request bodies of `type`, `'*'` for any type no other parser takes. What it returns or resolves
+   * with becomes `ctx.req.body()`; throw an `ErrHTTP`, such as `ErrHTTPBadRequest`, for a body it cannot read.
    *
-   * `type` is a media type, a RegExp, `'*'`, or a list of them. A request's `Content-Type` picks the parser in this
-   * order: a string added with the same parameters, a string added with the same type and subtype, the RegExps,
-   * newest first, then `'*'`, which also takes a body that names no `Content-Type`, but for a `QUERY` request,
-   * which answers 400 without one. No match answers 415. Type,
-   * subtype and parameter names compare without case, and so does a `charset`. A RegExp is tested against the type
-   * written as `type/subtype; name="value"`, so one that ends in `$` misses a request that adds a parameter: end it
-   * with `(;|$)`. One that neither starts with `^` nor holds `;?` can match through a parameter, and is reported
-   * with a warning at start-up.
-   *
-   * The parser is handed the whole body, within the route's `bodyLimit` and decoded, or, added with
-   * `{ body: 'stream' }`, the body as a stream held to that limit, which it reads itself. A class that extends
-   * {@link BodyParser}, or a token bound to one, is resolved from the container.
-   *
-   * It covers the routes of the server, or of the router or controller the plugin calling it is used on, and what is
-   * nested in it; calls apply in the order written. A route that reads its body with `@Body(...)` or `.body(...)`
-   * runs no parser, and a form `multipart()` leaves unread stays unread.
-   *
-   * @throws ErrConfiguration at start-up for a type that is empty or not a media type, for a string or a RegExp
-   *   already added in this scope or one above it, unless it replaces a parser the server starts with, and for a
-   *   key nothing is bound to. A later `'*'` replaces an earlier one.
+   * @throws ErrConfiguration at start-up for an invalid media type, or a key nothing is bound to.
    */
   bodyParser<M extends BodyMode = 'buffer'>(
     type: BodyParserType,
@@ -89,8 +61,7 @@ export interface BodyParserMethods {
   ): this
 
   /**
-   * Removes the parser added for each `type`, one the server starts with included: with none left to take it, a
-   * body of that type answers 415. A type no parser was added for is ignored.
+   * Removes the parser added for each `type`, one the server starts with included. A body no parser takes answers 415.
    */
   removeBodyParser(type: BodyParserType): this
 
@@ -112,7 +83,7 @@ export const BodyParsers = Object.freeze({
 // A source whatever body it takes: each `bodyParser` call is typed on its own.
 type AnySource = BodyParserSource<any>
 
-/** One `bodyParser`, `removeBodyParser` or `removeAllBodyParsers` call, as a scope's entry recorded it. */
+/** One recorded call of `bodyParser`, `removeBodyParser` or `removeAllBodyParsers`. */
 export type BodyParserOp =
   | { readonly kind: 'add'; readonly type: BodyParserType; readonly parser: AnySource; readonly body: BodyMode }
   | { readonly kind: 'remove'; readonly type: BodyParserType }
@@ -152,9 +123,8 @@ const QUOTED_PAIR = /\\([\t -\xff])/g
 const ESCAPED = /["\\]/g
 
 /**
- * `value`, a `Content-Type`, as parsers are matched against it: `type/subtype; name="value"; …`, the type, the
- * subtype, the parameter names and a `charset` lower-cased, every value quoted, with its `"` and `\` escaped.
- * `undefined` when its type or subtype is not a token. A parameter that is not one is left out.
+ * `value`, a `Content-Type`, in the form parsers are matched against, such as `text/plain; charset="utf-8"`;
+ * `undefined` when it is not a media type.
  */
 export function normalizeMediaType(value: string): string | undefined {
   const essence = mediaTypeEssence(value)
@@ -185,7 +155,7 @@ export function normalizeMediaType(value: string): string | undefined {
   return normal
 }
 
-/** The parsers of one scope, by media type: a scope's own are laid over a copy of its parent's. */
+/** The body parsers a scope's routes can use, by media type. */
 export class BodyParserTable {
   #exact = new Map<string, BodyParserEntry>()
   /** Newest first. */
@@ -223,11 +193,9 @@ export class BodyParserTable {
   }
 
   /**
-   * Applies one call. `compile` turns the call's parser into what a request runs, once per call; `warn` is told
-   * of a RegExp that can match through a parameter.
+   * Applies one call; `warn` is told of a RegExp that can match through a parameter.
    *
-   * @throws ErrConfiguration for a type that is empty or not a media type, and for a string or a RegExp already
-   *   added.
+   * @throws ErrConfiguration for a type that is empty or not a media type.
    */
   apply(
     op: BodyParserOp,
@@ -257,8 +225,8 @@ export class BodyParserTable {
   }
 
   /**
-   * The parser a request whose `Content-Type` is `type` runs, `essence` being its type and subtype as
-   * `mediaTypeEssence` reads them; `undefined` for none, and for a type that is not a media type.
+   * The parser for a request whose `Content-Type` is `type`, `essence` being its type and subtype; `undefined` for
+   * none.
    */
   match(type: string, essence: string): BodyParserEntry | undefined {
     let full: string | undefined
@@ -358,8 +326,7 @@ function duplicate(type: string): Error {
 }
 
 /**
- * What a request runs for `source`: the function itself, or the `parse` of the parser its key is bound to,
- * resolved from the container on each call.
+ * What a request runs for `source`, a function or the container key of a {@link BodyParser}.
  *
  * @throws ErrConfiguration for a key nothing is bound to.
  */

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 
 import { errMessage } from './err_message.gen.js'
 
-/** The caffeine binary could not be found: the package that holds it for this platform is not installed. */
+/** Thrown when the package that holds the caffeine binary for this platform is not installed. */
 export class ErrBinaryNotFound extends Error {
   readonly code = 'ERR_BINARY_NOT_FOUND'
 
@@ -30,8 +30,9 @@ export function platformPackage(platform: string, arch: string, musl: boolean): 
   return `@caffeinejs/cli-${platform}-${arch}${musl ? '-musl' : ''}`
 }
 
-/** Whether a process report comes from a Linux whose C library is musl: only glibc reports its runtime version. */
+/** Whether a process report comes from a Linux whose C library is musl. */
 export function isMusl(report: unknown): boolean {
+  // Only glibc reports its runtime version.
   const { header } = report as { header?: { glibcVersionRuntime?: string } }
   return header?.glibcVersionRuntime === undefined
 }
@@ -44,10 +45,9 @@ export function hostPlatformPackage(): string {
 let resolved: string | undefined
 
 /**
- * Returns the path of the caffeine binary for this platform, which the optional dependency of `@caffeinejs/cli` that
- * matches the platform holds.
+ * Returns the path of the caffeine binary for this platform.
  *
- * @throws {@link ErrBinaryNotFound} when that dependency is not installed
+ * @throws {@link ErrBinaryNotFound} when the optional dependency that holds it is not installed.
  */
 export function resolveBinary(): string {
   resolved ??= locateBinary()

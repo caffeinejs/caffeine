@@ -5,10 +5,7 @@ import { kConfig } from '../app.config.js'
 import { Table, display } from '../shared/components/index.js'
 import { page } from '../shared/layout/index.js'
 
-/**
- * The refresh-scoped injectables, refreshed all at once, by label or one by one. Each refresh is a form posted to
- * the UI, which asks the devtools and comes back here naming what it refreshed.
- */
+/** The refresh-scoped injectables, refreshed all at once, by label or one by one. */
 export const refreshablesRouter = new Router('/refreshables')
   .inject({ api: DevToolsAPI, config: kConfig })
   .get('/', async (ctx, { api, config }) => {

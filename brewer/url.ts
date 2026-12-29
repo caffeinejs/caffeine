@@ -2,15 +2,10 @@ import { encodeParam } from './_path.js'
 import { ErrBrewPathParam, ErrBrewPathValue, ErrBrewQueryValue } from './errors.js'
 
 /**
- * Substitutes a path's parameters, for a path addressed by `$request`.
+ * Fills the parameters of a path template, each encoded. A wildcard is filled under `'*'` and keeps its slashes.
  *
- * The proxy does not come through here — it has the values already, one segment at a time. A `*` keeps its
- * slashes, since carrying them is the whole point of a wildcard; every part between them is encoded like any other
- * value. A segment may hold several parameters and text of its own, read as the router reads them:
- * `/near/:lat-:lng` takes `{ lat, lng }`, `/files/:name.json` takes `{ name }`, and `::` is a literal colon.
- *
- * @throws ErrBrewPathParam - A parameter the path requires, a wildcard included, has no value.
- * @throws ErrBrewPathValue - A value is `.` or `..`, a wildcard holds one as a part, or a segment is one once filled.
+ * @throws ErrBrewPathParam when a required parameter has no value.
+ * @throws ErrBrewPathValue when a value would leave a `.` or `..` segment in the path.
  */
 export function fillPath(path: string, params: Record<string, unknown> | undefined): string {
   if (!path.includes(':') && !path.includes('*')) {
@@ -118,13 +113,7 @@ function fillParams(
   })
 }
 
-/**
- * One segment as the route syntax reads it: text, and the parameters within it.
- *
- * A single `:` starts a parameter, whose name ends at `(`, `-` or `.`. A `(` opens a constraint, which runs to its
- * balancing `)`, nested ones counted and a `\` escaping the character after it, or to the end of the segment when
- * it never closes. Text then runs to the next single `:`; `::` is a literal colon.
- */
+/** One segment as the route syntax reads it: text, and the parameters within it. */
 function readSegment(segment: string): Array<string | { readonly name: string }> {
   const parts: Array<string | { readonly name: string }> = []
   let text = ''
@@ -136,12 +125,14 @@ function readSegment(segment: string): Array<string | { readonly name: string }>
       continue
     }
 
+    // `::` is a literal colon.
     if (segment[i + 1] === ':') {
       text += ':'
       i += 2
       continue
     }
 
+    // A `(` opens a constraint, which is part of neither the name nor the text.
     let end = i + 1
     while (end < segment.length && !'(-.'.includes(segment[end])) {
       end++
@@ -175,12 +166,10 @@ function afterConstraint(segment: string, open: number): number {
 }
 
 /**
- * Renders the query string.
+ * Renders the query string: an array as repeated keys, a `Date` as its ISO 8601 text, and `undefined` and `null` left
+ * out.
  *
- * An array becomes repeated keys, which is what the server's parser reads back as an array; `undefined` and `null`
- * are left out entirely rather than sent as the strings "undefined" and "null". A `Date` goes as its ISO 8601 text.
- *
- * @throws ErrBrewQueryValue - for a `Date` that holds no time.
+ * @throws ErrBrewQueryValue for a `Date` that holds no time.
  */
 export function buildQuery(query: unknown): string {
   if (query === undefined || query === null) {

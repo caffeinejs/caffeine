@@ -2,23 +2,14 @@ import { RouteOptions } from '../routing/options.js'
 import type { CompressionConfig, ContentCoding } from './compress.js'
 
 /**
- * Sets a route's compression, or every route's of a controller, over `compression()`'s, member by member: `false`
- * turns it off, `true` keeps the plugin's settings.
- *
- * On a controller it sets every method, one added later included; on a method it decides for that method whatever the
- * controller declared. It needs `compression()` over the route. It is the decorator form of
- * `.config({ compression: ... })`.
+ * Sets the `compression` option of a route, or of every route of a controller. It needs `compression()` over the route.
  */
 export function Compress(options: CompressionConfig | boolean) {
   return RouteOptions({ compression: options })
 }
 
 /**
- * Compresses the route, or every route of a controller, with gzip alone: identity for a client that does not accept
- * it. The plugin's other settings stay; `options` sets gzip's level, 1 to 9.
- *
- * One coding decorator per method: for several, write `@Compress({ encodings: [...] })`. It needs `compression()`
- * over the route.
+ * Compresses with gzip alone; `options` sets its level, 1 to 9. For several codings, list them in one `@Compress(...)`.
  */
 export function Gzip(options?: { level?: number }) {
   return RouteOptions({
@@ -48,9 +39,8 @@ export function Zstd(options?: { level?: number }) {
 }
 
 /**
- * The request codings a route decodes, or every route's of a controller, in place of `decompression()`'s; `false`
- * decodes none. A method's list replaces its controller's. It is the decorator form of
- * `.config({ decompression: ... })`.
+ * The request codings a route, or every route of a controller, decodes in place of `decompression()`'s; `false` decodes
+ * none. It needs `decompression()` over the route.
  */
 export function Decompress(encodings: ContentCoding | readonly ContentCoding[] | false) {
   return RouteOptions({

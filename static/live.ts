@@ -12,10 +12,7 @@ import { isoSecond } from './scan/scan.js'
 import { FileResponder, namesNothing, representationOf } from './serve.js'
 import type { PreparedMount } from './static.js'
 
-/**
- * The mount-relative path a live route's request names, or `undefined` when it names nothing: a reserved escape the
- * router decoded, or an empty, `.` or `..` segment, or one holding `\` or failing `nameProblem`. `''` is the root.
- */
+/** The mount-relative path a live route's request names, `''` for the root, or `undefined` when it names nothing. */
 export function requestPath(ctx: IContext): string | undefined {
   const lookup = ctx.req.param('*') ?? ''
 
@@ -42,19 +39,13 @@ export function requestPath(ctx: IContext): string | undefined {
   return named ? lookup : undefined
 }
 
-/**
- * The handler of a live mount's routes. `location` turns a directory's URL under the server's path, ending in `/`,
- * into the redirect target, as the mount's index redirects use it.
- *
- * Every check reads the one path {@link requestPath} returns: the mount's rules, then the disk, where the path must
- * resolve to itself, so a symlink on the way or a case alias names nothing. A directory answers with its index, which
- * passes the same checks, or else with its listing, which holds only what those checks serve.
- */
+/** The handler of a live mount's routes, which redirects a directory's URL to what `location` returns for it. */
 export function liveHandler(
   mount: PreparedMount,
   location: (directory: string) => string,
 ): (ctx: IContext) => Promise<FileResponder | IContext> {
   return async ctx => {
+    // Every check below reads this one path: the mount's rules, then the disk.
     const path = requestPath(ctx)
 
     if (path === undefined) {
@@ -87,8 +78,8 @@ export function liveHandler(
 }
 
 /**
- * The answer to a request for the directory at `path`, real path `real`: its index, or else its listing, and without
- * the trailing slash a redirect to `location` unless `trailingSlash.directory` is `'serve'`.
+ * The answer to a request for the directory at `path`, real path `real`: its index, its listing, or a redirect to
+ * `location`.
  */
 async function directoryAnswer(
   ctx: IContext,
@@ -129,11 +120,7 @@ interface OnDisk {
   readonly stats: Stats
 }
 
-/**
- * What `path` names on disk, when it resolves to exactly itself under the mount's real root and is a regular file or
- * a directory. A path missing on disk names nothing; any other failure is a `403`, the path being one it cannot
- * verify.
- */
+/** What `path` names on disk, or `undefined` when it names nothing; a path that cannot be checked is a `403`. */
 async function onDisk(mount: PreparedMount, path: string): Promise<OnDisk | undefined> {
   const absolute = path === '' ? mount.real : join(mount.real, path)
 

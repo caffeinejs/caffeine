@@ -29,13 +29,13 @@ import { kPublish, kReserve, OpenAPIProvider } from './provider.js'
 import type { OpenAPIDocument } from './spec/spec.js'
 import { readScalarBundle, scalarPage } from './ui/scalar.js'
 
-/** Authors {@link OpenAPIOptions} through {@link OpenAPIOptionsBuilder} instead of the plain object. */
+/** Configures a document through an {@link OpenAPIOptionsBuilder}. */
 export type OpenAPIConfigurer<C = unknown> = HTTPPluginConfigurer<OpenAPIOptionsBuilder, C>
 
 /** The path the Scalar bundle is served from, relative to the documentation page. */
 const ASSET_SEGMENT = '/_scalar.js'
 
-/** A year. The bundle is immutable at this URL for the process's lifetime. */
+/** A year: the bundle at this URL does not change while the process runs. */
 const ASSET_CACHE_CONTROL = 'public, max-age=31536000, immutable'
 
 /** What a document name may hold: it becomes part of the default paths and of a route group's name. */
@@ -49,17 +49,10 @@ interface EndpointPaths {
 }
 
 /**
- * Generates an OpenAPI document, registers it with `OpenAPIProvider`, and serves it, as a plugin:
- * `.use(openapi(o => ...))`. Needs `.install(OpenAPI())` on the application. On the application or a listener it
- * documents every route of that server; on a router or a controller, that one's routes, and serves the document under
- * its path. A document name is registered once: a router mounted at two places, or on two servers, cannot carry one.
+ * Generates the OpenAPI document of a server's routes, or of one router or controller, and serves it. The application
+ * needs `.install(OpenAPI())`, and each document its own name, `default` unless given.
  *
- * Most of what ends up in the document is not configured here at all — it is read from the routes the
- * application already declares. The builder covers the document-level facts nothing else can know (title,
- * version, servers), where the document is served, and who may read it.
- *
- * Without a name the document is `default`. Name each one to register several, on one server or one per listener:
- *
+ * @example
  * ```ts
  * .install(OpenAPI())
  * .use(openapi('public', o => o.include(route => !route.url.startsWith('/admin'))))
@@ -67,7 +60,7 @@ interface EndpointPaths {
  * ```
  *
  * @throws ErrOpenAPIConfiguration when the name is not letters, digits, `-` and `_`, starting with a letter or digit,
- *   and at start-up when a document of that name is already registered, or its router serves at more than one place.
+ *   and at start-up when a document of that name is already registered.
  */
 export function openapi<C = unknown>(configure?: OpenAPIConfigurer<C>): HTTPPlugin<C>
 export function openapi<C = unknown>(name: string, configure?: OpenAPIConfigurer<C>): HTTPPlugin<C>
@@ -102,13 +95,7 @@ export function openapi<C = unknown>(
 }
 
 /**
- * Collects the routes of its scope as they register and generates the document in `onReady`, once all of them
- * have — whichever order the plugins that contributed them were installed in. The routes that serve the document
- * are real, protectable routes on a router it mounts, marked hidden so the document never describes them.
- *
- * Failures are fatal to start-up. A malformed document is not something a consumer recovers from at request
- * time, and one that silently omits routes is worse than one that never shipped; the framework already
- * refuses to start on an unconvertible route schema, and this matches it.
+ * Generates the document of its scope once every route has registered, and serves it on routes the document leaves out.
  */
 function openapiPlugin(name: string, options: OpenAPIOptions, provider: OpenAPIProvider): HTTPPlugin {
   const label = name === DEFAULT_DOCUMENT_NAME ? 'openapi' : `openapi:${name}`
@@ -218,11 +205,9 @@ function problemMediaTypes(container: HTTPSetupContext['container']): string[] {
 }
 
 /**
- * A deep-frozen copy of the document, so freezing it touches none of the objects the application handed the
- * builder, and no consumer of the provider can change what the endpoints serve.
+ * A deep-frozen copy of the document, so that nothing changes what the endpoints serve.
  *
- * Refused here rather than at the first request: a value `structuredClone` cannot copy, and a cycle, which a YAML
- * alias inside its own anchor produces and which neither the JSON endpoint nor a consumer can serialize.
+ * @throws {@link ErrOpenAPIConfiguration} when the document holds a cycle or a value that is not plain data.
  */
 function publishable(name: string, document: OpenAPIDocument): OpenAPIDocument {
   let copy: OpenAPIDocument
@@ -296,17 +281,11 @@ function assertUIHasDocument(name: string, options: OpenAPIOptions): void {
   }
 }
 
-/**
- * Adds one endpoint route to `router`.
- *
- * `authorize` is called only when protection was actually configured. Routing reads *any* defined authz —
- * including an empty object — as protection, and an application with no authentication then refuses to start
- * with "authorization is configured but authentication is not". Passing `{}` to mean "public" would break
- * every unauthenticated application that turns documentation on.
- */
+/** Adds one endpoint route to `router`, protected when `authz` is given. */
 function endpoint(router: Router, path: string, contentType: string, authz: RouteAuthzOptions | undefined) {
   const route = router.get(path).produces(contentType)
 
+  // Any `authz`, even an empty one, protects the route, and start-up fails when authentication is not configured.
   return authz === undefined ? route : route.authorize(authz)
 }
 
@@ -342,21 +321,12 @@ function publicURL(base: string, path: string): string {
   return routeURL(undefined, base, path)
 }
 
-/**
- * The options a generated document is built from, naming the application's base path as its server when the
- * application named none: the paths describe the routes as the application declares them, and the server is where
- * a client finds them.
- */
+/** The options, with the application's base path as the server when they name none. */
 function withBasePathServer(options: OpenAPIOptions, basePath: string): OpenAPIOptions {
   return basePath === '' || options.servers.length > 0 ? options : { ...options, servers: [{ url: basePath }] }
 }
 
-/**
- * Builds the documentation page, or nothing when no UI is served.
- *
- * The page's links are followed by a browser, so they start at `root`, then `base`: where the plugin's routes start,
- * and the base its endpoints are under, `/` when `root` already ends there.
- */
+/** Builds the documentation page, whose links start at `root`, then `base`, or `undefined` when no UI is served. */
 function uiPage(
   options: OpenAPIOptions,
   paths: EndpointPaths,
@@ -382,12 +352,7 @@ function segmentsOf(path: string): number {
   return path.split('/').filter(segment => segment !== '').length
 }
 
-/**
- * Where the plugin's endpoints start, under its base, relative to the docs page a request opened. The path the request
- * names ends with the page's `depth` segments, each after one or more `/`: the links climb one level for each `/`
- * after the page's own path starts. A page at a group's root answers at both forms: a trailing `/` lies past the page,
- * and the links climb out of it. A relative link never names another origin.
- */
+/** The relative link from the docs page, opened at `path`, to where the plugin's endpoints start. */
 function rootFrom(path: string, depth: number): string {
   let at = path.length
   let ups = 0
@@ -417,16 +382,12 @@ function rootFrom(path: string, depth: number): string {
     }
   }
 
+  // Relative, so a link never names another origin.
   const climb = Array.from({ length: ups }, () => '..')
   return [...(climb.length === 0 ? ['.'] : climb), ...(rest === '' ? [] : [rest])].join('/')
 }
 
-/**
- * Rejects a `.secure(s => s.schemes(...))` naming a scheme that was never registered.
- *
- * Without this the name matches nothing and the endpoints are protected by the authenticated-user
- * requirement alone — quieter than intended, and invisible until someone tests it.
- */
+/** Rejects a `.secure()` that names an authentication scheme nobody registered. */
 function assertSchemesExist(container: HTTPSetupContext['container'], options: OpenAPIOptions): void {
   const wanted = options.secure?.schemes ?? []
   if (wanted.length === 0) {
@@ -453,11 +414,7 @@ function assertSchemesExist(container: HTTPSetupContext['container'], options: O
 }
 
 /**
- * Warns when a secured application serves its documentation to anyone.
- *
- * Not an error: a public API with authenticated write routes is a normal, correct shape, and the petstore
- * is exactly that. But an unlisted description of every endpoint and every auth scheme is worth one line of
- * output when nobody stated it was intended, and `.public()` silences it.
+ * Warns when an application with authentication serves the document to anyone and nobody stated that it is intended.
  */
 function warnIfUnprotected(container: HTTPSetupContext['container'], name: string, options: OpenAPIOptions): void {
   if (options.secureExplicit || options.secure !== undefined) {
@@ -483,13 +440,7 @@ function warnIfUnprotected(container: HTTPSetupContext['container'], name: strin
   )
 }
 
-/**
- * Reads an imported document.
- *
- * A `.yaml`/`.yml` file is parsed as YAML and everything else as JSON, because the extension is the only
- * signal available and JSON is the safer default for an unknown one — a JSON document is also valid YAML, so
- * the reverse mistake would parse silently and produce something subtly wrong.
- */
+/** Reads an imported document: a `.yaml` or `.yml` file as YAML, any other as JSON. */
 function readDocument(source: OpenAPISource): OpenAPIDocument {
   if (source.kind === 'document') {
     return source.document

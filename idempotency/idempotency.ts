@@ -55,10 +55,8 @@ export interface IdempotentCallOptions<T = unknown> {
   /** Namespaces the key. Parts are kept apart: `['a', 'bc']` and `['ab', 'c']` are different scopes. */
   scope?: string | readonly string[]
   /**
-   * What must be equal for two calls with one key to be the same call.
-   *
-   * Left out, the call matches only a record stored without one: a record that verified nothing about its input is not
-   * replayed to a call that brings a fingerprint, nor the other way round.
+   * What must be equal for two calls with one key to be the same call. A call that leaves it out matches only a record
+   * stored without one.
    */
   fingerprint?: unknown
   ttl?: Duration
@@ -68,35 +66,23 @@ export interface IdempotentCallOptions<T = unknown> {
 
 export interface IdempotentRunOptions<T = unknown> extends IdempotentCallOptions<T> {
   /**
-   * Whether an outcome is stored: `error` describes what the call threw, and is `undefined` when it resolved
-   * `value`. `false` releases the key, and the next call runs again. Default: always.
-   *
-   * Synchronous: do a lookup in the function, and read its result here. Not asked once a write inside a transaction
-   * succeeded: that transaction decides.
-   *
-   * One that throws stores the outcome as unavailable: a duplicate is refused, never run again.
+   * Whether to store an outcome; unset, every one that can be stored is. `error` is `undefined` when the call resolved
+   * `value`; return `false` only when the call had no effect, since a later call may then run the work again.
    */
   storeIf?: (error: IdempotentFailure | undefined, value: T | undefined) => boolean
 }
 
 export interface IdempotentCompleteOptions {
   /**
-   * The transaction the record joins, in the form the store accepts, handed to it unchanged. The record then commits or
-   * rolls back with it. A store that cannot join it rejects. Roll back when the call rejects, whatever the error.
-   *
-   * Once a write inside it succeeds, the transaction decides: a later `complete`, `completeWithoutOutcome` or
-   * `release` without one changes nothing, `fail` without one rejects, and a rollback lets the lease lapse so a retry
-   * runs again. To refuse retries after a rollback, call `fail` in a new transaction: the heartbeat has stopped, so do
-   * it within `lockTTL` of the first write.
+   * The transaction the record commits or rolls back with, in the form the store accepts. Roll back when the call
+   * rejects, whatever the error.
    */
   transaction?: unknown
 }
 
 /**
- * Where an execution stands. `open`: the lease is held and nothing is stored. `provisional`: a write inside a
- * caller's transaction succeeded, and the transaction decides whether it stands. `pending`: the store could not
- * take the completion; each heartbeat retries it, and once none is left a last write decides. `settled`: completed or
- * released. `lost`: the lease was taken over, or the completion never landed.
+ * Where an execution stands: `open` with nothing stored, `provisional` while the caller's transaction decides,
+ * `pending` while the store has not taken the completion, `settled` once completed or released, or `lost`.
  */
 export type IdempotentExecutionState = 'open' | 'provisional' | 'pending' | 'settled' | 'lost'
 
@@ -154,35 +140,8 @@ const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
 /**
- * Claims a key for one call, so a later call with the key replays the stored outcome instead of running again.
- *
- * What is guaranteed, and where it stops:
- *
- * - While a lease is held, no second call with that key runs. A completed record is replayed until `ttl`.
- * - Exactly once holds for effects committed in the transaction that completes the record: the record and the
- *   effect commit or roll back together, and a holder whose lease was taken over cannot commit.
- * - Without a transaction the work may run again in these cases:
- *   - the process dies or is force-closed between its effect and the completion: the lease lapses after `lockTTL`
- *     and a duplicate runs;
- *   - the work outlives `maxLockHold`, or the store is unreachable for longer than `lockTTL` while a duplicate
- *     arrives: the lease is taken over;
- *   - the store cannot take the completion: every heartbeat renews the lease and retries the completion, until
- *     `maxLockHold`. A duplicate can run only after that, or if the store stayed unreachable for longer than
- *     `lockTTL` and the duplicate claimed the key before the next heartbeat.
- * - A transaction that rolls back after its `complete` undoes the record with it: once the lease lapses, a duplicate runs,
- *   also when the function given to `run` threw. Give an external effect a stable key.
- * - A handler that outlives its request (the server's handler timeout) has the 503 stored: a retry replays the 503
- *   and the handler does not run again, but the plugin cannot know how the late handler ended. Its `complete` is refused
- *   from the moment the timeout fires, so a transactional handler rolls back. Three completions end otherwise: a
- *   transactional one still writing is refused without the 503 being stored, so the key runs again once `lockTTL` lapses;
- *   one without a transaction still writing stands; and a transaction whose `complete` resolved before the timeout can
- *   still commit after it, and a retry then receives the committed response.
- * - A call whose key another call took over has its outcome replaced: `run` rejects with
- *   {@link ErrIdempotencyLeaseLost} rather than resolve a value the key does not hold.
- * - A store that fails at claim time fails the call with `ErrIdempotencyStore`. Nothing runs unprotected.
- *
- * A failure is stored like a value, so a duplicate of a call that threw rejects with
- * {@link ErrIdempotentOperationFailed} without running, unless `storeIf` says otherwise.
+ * Claims a key for one call, so that a later call with it receives the stored outcome, failures included. Without a
+ * transaction a crash can still run the work twice: guard the effect with a unique constraint on the key.
  */
 export class IdempotencyService implements OnDestroy {
   readonly events: IdempotencyEvents
@@ -223,28 +182,24 @@ export class IdempotencyService implements OnDestroy {
     }
   }
 
-  /** The options every call starts from, validated and frozen. A getter: the service keeps its own. */
+  /** The options every call starts from. */
   get options(): Readonly<IdempotencyOptions> {
     return this.#settings.options
   }
 
   /**
-   * Runs `fn` once for `key`, or replays the outcome of the call that did.
-   *
-   * `fn` receives the execution: complete it yourself, inside your own transaction, for exactly-once effects. When
-   * `fn` returns without completing, its value is stored; when it throws, the failure is stored and rethrown.
+   * Runs `fn` for `key`, or replays the outcome of the call that did. By default what `fn` returns or throws is stored;
+   * for exactly-once effects, complete the execution it receives inside your own transaction.
    *
    * @throws {@link ErrIdempotencyInFlight} while another call with the key runs.
-   * @throws {@link ErrIdempotencyKeyReused} when the key came first with another `fingerprint`, or with one where this
-   * call gives none, or the other way round.
-   * @throws {@link ErrIdempotencyLeaseLost} when `fn` ran but another call took the key over before its outcome was
-   * stored, or the store could not take the outcome and no heartbeat was left to retry it: look up what the operation
-   * did before running it again.
+   * @throws {@link ErrIdempotencyKeyReused} when the key came first with another `fingerprint`, or only one of the two
+   *   calls gives one.
+   * @throws {@link ErrIdempotencyLeaseLost} when `fn` ran but its outcome is not the one stored for the key: look up
+   *   what it did before running it again.
    * @throws {@link ErrIdempotentOperationFailed} for a duplicate of a call whose failure was stored.
    * @throws {@link ErrIdempotencyOutcomeUnavailable} for a duplicate of a call whose outcome could not be stored.
    * @throws `ErrIdempotencyStore` when the store fails at claim time: `fn` never runs.
-   * @throws {@link ErrIdempotencyRecordUnreadable} when the stored outcome cannot be opened or decoded: `fn` never
-   * runs.
+   * @throws {@link ErrIdempotencyRecordUnreadable} when the stored outcome cannot be opened or decoded.
    */
   async run<T>(
     key: string,
@@ -314,13 +269,11 @@ export class IdempotencyService implements OnDestroy {
   }
 
   /**
-   * Claims `key`, or reads the outcome stored for it. The lower-level half of {@link run}: the caller runs the work
-   * and settles the execution it is handed, with `complete`, `fail`, `completeWithoutOutcome` or `release`.
+   * Claims `key`, or reads the outcome stored for it. The caller runs the work and settles the execution it is handed:
+   * one left unsettled keeps its lease renewed until `maxLockHold`.
    *
-   * An execution left unsettled keeps its lease renewed until `maxLockHold`, then lets it lapse.
-   *
-   * @throws The same errors as {@link run}, except the two that replay a stored failure or a missing outcome:
-   * those come back as a `completed` attempt.
+   * @throws The same errors as {@link run}, except the two that replay a stored failure or a missing outcome: those
+   *   come back as a `completed` attempt.
    */
   async begin<T = unknown>(key: string, options: IdempotentCallOptions<T> = {}): Promise<IdempotentAttempt<T>> {
     const { scope: givenScope, fingerprint: givenFingerprint } = options
@@ -395,12 +348,7 @@ export class IdempotencyService implements OnDestroy {
     return { state: 'completed', outcome }
   }
 
-  /**
-   * Stops every heartbeat still running, and starts none for a claim that lands later. The leases lapse on their own.
-   *
-   * For a completion still pending, a retry already out, or else one last write, decides. It is best effort:
-   * `lease-lost` can be reported for a record the store did take.
-   */
+  /** Stops every heartbeat still running, so that the leases lapse on their own. */
   onDestroy(): void {
     this.#settings.destroyed = true
     // Each removes only itself, which a Set's iteration allows.
@@ -445,16 +393,14 @@ export class IdempotencyService implements OnDestroy {
   }
 }
 
-/** The instance name an install carries when the application does not name one. Not exported from the barrel. */
+/** The name of the instance an application does not name. */
 export const DEFAULT_INSTANCE = 'default'
 
 export type IIdempotencyService = IdempotencyService
 
 /**
- * The key of an instance's service, the unnamed instance's when left out:
- * `@Injectable([IIdempotencyService('payments')])`, for an `IIdempotencyService` parameter.
- *
- * The unnamed instance is bound under {@link IdempotencyService}, so `IIdempotencyService()` is that class.
+ * The key of an instance's service, such as `IIdempotencyService('payments')`; the unnamed instance's is
+ * {@link IdempotencyService}.
  */
 export function IIdempotencyService(name: string = DEFAULT_INSTANCE): InjectionToken<IdempotencyService> {
   return name === DEFAULT_INSTANCE

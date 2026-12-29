@@ -15,14 +15,7 @@ export const eventsTool: ToolInfo = {
   description: 'What the container did since the devtools attached: bindings initialized, failures, modules',
 }
 
-/**
- * Records what the container did since it attached to its hooks: bindings registered, initialized or failing to,
- * modules registered, its disposal. The last 500 are kept.
- *
- * `DevTools()` attaches it before the container initializes, so the container's start-up is in it. `devTools()`
- * attaches it to a container already initialized, which emits little more than a re-resolved async binding and its
- * disposal.
- */
+/** Records what the container did since the tool was created. */
 export class EventsTool {
   readonly #events: ContainerEventRecord[] = []
   #seq = 0
@@ -81,16 +74,14 @@ export class EventsTool {
   }
 }
 
-/**
- * A failure's message: an `Error`'s own, or a thrown value as text. What a thrown object holds is not written out: it
- * may be a driver's configuration, its password included.
- */
+/** A failure's message: an `Error`'s own, or a thrown value as text. */
 function messageOf(error: unknown): string {
   if (error instanceof Error) {
     return error.message
   }
 
   if (typeof error === 'object' && error !== null) {
+    // What a thrown object holds is not written out: it may be a driver's configuration, its password included.
     return Object.prototype.toString.call(error)
   }
 

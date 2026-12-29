@@ -6,10 +6,7 @@ import type { User } from './_testdata/entities.testkit.js'
 import type { IRepository } from './injection.js'
 import { IDataSource } from './keys.js'
 
-/**
- * The key injects into a parameter of its own type and into no other. Only the types check it, so
- * `npm run test:typecheck` is the test.
- */
+/** The key injects into a parameter of its own type and into no other, checked by `npm run test:typecheck`. */
 
 @Injectable([IDataSource(), IDataSource('reports')])
 class Dashboard {

@@ -12,11 +12,7 @@ interface SentCommand {
   batch: number
 }
 
-/**
- * The three commands `BunRedisHTTPCacheStore` sends, over one map, with the replies Bun's client types: bytes from
- * `getBuffer`, text from `get`. Records every command with the batch it was issued in. Faithful to a server for these
- * commands and nothing else.
- */
+/** A fake server for the three commands `BunRedisHTTPCacheStore` sends, that records each command with its batch. */
 function fakeServer() {
   const strings = new Map<string, { value: Buffer; expiresAt: number }>()
   const sent: SentCommand[] = []

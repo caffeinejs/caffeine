@@ -9,10 +9,7 @@ import { Controller } from './controller.js'
 import { Use } from './use.js'
 import { Get } from './verbs.js'
 
-/**
- * Isolated: a `@Controller` registers into the process-wide registry, so the one application of this file serves every
- * controller declared in it.
- */
+// In a file of its own: every application here serves its controllers.
 
 const trace: string[] = []
 

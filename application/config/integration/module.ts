@@ -7,19 +7,8 @@ import type { ConfigSnapshot } from '../types.js'
 export const CONFIG_REFRESH_LABEL: unique symbol = Symbol('@caffeinejs/config:refresh-label')
 
 /**
- * Binds a loaded configuration into a container.
- *
- * - The snapshot current when the module runs under the definition's `configToken`. A reload never reaches it.
- * - A provider under the definition's `liveConfigToken`, whose `get()` answers the snapshot of the current revision.
- * - The store under the definition's `storeToken`, typed, and under the {@link ConfigStore} class, which is how the
- *   framework finds it.
- * - The same snapshot as the values, so `$i.config(c => c.database.host)` reads configuration as it was at
- *   start-up, and the same provider as the scoped config, so `$i.liveConfig(c => c.database.host)` reads it as it is
- *   now. Either is left alone when the application bound its own, and the tokens answer the store's all the same.
- * - A binding under `CONFIG_REFRESH_LABEL`, so `container.refresher.refresh(CONFIG_REFRESH_LABEL)` reloads the live
- *   sources. It rejects when the reload was rejected or a source that is not `optional` failed.
- *
- * The store closes with the container.
+ * Binds a loaded configuration under its tokens, and behind `$i.config` and `$i.liveConfig` unless the application
+ * bound its own. The store closes with the container.
  */
 export function ConfigModule<T>(store: ConfigStore<T>): Module {
   return mod('ConfigModule', container => {

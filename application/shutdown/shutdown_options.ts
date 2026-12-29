@@ -21,57 +21,28 @@ export function isKubernetes(env: EnvLike = hostEnv()): boolean {
   return (env[KUBERNETES_ENV_VAR] ?? '') !== ''
 }
 
-/**
- * Whether a test runner is driving the process. Signal handling is skipped there: every application under test
- * would install its own handlers, and a suite running them concurrently exhausts the listener budget. This is
- * runtime detection in the class of {@link detectSignalDispatcher}, not configuration — it reads `NODE_ENV` and
- * `VITEST`, never `SHUTDOWN__*`, and an explicit `signals` value still wins.
- */
+/** Whether a test runner is driving the process, where no signal handler is installed by default. */
 export function isTestEnvironment(env: EnvLike = hostEnv()): boolean {
   return env.NODE_ENV === 'test' || env.VITEST !== undefined
 }
 
-/**
- * Where the shutdown feature publishes its resolved policy.
- *
- * The application reads it once the container has initialized and shuts down on what it says. The feature is
- * registered unconditionally and binds this when it configures, so {@link defaultShutdownOptions} applies only to a
- * shutdown that starts before the platform finished setting up.
- */
+/** The injection key of the resolved shutdown policy. */
 export const kShutdownPolicy = token<ShutdownOptions>(Symbol('caffeine.shutdown.policy'))
 
 /** The resolved shutdown policy. */
 export interface ShutdownOptions {
-  /**
-   * How long to keep running normally after availability starts refusing, before anything is torn down. Covers an
-   * orchestrator's routing-table propagation lag: traffic is still arriving during this window and must be served,
-   * not rejected.
-   */
+  /** How long to keep serving once readiness fails. */
   drainDelay: Duration
-  /**
-   * The budget for the whole teardown, once the drain delay is over: in-flight work, then the shutdown hooks. Past it,
-   * open connections are cut and a hook still running is no longer waited for. `0` waits indefinitely.
-   *
-   * Defaults to whatever {@link terminationGracePeriod} has left after the drain delay, so only a value
-   * somebody configured can overrun it.
-   */
+  /** The budget for the whole teardown, once the drain delay is over. `0` waits indefinitely. */
   shutdownTimeout: Duration
-  /**
-   * The pod's `terminationGracePeriodSeconds`. Used only to validate the drain budget at boot; it cannot be read
-   * from inside the pod, so it is either configured or left at the Kubernetes default.
-   */
+  /** The pod's `terminationGracePeriodSeconds`, which the drain delay and the teardown budget must fit. */
   terminationGracePeriod: Duration
   /** The signals that trigger a graceful shutdown, or `false` to install none. */
   signals: readonly ShutdownSignal[] | false
   dispatcher: SignalDispatcher
 }
 
-/**
- * The shutdown slice of the configuration tree. There, a duration is written as text — `'5s'`, `'1h30m'` — and a
- * bare number such as `'5000'` is refused; an object handed to `config(...)` from code gives a
- * `Duration`, `5 * Second`. The dispatcher is not here — a function cannot travel a configuration tree, so it stays
- * on the builder.
- */
+/** The shutdown settings, as a node of the configuration gives them. The dispatcher is set on the builder only. */
 export interface ShutdownConfig {
   drainDelay?: Duration
   shutdownTimeout?: Duration
@@ -90,16 +61,7 @@ function remainingBudget(drainDelay: Duration, terminationGracePeriod: Duration)
   return Math.max(0, terminationGracePeriod - drainDelay - GRACE_MARGIN)
 }
 
-/**
- * The policy an application gets with no configuration.
- *
- * `drainDelay` is five seconds under an orchestrator and `0` otherwise — outside a routing table there is nothing
- * to propagate, so waiting would only slow local restarts down. An explicit `.drainDelay(0)` still disables it.
- * `signals` is suppressed under a test runner (see {@link isTestEnvironment}).
- *
- * `shutdownTimeout` is whatever the grace period has left once the drain delay and the `SIGKILL` margin are
- * taken out, so the defaults fit their own budget and {@link validateShutdownOptions} has nothing to clamp.
- */
+/** The policy of an application that configures none, in the environment given. */
 export function defaultShutdownOptions(env: EnvLike = hostEnv()): ShutdownOptions {
   const drainDelay = isKubernetes(env) ? 5 * Second : 0
 
@@ -112,11 +74,7 @@ export function defaultShutdownOptions(env: EnvLike = hostEnv()): ShutdownOption
   }
 }
 
-/**
- * Folds a resolved shutdown slice onto {@link defaultShutdownOptions}.
- *
- * The dispatcher is not part of the slice — it is a function. It arrives on the side, from the builder.
- */
+/** The policy `config` describes, completed with the defaults. */
 export function mergeShutdownConfig(
   config: ShutdownConfig,
   options: { dispatcher?: SignalDispatcher } = {},
@@ -142,17 +100,12 @@ export interface ShutdownValidation {
 }
 
 /**
- * Checks the shutdown budget against the pod's termination grace period, at `bootstrap()` — while the logs are still
- * being watched, rather than during the shutdown the mistake would ruin.
+ * Checks that the drain delay and the teardown budget fit the termination grace period, and lowers a budget that does
+ * not, with a warning.
  *
- * `drainDelay + shutdownTimeout` must fit inside `terminationGracePeriod`, otherwise `SIGKILL` arrives
- * mid-drain and the in-flight work the budget was protecting is dropped anyway. An overrun is clamped rather
- * than rejected, and the default timeout is derived from the grace period, so the warning always names a value
- * somebody set. A drain delay that does not fit the grace period on its own is fatal, whatever the timeout
- * came out as.
- *
- * Under Kubernetes a drain delay of 0 is warned about too, unless `origin.drainDelayInCode` says a fluent call set
- * it: that 0 is taken as meant, for an application nothing routes to.
+ * @param origin - `drainDelayInCode` says that code set the drain delay, so that a `0` draws no warning.
+ * @throws ErrShutdownConfiguration when the drain delay alone does not fit, or a duration is longer than a timer can
+ *   wait.
  */
 export function validateShutdownOptions(
   options: ShutdownOptions,
@@ -219,10 +172,10 @@ export function validateShutdownOptions(
 }
 
 /**
- * Validates a merged policy and emits whatever the check had to say.
+ * Validates a policy, sends the warnings to its dispatcher, and returns the corrected policy.
  *
- * The warnings go through the dispatcher rather than straight to the console, so they are capturable — under
- * Node that tags them `CaffeineShutdownWarning`.
+ * @throws ErrShutdownConfiguration when the drain delay alone does not fit, or a duration is longer than a timer can
+ *   wait.
  */
 export function finalizeShutdownOptions(
   options: ShutdownOptions,

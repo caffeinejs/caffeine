@@ -1,11 +1,8 @@
 import { errMessage } from '@caffeinejs/std/err'
 
 /**
- * ErrStaticBuild is thrown when a directory cannot be built into, or scanned for, static files: a file nothing types,
- * a name the router would read as syntax, or a root that cannot be read. `buildStatic()` throws it, and so does a
- * `mode: 'scan'` mount at start-up.
- *
- * It extends `Error` so `@caffeinejs/static/build` loads nothing of the server.
+ * Thrown by `buildStatic()`, and at start-up by a `mode: 'scan'` mount, when the root cannot be read or a file has no
+ * content type or a name the router would read as syntax.
  */
 export class ErrStaticBuild extends Error {
   readonly code = 'ERR_STATIC_BUILD'

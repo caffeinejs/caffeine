@@ -4,11 +4,7 @@ import { errMessage } from '@caffeinejs/std/err'
 import { described, type ErrorClass, ErrInvalidOption } from './errors.js'
 import { type Clock, systemClock } from './timers.js'
 
-/**
- * Checks one factory's options, value by value, so every factory words a bad one the same way:
- * `Cannot create retry "inventory": maxAttempts must be an integer of at least 1, got 0`. A method of a live instance
- * checks its arguments the same way, under its own action, such as `change`.
- */
+/** Checks a factory's options, or the arguments of a live instance's method, and words every bad one the same way. */
 export class Options {
   readonly name: string
   readonly #kind: string
@@ -68,7 +64,7 @@ export class Options {
     return value
   }
 
-  /** A finite span above zero, such as a limit nothing could meet at zero. */
+  /** A finite span above zero. */
   positiveDuration(key: string, value: Duration, ...solutions: string[]): Duration {
     if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
       throw this.invalid(`${key} must be a finite Duration greater than 0s, got ${formatDuration(value)}`, ...solutions)
@@ -98,10 +94,7 @@ export class Options {
     return value
   }
 
-  /**
-   * An `ErrorMatcher` as a predicate; a list of classes is checked here, once. A predicate may take more than the
-   * error, as `retryOn` takes the attempt.
-   */
+  /** An `ErrorMatcher` as a predicate. */
   matcher<P extends (error: unknown, ...rest: never[]) => boolean = (error: unknown) => boolean>(
     key: string,
     value: P | readonly ErrorClass[] | undefined,

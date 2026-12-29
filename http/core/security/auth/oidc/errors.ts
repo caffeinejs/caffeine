@@ -1,12 +1,6 @@
 import { RemoteAuthenticationError } from '../internal/remote/errors.js'
 
-/**
- * ErrOIDCConfiguration is thrown when the OIDC strategy is misconfigured.
- *
- * Protocol-generic configuration failures — TLS on endpoints, cookie naming, session secret
- * strength — raise `ErrOAuthConfiguration` from the shared core instead. Both extend
- * `RemoteAuthenticationError`, so the server collapses either to the same client response.
- */
+/** Thrown when the OIDC strategy is misconfigured. */
 export class ErrOIDCConfiguration extends RemoteAuthenticationError {
   constructor(message: string) {
     super(message, 'ERR_OIDC_CONFIGURATION', 500, 'Authentication is not configured correctly')
@@ -14,14 +8,9 @@ export class ErrOIDCConfiguration extends RemoteAuthenticationError {
   }
 }
 
-/**
- * ErrOIDCDiscovery is thrown when the provider discovery document cannot be fetched or is invalid.
- */
+/** Thrown when the provider's discovery document cannot be fetched or is refused. */
 export class ErrOIDCDiscovery extends RemoteAuthenticationError {
-  /**
-   * Whether the provider could not be asked at all — unreachable, answering with an error status, or with a body
-   * that is not JSON — as opposed to having answered with a document that was refused.
-   */
+  /** Whether the provider gave no readable document, as opposed to one that was refused. */
   readonly unreachable: boolean
 
   constructor(message: string, options?: { unreachable?: boolean }) {
@@ -31,15 +20,10 @@ export class ErrOIDCDiscovery extends RemoteAuthenticationError {
   }
 }
 
-/**
- * ErrOIDCCallback is thrown when the authorization callback cannot be completed.
- *
- * Every failure mode collapses to the same client-facing message so that state, nonce,
- * signature, and token-exchange failures are indistinguishable to an attacker probing
- * the callback endpoint.
- */
+/** Thrown when a sign-in callback cannot be completed. */
 export class ErrOIDCCallback extends RemoteAuthenticationError {
   constructor(message: string) {
+    // One client message for every cause, so that nobody probing the callback can tell which check failed.
     super(message, 'ERR_OIDC_CALLBACK', 400, 'Authentication failed')
     this.name = 'ErrOIDCCallback'
   }

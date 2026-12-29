@@ -6,8 +6,8 @@ import type { HTTPCacheTagVersions } from './store.js'
 // while every one of them is unchanged. Each store reads and writes markers with its own client.
 
 /**
- * Whether an entry is still current: each tag it `recorded` still has the marker it recorded. `versions` holds the
- * markers a read already has; `read` answers the others, in the order of the tags it is given.
+ * Whether each tag an entry `recorded` still has the marker it recorded; `read` answers the tags `versions` does not
+ * hold.
  */
 export async function markersHold(
   recorded: Readonly<Record<string, string>> | undefined,
@@ -32,10 +32,7 @@ export async function markersHold(
 const PUT_MARKER = 'p:'
 
 /**
- * The markers a write records: each tag's version, and for a tag that had none a new marker, which `create` writes
- * only while the tag still has none. `create` answers the marker the tag has then, or `undefined` to leave the write
- * out. One a `put` created, this one or another, is recorded. Any other was written since the version was read, maybe
- * by an eviction: the write is then left out, and this answers `undefined`.
+ * The markers a write records, or `undefined` when one of its tags may have been evicted since its version was read.
  */
 export async function markersFor(
   versions: HTTPCacheTagVersions,
@@ -47,8 +44,11 @@ export async function markersFor(
         return [tag, version]
       }
 
+      // `create` writes only while the tag has no marker. It answers the one the tag has then, or `undefined` to leave
+      // the write out.
       const current = await create(tag, PUT_MARKER + randomUUID())
 
+      // A marker no `put` created may be an eviction's, made since the version was read.
       return current?.startsWith(PUT_MARKER) ? [tag, current] : undefined
     }),
   )

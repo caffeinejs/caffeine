@@ -10,10 +10,7 @@ import { configRouter } from './config.route.js'
 import { ConfigTool, type ConfigToolOptions } from './config.tool.js'
 import { maskCredentials } from './redact.js'
 
-/**
- * The configuration as the devtools show it. A secret reaching this response is a leak to whoever can reach the
- * devtools, so values stay out unless asked for, and once asked for every way a secret is recognised must mask it.
- */
+/** The configuration as the devtools show it, without its values unless asked for. */
 
 const schema = $t.Object({
   catalog: $t.Object({ pageSize: $t.Integer() }),

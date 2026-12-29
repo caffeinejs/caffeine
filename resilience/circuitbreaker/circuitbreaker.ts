@@ -26,11 +26,8 @@ const refusals: Record<NotPermittedState, string> = {
 }
 
 /**
- * A circuit breaker refused the call; the operation did not run.
- *
- * `retryAfter` is the time left before the breaker lets trial calls through again. It is set only when `state`
- * is `open`: a forced-open breaker stays open until someone resets it, and a half-open one frees a trial slot when
- * a trial call settles.
+ * A circuit breaker refused the call, and the operation did not run. `retryAfter` is the time left before trial calls,
+ * set only when `state` is `open`.
  */
 export class ErrCallNotPermitted extends ErrCallRefused {
   /** The name of the circuit breaker that refused the call. */
@@ -55,10 +52,7 @@ function notPermittedMessage(breaker: string, state: NotPermittedState): string 
 
 export type CircuitBreakerState = 'closed' | 'open' | 'half_open' | 'forced_open' | 'disabled' | 'metrics_only'
 
-/**
- * The last `size` calls, or the calls of the last `duration`, a whole number of seconds. Either is at most 2^24: 16,777,216
- * calls, or 194d4h20m16s.
- */
+/** The last `size` calls, or the calls of the last `duration`, a whole number of seconds. */
 export type SlidingWindow = { type: 'count'; size: number } | { type: 'time'; duration: Duration }
 
 export interface CircuitBreakerOptions {
@@ -73,18 +67,13 @@ export interface CircuitBreakerOptions {
   /** Defaults to the last 100 calls. */
   slidingWindow?: SlidingWindow
   /**
-   * Calls the window must hold before a rate is computed; below it the breaker cannot open. Defaults to 100, and
-   * never exceeds the size of a count window.
+   * Calls the window must hold before a rate is computed. Defaults to 100, and never exceeds the size of a count
+   * window.
    */
   minimumNumberOfCalls?: number
   /**
-   * How long the breaker stays open before it lets trial calls through. A function receives how many times in a
-   * row the breaker has opened, starting at 1, so an `exponential()` backoff lengthens repeated waits. Defaults
-   * to one minute.
-   *
-   * A function that returns anything but a finite number fails whatever opens the breaker with
-   * {@link ErrInvalidOption}: the wrapped call that tripped it rejects, and `acquire()`, a permit's `onResult()` or
-   * `onError()`, and `transitionToOpen()` throw.
+   * How long the breaker stays open before trial calls: a span, or a function of how many times in a row it opened,
+   * such as `exponential()`. Defaults to one minute.
    */
   waitDurationInOpenState?: Duration | Backoff
   /**
@@ -93,35 +82,22 @@ export interface CircuitBreakerOptions {
    */
   permittedNumberOfCallsInHalfOpenState?: number
   /**
-   * Longest time trial calls may hold every trial slot. Once all slots are taken and the last trial admitted has
-   * run this long, the next call re-opens the breaker. Time spent half open with a free slot does not count. `0`,
-   * the default, waits for the trial calls forever.
+   * Longest time trial calls may hold every trial slot before the next call re-opens the breaker. Defaults to `0`,
+   * which waits for them forever.
    */
   maxWaitDurationInHalfOpenState?: Duration
-  /**
-   * Moves an open breaker to half open when the wait elapses, instead of on the first call after it. The move on
-   * the next call happens either way.
-   */
+  /** Moves an open breaker to half open when the wait elapses, instead of on the next call. Defaults to `false`. */
   automaticTransitionFromOpenToHalfOpen?: boolean
-  /**
-   * Which errors count as failures: a predicate, or error classes whose instances do. Any other error counts as a
-   * success. Every error counts by default.
-   */
+  /** Which errors count as failures; any other error counts as a success. Defaults to every error. */
   recordError?: ErrorMatcher
   /**
-   * Errors the breaker neither counts nor lets affect its state: a predicate, or error classes. Checked before
-   * `recordError`. A failure after the caller's signal aborted is always ignored, and so are a refusal
-   * ({@link ErrCallRefused}) from a policy inside the breaker, such as a spent rate limit or a full bulkhead, and a
-   * client error (`CallContext.isClientError`).
+   * Errors the breaker neither counts nor lets affect its state, checked before `recordError`. Refusals
+   * ({@link ErrCallRefused}), client errors and failures after the caller aborted are always ignored.
    */
   ignoreError?: ErrorMatcher
   /** Whether a returned value counts as a failure, such as a response with status 503. */
   recordResult?: (result: unknown) => boolean
-  /**
-   * Whether a refused call's {@link ErrCallNotPermitted} captures a stack trace. Off by default: refusals come in
-   * bulk exactly while a dependency is down, capturing a stack costs several times the rest of the refusal, and the
-   * error's `breaker` and `state` already say why the call failed.
-   */
+  /** Whether a refused call's {@link ErrCallNotPermitted} captures a stack trace. Defaults to `false`. */
   captureStackTrace?: boolean
   /** Where the breaker reads the time and sets its timer. Defaults to the runtime's. */
   clock?: Clock
@@ -166,9 +142,8 @@ export interface CircuitBreakerEvents {
 }
 
 /**
- * A call {@link CircuitBreaker.acquire} let through. Settle it once, when the work ends; a second settlement does
- * nothing. The call's duration runs from `acquire()`. A predicate that throws throws from the method that ran it,
- * and the call is not recorded.
+ * A call {@link CircuitBreaker.acquire} let through. Settle it when the work ends: the first settlement counts and the
+ * rest do nothing.
  */
 export interface CircuitBreakerPermit {
   /** The work succeeded. */
@@ -224,11 +199,8 @@ const FORCED_OPEN_REFUSAL: Refusal = { state: 'forced_open', retryAfter: undefin
 const HALF_OPEN_REFUSAL: Refusal = { state: 'half_open', retryAfter: undefined }
 
 /**
- * Stops calling a dependency that keeps failing or slowing down, and lets a few trial calls through after a wait
- * to find out whether it recovered.
- *
- * One instance protects one dependency and is shared by every call to it: the state is what the calls taught it.
- * Refused calls reject with {@link ErrCallNotPermitted}.
+ * Stops calling a dependency that keeps failing or slowing down, and lets trial calls through after a wait. Share one
+ * instance between every call to the dependency.
  */
 export class CircuitBreaker implements Wrapper {
   declare [Symbol.dispose]: () => void
@@ -332,8 +304,8 @@ export class CircuitBreaker implements Wrapper {
   }
 
   /**
-   * Listens to one kind of event. Listeners run synchronously; one that throws, or returns a promise that
-   * rejects, never changes the call's outcome, and its error resurfaces as uncaught on the next microtask.
+   * Listens to one kind of event, and returns the function that stops it. A listener must not throw: its error never
+   * changes the call's outcome, but surfaces as uncaught.
    */
   on<K extends keyof CircuitBreakerEvents>(type: K, listener: (event: CircuitBreakerEvents[K]) => unknown): () => void {
     return this.#emitter.on(type, listener)
@@ -394,31 +366,30 @@ export class CircuitBreaker implements Wrapper {
     })
   }
 
-  /** Refuses every call until {@link CircuitBreaker.reset}. */
+  /** Refuses every call, until {@link CircuitBreaker.reset} or another transition. */
   forceOpen(): void {
     if (this.#state !== FORCED_OPEN) {
       this.#transitionTo(FORCED_OPEN)
     }
   }
 
-  /** Lets every call through and records nothing until {@link CircuitBreaker.reset}. */
+  /** Lets every call through and records nothing, until {@link CircuitBreaker.reset} or another transition. */
   disable(): void {
     if (this.#state !== DISABLED) {
       this.#transitionTo(DISABLED)
     }
   }
 
-  /** Records calls and emits events, but never opens, until {@link CircuitBreaker.reset}. */
+  /**
+   * Records calls and emits events but never opens by itself, until {@link CircuitBreaker.reset} or another transition.
+   */
   metricsOnly(): void {
     if (this.#state !== METRICS_ONLY) {
       this.#transitionTo(METRICS_ONLY)
     }
   }
 
-  /**
-   * Closes the breaker and forgets what it recorded. Calls in flight when it resets are not recorded when they
-   * settle.
-   */
+  /** Closes the breaker and forgets what its window recorded. */
   reset(): void {
     this.#transitionTo(CLOSED)
 
@@ -428,12 +399,10 @@ export class CircuitBreaker implements Wrapper {
   }
 
   /**
-   * Opens the breaker, as a reached threshold does: it refuses calls until the wait passes, then lets trial calls
-   * through. `for` sets that wait instead of `waitDurationInOpenState`. Calls in flight are not recorded when they
-   * settle.
+   * Opens the breaker, as a reached threshold does. `for` replaces the wait of `waitDurationInOpenState`.
    *
    * @throws {@link ErrInvalidOption} when `for` is not a finite Duration of at least 0s, or, without `for`, when
-   * `waitDurationInOpenState` returns no finite number.
+   *   `waitDurationInOpenState` returns no finite number.
    */
   transitionToOpen(options?: { readonly for?: Duration }): void {
     const wait = options?.for
@@ -450,26 +419,24 @@ export class CircuitBreaker implements Wrapper {
     )
   }
 
-  /** Lets trial calls through now, without waiting for the open state to end. Calls in flight are not recorded. */
+  /** Lets trial calls through now, without waiting for the open state to end. */
   transitionToHalfOpen(): void {
     this.#transitionTo(HALF_OPEN)
   }
 
   /**
-   * Closes the breaker and forgets what it recorded, as {@link CircuitBreaker.reset} does without its `reset` event.
-   * Calls in flight are not recorded.
+   * Closes the breaker and forgets what its window recorded, as {@link CircuitBreaker.reset} does without its `reset`
+   * event.
    */
   transitionToClosed(): void {
     this.#transitionTo(CLOSED)
   }
 
   /**
-   * Lets one call through, or refuses it, for work that is not one operation, such as a body streamed after the
-   * response started: the caller settles the permit when the work ends. A refusal is returned, not thrown, and
-   * counted as a wrapped call's is.
+   * Lets one call through for work that is not one operation, such as a body streamed after the response started, or
+   * returns the refusal. Settle the permit when the work ends.
    *
-   * @throws {@link ErrInvalidOption} when a half-open breaker whose trial calls outstayed
-   * `maxWaitDurationInHalfOpenState` re-opens, and `waitDurationInOpenState` returns no finite number.
+   * @throws {@link ErrInvalidOption} when the breaker re-opens and `waitDurationInOpenState` returns no finite number.
    */
   acquire(): CircuitBreakerPermit | ErrCallNotPermitted {
     const admitted = this.#admit()
@@ -510,9 +477,8 @@ export class CircuitBreaker implements Wrapper {
   }
 
   /**
-   * Cancels the timer that moves an open breaker to half open, and sets none from then on, so no timer outlives a
-   * shutdown. The breaker keeps working: an open one moves to half open on the first call after its wait. The
-   * `[Symbol.dispose]` alias does the same.
+   * Cancels the timer of `automaticTransitionFromOpenToHalfOpen` and sets none from then on. The breaker keeps working:
+   * an open one moves to half open on the first call after its wait.
    */
   dispose(): void {
     this.#disposed = true

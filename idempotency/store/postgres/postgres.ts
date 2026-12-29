@@ -14,11 +14,8 @@ import type {
 } from '../../store.js'
 
 /**
- * What this store calls. A `pg` `Pool`, `Client` or `PoolClient` and a PGlite instance fit as they are.
- *
- * For any other library, wrap its client or its transaction: `query` runs `text`, whose placeholders are `$1`, `$2`
- * and so on, with `values` (strings, numbers and a `Uint8Array`), and resolves the rows, a `bytea` column as a
- * `Uint8Array`.
+ * What this store calls. A `pg` `Pool`, `Client` or `PoolClient` and a PGlite instance fit as they are; wrap the client
+ * or the transaction of any other library.
  */
 export interface PostgresClient {
   query(text: string, values?: unknown[]): Promise<{ rows: unknown[] }>
@@ -36,33 +33,8 @@ const ACQUIRE_ROUNDS = 3
 const MAX_IDENTIFIER = 63
 
 /**
- * The reference {@link IdempotencyStore}, on a PostgreSQL table, for every instance of an application to share.
- *
- * The client is the caller's: the store never connects it, closes it or imports a driver. Give it a pool, since
- * heartbeats run beside the request. Time is always the database's `clock_timestamp()`, so the clocks of the instances
- * never need to agree.
- *
- * `storeTimeout` ends the wait for a statement, not the statement, which keeps its connection. Give a `pg` pool a
- * `connectionTimeoutMillis` and a `statement_timeout` that together stay below `storeTimeout`, so a blocked statement is
- * canceled and answered first, each statement on its own when a claim or a repeated completion runs several, and a `query_timeout` above it, so the pool drops a connection whose server never answers.
- *
- * `complete` given a `transaction`, a {@link PostgresClient} that runs in the caller's transaction (the `pg` client
- * that ran `BEGIN`, never the pool), writes on it, so the record commits or rolls back with the effects written in it,
- * and a holder whose lease was taken over cannot commit. One that runs outside it, such as a wrapped pool, cannot be
- * told apart: the record would then outlive a rollback.
- *
- * A completed record is kept for `ttl` from its commit, however long the transaction stayed open: a deferred trigger
- * dates it as the transaction commits. That costs each completion a second update of the row, and a transaction that
- * runs `SET CONSTRAINTS ALL IMMEDIATE` dates it at that statement instead. Commit-time work the transaction queues
- * after `complete`, such as another deferred trigger, runs after the record is dated and before it becomes visible,
- * so its time counts against the `ttl`.
- *
- * A claim never waits on a record another transaction holds: it answers `in-flight` at once, so a slow transaction
- * does not pin a connection per duplicate. It still waits on a claim of the same key that another connection is
- * inserting, one statement long.
- *
- * Create the table once, in a migration, from {@link PostgresIdempotencyStore.schema}. Nothing deletes an expired
- * record on its own: call {@link prune} on a schedule.
+ * Keeps records in a PostgreSQL table, created from {@link PostgresIdempotencyStore.schema}. Give it a pool, and give
+ * `complete` the client that ran `BEGIN`: on one that runs outside the transaction, the record outlives a rollback.
  */
 export class PostgresIdempotencyStore implements IdempotencyStore {
   readonly #client: PostgresClient
@@ -74,10 +46,7 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
     this.#sql = statements(checkedTable(options.table ?? DEFAULT_TABLE))
   }
 
-  /**
-   * The statements that create the table, its index, and the trigger that dates a record from its commit, one per
-   * element, for a migration. Each can run again.
-   */
+  /** The statements that create the table, its index and its trigger, for a migration. Each can run again. */
   static schema(table: string = DEFAULT_TABLE): readonly string[] {
     const t = checkedTable(table)
     // A trigger name is never schema-qualified; the function's is, so it lives beside its table.
@@ -202,10 +171,7 @@ END $$`,
     return released.length > 0
   }
 
-  /**
-   * Deletes up to `limit` expired records, completed ones and lapsed leases alike, and resolves how many. A holder
-   * whose lapsed lease was pruned finds it gone, as if it had been taken over.
-   */
+  /** Deletes up to `limit` expired records, lapsed leases included, and resolves how many. Call it on a schedule. */
   async prune(limit = 1000): Promise<number> {
     const pruned = await rowsOf(this.#client, this.#sql.prune, [limit])
     return pruned.length

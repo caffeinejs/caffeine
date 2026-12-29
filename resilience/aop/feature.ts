@@ -40,13 +40,13 @@ export type CircuitBreakerConfig = Omit<
 
 /**
  * A backoff a configuration tree can carry: a fixed delay, or an exponential one with the options `exponential()`
- * takes, each defaulted as there.
+ * takes.
  */
 export type BackoffConfig =
   | { readonly type: 'fixed'; readonly delay: Duration }
   | ({ readonly type: 'exponential' } & Readonly<ExponentialOptions>)
 
-/** The retry options a configuration tree can carry: data only. A backoff code sets replaces the configured one. */
+/** The retry options a configuration tree can carry: data only. */
 export type RetryConfig = Omit<RetryOptions, 'name' | 'backoff' | 'retryOn' | 'retryOnResult' | 'discard' | 'clock'> & {
   readonly backoff?: BackoffConfig
 }
@@ -180,8 +180,8 @@ function mergedPresets(
 }
 
 /**
- * The policies one preset defines, at most one of each kind, each named after the preset. The order of the calls is
- * not the order the policies run in: `p.timeLimiter().retry()` still runs the retry outside the time limiter.
+ * The policies one preset defines, at most one of each kind. The order of the calls is not the order the policies run
+ * in.
  */
 export class PresetBuilder {
   readonly #where: string
@@ -232,23 +232,7 @@ export class PresetBuilder {
   }
 }
 
-/**
- * Defines the presets the resilience annotations name, and weaves them into every method that carries one, in the
- * classes the container builds.
- *
- * A preset is defined by code, by configuration, or both. Code wins, option by option, and an option code passes as
- * `undefined` keeps the configured one; configuration may add a policy code left out, and the defaults fill what both
- * leave open. `bootstrap()` fails when code defines a preset, the defaults or one of their policies twice, a preset
- * defines no policy, a method names a preset nothing defines or a policy its preset lacks, a `@Fallback` names a
- * method its class lacks, a request entrypoint carries a retry, a circuit breaker or a fallback with no transport
- * integration installed, such as `ResilienceHTTP()` for a controller, `r.health(...)` is called twice or its
- * `critical` names a breaker it cannot watch, the order does not list each kind once, or a bulkhead or rate limiter
- * inside a method's time limiter may wait as long as its limit.
- *
- * ```ts
- * .install(Resilience((r, { config }) => r.config(config.resilience).preset('inventory', p => p.retry().circuitBreaker())))
- * ```
- */
+/** Configures the presets the resilience annotations name. */
 export class ResilienceBuilder<C = unknown> extends FeatureBuilder<C> {
   readonly [kFeatureName] = 'resilience'
 
@@ -258,16 +242,15 @@ export class ResilienceBuilder<C = unknown> extends FeatureBuilder<C> {
   #defaults: Policies | undefined
   #health: ResilienceHealthOptions | undefined
 
-  /** The presets the configuration tree defines. What code sets for a preset's policy wins, option by option. */
+  /** The presets, the defaults and the order the configuration tree defines. */
   config(config: Partial<ResilienceConfig>): this {
     this.#config = config
     return this
   }
 
   /**
-   * Sets the order of the policies around every annotated method, outermost first, each kind once; a fallback is
-   * always outermost. Defaults to `['retry', 'circuitBreaker', 'rateLimiter', 'timeLimiter', 'bulkhead']`, where a
-   * bulkhead inside the time limiter keeps the slot of a call that timed out until the call ends.
+   * Sets the order of the policies around every annotated method, outermost first, each kind once; a fallback is always
+   * outermost. Defaults to `['retry', 'circuitBreaker', 'rateLimiter', 'timeLimiter', 'bulkhead']`.
    */
   order(order: readonly ResilienceKind[]): this {
     this.#order = order
@@ -275,11 +258,11 @@ export class ResilienceBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Defines the preset `name`: at most one policy of each kind, each named `name`, over what the configuration tree
-   * sets for it. `@Resilient(name)` runs all of them; `@Retry(name)` and the other stage annotations take one.
+   * Defines the preset `name`, with at most one policy of each kind. `@Resilient(name)` runs all of them;
+   * `@Retry(name)` and the other stage annotations take one.
    *
-   * @throws {@link ErrInvalidOption} when code already defined a preset of that name, or `configure` defines one
-   * policy twice.
+   * @throws {@link ErrInvalidOption} when code already defined a preset of that name, or `configure` defines one policy
+   *   twice.
    */
   preset(name: string, configure: (preset: PresetBuilder) => unknown): this {
     if (this.#presets.has(name)) {
@@ -298,10 +281,8 @@ export class ResilienceBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Sets the options every policy of a kind starts from, in every preset, over what the configuration tree's
-   * `defaults` sets. A default shapes a policy a preset defines and never adds one: `r.defaults(p => p.circuitBreaker())`
-   * gives no preset a breaker. Lowest first, an option comes from the built-in default, the configured defaults, these,
-   * the configured preset, then the preset in code.
+   * Sets the options every policy of a kind starts from, in every preset. A default shapes a policy a preset defines
+   * and never adds one.
    *
    * @throws {@link ErrInvalidOption} when called twice, or `configure` defines one policy twice.
    */
@@ -321,14 +302,11 @@ export class ResilienceBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Reports every circuit breaker to the readiness probe, as the health indicator `resilience`: an open breaker
-   * reports `degraded`, and fails readiness only when its preset is in `critical`. Without it, no indicator is bound.
-   *
-   * A critical breaker must set `automaticTransitionFromOpenToHalfOpen: true`: while readiness fails, no call comes to
-   * move it on.
+   * Reports every circuit breaker to the readiness probe. An open one fails readiness only when its preset is in
+   * `critical`, and must then set `automaticTransitionFromOpenToHalfOpen: true`.
    *
    * @throws {@link ErrInvalidOption} when called twice; at start-up, when `critical` names a preset with no circuit
-   * breaker, or one without `automaticTransitionFromOpenToHalfOpen`.
+   *   breaker, or one without `automaticTransitionFromOpenToHalfOpen`.
    */
   health(options: ResilienceHealthOptions = {}): this {
     if (this.#health !== undefined) {
@@ -444,11 +422,9 @@ export class ResilienceBuilder<C = unknown> extends FeatureBuilder<C> {
 }
 
 /**
- * Installs the resilience annotations: the presets they name, each a set of named circuit breakers, retries, time
- * limiters, bulkheads and rate limiters, and the aspect that runs annotated methods through them.
+ * Installs the resilience annotations and the presets they name.
  *
- * @throws {@link ErrInvalidOption} at `bootstrap()` when a policy's options are out of range, or for any of the
- * reasons {@link ResilienceBuilder} lists.
+ * @throws {@link ErrInvalidOption} at `bootstrap()` when a preset, an annotation or the order is invalid.
  */
 export function Resilience<C = unknown>(configure?: FeatureConfigurer<ResilienceBuilder<C>, C>): Feature<C> {
   return new ResilienceBuilder<C>(configure as never)

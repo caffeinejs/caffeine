@@ -19,15 +19,8 @@ class AgentTransport extends UndiciTransport {
 }
 
 /**
- * `TransportFactory` that dispatches through an `undici` `Agent`, one per `provide()` call, that is one
- * per `Fetchy`, which holds a connection-pooling `Pool` for each origin it reaches, built with
- * these options. `Fetchy.close()` closes them all, once the requests already sent complete.
- *
- * It follows redirects as `fetch` does: up to 20, to any origin. A POST answered 301 or 302, and any
- * method answered 303, is sent again as a GET without its body, and a redirect to another origin drops
- * `authorization`, `cookie` and `proxy-authorization`. The options apply to every origin a redirect
- * reaches but `socketPath` and `connect`: they say how to reach the base URL's origin, and a redirect
- * to another origin connects to the origin it names.
+ * Sends requests with undici, over a pool of connections for each origin, which `Fetchy.close()` closes. The options
+ * apply to every pool, except that `socketPath` and `connect` reach the base URL's origin only.
  */
 export class UndiciTransportFactory implements TransportFactory {
   constructor(private readonly options?: Pool.Options) {}

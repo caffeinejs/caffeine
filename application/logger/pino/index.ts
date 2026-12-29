@@ -5,14 +5,7 @@ import { PinoLogger } from './pino.js'
 
 export * from './pino.js'
 
-/**
- * A {@link Logger} backed by Pino.
- *
- * ```ts
- * newPinoLogger({ level: 'debug' })
- * newPinoLogger(pino({ level: 'debug' }, pino.destination('./app.log')))
- * ```
- */
+/** A {@link Logger} backed by Pino, from its options or from an instance built elsewhere. */
 export function newPinoLogger(options?: LoggerOptions | PinoInstance): Logger {
   return new PinoLogger(options)
 }

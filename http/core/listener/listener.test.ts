@@ -19,11 +19,7 @@ import type { ActionResult } from '../../response.js'
 import { ErrPipelineSealed } from '../error/common.js'
 import { listenersOf, type ListenerBuilder, type ListenerConfigurer } from './listener.js'
 
-/**
- * Listeners are a list the application keeps: the application adds to it with `.listener(...)`, a feature with
- * `listenersOf(kit).add(...)`. A name is taken once, whoever takes it, so what is mounted on or bound to it is never
- * served by the wrong server.
- */
+/** Listeners added by the application and by features, each under a name taken once. */
 
 const listener = { host: '127.0.0.1', port: 0 }
 

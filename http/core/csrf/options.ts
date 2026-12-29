@@ -11,37 +11,30 @@ export type OriginPredicate = (ctx: IContext, origin: URL) => boolean | PromiseL
 /** The application's word on a request refused for its `Sec-Fetch-Site`: `true` lets it through. */
 export type SecFetchSitePredicate = (ctx: IContext, site: 'same-site' | 'cross-site') => boolean | PromiseLike<boolean>
 
-/**
- * The `csrf` block of the configuration tree, handed over with `c.config(config.app.csrf)`.
- *
- * Every key is spelled the way its environment variable folds: `CSRF__TRUSTED_ORIGINS__0` sets the first trusted
- * origin.
- */
+/** The `csrf` block of the configuration tree, handed over with `c.config(config.app.csrf)`. */
 export interface CSRFConfig {
   /** Whether the check runs at all. Defaults to `true`. */
   enabled?: boolean
   /** Origins a cross-origin request may come from, each `scheme://host[:port]`. */
   trustedOrigins?: readonly string[]
   /**
-   * Registered route paths the check leaves alone, each a prefix of whole segments: `/webhooks` covers `/webhooks`
-   * and `/webhooks/stripe`, not `/webhooks-old`. Written without the base path. `/` is refused: it would cover every
-   * route; so is a path starting with `~/`, written from the base path.
+   * Registered route paths the check leaves alone, written without the base path, each a prefix of whole segments:
+   * `/webhooks` covers `/webhooks/stripe`, not `/webhooks-old`.
    */
   exclude?: readonly string[]
 }
 
-/** What one `csrf()` plugin runs on, resolved as it registered. */
+/** The resolved settings of one `csrf()` plugin. */
 export interface CSRFOptions {
   readonly enabled: boolean
   readonly trustedOrigins: ReadonlySet<string>
   readonly exclude: readonly LiteralPrefix[]
-  /** Asked in the order written, ahead of {@link siteChecks}, about a refusal that leaves something to ask. */
   readonly originChecks: readonly OriginPredicate[]
   readonly siteChecks: readonly SecFetchSitePredicate[]
 }
 
 /**
- * Folds a block onto the defaults. The checks are code, never configuration, and come in beside it.
+ * Folds a block onto the defaults, with the checks beside it.
  *
  * @throws ErrCSRFConfiguration for a trusted origin that is not one, or an excluded path that is `/` itself or starts
  *   with `~/`.

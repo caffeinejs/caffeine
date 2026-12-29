@@ -1,14 +1,8 @@
 import { freezeCopy, isForbiddenKey, isPlainObject } from './tree.js'
 
 /**
- * Returns `next` frozen as {@link freezeCopy} would, except that a subtree deep-equal to its counterpart in the
- * frozen tree `previous` is that counterpart, and appends to `changed` the dotted path of every value that differs.
- *
- * `previous` itself comes back exactly when nothing differs. Otherwise only the objects along a changed path are new,
- * so a subtree that did not change keeps its identity, and the result holds no copy of it.
- *
- * Arrays are values: one that differs is reported once, at its own path, and copied whole. A key only one side holds
- * is reported at its own path. Anything that is neither a plain object nor an array is compared by identity alone.
+ * Returns `next` frozen, reusing each object of `previous` that did not change, and appends to `changed` the dotted
+ * path of every value that differs.
  */
 export function reconcile<T>(previous: T, next: unknown, changed: string[], path = ''): T {
   if (!isPlainObject(previous) || !isPlainObject(next)) {

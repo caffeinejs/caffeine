@@ -2,10 +2,8 @@ import type { RequestBodyConverter } from '../request_body_converter.js'
 import { classOrMember } from './decorator_util.js'
 
 /**
- * Overrides the request body converter used for a method's `@Body()` value (or every method, at
- * class level). Without one, the body is converted with `JSONRequestBodyConverter`, with
- * `FormRequestBodyConverter` under `@FormURLEncoded()`, or with `MultipartRequestBodyConverter`
- * under `@Multipart()`.
+ * Sets the converter that turns the `Body()` argument into the request body. On a class, it applies to the operations
+ * that set none.
  */
 export function UseRequestBodyConverter(converter: RequestBodyConverter) {
   return classOrMember('UseRequestBodyConverter', spec => spec.requestBodyConverter(converter))

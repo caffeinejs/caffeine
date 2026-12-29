@@ -2,18 +2,7 @@ import { hkdfSync } from 'node:crypto'
 
 import { EncryptJWT, jwtDecrypt } from 'jose'
 
-/**
- * Sealed tokens: a JWT encrypted with a key derived from a secret, for what travels in a cookie.
- *
- * Encrypted, not merely signed (`dir` + `A256GCM`, an AEAD): a signed token leaves its payload base64url-readable
- * by anyone holding the cookie, which for a session means the user's claims in cleartext in the browser jar and
- * in anything that captures request headers. The encryption gives confidentiality *and* integrity, and replaces
- * the signature outright.
- *
- * The key is derived per `info`, so two purposes or two schemes sharing one secret — the common case, since it
- * usually comes from one environment variable — cannot open each other's tokens. Every token also carries its
- * purpose as an explicit `typ` (RFC 8725 §3.11), checked on the way back.
- */
+// Sealed tokens are encrypted, not merely signed: whoever holds the cookie could read the claims of a signed one.
 
 const ALG = 'dir'
 const ENC = 'A256GCM'
@@ -24,7 +13,7 @@ export type SealingSecret = string | Uint8Array
 /** One secret, or several: the first seals, and any of them opens. */
 export type SealingSecrets = SealingSecret | readonly SealingSecret[]
 
-/** A token {@link openJWT} opened. `renew` says a secret other than the first opened it. */
+/** A token {@link openJWT} opened, where `renew` says a secret other than the first opened it. */
 export interface OpenedJWT<T> {
   claims: T
   /** When it expires, in seconds since the epoch. */
@@ -97,11 +86,7 @@ export async function sealJWT(
 }
 
 /**
- * Opens a token {@link sealJWT} made, with the same `typ` and `info`, trying `secret`'s secrets in order.
- *
- * Rejects on anything else: a key none of them derives, another purpose, a changed byte, an expired token. The two
- * algorithms are pinned rather than read off the token (RFC 8725 §3.1), so what the token says about itself decides
- * nothing.
+ * Opens a token {@link sealJWT} made with the same `typ` and `info`, and rejects any other token and an expired one.
  */
 export async function openJWT<T>(
   token: string,
@@ -116,6 +101,7 @@ export async function openJWT<T>(
     try {
       const { payload } = await jwtDecrypt(token, await sealingKey(secrets[i]!, info), {
         typ,
+        // RFC 8725 §3.1: the algorithms are pinned, never read off the token.
         keyManagementAlgorithms: [ALG],
         contentEncryptionAlgorithms: [ENC],
       })

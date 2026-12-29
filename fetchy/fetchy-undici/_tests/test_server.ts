@@ -6,19 +6,7 @@ export interface TestServer {
   stop(): Promise<void>
 }
 
-/**
- * Minimal local `node:http` server: echoes method/url/headers/body back as JSON. Request headers
- * steer the answer:
- *
- * - `x-test-status` sets the response status, and `x-test-reason` its reason phrase;
- * - `x-test-body-bytes` answers with that many bytes instead, for a body larger than the socket
- *   buffers;
- * - `x-test-header-bytes` adds a response header of that many bytes;
- * - `x-test-echo: raw` answers with the request's bytes untouched, under its content-type, and
- *   reports its `content-length` and `transfer-encoding` in `x-test-content-length` and
- *   `x-test-transfer-encoding`. The JSON echo reads the body as UTF-8, which binary bytes do not
- *   survive.
- */
+/** Starts a server that echoes each request as JSON, unless its `x-test-*` headers ask for another answer. */
 export function startTestServer(): Promise<TestServer> {
   return new Promise((resolve, reject) => {
     const server: Server = createServer((req, res) => {
@@ -39,6 +27,7 @@ export function startTestServer(): Promise<TestServer> {
           return
         }
 
+        // The JSON echo reads the body as UTF-8, which binary bytes do not survive.
         if (req.headers['x-test-echo'] === 'raw') {
           res.writeHead(status, reason, {
             'content-type': req.headers['content-type'] ?? 'application/octet-stream',

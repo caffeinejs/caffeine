@@ -19,10 +19,7 @@ export class OpaqueTokenAuthenticationHandler extends BaseAuthenticationHandler<
 
   #store!: Provider<OpaqueTokenStore>
 
-  /**
-   * @throws ErrAuthConfiguration when `options.scheme` is not an RFC 9110 token. It goes out as it is in every
-   * challenge, and a header holding a space or a line break is one the server refuses to send.
-   */
+  /** @throws ErrAuthConfiguration when `options.scheme` is not an RFC 9110 token. */
   constructor(name: string, options: OpaqueTokenAuthenticationOptions) {
     super(options)
     this.#name = name
@@ -39,10 +36,7 @@ export class OpaqueTokenAuthenticationHandler extends BaseAuthenticationHandler<
     }
   }
 
-  /**
-   * Called by the authentication feature as the container starts. The store is read from the provider when a request
-   * needs it.
-   */
+  /** Gives the scheme the store it validates tokens with. */
   setStore(store: Provider<OpaqueTokenStore>): void {
     this.#store = store
   }
@@ -75,11 +69,8 @@ export class OpaqueTokenAuthenticationHandler extends BaseAuthenticationHandler<
   }
 
   /**
-   * Answers 401 with the scheme's challenge, and the realm when one is configured.
-   *
-   * Under the `Bearer` keyword a token that was presented and refused is named as such, `error="invalid_token"`
-   * (RFC 6750 §3), so a client can tell a token that is no good any more from having sent none. Another keyword
-   * has no registered parameter to say it with.
+   * Answers 401 with the scheme's challenge. Under the `Bearer` keyword, it says `invalid_token` when a token was
+   * presented and refused.
    */
   override async challenge(
     ctx: IContext,

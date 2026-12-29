@@ -5,7 +5,7 @@ import { Redis } from 'ioredis'
 import { job, queue } from '../contract.js'
 import { QueueProcessor } from './index.js'
 
-/** What `@QueueProcessor` takes. Only the types check it, so `npm run test:typecheck` is the test. */
+/** What `@QueueProcessor` takes, which only `npm run test:typecheck` checks. */
 
 interface AppConfig {
   emails: { concurrency: number; names: string[] }

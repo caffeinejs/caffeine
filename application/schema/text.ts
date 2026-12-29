@@ -2,22 +2,10 @@
 export const DEFAULT_LIST_SEPARATOR = ','
 
 /**
- * Splits delimited text into its elements.
+ * Splits delimited text into trimmed elements, an empty text into none, and returns any other value as it is. A
+ * backslash escapes the character after it.
  *
- * This is what makes a list expressible in a source that only carries text — an environment variable, a
- * command-line argument — without the indexed spelling (`TAGS__0`, `TAGS__1`) that cannot be shortened by hand
- * and cannot express an empty list at all.
- *
- * Anything that is not a string is returned untouched, so the same function serves a value that already arrived
- * structured (from a file, or from the code band) and one that arrived as text.
- *
- * - Elements are trimmed, so `a, b` and `a,b` agree.
- * - An empty string is an empty list. That is the only way to clear a list from a higher-priority source.
- * - A backslash escapes the character after it, so `a\,b,c` is two elements, the first containing a comma.
- *
- * Exported rather than kept private because a Standard Schema library cannot be introspected, so zod, valibot
- * and arktype cannot get `$t.List`'s treatment automatically. They wrap this instead:
- *
+ * @example
  * ```ts
  * z.object({ tags: z.preprocess(textList, z.array(z.string())) })
  * ```

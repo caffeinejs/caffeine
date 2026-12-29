@@ -19,7 +19,7 @@ export class GuardResult implements GuardOutcome {
     return new GuardResult(false, reason)
   }
 
-  /** Denies with 401 rather than 403: the caller is not known, rather than known and not allowed. */
+  /** Denies with 401, for a caller that is not authenticated. */
   static unauthenticated(reason: string): GuardResult {
     return new GuardResult(false, reason, true)
   }
@@ -28,7 +28,7 @@ export class GuardResult implements GuardOutcome {
 export type GuardReturn = boolean | GuardResult | Promise<boolean | GuardResult>
 
 export interface GuardTarget {
-  /** The class that declared the route, when a class did. A route declared without one leaves it undefined. */
+  /** The class that declared the route, `undefined` for a route no class declares. */
   readonly clazz?: Ctor<unknown>
   readonly handler: string | symbol
 }
@@ -41,33 +41,14 @@ export interface GuardInput {
 }
 
 /**
- * A request predicate resolved from the container, run once the request body is read and before the request is validated.
- *
- * `context.req.body()` is the parsed body as the `onBeforeValidation` hooks of the server and its plugins left it, which
- * no schema has checked: the bytes on a route that reads it as `'buffer'`, and `undefined` for a form `multipart()` reads.
- * On a `'stream'` route it is the stream itself, unread: a guard that reads it leaves the handler none.
- *
- * A guard does not spare the server the body. Except for a stream and such a form, the body of a request it refuses has
- * been read, up to the route's `bodyLimit`, and one that cannot be read or parsed is answered before any guard runs. A
- * check that must refuse a caller before that is a plugin's
- * `onRequest` hook, as `authentication()` is.
- *
- * Return `true` (or `{ ok: true }`) to continue. Return `false` or `{ ok: false, reason }` to deny with 403,
- * and {@link GuardResult.unauthenticated} to deny with 401. Throw any other `ErrHTTP` for a different status —
- * those go through `@Catch`.
+ * Decides whether a request goes on: `true` continues, `false` denies with 403 and {@link GuardResult.unauthenticated}
+ * with 401. The body `context.req.body()` returns has not been validated yet.
  */
 export interface Guard extends BaseGuard<GuardInput> {
   guard(input: GuardInput): GuardReturn
 }
 
-/**
- * A guard written as a function: handed the request's context, then the dependencies its router or route injects,
- * `undefined` when none does. It runs where a {@link Guard} does and answers as one.
- *
- * ```ts
- * pets.guards([(ctx, deps) => deps.members.has(ctx.vars.tenant)])
- * ```
- */
+/** A {@link Guard} written as a function. `deps` is what its router or route injects, `undefined` when neither does. */
 export type GuardFunction<V = Record<never, never>, C = Record<never, never>, D = undefined> = (
   ctx: IContext<V, C>,
   deps: D,
@@ -82,7 +63,7 @@ export type GuardRef<V = Record<never, never>, C = Record<never, never>, D = und
 export class FunctionGuard implements Guard {
   /**
    * @param injection - What its router or route had injected when the function was added.
-   * @param deps - The dependencies themselves, once the router is flattened.
+   * @param deps - What the function is handed.
    */
   constructor(
     readonly fn: GuardFunction<any, any, any>,
@@ -98,7 +79,7 @@ export class FunctionGuard implements Guard {
 /** What a route spec holds for each guard. */
 export type RouteGuard = InjectionToken<Guard> | FunctionGuard
 
-/** Each guard as a route spec holds it: a function wrapped with `injection`, anything else as it is. */
+/** The guards in the form a route spec holds. */
 export function toRouteGuards(
   refs: readonly (GuardRef<any, any, any> | FunctionGuard)[],
   injection?: ObjectInjectionSpec,

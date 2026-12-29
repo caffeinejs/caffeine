@@ -13,10 +13,7 @@ import type { AuthzRouteService } from './authz/route_service.js'
 import { authenticateAndAuthorize, gateOf, ownRoute, resolveGate, type GatedRoute, type ResolvedGate } from './gate.js'
 
 /**
- * Refuses an application that protects a route and never configured authentication.
- *
- * Checked apart from the gate because a gate registered without the feature is already refused at its own
- * factory, and an application that never installed `Authentication(...)` is exactly the case being refused.
+ * Refuses an application that protects a route without authentication installed.
  *
  * @throws ErrAuthenticationRequired when a route declares protection and nothing can authenticate a caller.
  */
@@ -31,13 +28,7 @@ export function assertAuthenticationConfigured(container: Container, routeGroups
 }
 
 /**
- * Refuses a route naming an authentication scheme the feature never registered.
- *
- * A name that resolves to nothing authenticates nobody, and the failure is invisible: the route would reject
- * every caller with no indication of why. Refusing at start-up means a typo is an error next to the decorator
- * that caused it, not a support ticket. One whole-table scan rather than a per-gate `onRoute` hook, so several
- * gates do not repeat it and it fires whether or not a gate was registered at all. With the feature off there
- * is nothing to resolve against; a protected route is then {@link assertAuthenticationConfigured}'s refusal.
+ * Refuses a route naming an authentication scheme that is not registered.
  *
  * @throws ErrAuthSchemeNotFound when a compiled route names a scheme no `addX(...)` registered.
  */
@@ -60,18 +51,14 @@ export function assertRouteSchemesResolve(container: Container, routeGroups: rea
 
 export const kGateOptions = Symbol('caffeine.http.auth.gateOptions')
 
-/**
- * Authors one gate's own settings. The callback runs while the gate registers, handed the same
- * {@link HTTPSetupContext} the gate gets, so a setting can come from the configuration or the container.
- */
 export class AuthenticationGateBuilder {
   #label = 'default'
   #defaultScheme: string | undefined
   #oidcRoutes = true
 
   /**
-   * Labels this gate, `default` when not called. Two gates under one label are refused at start-up when both cover a
-   * route, so a gate inside a route group under a root gate carries its own label.
+   * Labels this gate, `default` unless set. A gate inside a route group that another gate covers needs a label of its
+   * own.
    */
   name(label: string): this {
     this.#label = label
@@ -79,12 +66,8 @@ export class AuthenticationGateBuilder {
   }
 
   /**
-   * The scheme this gate authenticates — and, when it refuses, challenges — a route that names none with,
-   * overriding the application defaults for the routes this gate owns. A route naming its own schemes is
-   * untouched: those authenticate and challenge it, as everywhere else.
-   *
-   * Documentation keeps the application default: a compiled route's effective schemes — what openapi reads —
-   * state the application-wide default, not this override.
+   * The scheme that authenticates and challenges a route this gate covers when the route names none, in place of the
+   * application's defaults.
    *
    * @throws ErrAuthSchemeNotFound at start-up when no scheme is registered under `name`.
    */
@@ -94,9 +77,8 @@ export class AuthenticationGateBuilder {
   }
 
   /**
-   * Whether this gate may claim the OIDC login and callback routes, which the first installing gate registers
-   * once for the whole application, in its own scope. On by default. On a router or a controller, each route keeps its
-   * own path, which must start with the scope's: start-up refuses one outside it, so turn it off on such a gate.
+   * Whether this gate may register the sign-in and callback routes of the OAuth strategies. On by default: turn it off
+   * for a gate on a router or a controller whose path does not hold those routes.
    */
   oidcRoutes(enabled: boolean): this {
     this.#oidcRoutes = enabled
@@ -109,32 +91,15 @@ export class AuthenticationGateBuilder {
 }
 
 /**
- * The authentication gate: authenticates the request and, when the route is protected, authorizes it, in that order,
- * in one `onRequest` hook. Requires `Authentication(...)` to be installed; the feature binds what the gate runs on.
- *
- * The hook runs at `onRequest`, before the body is parsed or validated: an unauthenticated caller is answered 401,
- * not a 400 describing the route's schema. It runs where the gate was registered among the plugins, and before the
- * guards: a plugin registered before it, such as cross-origin protection, runs first.
- *
- * Registered with `.use(authentication())`, the gate covers every route of the application's own server; with a
- * listener's `l.use(authentication())`, every route of that server; with
- * `router.use(authentication(g => g.name('admin')))`, the router's routes alone. Where several gates cover a route,
- * the innermost authenticates and challenges it, and the others stand down. Two gates under one label never cover
- * one route.
- *
- * Start-up refuses a protected route, one declaring protection or one the fallback policy reaches, when no gate
- * covers it: installing `Authentication(...)` is not what gates a request.
- *
- * The OIDC sign-in and callback routes are registered once, by the first gate that keeps them on, in that gate's
- * scope and at their own paths: servers are built the application's own first, and on each a server's gates register
- * before its routers'.
+ * The authentication gate: authenticates each request, and authorizes it when the route is protected. It requires
+ * `Authentication(...)` to be installed, and start-up refuses a protected route no gate covers.
  *
  * @throws ErrFeatureNotInstalled at start-up when `Authentication(...)` is not installed.
  * @throws ErrAuthSchemeNotFound at start-up when the gate's `defaultScheme(...)` names an unregistered scheme.
  * @throws ErrAuthenticationCookies at start-up when a scheme keeps its session in a cookie and cookies are off.
  * @throws ErrConfiguration at start-up when two gates under one label would cover one route.
  * @throws ErrAuthConfiguration at start-up when the gate that registers the OIDC routes is on a router or a controller
- * whose path a callback or sign-in path is outside.
+ *   whose path a callback or sign-in path is outside.
  */
 export function authentication<C = unknown>(
   configure?: HTTPPluginConfigurer<AuthenticationGateBuilder, C>,

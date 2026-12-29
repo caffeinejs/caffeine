@@ -8,19 +8,18 @@ import { ErrIdempotencyConfiguration } from './errors.js'
 export interface IdempotencyOptions {
   /** How long a completed record is replayed. */
   ttl: Duration
-  /** How long a lease lasts once it stops being renewed. The heartbeat renews it every third of it. */
+  /** How long a lease lasts once it stops being renewed. */
   lockTTL: Duration
   /** How long after the claim renewals, and completion retries, stop. */
   maxLockHold: Duration
   /** The wait carried by `ErrIdempotencyInFlight`, and by HTTP's `Retry-After`. */
   retryAfter: Duration
-  /** The bound on each store call. Below a third of `lockTTL`, so a renewal always lands before the lease lapses. */
+  /** The bound on each store call, below a third of `lockTTL`. */
   storeTimeout: Duration
   /** Larger outcomes are not stored: a duplicate is told the outcome is unavailable. */
   maxOutcomeSize: ByteSize
 }
 
-/** Frozen: shared by every service, so no importer can change what another is built with. */
 export const DEFAULT_IDEMPOTENCY_OPTIONS: Readonly<IdempotencyOptions> = Object.freeze({
   ttl: 24 * Hour,
   lockTTL: 30 * Second,
@@ -45,16 +44,13 @@ export interface IdempotencyConfig {
 
 const DURATIONS = ['ttl', 'lockTTL', 'maxLockHold', 'retryAfter', 'storeTimeout'] as const
 
-/**
- * The longest wait a timer takes: Node fires one set beyond it after 1 ms. `fetchy`'s `MAX_TIMER_DELAY` holds the same
- * limit; idempotency depends on neither it nor http.
- */
+/** The longest wait a timer takes: Node fires one set beyond it after 1 ms. */
 export const MAX_TIMER_DELAY: Duration = 2_147_483_647 * Millisecond
 
 // The options a timer waits on: the heartbeat (a third of lockTTL), the hold deadline and every store call.
 const TIMED = ['lockTTL', 'maxLockHold', 'storeTimeout'] as const
 
-/** `partial` over `base`, validated and frozen. A member of `partial` that is `undefined` keeps the `base` value. */
+/** `partial` over `base`, validated and frozen. */
 export function resolveIdempotencyOptions(
   partial: Partial<IdempotencyOptions>,
   base: Readonly<IdempotencyOptions>,

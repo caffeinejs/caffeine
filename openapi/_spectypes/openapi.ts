@@ -12,21 +12,12 @@ import type {
 } from '../spec/spec.js'
 
 /**
- * A specification object carried through the tree untouched, typed as the specification's own shape.
- *
- * These are OpenAPI's shapes, not ours: numerous, versioned by the specification, and already validated
- * against the document as a whole at boot. A hand-maintained partial mirror here would reject fields that
- * are perfectly legal, and `Value.Clean` strips whatever a schema does not name, so a mirror would silently
- * drop them rather than complain.
+ * A specification object typed `T` and otherwise unchecked, since a partial schema would drop the fields it does not
+ * name.
  */
 const specObject = <T>() => $t.Unsafe<T>($t.Record($t.String(), $t.Unknown()))
 
-/**
- * The schema of the OpenAPI configuration block, satisfying {@link OpenAPIConfig}. Hand the node to
- * `openapi((o, { config }) => o.config(...))`.
- *
- * Nothing is defaulted here: the feature owns its defaults.
- */
+/** The schema of the OpenAPI configuration block, satisfying {@link OpenAPIConfig}. */
 export const OpenAPIConfigSchema = $t.Object({
   routes: $t.Optional(
     $t.Object({

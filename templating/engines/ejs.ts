@@ -5,10 +5,7 @@ export interface EJSModule {
   compile(template: string, options?: object): (data?: Record<string, unknown>) => string | Promise<string>
 }
 
-/**
- * Handed to `ejs.compile`, such as `{ async: true }`. `filename` is always the loaded template's, and EJS resolves
- * `include()` against it, from disk.
- */
+/** Handed to `ejs.compile`, such as `{ async: true }`. */
 export type EJSEngineOptions = object
 
 /** Compiles `.ejs` sources with the given EJS module. */

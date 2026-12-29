@@ -23,13 +23,9 @@ interface TsconfigOptions {
 const MAX_EXTENDS_DEPTH = 20
 
 /**
- * Builds a resolver for a project's tsconfig `paths` aliases, so the module graph generator can
- * follow an aliased import to the file it names.
+ * Builds a resolver for the `paths` aliases of a tsconfig, or `undefined` when it does not exist or has none.
  *
- * Returns undefined when `tsconfigPath` does not exist — alias resolution is opt-in by the file's
- * presence, not a required part of every project.
- *
- * @throws Error when an existing tsconfig cannot be parsed, or its `extends` chain cycles
+ * @throws Error when an existing tsconfig cannot be parsed, or its `extends` chain cycles.
  */
 export async function buildAliasResolver(tsconfigPath: string): Promise<AliasResolver | undefined> {
   if (!(await Bun.file(tsconfigPath).exists())) {

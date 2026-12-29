@@ -9,81 +9,35 @@ import { type AnyClass } from './types.js'
 export const kAspectLabel = Symbol('@caffeinejs/di:aspect')
 export const kAspectPointcuts = Symbol('@caffeinejs/di:aspect-pointcuts')
 
-/**
- * Predicate that decides whether a method should be intercepted.
- * Evaluated once per method at weave time — not on every call.
- */
+/** Decides whether a method is intercepted. It is not asked on each call. */
 export type PointcutMethodPredicate = (member: string | symbol, descriptor: BindingDescriptor, cls: AnyClass) => boolean
 
-/**
- * Predicate that decides whether a class binding should be intercepted.
- * Evaluated once per class at weave time — not on every instance creation.
- */
+/** Decides whether a bound class is intercepted. It is not asked for each instance. */
 export type PointcutClassPredicate = (descriptor: BindingDescriptor, cls: AnyClass) => boolean
 
-/**
- * Describes the execution context for a single intercepted method invocation.
- * Passed to every {@link MethodAspect} hook.
- */
+/** One call of an intercepted method, as the hooks of a {@link MethodAspect} see it. */
 export interface JoinPoint<T = unknown> {
-  /**
-   * Name of the intercepted method.
-   */
   readonly methodName: string | symbol
 
-  /**
-   * The target instance on which the method is being invoked.
-   */
+  /** The instance the method was called on. */
   readonly target: T
 
-  /**
-   * The class constructor for the intercepted instance.
-   * Use with `reflect.get(jp.ctor, annotation)` or `reflect.get(jp.ctor, annotation, jp.methodName)`
-   * to read annotation values from within a hook.
-   */
+  /** The class of `target`, to read annotations from: `reflect.get(jp.ctor, annotation, jp.methodName)`. */
   readonly ctor: abstract new (...args: any[]) => T
 
-  /**
-   * Current argument list.
-   * Note that the `before` hook may mutate this array to change args.
-   */
+  /** The arguments of the call. A `before` hook may change them. */
   args: unknown[]
 
   /**
-   * Calls the next interceptor in the chain, or the original method if last.
-   * Available in `before` and `around` {@link MethodAspect} hooks.
+   * Runs the rest of the chain, with `args` unless it is given others, and returns the result. An `around` hook that
+   * does not call it skips the method.
    */
   proceed(...args: unknown[]): unknown
 }
 
 /**
- * MethodAspect represents an AOP aspect.
- * Implement one or more hooks to intercept method invocations on the target class (or classes).
- *
- * Aspects are container-managed **singletons**.
- * Use {@link Provider} and $i.provide() to inject dependencies with different scopes.
- *
- * Execution order per invocation:
- * 1. `before`.
- * 2. `around` (controls whether `proceed()` is called) — or automatic proceed if absent.
- * 3. `afterReturn` on success — always receives the resolved value, never a raw Promise.
- * 4. `afterThrow` on error.
- * 5. `after` always. It works as a final catch-all handler.
- *
- * An advised method runs with the instance itself as `this`, so its private members (`#field`) work. An instance that
- * takes no new property, such as a frozen one, is wrapped in a proxy instead: its methods run with the proxy as
- * `this`, and a private member refuses it.
- *
- * Only methods are advised. Weaving reads no member, so it runs no getter, and a function a getter returns is not
- * advised. A method the class declares is looked up on each call, so a later change to it, such as a spy on the
- * prototype, reaches the call. An own method that is neither writable nor configurable cannot be advised: resolving
- * its instance fails with {@link ErrInvalidAspect}.
- *
- * An instance is woven once, by the first container that resolves it: another container that resolves the same object
- * runs the first container's aspects, not its own.
- *
- * An instance created after its aspect was reset runs the aspect the reset built; one created before keeps the aspect
- * it was woven with.
+ * Hooks around the methods a {@link Pointcut} selects; an aspect is a singleton. An `afterThrow` hook that returns
+ * swallows the error, and the call gives `undefined`: throw from it to keep the failure.
  */
 export interface MethodAspect<T = unknown> {
   before?(joinPoint: JoinPoint<T>): void | Promise<void>
@@ -93,10 +47,7 @@ export interface MethodAspect<T = unknown> {
   after?(joinPoint: JoinPoint<T>, result: unknown, error: Error | undefined): void | Promise<void>
 }
 
-/**
- * Describes which class(es) and methods an aspect should intercept.
- * Created via `$aop.*` helper functions.
- */
+/** Which classes and methods an aspect intercepts, built with {@link $aop}. */
 export interface Pointcut {
   target: Function | PointcutClassPredicate
   methods: Set<string | symbol> | PointcutMethodPredicate | null
@@ -109,11 +60,7 @@ interface WeavingEntry {
   seq: number
 }
 
-/**
- * Builds a map from constructor to a PostResolutionInterceptor that weaves aspects onto the
- * resolved instance. Only targeted bindings receive an interceptor — untargeted bindings have
- * zero overhead.
- */
+/** Builds the interceptor that weaves the aspects into an instance, for each class an aspect targets. */
 export function buildAOPInterceptors(
   container: Container,
   weavingMap: Map<Function, WeavingEntry[]> = buildWeavingMap(container),
@@ -598,13 +545,7 @@ function methodHasSuffix(suffix: string): PointcutMethodPredicate {
   return methodName => typeof methodName === 'string' && methodName.endsWith(suffix)
 }
 
-/**
- * Selects what an annotation covers: every method annotated with it, and every method of a class
- * annotated with it at class level.
- *
- * A method counts when `reflect.effective` finds a value for it, so the annotation's `inherit` rule
- * decides whether a declaration on a base class counts.
- */
+/** Selects every method annotated with `annotation`, and every method of a class annotated with it. */
 function annotatedWith(annotation: symbol | Annotation<unknown, never>): Pointcut {
   return pointcut(
     (_descriptor, cls) => isAnnotated(cls, annotation),

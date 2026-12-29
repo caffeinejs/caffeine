@@ -20,11 +20,8 @@ import type { Context, ServerShared } from './context.js'
 import type { RouteStore } from './server.js'
 
 /**
- * Answers `err` on `ctx` in the order the handlers resolve it: the route's `@CatchWith`, the group's
- * `@CatchWith`, the group's own handler, the global handlers, then the default problem. A throw from a scoped stage
- * goes on to the global handlers; a throw from those is logged and answered with the default problem for it.
- *
- * `true` when the route's or the group's own handling answered: the global handlers were not asked.
+ * Answers `err` on `ctx` with the application's handlers or the default problem: `true` when the route's or the group's
+ * own handling answered.
  */
 export function answerError(
   shared: ServerShared,
@@ -74,7 +71,7 @@ function scoped(ctx: Context, store: RouteStore, err: Error): boolean | PromiseL
   )
 }
 
-/** The application-wide handlers, then the default problem. */
+/** Answers `err` with the application-wide handlers, or with the default problem when none takes it. */
 function global(shared: ServerShared, ctx: Context, err: Error): void | Promise<void> {
   const handler = shared.errors.provide(err)
 
@@ -85,10 +82,7 @@ function global(shared: ServerShared, ctx: Context, err: Error): void | Promise<
   defaultProblem(shared, ctx, err)
 }
 
-/**
- * The problem nothing else answered `err` with: an `ErrHTTP`'s own, a public message, the message of a 4xx that exposes
- * it, or a 500 that says nothing of its cause.
- */
+/** Answers `err` with a problem that shows only what was written for the client. */
 export function defaultProblem(shared: ServerShared, ctx: Context, err: Error): void {
   const log = shared.logger
 
@@ -166,7 +160,7 @@ export function defaultProblem(shared: ServerShared, ctx: Context, err: Error): 
   sendProblem(shared, ctx, newProblem({ status: 500, code: 'ERR_INTERNAL' }), err)
 }
 
-/** Answers with `problem`, in the format the request asks for, so the response varies on Accept. */
+/** Answers with `problem`, in the format the request asks for. */
 export function sendProblem(shared: ServerShared, ctx: Context, problem: Problem, err?: Error): void {
   const { contentType, body } = shared.encodeProblem(ctx.req.header('accept'), ctx, problem, shared.logger, err)
 

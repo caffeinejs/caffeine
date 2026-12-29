@@ -19,10 +19,7 @@ export interface Installation {
   compiledBinary: string
 }
 
-/**
- * Installs `@caffeinejs/cli` under `dir/node_modules`, with `sh` scripts standing in for the binary: `platform` in
- * the package for this platform, and `compiled` beside the modules, where a clone of the repository compiles it.
- */
+/** Installs `@caffeinejs/cli` under `dir/node_modules`, with `sh` scripts standing in for the binary. */
 export async function install(
   dir: string,
   scripts: { platform?: string; compiled?: string } = {},

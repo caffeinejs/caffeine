@@ -14,13 +14,8 @@ import type { DeclaredRoute, JoinPath, MergeDeps, RouteHandler } from './types.j
 import { varsSteps, type AddedVars, type MergeVars, type VarsArgs, type VarsFunction, type VarsResult } from './vars.js'
 
 /**
- * One route, mid-declaration.
- *
- * Opened by a verb method on a {@link Router} and closed by {@link handler}, which returns the group so the next
- * route can be chained off it. Every call re-types the chain: a `schema` narrows the context, an `inject` widens
- * the dependencies, and the handler is checked against both.
- *
- * Its `on…` methods cover this route alone, after its routers' hooks.
+ * One route, mid-declaration: opened by a verb method of a {@link Router} and closed by {@link handler}. Its `on…`
+ * methods add hooks that cover this route alone.
  */
 export class RouteChain<
   S extends RouteValidationSchema,
@@ -45,29 +40,17 @@ export class RouteChain<
     this.#state = state
   }
 
-  /**
-   * Declares what the route validates, and with it what the handler's context is typed as.
-   *
-   * Same contract as `@Schema`: each slot is compiled once, at registration, and the server's schema
-   * compiler does the request-time work.
-   */
+  /** Declares what the route validates, and with it the type of the handler's context. */
   schema<S2 extends RouteValidationSchema>(schema: S2): RouteChain<S2, P, D, V, C, GD, GP, M, R, H, GV, GH> {
     this.#state.builder.schema(schema)
     return this as unknown as RouteChain<S2, P, D, V, C, GD, GP, M, R, H, GV, GH>
   }
 
   /**
-   * Declares the dependencies handed to the handler as its second argument, keyed by the name the handler reads
-   * them under. Values are container keys or any `$i` helper, and the handler's `deps` is typed from them.
+   * Declares the dependencies handed to the handler as its second argument: container keys or `$i` helpers. They add to
+   * what the enclosing groups injected, and replace what has the same name.
    *
-   * Merged over whatever the enclosing groups injected, so a route may take a group's name for a different
-   * binding.
-   *
-   * A function is handed `$i`, so a route reaching for `optional`, `allOf`, `provide` or `config` does not have to
-   * import it. Both forms produce the same dependencies and type the handler the same way, but only the function
-   * form types `$i.config`: the `$i` imported for the object form cannot know which application it is in, so a
-   * selector there reads `unknown` unless the call names the type itself.
-   *
+   * @example
    * ```ts
    * pets.get('/:id').inject($i => ({ tracer: $i.provide(Tracer) }))
    * ```
@@ -87,10 +70,14 @@ export class RouteChain<
   }
 
   /**
-   * Adds to `ctx.vars` what `fn` returns, for this route alone, after what its routers add. See {@link Router.vars}.
+   * Adds to `ctx.vars` what `fn` returns, for this route alone. See {@link Router.vars}.
    *
+   * @example
    * ```ts
-   * pets.get('/:id').vars(ctx => ({ locale: ctx.req.header('accept-language') ?? 'en' })).handler(ctx => ctx.vars.locale)
+   * pets
+   *   .get('/:id')
+   *   .vars(ctx => ({ locale: ctx.req.header('accept-language') ?? 'en' }))
+   *   .handler(ctx => ctx.vars.locale)
    * ```
    */
   vars<O extends VarsResult>(
@@ -113,8 +100,8 @@ export class RouteChain<
   }
 
   /**
-   * Adds an authorization declaration to the route, on top of what its router declared. Calling it again adds
-   * another rather than replacing the first. With no options, asks for the application's default policy.
+   * Adds an authorization declaration to the route, on top of what its router declared. With no options, it asks for
+   * the application's default policy.
    */
   authorize(options: RouteAuthzOptions = {}): this {
     this.#state.builder.authorize(options)
@@ -123,7 +110,7 @@ export class RouteChain<
 
   /**
    * Adds guards to this route: container keys of a `Guard`, or functions handed the context and what `inject(...)`
-   * declared before them. They run after its routers' guards.
+   * declared before them. They run before the request is validated.
    */
   guards(guards: readonly GuardRef<V, C, D>[]): this {
     this.#state.builder.guards(toRouteGuards(guards, this.#state.injection))
@@ -156,14 +143,8 @@ export class RouteChain<
   }
 
   /**
-   * Hands the handler the raw request body, unparsed whatever its content type, held to the route's `bodyLimit` or the
-   * server's. It is `undefined` for a request that carries neither a body nor a Content-Type.
-   *
-   * `'buffer'` reads it whole: a longer body is refused with a 413 before the handler runs. The bytes are a `Buffer`
-   * for a request a socket brought to `node()`, and a `Uint8Array` otherwise, from `request()` too.
-   *
-   * `'stream'` leaves it unread: a body declaring a longer Content-Length is refused with a 413 before the handler
-   * runs, and one declaring none fails the stream with a 413 as it passes the limit.
+   * Hands the handler the raw request body, unparsed whatever its content type and held to the body limit. `'buffer'`
+   * reads it whole before the handler runs, and `'stream'` leaves it unread.
    */
   body(mode: BodyMode): this {
     this.#state.builder.bodyAs(mode)
@@ -181,10 +162,9 @@ export class RouteChain<
   }
 
   /**
-   * Sets this route's options: its own keys replace its routers', except a Map, which merges by key, and within the
-   * route objects merge key by key, in the order written. A function runs while routes compile, handed the setup
-   * context and its start-up configuration.
+   * Sets this route's options, which take precedence over those of its routers.
    *
+   * @example
    * ```ts
    * pets.post('/import').config({ cors: false }, { csrf: { exempt: true } })
    * ```
@@ -196,11 +176,9 @@ export class RouteChain<
 
   /**
    * Describes the route to a reader of the application's routes, such as a generated document. A later call replaces
-   * the fields it sets and keeps the others. Settings a plugin acts on go through {@link config} instead.
+   * the fields it sets and keeps the others.
    *
-   * A function runs once at start-up, handed what this route's earlier calls set and the start-up configuration. It
-   * clears a field by assigning `undefined`, which a plain object does not.
-   *
+   * @example
    * ```ts
    * pets.get('/:id').detail({ summary: 'Get a pet', operationId: 'getPet' })
    * ```
@@ -215,14 +193,8 @@ export class RouteChain<
   }
 
   /**
-   * Sets the function the route calls, closing the chain and returning the group.
-   *
-   * The handler takes the context first and the injected dependencies second — `undefined` when neither the route
-   * nor any group above it injected anything.
-   *
-   * The group comes back carrying this route in its type, which is what `RoutesOf` reads back. Chaining the next
-   * route off it accumulates the router's whole surface; keeping the returned values as separate variables and
-   * combining them with `blend` arrives at the same type.
+   * Sets the function the route calls, closing the chain and returning the router. It takes the context first, then the
+   * injected dependencies, `undefined` when there are none.
    */
   handler<O>(
     fn: RouteHandler<S, JoinPath<GP, P>, V, C, D, O>,

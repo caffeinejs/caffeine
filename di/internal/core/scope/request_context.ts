@@ -37,16 +37,7 @@ export class RequestScopeContext {
     this._destroys = this._destroys?.filter(entry => entry.id !== id)
   }
 
-  /**
-   * Destroys every instance the request produced, in reverse creation order, one at a time.
-   *
-   * Sequential because a dependency must outlive the hook of whatever depends on it, and an instance reached
-   * through more than one binding is destroyed once. A hook that throws does not stop the rest; the failures
-   * surface together as an `AggregateError`.
-   *
-   * Returns `undefined`, having run nothing, when no hook was registered or the context is already destroyed; a
-   * promise otherwise.
-   */
+  /** Destroys every instance the request produced, returning `undefined` when no hook has to run. */
   destroy(): void | Promise<void> {
     if (this._destroyed) {
       return
@@ -68,6 +59,7 @@ export class RequestScopeContext {
     const errors: unknown[] = []
 
     try {
+      // In reverse creation order and one at a time: a dependency must outlive the hook of whatever depends on it.
       for (let i = registered.length - 1; i >= 0; i--) {
         const { instance, destroy } = registered[i]
 

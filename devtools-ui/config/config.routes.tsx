@@ -5,10 +5,7 @@ import { kConfig } from '../app.config.js'
 import { Badge, Table, display } from '../shared/components/index.js'
 import { page } from '../shared/layout/index.js'
 
-/**
- * The configuration: every value's path and origin, the values themselves when the devtools show them, and the
- * sources. A path opens every layer that set it.
- */
+/** Every configuration value with its origin, the sources, and a page per value for the layers that set it. */
 export const configRouter = new Router('/config')
   .inject({ api: DevToolsAPI, config: kConfig })
   .get('/', async (_ctx, { api, config }) => {

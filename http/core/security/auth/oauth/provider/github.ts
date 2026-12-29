@@ -14,16 +14,11 @@ export const GITHUB_ENDPOINTS = {
 
 export interface GithubPresetOptions {
   /**
-   * Fetches the user's verified primary email from `/user/emails`.
-   *
-   * GitHub returns `email: null` from `/user` unless the user made it public, so without this
-   * a GitHub sign-in usually yields no email at all. Off by default: it costs an extra request
-   * and needs the `user:email` scope.
-   *
-   * An `enrichUserInfo` of the application's own still runs, after this one, with the email filled in.
+   * Fetches the user's verified primary email when their profile shows none, off by default; scopes you set yourself
+   * must then include `user:email`.
    */
   includeEmail?: boolean
-  /** Sent on every GitHub API call. GitHub rejects requests without one. */
+  /** Sent as `User-Agent` on every GitHub call, `'caffeinejs'` by default. */
   userAgent?: string
 }
 
@@ -32,18 +27,7 @@ type GithubInput = Omit<
   'authorizationEndpoint' | 'tokenEndpoint' | 'userInfoEndpoint' | 'subjectClaim'
 >
 
-/**
- * Configures a GitHub sign-in.
- *
- * GitHub speaks OAuth 2.0, not OpenID Connect — no discovery document, no `id_token`, no JWKS
- * — which is why it needs this strategy rather than the OIDC one. Everything encoded here is
- * a way the flow otherwise fails quietly:
- *
- * - `Accept: application/json` on the token request; GitHub answers form-encoded without it.
- * - A `User-Agent` on API calls; GitHub returns 403 without one.
- * - `subjectClaim: 'id'`, because `login` is renameable and so cannot identify a user.
- * - PKCE stays on: GitHub supports S256 and rejects `plain`.
- */
+/** Completes the options of a GitHub sign-in with its endpoints, scopes and claims. */
 export function githubOAuth2Preset(opts: GithubInput & GithubPresetOptions): OAuth2AuthenticationOptions {
   const { includeEmail, userAgent = 'caffeinejs', ...rest } = opts
 
@@ -112,12 +96,7 @@ interface GithubEmail {
   verified: boolean
 }
 
-/**
- * Returns the verified primary email, or undefined.
- *
- * Unverified addresses are ignored: GitHub lets an account hold an address it has not proven
- * ownership of, and treating one as identity would let a user claim someone else's email.
- */
+/** The verified primary email, or `undefined` when there is none or it could not be fetched. */
 async function fetchPrimaryEmail(
   tokens: RemoteAuthenticationTokens,
   userAgent: string,
@@ -151,5 +130,6 @@ async function fetchPrimaryEmail(
   }
 
   const emails = (await response.json().catch(() => [])) as GithubEmail[]
+  // An unverified address is ignored: it would let a user claim someone else's email.
   return Array.isArray(emails) ? emails.find(e => e.primary && e.verified)?.email : undefined
 }

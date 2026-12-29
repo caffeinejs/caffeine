@@ -8,51 +8,28 @@ import type { Annotation } from './reflect.js'
 
 declare const kInjectionResult: unique symbol
 
-/**
- * Marks a value as an injection descriptor rather than a plain object.
- *
- * Stamped by {@link encode}, which every helper in this module returns through, and read by both the type level
- * ({@link InjectedField}) and the runtime ({@link isDescriptor}) — so the two cannot disagree about what a value in
- * an object spec is. Non-enumerable, so it never shows up as data.
- */
+/** Marks a value as an injection descriptor rather than a nested spec. {@link defineInjection} sets it. */
 export const kInjectionDescriptor: unique symbol = Symbol('@caffeinejs/di:injection-descriptor')
 
 /**
- * InjectionDescriptor describes an injection for a component dependency.
- *
- * `T` is the **resolved** value (what the consumer receives), not necessarily the
- * lookup key. Helpers such as `$i.optional` and `$i.allOf` encode that
- * result in `T` (`U | undefined`, `U[]`, {@link Provider}, and so on).
+ * What to look up for an injection, and the resolvers it goes through. `T` is the value the consumer receives, not the
+ * one of the key.
  */
 export type InjectionDescriptor<T = unknown> = {
-  /**
-   * The key of the desired dependency.
-   * The lookup token is independent of {@link T} when a helper wraps the result
-   * (optional, allOf, provide, …).
-   */
   key?: InjectionToken<any>
 
-  /**
-   * Asks for every binding carrying this label. Read only without a `key`.
-   */
+  /** Asks for the bindings that carry this label. Read only without a `key`. */
   label?: symbol
 
-  /**
-   * Asks for every binding whose class carries this annotation. Read only without a `key` or a `label`.
-   */
+  /** Asks for the bindings whose class carries this annotation. Read only without a `key` or a `label`. */
   annotation?: symbol | Annotation<unknown, never>
 
-  /**
-   * Whether the dependency is optional.
-   */
+  /** Whether the dependency may be missing. */
   optional?: boolean
 
   /**
-   * The resolvers of this injection, built-in and custom, in the order they were declared: the first is the outermost.
-   *
-   * The one deciding what the injection resolves to always runs last, wherever it is declared — which is why
-   * `provide(ordered(key))` and `ordered(provide(key))` mean the same thing. With none, the injection resolves to the
-   * one binding of its key, or to every binding carrying its label or annotation.
+   * The resolvers the injection goes through, the first one outermost. The one that decides the value runs last,
+   * wherever it is declared.
    */
   resolvers?: readonly InjectionResolverRef[]
 
@@ -67,48 +44,26 @@ export type InjectionResolverRef = {
   args?: unknown
 }
 
-/**
- * ObjectInjections describes how an object should be injected.
- */
+/** The parsed form of an {@link ObjectInjectionSpec}. */
 export interface ObjectInjections {
   children: Record<string | symbol, ObjectInjection>
 }
 
-/**
- * ObjectInjection describes an injection for a property of an object.
- */
+/** One property of an {@link ObjectInjections}. */
 export type ObjectInjection = InjectionDescriptor | ObjectInjections
 
-/**
- * Injection describes a dependency injection.
- * Can be expressed by simple providing the key of the dependency, or for more complex cases, by providing an {@link InjectionDescriptor}.
- * Prefer to use the injection functions available in this module to create injections.
- *
- * @example
- * ```ts
- * @Injectable([UserRepository, optional(Notifier), allOf(Validator)])
- * class UserService {
- *   constructor(readonly repository: UserRepository, readonly notifier: Notifier, readonly validators: Validator[]) {}
- * }
- * ```
- */
+/** A dependency: a key, or what an `$i` helper returns. */
 export type Injection<T = unknown> = InjectionToken<T> | InjectionDescriptor<T>
 
-/**
- * Helper return type: an {@link InjectionDescriptor} branded with its resolved value `T`.
- *
- * The brand itself stays module-private, so {@link defineInjection} is the only way to produce one.
- */
+/** What an `$i` helper returns. A helper for a custom resolver makes one with {@link defineInjection}. */
 export type InjectionResult<T> = InjectionDescriptor<T> & {
   readonly [kInjectionResult]: T
   readonly [kInjectionDescriptor]: true
 }
 
 /**
- * One injection per constructor (or factory) parameter, in order.
- *
- * Tokens and `$i` helpers only — a hand-written `{ key }` descriptor is not in this list at the type level.
- * `$i.optional(X)` matches `X | undefined`, not a required `X`.
+ * One injection per parameter, in order: a token, or what an `$i` helper returns. `$i.optional(X)` fits only a
+ * parameter that accepts `undefined`.
  */
 export type InjectionsFor<A extends readonly unknown[]> = {
   [K in keyof A]: InjectionToken<A[K]> | InjectionResult<A[K]>
@@ -128,37 +83,19 @@ export type ResolveInjection<I> =
         : never
 
 /**
- * What `T` becomes once it is collected under a multi-binding injection.
- *
- * A {@link Provider} keeps its wrapper on the outside: `$i.allOf($i.provide(key))` resolves to one provider whose
- * `get()` returns the whole array, because the runtime dispatches the multiple flag inside the provider resolver
- * rather than around it.
+ * What `T` becomes once it is collected: a {@link Provider} stays on the outside, and its `get()` returns the array.
  */
 type CollectedInjection<T> = T extends Provider<infer U> ? Provider<U[]> : T[]
 
-/**
- * What `T` becomes once its injection is marked optional.
- *
- * A {@link Provider} is always delivered, so the absence moves inside the wrapper: `$i.optional($i.provide(key))`
- * resolves to a provider whose `get()` returns `undefined` while the dependency is unregistered.
- */
+/** What `T` becomes once it is optional: a {@link Provider} stays, and its `get()` may return `undefined`. */
 type OptionalInjection<T> = T extends Provider<infer U> ? Provider<U | undefined> : T | undefined
 
-/**
- * Authoring shape for `$i.object`: property values are tokens, descriptors,
- * or nested specs. Matches runtime object-spec parsing.
- */
+/** What `$i.object` takes: each property is a token, what an `$i` helper returns, or a nested spec. */
 export type ObjectInjectionSpec = {
   [prop: string | symbol]: InjectionToken<any> | InjectionResult<any> | ObjectInjectionSpec
 }
 
-/**
- * Instance bag inferred from an {@link ObjectInjectionSpec}.
- *
- * Tokens resolve to their instance type; anything carrying {@link kInjectionDescriptor} resolves to the type that
- * helper produces; every other object recurses as a nested bag. A descriptor therefore has to come from an `$i`
- * helper — a hand-written `{ key: … }` literal is a nested bag, here and at run time alike.
- */
+/** The object `$i.object` injects for the spec `S`. */
 export type InjectedOf<S> = { [K in keyof S]: InjectedField<S[K]> }
 
 /**
@@ -182,12 +119,7 @@ function selectsMembers({ key, label, annotation }: InjectionDescriptor<any>): b
   return (key === undefined || key === null) && (label !== undefined || annotation !== undefined)
 }
 
-/**
- * Whether the descriptor resolves to a collection rather than to one instance.
- *
- * Both the cycle check and the ambiguity check need this: a key with several bindings is only ambiguous for an
- * injection that wanted exactly one of them.
- */
+/** Whether the descriptor resolves to a collection rather than to one instance. */
 export function collectsMany(descriptor: InjectionDescriptor<any>): boolean {
   return (
     selectsMembers(descriptor) ||
@@ -207,14 +139,8 @@ function encode<T>(descriptor: InjectionDescriptor<any>): InjectionResult<T> {
 }
 
 /**
- * Brands a descriptor as an injection resolving to `T`.
- *
- * A package that binds its own resolver with `bindResolver` builds its helper's return value here, so the
- * result is accepted wherever the `$i` helpers are: `@Injectable`, `@Inject`, {@link InjectionHelpers.optional},
- * {@link InjectionHelpers.provide} and an object spec all require the mark, and a hand-written literal is a
- * nested bag rather than an injection.
- *
- * @param descriptor - The key, resolvers and flags the injection resolves through.
+ * Marks a descriptor as an injection that resolves to `T`. A helper for a resolver bound with `bindResolver` returns
+ * it, so that it is accepted wherever the `$i` helpers are.
  *
  * @example
  * ```ts
@@ -239,35 +165,7 @@ type InjectedField<V> =
         ? InjectedOf<V>
         : never
 
-/**
- * allOf creates an injection descriptor that injects all bindings associated with given key.
- *
- * @param keyOrDescriptor - The key or descriptor to inject all bindings for.
- *
- * @example
- * ```ts
- * abstract class Validator {
- *   abstract validate(value: unknown): string
- * }
- *
- * class ValidatorA extends Validator {
- *   validate(value: unknown): string {
- *     return 'A'
- *   }
- * }
- *
- * class ValidatorB extends Validator {
- *   validate(value: unknown): string {
- *     return 'B'
- *   }
- * }
- *
- * @Injectable([$i.allOf(Validator)])
- * class Pipeline {
- *   constructor(readonly validators: Validator[]) {}
- * }
- * ```
- */
+/** Injects the bindings of a key as an array, empty when there is none. */
 function allOf<K extends InjectionToken<any> | InjectionResult<any>>(
   keyOrDescriptor: K,
 ): InjectionResult<CollectedInjection<ResolveInjection<K>>> {
@@ -304,31 +202,8 @@ function allOf<K extends InjectionToken<any> | InjectionResult<any>>(
 }
 
 /**
- * ordered creates an injection descriptor that injects all bindings associated with the given key,
- * sorted by their configured {@link Order} value (ascending). Bindings without an order are placed last,
- * preserving their original registration order among themselves.
- *
- * @param keyOrDescriptor - The key or descriptor to inject all ordered bindings for.
- *
- * @example
- * ```ts
- * abstract class Handler {
- *   abstract handle(): void
- * }
- *
- * @Order(1)
- * @Injectable()
- * class AuthHandler extends Handler { ... }
- *
- * @Order(2)
- * @Injectable()
- * class LogHandler extends Handler { ... }
- *
- * @Injectable([$i.ordered(Handler)])
- * class Pipeline {
- *   constructor(readonly handlers: Handler[]) {} // [AuthHandler, LogHandler]
- * }
- * ```
+ * Injects the bindings of a key as an array sorted by `@Order`: the lowest comes first, and those without an order
+ * last.
  */
 function ordered<K extends InjectionToken<any> | InjectionResult<any>>(
   keyOrDescriptor: K,
@@ -367,35 +242,7 @@ function ordered<K extends InjectionToken<any> | InjectionResult<any>>(
   })
 }
 
-/**
- * mapped creates an injection descriptor that injects multiple bindings associated with given key
- * into a map, where the map key is the binding name and the value is the instance.
- *
- * @param keyOrDescriptor - The key or descriptor to inject into a map.
- *
- * @example
- * ```ts
- * interface Movie {}
- *
- * const kMovie = token<Movie>('movie')
- *
- * @Injectable(kMovie)
- * @Named('horror')
- * class Horror implements Movie {}
- *
- * @Injectable(kMovie)
- * @Named('comedy')
- * class Comedy implements Movie {}
- *
- * @Injectable([$i.mapped(kMovie)])
- * class MovieService {
- *   constructor(readonly movies: Map<string, Movie>) {}
- * }
- *
- * movieService.movies => [['horror', Horror], ['comedy', Comedy]]
- *
- * ```
- */
+/** Injects the named bindings of a key as a `Map`, by name. */
 function mapped<K extends InjectionToken<any>>(key: K): InjectionResult<Map<string, ResolveInjection<K>>> {
   if (key == null) {
     throw new ErrMissingInjectionKey(
@@ -412,29 +259,7 @@ function mapped<K extends InjectionToken<any>>(key: K): InjectionResult<Map<stri
   return encode({ key, resolvers: [{ name: BuiltInResolvers.MAP }] })
 }
 
-/**
- * labeled creates an injection descriptor that injects every binding carrying the given label, sorted by their
- * configured {@link Order} value and then by registration, as {@link ordered} does.
- *
- * The component asking for them is left out, and nothing to inject gives an empty array. A label carries no type, so
- * the compiler cannot check that what carries it is a `T`.
- *
- * @param label - The label given with `@Label` or `.labels()`.
- *
- * @example
- * ```ts
- * const kJob = Symbol('job')
- *
- * @Label(kJob)
- * @Injectable()
- * class Cleanup implements Job {}
- *
- * @Injectable([$i.labeled<Job>(kJob)])
- * class JobRunner {
- *   constructor(readonly jobs: Job[]) {}
- * }
- * ```
- */
+/** Injects the bindings that carry `label`, sorted by `@Order`; nothing checks that they are a `T`. */
 function labeled<T = unknown>(label: symbol): InjectionResult<T[]> {
   if (label == null) {
     throw new ErrMissingInjectionKey(
@@ -449,30 +274,8 @@ function labeled<T = unknown>(label: symbol): InjectionResult<T[]> {
 }
 
 /**
- * annotated creates an injection descriptor that injects every component whose class carries the given annotation, on
- * the class or on any member, sorted by their configured {@link Order} value and then by registration.
- *
- * Only a binding with a class can match: one made with `toValue`, with `toFactory` or with `@Provides` under a token
- * has none. The component asking for them is left out, and nothing to inject gives an empty array. An annotation says
- * nothing about the class carrying it, so the compiler cannot check that it is a `T`.
- *
- * @param annotation - The annotation, or the symbol it was written under.
- *
- * @example
- * ```ts
- * const Cron = createAnnotation<string>()
- *
- * @Injectable()
- * class Reports {
- *   @Cron('0 0 * * *')
- *   send(): void {}
- * }
- *
- * @Injectable([$i.annotated<object>(Cron)])
- * class Scheduler {
- *   constructor(readonly components: object[]) {}
- * }
- * ```
+ * Injects the components whose class carries `annotation`, on the class or on a member, sorted by `@Order`; nothing
+ * checks that they are a `T`.
  */
 function annotated<T = unknown>(annotation: symbol | Annotation<unknown, never>): InjectionResult<T[]> {
   if (annotation == null) {
@@ -487,40 +290,12 @@ function annotated<T = unknown>(annotation: symbol | Annotation<unknown, never>)
   return encode({ annotation, resolvers: [{ name: BuiltInResolvers.SORT }, { name: BuiltInResolvers.MANY }] })
 }
 
-/**
- * defer creates an injection descriptor that defers the resolution of the dependency.
- * This is dedicated to solve circular dependencies.
- *
- * Only the resolution is deferred: `init()` still fails when the key has no binding, or several and none is primary.
- * Wrap it with `$i.optional` when the dependency may be absent.
- *
- * @param keyFn - The function to defer the resolution of the dependency.
- *
- * @example
- * ```ts
- * @Injectable([$i.defer(() => MovieService)])
- * class MovieController {
- *   constructor(readonly movieService: MovieService) {}
- * }
- * ```
- */
+/** Injects a key that is read only when it is needed, to break a circular dependency or import. */
 function defer<K extends InjectionToken<any>>(keyFn: () => K): InjectionResult<ResolveInjection<K>> {
   return encode({ key: new DeferredCtor(keyFn), resolvers: [] })
 }
 
-/**
- * optional creates an injection descriptor that makes the dependency optional.
- *
- * @param keyOrDescriptor - The key or descriptor to make optional.
- *
- * @example
- * ```ts
- * @Injectable([$i.optional(MovieService)])
- * class MovieController {
- *   constructor(readonly movieService?: MovieService) {}
- * }
- * ```
- */
+/** Marks a dependency as optional: `init()` does not fail when it is missing. */
 function optional<K extends InjectionToken<any> | InjectionResult<any>>(
   keyOrDescriptor: K,
 ): InjectionResult<OptionalInjection<ResolveInjection<K>>> {
@@ -544,27 +319,13 @@ function optional<K extends InjectionToken<any> | InjectionResult<any>>(
 }
 
 /**
- * object creates an injection descriptor that injects an object in which the properties are injected using the provided keys.
- *
- * A property value is a key, a helper from this module, or a nested spec. Every helper works, and each is resolved
- * the way the same injection would be resolved anywhere else. Properties are lazy: each resolves through its
- * binding when it is read, which is what lets one injected object hold dependencies of differing scopes.
- *
- * A descriptor has to come from a helper. An object that is not one is a nested spec — `{ svc: { key: Service } }`
- * injects nothing and yields `{ svc: { key: Service } }`; write `{ svc: Service }`.
- *
- * @param spec - The object injection plan. The object properties are the injection keys/descriptors.
+ * Injects an object whose properties are keys, `$i` helpers or nested specs, each resolved when it is read.
  *
  * @example
  * ```ts
- * @Injectable([$i.object({
- *   movieService: MovieService,
- *   userService: $i.optional(UserService),
- *   validators: $i.ordered(Validator),
- *   region: $i.config<AppConfig>('aws.region'),
- * })])
+ * @Injectable([$i.object({ movies: MovieService, users: $i.optional(UserService) })])
  * class MovieController {
- *   constructor({ movieService, userService, validators, region }) {}
+ *   constructor(readonly deps: { movies: MovieService; users: UserService | undefined }) {}
  * }
  * ```
  */
@@ -573,20 +334,7 @@ function object<const S extends ObjectInjectionSpec>(spec: S): InjectionResult<I
 }
 
 /**
- * provide creates an injection descriptor for a dependency wrapped with {@link Provider}.
- * Injected dependencies are resolved on every get() call.
- * This allows mixing scopes.
- * For example, a provider can inject a transient dependency into a singleton component.
- *
- * @param keyOrDescriptor - The key or descriptor to provide.
- *
- * @example
- * ```ts
- * @Injectable([$i.provide(MovieService)])
- * class MovieController {
- *   constructor(readonly movieService: Provider<MovieService>) {}
- * }
- * ```
+ * Injects a {@link Provider} that resolves the dependency on every `get()`, so a singleton can use a shorter-lived one.
  */
 function provide<K extends InjectionToken<any> | InjectionResult<any>>(
   keyOrDescriptor: K,
@@ -623,80 +371,17 @@ function provide<K extends InjectionToken<any> | InjectionResult<any>>(
   return encode({ ...descriptor, resolvers: [{ name: BuiltInResolvers.PROVIDER }, ...(descriptor.resolvers ?? [])] })
 }
 
-/**
- * just creates an injection descriptor that injects a constant value.
- * Note that it accepts any value, and it does not validate undefined or null values.
- *
- * @param value - The value to inject.
- *
- * @example
- * ```ts
- * @Injectable([$i.just('Hello, world!')])
- * class HelloWorld {
- *   constructor(readonly message: string) {}
- * }
- * ```
- */
+/** Injects a constant value. */
 function just<T>(value: T): InjectionResult<T> {
   return encode({ resolvers: [{ name: BuiltInResolvers.VALUE, args: value }] })
 }
 
-/**
- * config creates an injection descriptor that injects a typed value from the values bound with
- * `bindConfig()`, using either a selector function or a dot-separated string path.
- *
- * An optional second argument sets a default value returned when the resolved value is
- * `undefined` or when no values are bound. Supplying a default prevents
- * {@link ErrNoValuesProvider} from being thrown.
- * Note that `null` is a valid value.
- *
- * @param access - Selector function or dot-path string to the desired value.
- * @param defaultValue - Default returned when the resolved value is `undefined` or no values
- *   are bound. `null` is a valid default. Pass `undefined` (or omit) for no default.
- *
- * @example
- * ```ts
- * type AppConfig = { database: { host: string; port: number } }
- *
- * di.bindConfig<AppConfig>({ database: { host: 'localhost', port: 5432 } })
- *
- * @Injectable([
- *   $i.config<AppConfig>(cfg => cfg.database.host),
- *   $i.config<AppConfig>('database.port'),
- *   $i.config<AppConfig>('database.host', 'fallback-host'),
- * ])
- * class Repository {
- *   constructor(readonly host: string, readonly port: number, readonly fallback: string) {}
- * }
- * ```
- */
 function config<T = unknown, R = any>(access: ((provider: T) => R) | string, defaultValue?: R): InjectionResult<R> {
   return encode({
     resolvers: [{ name: BuiltInResolvers.CONFIG, args: { access, defaultValue } }],
   })
 }
 
-/**
- * liveConfig creates an injection descriptor that injects a {@link Provider} of a typed value selected out of what
- * the provider bound with `bindScopedConfig()` answers, by selector function or dot-separated path.
- *
- * {@link config} reads once, when the consumer is built. This reads on every `get()`, so a singleton built once
- * still reads the value the scoped config holds now.
- *
- * @param access - Selector function or dot-path string to the desired value.
- * @param defaultValue - Returned by `get()` when the selected value is `undefined` or no provider is bound. `null`
- *   is a valid default.
- *
- * @example
- * ```ts
- * di.bindScopedConfig<AppConfig>({ get: () => store.current })
- *
- * @Injectable([$i.liveConfig<AppConfig>(cfg => cfg.limits.rps)])
- * class RateLimiter {
- *   constructor(readonly rps: Provider<number>) {}
- * }
- * ```
- */
 function liveConfig<T = unknown, R = any>(
   access: ((provider: T) => R) | string,
   defaultValue?: R,
@@ -706,12 +391,7 @@ function liveConfig<T = unknown, R = any>(
   })
 }
 
-/**
- * compose creates a composition of injection descriptors. Each function wraps the ones before it.
- *
- * @param key - The key to compose the injection descriptors for.
- * @param fns - The injection functions to compose.
- */
+/** Applies injection functions to one key, each wrapping the ones before it. */
 function compose(
   key: InjectionToken<any>,
   ...fns: Array<(key: InjectionToken<any>) => InjectionDescriptor<any>>
@@ -760,13 +440,7 @@ function parseObjectSpec(spec: ObjectInjectionSpec): ObjectInjections {
   return { children }
 }
 
-/**
- * The injection helpers `$i` exposes, parameterised by what `config` selects from.
- *
- * `C` names the values a selector reads, so an API that hands `$i` to a callback can bind it — a parameter typed
- * `InjectionHelpers<AppConfig>` types `i.config(c => c.database.host)` without the call naming the type again. An
- * explicit type argument still wins, and `$i` itself leaves `C` at `unknown`.
- */
+/** The injection helpers of `$i`, with `C` the values a `config` selector reads. */
 export interface InjectionHelpers<C = unknown> {
   allOf: typeof allOf
   ordered: typeof ordered
@@ -781,17 +455,14 @@ export interface InjectionHelpers<C = unknown> {
   compose: typeof compose
 
   /**
-   * Injects a typed value from the values bound with `bindConfig()`, by selector or dot-path.
-   *
-   * `T` falls back to `C`, which is what types a selector whose call names no type argument.
+   * Injects a value selected from what `bindConfig()` bound, by a function or a dot-separated path. `defaultValue`
+   * replaces `undefined`, not `null`.
    */
   config<T = C, R = any>(access: ((provider: T) => R) | string, defaultValue?: R): InjectionResult<R>
 
   /**
-   * Injects a {@link Provider} of a typed value selected out of the provider bound with `bindScopedConfig()`, by
-   * selector or dot-path. Reads on every `get()`.
-   *
-   * `T` falls back to `C`, which is what types a selector whose call names no type argument.
+   * Injects a {@link Provider} of a value selected from what the `bindScopedConfig()` provider returns, read on every
+   * `get()`. `defaultValue` replaces `undefined`, not `null`.
    */
   liveConfig<T = C, R = any>(access: ((provider: T) => R) | string, defaultValue?: R): InjectionResult<Provider<R>>
 }

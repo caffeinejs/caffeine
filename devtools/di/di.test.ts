@@ -4,11 +4,7 @@ import { describe, expect, it } from 'vitest'
 
 import { diRouter } from './di.route.js'
 
-/**
- * The container as the devtools show it: what a reader trusts to find why a service got the dependency it got, so
- * every edge shown must be one the container wires, and nothing the framework binds for itself crowds the listing
- * unless asked for.
- */
+/** The container as the devtools show it: the edges it wires, without the framework's own bindings unless asked for. */
 describe('diRouter', () => {
   class Repository {
     find(): string {

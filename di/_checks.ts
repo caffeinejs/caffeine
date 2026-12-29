@@ -8,14 +8,7 @@ import { errMessage } from './internal/util/errutil/index.js'
 import { keyStr, InjectionToken } from './key.js'
 import { Scopes } from './scope.js'
 
-/**
- * Check if the container's dependency graph contains any wrongly
- * configured circular references.
- *
- * Constructor and property injections both count as edges: a scope caches an instance only after its
- * factory and the property injector have run, so neither breaks a cycle. Only `$i.defer`
- * and `$i.provide` do, and an optional key nothing is bound to.
- */
+/** Throws `ErrCircularDependency` when bindings depend on each other in a cycle. */
 export function checkCircularReferences(registry: Map<InjectionToken, Binding>, lookup: BindingLookup): void {
   const bindingIDToKey = new Map<number, InjectionToken>()
   for (const [key, binding] of registry.entries()) {
@@ -50,6 +43,7 @@ export function checkCircularReferences(registry: Map<InjectionToken, Binding>, 
       addEdges(key, desc, deps)
     }
 
+    // These close a cycle too: a scope caches an instance only once its properties are injected.
     for (const desc of binding.injectableProperties.values()) {
       addEdges(key, desc, deps)
     }

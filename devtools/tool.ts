@@ -9,10 +9,7 @@ export interface ToolInfo {
   readonly description: string
 }
 
-/**
- * A router whose routes read their tool from `deps.tool`. Its routes are declared once, at module scope, and
- * {@link toolRoutes} injects the tool each devtools mount builds where it groups them.
- */
+/** A router whose routes read their tool from `deps.tool`, which {@link toolRoutes} hands them. */
 export type ToolRouter<T, P extends string> = Router<Record<never, never>, Record<never, never>, { tool: T }, P>
 
 /** Groups a tool's routes, handing each of them `tool` as `deps.tool`. */

@@ -3,13 +3,7 @@ import { type AnySchema, type SchemaIO, toJSONSchema } from '@caffeinejs/applica
 import { ErrOpenAPISchemaConflict } from '../errors.js'
 import type { SchemaObject } from '../spec/spec.js'
 
-/**
- * Collects the schemas a document references and hoists the named ones into `components.schemas`.
- *
- * Naming comes from a schema's own `$id` and nothing else. That is the whole contract: a schema declared with
- * an `$id` of `Pet` produces `components.schemas.Pet`, and every use of it becomes a `$ref`, because the
- * schema already had a place to carry its name and nobody was using it.
- */
+/** Collects the schemas a document references, and puts the ones that have a name into `components.schemas`. */
 export class ComponentRegistry {
   readonly #schemas = new Map<string, SchemaObject>()
   readonly #dedupe: boolean
@@ -22,11 +16,10 @@ export class ComponentRegistry {
   }
 
   /**
-   * Converts an authored schema and returns what an operation should reference — a `$ref` when the schema
-   * carries an `$id`, the schema itself otherwise.
+   * Converts a schema and returns what an operation should hold for it: the converted schema, or a `$ref` to its
+   * component.
    *
-   * @param io - `input` for request slots, `output` for responses. The projections differ: a property with a
-   *   default is optional on the way in and always present on the way out.
+   * @param io - `input` for a request, `output` for a response.
    * @param context - Where the schema is attached (`POST /pets body`), used to locate a conversion failure.
    */
   register(schema: AnySchema, io: SchemaIO, context: string): SchemaObject {
@@ -122,12 +115,7 @@ export class ComponentRegistry {
   }
 }
 
-/**
- * The component name for a schema: the last segment of its `$id`.
- *
- * An `$id` is a URI, so `https://example.com/schemas/Pet` and a bare `Pet` both name `Pet` — which is what a
- * consumer renders and what a client generator turns into a type name.
- */
+/** The component name of a schema: the last segment of its `$id`. */
 export function componentName(schema: SchemaObject): string | undefined {
   const id = schema.$id
   if (typeof id !== 'string' || id === '') {

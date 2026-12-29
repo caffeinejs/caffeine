@@ -20,17 +20,12 @@ export function isListening(port: number, host: string): Promise<boolean> {
   })
 }
 
-/**
- * Rejects when `port` is already taken: a benchmark would otherwise measure whatever holds it,
- * such as a server an earlier run left behind.
- *
- * A process bound to loopback alone does not stop another from binding every interface, yet it
- * answers the clients, so loopback is probed as well.
- */
+/** Rejects when `port` is already taken. */
 export async function assertPortFree(port: number): Promise<void> {
   const inUse = (): Error =>
     new Error(`Cannot start the benchmark: port ${port} is in use. Stop the process holding it and run again`)
 
+  // A process bound to loopback alone does not stop another from binding every interface, yet it answers the clients.
   for (const host of ['127.0.0.1', '::1']) {
     if (await isListening(port, host)) {
       throw inUse()
@@ -46,13 +41,10 @@ export async function assertPortFree(port: number): Promise<void> {
   })
 }
 
-/**
- * Stops a benchmark server: `SIGTERM`, then `SIGKILL` if it is still running 2 seconds later.
- * Resolves once it has exited, so its port is free again, and at once for a child that never
- * started: Bun emits no `exit` for one.
- */
+/** Stops a benchmark server, by force after 2 seconds, and resolves once it has exited. */
 export function stopServer(child: ChildProcess): Promise<void> {
   return new Promise(resolve => {
+    // Bun emits no `exit` for a child that never started.
     if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) {
       resolve()
       return

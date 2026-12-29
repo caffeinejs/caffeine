@@ -10,10 +10,7 @@ import type { CallContext, Operation, Wrapper } from '../policy.js'
 import { clampDelay, type Clock } from '../timers.js'
 import { type Waiter, Waiters } from '../waiters.js'
 
-/**
- * A bulkhead refused the call: every slot was taken, and the call could not wait for one or waited as long as it was
- * allowed to. The operation did not run.
- */
+/** A bulkhead refused the call for lack of a free slot, and the operation did not run. */
 export class ErrBulkheadFull extends ErrCallRefused {
   /** The name of the bulkhead that refused the call. */
   readonly bulkhead: string
@@ -57,8 +54,7 @@ export interface BulkheadOptions {
   /** How long a call may wait for a slot. `0`, the default, refuses a call that finds none at once. */
   maxWaitDuration?: Duration
   /**
-   * How many calls may wait for a slot at once; the next is refused at once. Used only when `maxWaitDuration` is
-   * above `0`. Defaults to `maxConcurrentCalls`.
+   * How many calls may wait for a slot at once, when `maxWaitDuration` is above `0`. Defaults to `maxConcurrentCalls`.
    */
   maxQueuedCalls?: number
   /** Whether a refused call's {@link ErrBulkheadFull} captures a stack trace. Off by default. */
@@ -79,10 +75,7 @@ export interface BulkheadEvents {
   /** A call got a slot. `waited` is how long it queued for it, `0` when one was free. */
   permitted: { readonly name: string; readonly waited: Duration }
   rejected: { readonly name: string }
-  /**
-   * A call that held a slot settled and gave the slot back. A call that got its slot before the first `finished`
-   * listener was added emits none, even when a `permitted` listener added it.
-   */
+  /** A call that held a slot settled and gave the slot back. */
   finished: { readonly name: string; readonly duration: Duration }
 }
 
@@ -98,14 +91,8 @@ interface QueuedCall<T, I> extends Waiter {
 }
 
 /**
- * Limits how many calls run at once.
- *
- * A call that finds every slot taken waits in line, first come first served, for at most `maxWaitDuration`, with at
- * most `maxQueuedCalls` waiting; otherwise it is refused with {@link ErrBulkheadFull}. A waiting call whose signal
- * aborts leaves the line and rejects with the abort reason.
- *
- * A slot is given back when the rest of the chain settles, never earlier: a time limiter outside it that gave up on
- * a call does not free the slot while the operation is still running.
+ * Limits how many calls run at once. A call holds its slot until the rest of the chain settles, even after a time
+ * limiter outside gave up on it.
  */
 export class Bulkhead implements Wrapper {
   declare [Symbol.dispose]: () => void
@@ -152,8 +139,8 @@ export class Bulkhead implements Wrapper {
   }
 
   /**
-   * Listens to one kind of event. Listeners run synchronously; one that throws, or returns a promise that
-   * rejects, never changes the call's outcome, and its error resurfaces as uncaught on the next microtask.
+   * Listens to one kind of event, and returns the function that stops it. A listener must not throw: its error never
+   * changes the call's outcome, but surfaces as uncaught.
    */
   on<K extends keyof BulkheadEvents>(type: K, listener: (event: BulkheadEvents[K]) => unknown): () => void {
     return this.#emitter.on(type, listener)
@@ -169,9 +156,8 @@ export class Bulkhead implements Wrapper {
   }
 
   /**
-   * Refuses every call waiting for a slot now, with {@link ErrBulkheadFull}, and from then on refuses a call at once
-   * where it would wait, so no wait holds a shutdown. A call that finds a free slot still starts, and running calls
-   * keep theirs. The `[Symbol.dispose]` alias does the same.
+   * Refuses the calls waiting for a slot with {@link ErrBulkheadFull}, and from then on any call that would have to
+   * wait. A call that finds a free slot still starts.
    */
   dispose(): void {
     this.#disposed = true

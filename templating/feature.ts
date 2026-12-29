@@ -6,8 +6,10 @@ import { TemplatingBuilder } from './builder.js'
 export type TemplatingConfigurer<C = unknown> = FeatureConfigurer<TemplatingBuilder<C>, C>
 
 /**
- * Installs named template engines and binds `Templates`, which renders with them:
- * `.install(Templating(t => t.add(e => e.engine(handlebarsEngine(handlebars)).loader(fileLoader('views')))))`.
+ * Installs template engines, which the injected `Templates` renders with.
+ *
+ * @example
+ * app.install(Templating(t => t.add(e => e.engine(handlebarsEngine(handlebars)).loader(fileLoader('views')))))
  */
 export function Templating<C = unknown>(configure: TemplatingConfigurer<C>): Feature<C> {
   return new TemplatingBuilder<C>(configure)

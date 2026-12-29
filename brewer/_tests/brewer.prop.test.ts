@@ -6,10 +6,8 @@ import { afterAll, beforeAll, describe, expect } from 'vitest'
 import { ErrBrewPathParam, ErrBrewPathValue, brewer } from '../index.js'
 
 /**
- * Whatever a caller puts in a path or a query reaches the handler exactly as it was given.
- *
- * Asserted through a real server, not against the client's own encoding: the property is the round trip. The
- * characters are the ones that mean something in a URL, plus a two-byte and a four-byte one.
+ * The characters of the generated values, among them some that mean something in a URL, a two-byte one and a four-byte
+ * one.
  */
 
 const char = fc.constantFrom(...'aZ09/?#%&=+:@;, -_.~ø😀'.match(/./gu)!)

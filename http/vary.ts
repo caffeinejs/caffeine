@@ -4,12 +4,7 @@ export interface VaryReply {
   header(name: string, value: string): unknown
 }
 
-/**
- * Adds `names` to the reply's `Vary` header, keeping what is already there.
- *
- * Field names compare without regard to case and the first spelling is kept. `*` covers every header: one
- * already on the reply is left alone, and one among `names` replaces the list.
- */
+/** Adds `names` to the reply's `Vary` header, keeping what is already there. `*` stands for every header. */
 export function appendVary(reply: VaryReply, names: readonly string[]): void {
   const current = reply.getHeader('vary')
   // Nothing to keep and one name to add: the merge below would set that name as it stands, `*` included.

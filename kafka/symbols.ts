@@ -8,13 +8,8 @@ import type { KafkaProducer } from './producer.js'
 export const DEFAULT_INSTANCE = 'default'
 
 /**
- * Wire header names stamped on a record as it travels through the non-blocking retry topics. These are data on
- * the message (RFC-style `x-` tokens), read by the retry consumers to resume the retry journey — kept literal
- * (not acronym-cased identifiers) because they are the on-the-wire contract.
- *
- * - `ORIGINAL_TOPIC` — the source topic a retry record originated from (routing key on retry topics).
- * - `ATTEMPT` — the 1-based delivery attempt the retry consumer should treat this record as.
- * - `NOT_BEFORE` — epoch-ms floor; the retry consumer blocks until this time before invoking (the delay tier).
+ * Headers of a record on a retry topic: its source topic, its 1-based attempt, and the epoch milliseconds until which
+ * it waits.
  */
 export const RetryHeaders = {
   ORIGINAL_TOPIC: 'x-original-topic',
@@ -62,7 +57,7 @@ export function IKafkaListenerContainer(name: string = DEFAULT_INSTANCE): NamedT
 /** Internal: the `KafkaProducer` method that sends a record's key and value as the bytes already in hand. */
 export const kSendBytes = Symbol('@caffeinejs/kafka:send-bytes')
 
-/** Internal: sends a record as given, unwrapped and never reported to `onSendError`. The engine forwards with it. */
+/** Internal: sends a record as given, with a failure neither wrapped nor reported to `onSendError`. */
 export const kSend = Symbol('@caffeinejs/kafka:send')
 
 /** Internal: where `wrap` leaves, on the event it was given, a function that hears each failure of that delivery. */

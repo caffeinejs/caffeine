@@ -14,10 +14,7 @@ import {
   UseGuards,
 } from '../../../index.js'
 
-/**
- * `AnyRouter` is what a plugin's `context.server.mount` and the test client take: a router stays one whatever its path,
- * routes and dependencies type it as. Nothing at run time checks it, so `npm run test:typecheck` is the test.
- */
+/** `AnyRouter` takes a router whatever its path, routes and dependencies type it as. */
 
 type AppConfig = { app: { x: number } }
 

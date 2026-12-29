@@ -17,10 +17,8 @@ function newBoundary(): string {
 }
 
 /**
- * Encodes a `FormData` of any implementation as `multipart/form-data`, under a new random boundary, as undici's fetch
- * does apart from that boundary.
- *
- * `parts` joined in order are the body. A `Blob` part is handed over as it is, unread.
+ * Encodes a `FormData` of any implementation as `multipart/form-data`, under a new boundary. `parts`, joined in order,
+ * are the body.
  *
  * @throws {@link ErrFetchyInvalidMultipartBody} for a part that is neither a string nor a `Blob` of the global class.
  */

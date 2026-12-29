@@ -1,11 +1,8 @@
 import { ErrInvalidByteSize } from './errors.js'
 
 /**
- * A size, as a count of bytes: the unit buffers, streams and body limits take.
- *
- * Write one with the unit constants, `512 * KiB` or `10 * MiB`, read one from text with {@link parseBytes} or
- * {@link bytes}, and print one with {@link formatBytes}. Every unit is binary, as text reads it: `'1kb'` is
- * `1 * KiB`, so there is no decimal `KB`.
+ * A size, as a count of bytes. Write one with the unit constants, such as `10 * MiB`; {@link parseBytes} reads one from
+ * text.
  */
 export type ByteSize = number
 
@@ -14,15 +11,11 @@ export const KiB: ByteSize = 1_024
 export const MiB: ByteSize = 1_048_576
 export const GiB: ByteSize = 1_073_741_824
 export const TiB: ByteSize = 1_099_511_627_776
-/** The largest unit: a size holds at most a little under eight of them, `Number.MAX_SAFE_INTEGER` bytes. */
 export const PiB: ByteSize = 1_125_899_906_842_624
 
 /**
- * JSON Schema `pattern` for byte text in configuration.
- *
- * Anchored: the grammar {@link parseBytes} reads. A pattern cannot hold its bound, so text past
- * `Number.MAX_SAFE_INTEGER` bytes passes it and the parser refuses it. The case alternatives are spelled out because a
- * JSON Schema `pattern` carries no flags.
+ * JSON Schema `pattern` for byte text in configuration. Text over the largest size passes it, and {@link parseBytes}
+ * refuses it.
  */
 export const BYTES_PATTERN = '^\\d+(?:[bB]|[kKmMgGtTpP][bB]?)?$'
 
@@ -52,17 +45,10 @@ const OUT_OF_RANGE = 'out of range: a byte size is at most 9007199254740991 byte
 const NOT_A_SIZE = 'expected a whole number of bytes from 0 to 9007199254740991'
 
 /**
- * Reads byte text as a {@link ByteSize}, the way a Docker Compose file writes one: `'512kb'`, `'10MB'`, `'2g'`.
+ * Reads byte text, such as `'512kb'`, `'10MB'` or `'2g'`, as a {@link ByteSize}. Every unit is binary: `'1kb'` is 1,024
+ * bytes.
  *
- * An integer, optionally followed by one unit: `b`, `k` or `kb`, `m` or `mb`, `g` or `gb`, `t` or `tb`, `p` or `pb`,
- * in any case. Every unit is binary: `'1kb'`, `'1k'` and `'1KB'` are all `1 * KiB`, and a bare `'1024'` is bytes. No
- * sign, fraction or space.
- *
- * The Kubernetes spellings are refused, because that specification reads `1k` as 1000 and writes 1024 as `1Ki`; one
- * string cannot mean both.
- *
- * @throws {@link ErrInvalidByteSize} if the text is outside the grammar, or comes to more than
- * `Number.MAX_SAFE_INTEGER` bytes.
+ * @throws {@link ErrInvalidByteSize} when the text is not a byte size, or is over `Number.MAX_SAFE_INTEGER` bytes.
  */
 export function parseBytes(text: string): ByteSize {
   const match = re.exec(text)
@@ -83,16 +69,10 @@ export function parseBytes(text: string): ByteSize {
 }
 
 /**
- * Reads a size written either way, as text or as a {@link ByteSize}.
+ * Reads a size written as text or as a number of bytes.
  *
- * Text goes through {@link parseBytes}; a number is already a count of bytes and passes through.
- *
- * @example
- * // A third-party option in bytes
- * new LRUCache({ maxSize: bytes('64mb'), sizeCalculation: value => value.byteLength })
- *
- * @throws {@link ErrInvalidByteSize} if the text is outside the grammar, or the size is not a whole number of bytes
- * from 0 to `Number.MAX_SAFE_INTEGER`.
+ * @throws {@link ErrInvalidByteSize} when {@link parseBytes} refuses the text, or the number is not a whole number from
+ *   0 to `Number.MAX_SAFE_INTEGER`.
  */
 export function bytes(value: ByteSize | string): ByteSize {
   if (typeof value === 'string') {
@@ -106,12 +86,7 @@ export function bytes(value: ByteSize | string): ByteSize {
   return value
 }
 
-/**
- * Writes a {@link ByteSize} as text, in the largest unit that holds it exactly: `'1mb'`, `'512kb'`, `'1536b'`.
- *
- * Zero is `'0b'`. The output reads back with {@link parseBytes}. A value that is not a whole number of bytes is
- * written as JavaScript writes it, so this never throws.
- */
+/** Writes a {@link ByteSize} as text, in the largest unit that holds it exactly, such as `'512kb'` or `'1536b'`. */
 export function formatBytes(size: ByteSize): string {
   if (!isByteSize(size)) {
     return String(size)

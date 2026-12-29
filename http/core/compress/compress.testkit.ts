@@ -43,8 +43,7 @@ export interface WireReply {
 }
 
 /**
- * Sends one request to `origin` with `node:http`, which decodes nothing, and reads the whole answer. A body given as
- * several chunks is written one chunk at a time, with no length: chunked.
+ * Sends one request to `origin` and reads the whole answer, undecoded; a body given as several chunks goes out chunked.
  */
 export function send(
   origin: string,

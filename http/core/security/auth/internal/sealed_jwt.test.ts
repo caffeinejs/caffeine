@@ -9,7 +9,7 @@ const INFO = 'caffeine:test:session+jwt:Cookie'
 
 const b64u = (value: string | Uint8Array): string => Buffer.from(value).toString('base64url')
 
-/** A compact JWE that says `header` about itself. Nothing in it is a real ciphertext: no key was used to make it. */
+/** A compact JWE that says `header` about itself and holds no real ciphertext. */
 function forged(header: Record<string, unknown>): string {
   const encryptedKey = header.alg === 'dir' ? '' : b64u(new Uint8Array(40))
 

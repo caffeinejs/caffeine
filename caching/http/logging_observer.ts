@@ -4,7 +4,7 @@ import { Second } from '@caffeinejs/std/duration'
 import type { CacheObserver } from './observer.js'
 
 export interface LoggingCacheObserverOptions {
-  /** The level every outcome is written at. Defaults to `debug`. A store failure is always written at `error`. */
+  /** The level of every record but a failure's, which is always written at `error`. Defaults to `debug`. */
   level?: LogLevel
   /**
    * Adds `key` to the records. Off by default: a key carries the request's query string and `Vary` header
@@ -13,12 +13,7 @@ export interface LoggingCacheObserverOptions {
   includeKeys?: boolean
 }
 
-/**
- * A {@link CacheObserver} writing one record per cache outcome to `log`.
- *
- * The event's fields are the record's fields, so they arrive structured rather than folded into the message.
- * Records leave the cache key out unless `includeKeys` is set.
- */
+/** A {@link CacheObserver} that writes one structured record per cache outcome to `log`. */
 export function loggingCacheObserver(log: Logger, options?: LoggingCacheObserverOptions): CacheObserver {
   const level = options?.level ?? 'debug'
   const includeKeys = options?.includeKeys === true

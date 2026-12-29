@@ -4,17 +4,8 @@ import type { Job } from 'bullmq'
 import type { OnMethod } from './on_method.js'
 
 /**
- * Marks the method of a `@QueueProcessor` that runs when a handler of that class throws one of `types`, or a subclass
- * of one. The nearest class wins.
- *
- * It runs before BullMQ records the failure, so it can change what happens to the job:
- *
- * - returning keeps the original error, and the job fails with it as if the method were not there;
- * - throwing replaces the error. BullMQ's own errors work here: after `job.moveToDelayed(at, token)`, throw a
- *   `DelayedError` to run the job later without using an attempt.
- *
- * It cannot complete the job, so a method that returns a value does not compile. It also sees a job whose name is
- * unknown and one whose data the schema refuses.
+ * Marks the method of a `@QueueProcessor` that runs when a job of that class fails with one of `types` or a subclass of
+ * one. Returning keeps the error, and throwing replaces it.
  *
  * @example
  * ```ts

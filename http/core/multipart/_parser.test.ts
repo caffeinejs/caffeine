@@ -82,7 +82,7 @@ function parse(
   return recorded
 }
 
-/** What `parse` throws. What the sink was handed before the throw stays in `recording`. */
+/** What `parse` throws, with what the sink was handed before the throw left in `recording`. */
 function failure(body: Uint8Array | string, step: number | undefined, recording = recorder()): unknown {
   try {
     parse(body, step, 'boundary', recording)

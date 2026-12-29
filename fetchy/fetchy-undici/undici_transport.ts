@@ -26,23 +26,8 @@ function asNodeStream(body: object): Readable | undefined {
 }
 
 /**
- * `Transport` implementation dispatching through an `undici` `Dispatcher`: a `Pool`, or an `Agent`.
- *
- * A `FormData` body, of any implementation, is streamed part by part as the connection takes it,
- * with its length, and encoded again on every send, so a retry or an authentication follow-up sends
- * every part again. A file part that cannot be read fails the call. So does one whose bytes do not
- * add up to its `size`, with undici's `RequestContentLengthMismatchError`, before a byte past the
- * length is sent: over HTTP/2 too, and whatever the dispatcher's `strictContentLength`. A part that
- * is a `Blob` or `File` of another implementation fails the call with
- * `ErrFetchyInvalidMultipartBody` before anything is sent.
- *
- * It follows redirects as far as its dispatcher does. `UndiciTransportFactory` composes undici's
- * redirect interceptor onto an `Agent`, which reaches any origin; a `Pool` follows none, and cannot
- * leave its origin. A stream or an iterator is read once, so a 307 or a 308 answered to one comes
- * back as the 3xx it is, and fails the call with `ErrFetchyHTTP`.
- *
- * It resolves with a {@link FetchyResponse} that is not an `instanceof Response`. Read or cancel its body, or the
- * connection stays busy.
+ * Sends requests through an undici `Dispatcher` that the application creates and closes. Redirects are followed only as
+ * far as that dispatcher follows them.
  */
 export class UndiciTransport implements Transport {
   constructor(private readonly dispatcher: Dispatcher) {}

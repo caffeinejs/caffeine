@@ -61,10 +61,8 @@ import {
   type FetchTransportOptions,
 } from './index.js'
 
-/**
- * The default transport, `fetch`, against a server that records every request it reads. Each request is read whole
- * before it is answered, so a retry or a follow-up is sent only after the first attempt arrived complete.
- */
+// Each request is read whole before it is answered, so a retry or a follow-up is sent only after the first attempt
+// arrived complete.
 
 interface Received {
   method: string

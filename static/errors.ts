@@ -1,10 +1,7 @@
 import { ErrCaffeineWebApplication } from '@caffeinejs/http'
 import { errMessage, type ErrMessageBuilder } from '@caffeinejs/std/err'
 
-/**
- * ErrStaticScanInProduction is thrown at start-up by a `mode: 'scan'` mount where `NODE_ENV` is `production` and
- * `allowProduction()` was not called.
- */
+/** Thrown at start-up by a `mode: 'scan'` mount in production when `allowProduction()` was not called. */
 export class ErrStaticScanInProduction extends ErrCaffeineWebApplication {
   constructor(root: string) {
     super(
@@ -21,13 +18,7 @@ export class ErrStaticScanInProduction extends ErrCaffeineWebApplication {
   }
 }
 
-/**
- * ErrStaticRouteConflict is thrown at start-up when two files of one `staticFiles(...)` registration answer one URL:
- * two mounts listing one path, an index directory equal to another file's URL, a file at another file's fingerprinted
- * URL, or a nested mount whose directory route takes in another's files, or a mount's fallback at another's directory
- * route or taking in its files. Without `second`, another route of the registration answers the file's URL, as the
- * router matches it.
- */
+/** Thrown at start-up when two mounts or two files of one `staticFiles(...)` claim one URL. */
 export class ErrStaticRouteConflict extends ErrCaffeineWebApplication {
   /**
    * @param fallback - Whether one of the two is a mount's fallback, which unrouted does not take off the router
@@ -50,18 +41,10 @@ export class ErrStaticRouteConflict extends ErrCaffeineWebApplication {
   }
 }
 
-/**
- * Why a static helper could not answer: the request matched no route (`'unmatched'`), no `staticFiles(...)` is
- * installed (`'uninstalled'`) or it serves no root (`'empty'`), no mount serves the root given (`'root'`), the mount
- * lists no such file (`'unlisted'`), `unrouted` keeps the file off the router (`'unrouted'`), or the mount is in live
- * mode (`'live'`).
- */
+/** Why a static helper could not answer, such as `'unmatched'` when the request matched no route. */
 export type StaticFileMiss = 'unmatched' | 'uninstalled' | 'empty' | 'root' | 'unlisted' | 'unrouted' | 'live'
 
-/**
- * ErrStaticFileUnavailable is thrown by `sendFile`, `assetURL` and `assetIntegrity` when no mount can answer the call:
- * see {@link StaticFileMiss}.
- */
+/** Thrown by `sendFile`, `assetURL` and `assetIntegrity` when no mount can answer the call. */
 export class ErrStaticFileUnavailable extends ErrCaffeineWebApplication {
   /**
    * @param path - The path the helper was given, named by `assetURL` and `assetIntegrity`
@@ -130,9 +113,8 @@ export class ErrStaticFileUnavailable extends ErrCaffeineWebApplication {
 }
 
 /**
- * ErrStaticFileUnreadable is thrown by a live mount's route when a file it checked cannot be opened, for a reason
- * other than its absence: a permission, the open file limit, an I/O error. `cause` holds the file system's error.
- * The application's error handler answers it, a 500 by default.
+ * Thrown by a live mount's route when a file cannot be opened for a reason other than its absence. `cause` holds the
+ * file system's error.
  */
 export class ErrStaticFileUnreadable extends ErrCaffeineWebApplication {
   /** @param path - The path on disk of the file */

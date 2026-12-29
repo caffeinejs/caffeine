@@ -34,15 +34,6 @@ const refreshOne = refreshables
   })
   .handler((ctx, { tool }) => tool.refreshOne(ctx.req.param().id))
 
-/**
- * The refresh-scoped injectables, and refreshing them: all of them, those carrying a label, or one. A
- * self-refreshable instance refreshes in place; any other is destroyed and re-created on its next resolution.
- *
- * - `GET /refreshables`: every refresh-scoped injectable
- * - `GET /refreshables/:id`: one
- * - `POST /refreshables/refreshes`: refreshes every one, or those whose label `{ "label": "..." }` names
- * - `POST /refreshables/:id/refreshes`: refreshes that one
- */
 export function refreshablesRouter(tool: RefreshablesTool) {
   return toolRoutes(tool, list, one, refreshAll, refreshOne)
 }

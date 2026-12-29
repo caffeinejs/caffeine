@@ -3,25 +3,11 @@ import { InjectionToken, NamedToken } from '../key.js'
 import { defineProvides } from './_provides.js'
 
 /**
- * Marks a method inside a `@Configuration` class as an asynchronous factory that provides a binding.
+ * Registers what an async method of a `@Configuration` class resolves to. `init()` awaits it, so a dependant receives
+ * the value and never the promise.
  *
- * The container awaits the promise while it initializes and caches what it resolved to, so a dependant is
- * injected the value and never the promise. Async bindings are resolved before anything else, in dependency
- * order, which is why the factory is declared here rather than inferred from what it happens to return.
- *
- * @param key - The binding key to register.
+ * @param name - Registers under this token in place of `key`.
  * @param dependencies - One injection per method parameter, in order.
- *
- * @example
- * ```ts
- * @Configuration()
- * class DatabaseConfig {
- *   @ProvidesAsync(DataSource)
- *   async dataSource(): Promise<DataSource> {
- *     return new DataSource(options).initialize()
- *   }
- * }
- * ```
  */
 export function ProvidesAsync<R>(
   key: InjectionToken<R>,

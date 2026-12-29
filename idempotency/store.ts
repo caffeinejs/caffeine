@@ -36,28 +36,8 @@ export type IdempotencyAcquireResult =
   | { readonly state: 'completed'; readonly fingerprint: string; readonly outcome: Uint8Array }
 
 /**
- * Where idempotency records live: a lease while the work runs, then the outcome a duplicate replays.
- *
- * Every implementation keeps this contract, which `idempotencyStoreContract` from
- * `@caffeinejs/idempotency/testing` checks:
- *
- * - `acquire` is atomic. It takes a key that has no record, a lapsed lease, or an expired completed record, and
- *   answers `acquired`. A live lease answers `in-flight`; a live completed record answers `completed`. Both carry
- *   the fingerprint stored with the record.
- * - A lease belongs to its owner until another `acquire` takes the key, lapsed or not. `extend`, `complete` and
- *   `release` succeed and answer `true` exactly when the record is still that owner's lease, and otherwise change
- *   nothing and answer `false`, with one exception: `complete` without a `transaction` also answers `true`, and
- *   changes nothing, when that same owner already completed the record. With a `transaction` it answers `false`
- *   there, so the caller rolls back. So a holder that was slow, but that nobody replaced, can still complete.
- * - `complete` turns the lease into a completed record kept for `ttl` from when it becomes visible to other callers.
- *   `extend` sets the lease to lapse `lockTTL` from now. `release` removes the lease.
- * - `key` is an opaque string of at most 64 characters; `outcome` is opaque bytes, returned unchanged.
- * - `acquire` may reject with `ErrIdempotencyRecordUnreadable` for a completed record it cannot read; that error
- *   reaches the caller unchanged.
- * - The signal is the caller's bound on the call: a call given an already aborted one rejects without doing
- *   anything.
- * - `complete` given a `transaction` writes inside it, so the record commits or rolls back with it. A store that
- *   cannot join the transaction rejects rather than writing outside it.
+ * Where idempotency records live: a lease while the work runs, then the outcome a duplicate replays. Check an
+ * implementation with `idempotencyStoreContract` from `@caffeinejs/idempotency/testing`.
  */
 export interface IdempotencyStore {
   acquire(claim: IdempotencyClaim, options?: IdempotencyStoreCallOptions): Promise<IdempotencyAcquireResult>

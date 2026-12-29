@@ -27,15 +27,8 @@ export class ErrKeyvCache extends Error {
 const DEFAULT_PREFIX = 'caffeinejs:cache:'
 
 /**
- * The part of a `Keyv` this store calls. A `Keyv` satisfies it, and so does a cache-manager `Cache`, whose stores
- * are `Keyv`s.
- *
- * `ttl` is required, and in milliseconds: this store always decides how long what it writes is kept, so the
- * backend's own default `ttl` never applies to an entry or a marker. A backend whose `set` takes `ttl` optionally
- * still satisfies this.
- *
- * `get` hands back `unknown` rather than the string that was stored: `Keyv.get` is a set of overloads, and
- * pinning it to a concrete signature here is what breaks on an upstream release. The reply is coerced instead.
+ * The part of a `Keyv` this store calls, which a cache-manager `Cache` satisfies too. `ttl` is in milliseconds, and `0`
+ * keeps the value for good.
  */
 export interface KeyvHTTPCacheClient {
   get(key: string): Promise<unknown>
@@ -43,18 +36,11 @@ export interface KeyvHTTPCacheClient {
 }
 
 export interface KeyvHTTPCacheStoreOptions {
-  /**
-   * Put in front of every key this store writes, as given: no separator is added. Defaults to `caffeinejs:cache:`;
-   * `''` puts nothing in front.
-   */
+  /** Put in front of every key as given, with no separator added. Defaults to `caffeinejs:cache:`. */
   prefix?: string
   /**
-   * How long a tag marker is kept: a non-negative duration. Defaults to `0`, which never expires.
-   *
-   * Set it to bound the marker keyspace, and keep it well above the longest `ttl` plus the longest stale window:
-   * a marker that lapses takes every entry recorded under it down with it, since what they recorded no longer
-   * matches, so the entries under a tag miss at least once per `tagTtl`. Keep it above the longest a handler runs too:
-   * an eviction whose marker lapses first is missed by a response already being produced.
+   * How long a tag marker is kept. Defaults to `0`, which never expires; keep any other value above the longest handler
+   * run, or an eviction can be missed, and well above the longest `ttl` plus stale window.
    */
   tagTtl?: Duration
 }
@@ -73,31 +59,10 @@ interface HTTPEnvelope {
 }
 
 /**
- * An {@link HTTPCacheStore} on a `Keyv` — or on a cache-manager `Cache`, whose stores are `Keyv`s, or on anything
- * else satisfying {@link KeyvHTTPCacheClient}.
+ * Keeps the HTTP cache in a `Keyv` or a cache-manager `Cache`, which the caller creates and disconnects. Build a `Keyv`
+ * with `throwOnErrors: true`: without it a failed read can hide an eviction, and the older response is served.
  *
- * The cache is the caller's: this store never creates, connects or disconnects it.
- *
- * An entry is one JSON string, written whole on every put, its payload base64 when it is bytes. What a backend
- * serializes is therefore always a string, which every Keyv adapter round-trips.
- *
- * A tag is a marker: an entry records the one each of its tags had when its versions were read, and reads as absent once
- * any of them has changed. `evictByTag` writes a fresh marker per tag and touches no entry; the entry goes when
- * it is next read, overwritten, or expired. Unlike a counter a marker cannot come round again. A marker that is
- * gone — lapsed past `tagTtl`, or dropped by a backend that evicts under memory pressure — counts as changed: `put`
- * writes one for a tag that had none when its version was read, so no entry records an absent marker, and stores nothing
- * when one appeared since. An eviction of such a tag is missed in three cases: its marker is gone again before the `put`;
- * it lands while the `put` writes its own, since neither library can write only if absent; or the backend fails the `put`'s
- * read of it and reports a miss, as cache-manager does, and Keyv unless built with `throwOnErrors: true`.
- *
- * Neither cache-manager nor Keyv takes an `AbortSignal`. A call whose signal is already aborted is refused, but
- * one already issued runs to completion even after the cache has given up waiting for it.
- *
- * Both backends hide failures by default, so the cache does not report them, and a `put` can miss an eviction as above:
- * cache-manager's `get` reads a broken store as a miss, and Keyv resolves instead of rejecting unless it was
- * built with `throwOnErrors: true`.
- *
- * @throws ErrKeyvCache When `tagTtl` is not a non-negative duration.
+ * @throws ErrKeyvCache when `tagTtl` is not a non-negative duration.
  */
 export class KeyvHTTPCacheStore implements HTTPCacheStore {
   readonly #client: KeyvHTTPCacheClient

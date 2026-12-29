@@ -19,11 +19,8 @@ import { answerFrames, closeAllRaw, Flag, FrameType, RawSession, requestFields, 
 import { serveHTTP2, TRANSPORTS, type Served } from './serve.js'
 
 /**
- * What RFC 9113 (HTTP/2) and RFC 9110 (HTTP semantics) ask of a server that answers messages over HTTP/2, one
- * `describe` per section, each `it` naming the requirement it checks: how HEAD, 204, 205 and 304 end, how an
- * `Expect: 100-continue` is answered, how a request is framed, what a server does with a message whose length lies, and
- * what an incomplete response looks like on the wire. Each describe runs over TLS with ALPN (`h2`) and over cleartext
- * with prior knowledge (`h2c`).
+ * What RFC 9113 and RFC 9110 ask of a server that answers messages over HTTP/2, one `describe` per section, over TLS
+ * (`h2`) and over cleartext (`h2c`).
  */
 
 afterEach(() => {
@@ -206,10 +203,7 @@ interface ContinueExchange {
   body: string
 }
 
-/**
- * Sends `headers` and writes `body` only once the stream emits `continue`, as RFC 9110 §10.1.1 asks of a client. A
- * client that never gets the 100 closes the stream after the final response.
- */
+/** Sends `headers`, and writes `body` only once the stream emits `continue`. */
 function exchangeAfterContinue(
   session: ClientHttp2Session,
   headers: OutgoingHttpHeaders,

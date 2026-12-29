@@ -21,27 +21,15 @@ import {
 import { kOnFailure } from '../symbols.js'
 
 /**
- * For `KafkaBuilder.wrap`: has the `KafkaInstrumentation` of `@platformatic/kafka-opentelemetry` trace and count what
- * the instance's listeners process. It records nothing until that instrumentation is registered, and needs a
- * registered context manager.
- *
- * Every record has its own process span, a child of the send span its headers carry, with its consumer group and
- * offset. The listener's call for a batch of several records runs in the span of the first and with the baggage of
- * none. A failed attempt adds a `kafka.failure` event to the span of each record it is about, and a record that goes
- * to recovery ends its span, and is counted, as failed.
- *
- * The instrumentation writes the key of a record, and the message of an error, on its spans. Its
- * `producedKeySerializer` and `consumedKeySerializer` options replace the key; the first gets it as a `Buffer` for a
- * record forwarded to a retry or dead-letter topic.
+ * For `KafkaBuilder.wrap`: traces and counts what the listeners process, once `KafkaInstrumentation` of
+ * `@platformatic/kafka-opentelemetry` is registered. The spans carry record keys and error messages: its
+ * `producedKeySerializer` and `consumedKeySerializer` options replace the keys.
  *
  * @example
+ * ```ts
  * registerInstrumentations({ instrumentations: [new KafkaInstrumentation()] })
  * createApplication().install(Kafka(k => k.brokers('localhost:9092').wrap(traceDelivery)))
- *
- * @example
- * // An instance has one wrapper: one of the application's own goes inside.
- * const origin = new AsyncLocalStorage<string>()
- * k.wrap((event, fn) => traceDelivery(event, () => origin.run(event.topic, fn)))
+ * ```
  */
 export function traceDelivery<T>(event: KafkaRecordEvent, fn: () => T): T {
   if (!consumerProcessesChannel.start.hasSubscribers) {
@@ -102,12 +90,8 @@ export function traceDelivery<T>(event: KafkaRecordEvent, fn: () => T): T {
 }
 
 /**
- * Exports the lag of each partition the consumers of this process read, the records its group has not committed yet, as
- * the `kafka.consumer.lag` gauge. Returns the function that stops it, after which nothing new is recorded.
- *
- * Only an instance that sets `lagInterval` measures it, and a value stands until the next measurement: a consumer that
- * failed keeps its values until it is back, and one that was stopped keeps them for good. A partition that a running
- * consumer no longer reads is reported as 0, so the sum over the processes of a group is its lag while they consume.
+ * Exports the lag of each partition this process's consumers read as the `kafka.consumer.lag` gauge, for the instances
+ * that set `lagInterval`. Returns the function that stops it.
  */
 export function observeLag(meterProvider: MeterProvider = metrics.getMeterProvider()): () => void {
   const points = new Map<string, { consumer: Consumer; lag: number; attributes: Attributes }>()

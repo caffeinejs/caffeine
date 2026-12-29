@@ -3,11 +3,7 @@ import { describe, expect } from 'vitest'
 
 import { accessTokenHash, assertAccessTokenHash } from './_at_hash.js'
 
-/**
- * Base64url length of the left-most half of each digest: 16, 24 and 32 bytes respectively.
- * Pinning these pins the alg→digest mapping for every algorithm, not just the two the
- * example-based tests happen to exercise.
- */
+/** Base64url length of the left-most half of each digest: 16, 24 and 32 bytes. */
 const HALF_DIGEST_LENGTH: Record<string, number> = { 256: 22, 384: 32, 512: 43 }
 
 const ALGS = ['RS256', 'ES256', 'PS256', 'RS384', 'ES384', 'PS384', 'RS512', 'ES512', 'PS512']

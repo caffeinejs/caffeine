@@ -37,26 +37,19 @@ import type { RemoteAuthenticationState } from './state_store.js'
 /** The principal material a protocol produces from a token response. */
 export interface RemoteAuthenticationIdentity {
   claims: Claim[]
-  /** The provider's stable identifier for the user. Must be non-empty. */
+  /** The provider's stable identifier for the user, never empty. */
   subject: string
-  /** The token endpoint's answer. Kept on the signed-in ticket only with `saveTokens`. */
+  /** The token endpoint's answer, kept on the signed-in ticket only with `saveTokens`. */
   tokens: RemoteAuthenticationTokens
 }
 
 /**
- * How an unauthenticated request is challenged.
- *
- * The flow starts with a redirect to the provider, which only a browser navigation can follow: `fetch` and
- * `XMLHttpRequest` follow it themselves, land on a cross-origin provider that sends no CORS headers, and the
- * caller sees an opaque network error instead of "you are not signed in". So the default picks per request.
- *
- * - `auto` — redirect a navigation, answer 401 to anything else.
- * - `redirect` — always redirect, whatever the caller is.
- * - `status` — always 401. For an API with no browser surface at all.
+ * How a strategy challenges an unauthenticated request. `auto` redirects a navigation and answers 401 to anything else,
+ * `redirect` always redirects, and `status` always answers 401.
  */
 export type RemoteChallengeMode = ChallengeMode
 
-/** Sign-ins a browser may have under way at once for one strategy. One more clears the rest before it starts. */
+/** Sign-ins a browser may have under way at once for one strategy, past which starting one clears the rest. */
 const MAX_OUTSTANDING_FLOWS = 8
 
 /** What a `state` this handler mints is spelled in: base64url without padding. */
@@ -70,7 +63,7 @@ export interface RemoteAuthenticationOptions {
   defaultRedirectPath: string
   scopes: string[]
 
-  /** Seals the state cookie. One secret, or several: the first seals, and any of them opens. */
+  /** Seals the state cookie: the first secret seals, and any of them opens. */
   sessionSecret: CookieSecret
   stateCookieName: string
   secureCookie: boolean
@@ -84,67 +77,36 @@ export interface RemoteAuthenticationOptions {
   challengeMode: RemoteChallengeMode
 
   /**
-   * The path of the route that starts a sign-in, on the origin of `callbackURL`. `<callback path>/login` unless set;
-   * a missing leading `/` is added.
-   *
-   * A challenge that cannot redirect — a script's request — answers `401` with this URL as `loginURL`, carrying
-   * where to come back to as `returnTo`. Sending the browser there is what begins the round trip to the provider.
+   * The path of the route that starts a sign-in, on the origin of `callbackURL`, `<callback path>/login` unless set.
    */
   loginPath?: string
 
-  /** The scheme the callback signs the user in to. The default authenticate scheme unless set. */
+  /** The scheme the callback signs the user in to, the default authenticate scheme unless set. */
   signInScheme?: string
-  /**
-   * Puts the provider's tokens on the signed-in ticket, as `properties.tokens`. The sign-in scheme must keep them
-   * server-side: a cookie scheme needs a session store.
-   */
+  /** Puts the provider's tokens on the signed-in ticket, for which a cookie sign-in scheme needs a session store. */
   saveTokens: boolean
   /**
-   * Signs in the application's user linked to the provider's user, found with
-   * `UserProvider.findByLogin(<strategy name>, <provider subject>)`, instead of the provider's user. A provider user
-   * with no linked user signs in as the provider's user.
+   * Signs in the application's user linked to the provider's user, when there is one, instead of the provider's user.
    */
   localUsers: boolean
-  /**
-   * Runs last on a successful callback, with the ticket about to be signed in and the provider's tokens. Return a
-   * ticket to sign in instead, such as one for the application's own user. Whichever ticket is signed in records this
-   * strategy as its issuing scheme, and carries the tokens only with `saveTokens`.
-   *
-   * With `localUsers` on, `user` is the application user linked to the provider's user, and `ticket` signs that user
-   * in; `null` when none is linked, and `ticket` then signs the provider's user in. `undefined` with `localUsers` off.
-   * A ticket marked `isPersistent` on a cookie scheme with durable remember-me must hold a principal built with
-   * `buildCredentialPrincipal(...)` from the user's current record; any other is refused and the callback fails.
-   *
-   * `ctx.signal` aborts when the client leaves or the request times out: pass it to every call the hook makes. A
-   * callback whose client left before its ticket is signed in signs nobody in.
-   */
+  /** Runs last on a successful callback, and may return a ticket to sign in instead. */
   onTicketReceived?: (
     ctx: IContext,
     ticket: AuthenticationTicket,
     tokens: RemoteAuthenticationTokens,
     user: CredentialUser | null | undefined,
   ) => Promise<AuthenticationTicket | void> | AuthenticationTicket | void
-  /**
-   * Called when a callback fails, with the diagnostic error.
-   *
-   * On a failed callback it may answer the request — `ctx.redirect('~/sign-in?failed=1')` — and what it answered is
-   * what goes out. Left unanswered, the callback responds `400` with a generic body.
-   */
+  /** Called when a callback fails, with the diagnostic error, and may answer the request. */
   onFail?: (ctx: IContext, error: Error) => Promise<void> | void
   onChallenge?: (ctx: IContext, authorizationURL: string) => Promise<void> | void
   onForbid?: (ctx: IContext) => Promise<void> | void
-  /** Adjusts the authorization URL before the redirect. Guarded parameters are re-asserted. */
+  /** Adjusts the query of the authorization URL before the redirect, except the parameters that secure the sign-in. */
   onRedirectToProvider?: (ctx: IContext, url: URL) => Promise<void> | void
 }
 
 /**
- * The machinery shared by the OpenID Connect and plain OAuth 2.0 strategies.
- *
- * Everything here is protocol-independent: minting and validating state, the PKCE round trip, and signing the user
- * in to the strategy's sign-in scheme, which keeps the session. A strategy keeps none of its own: it authenticates a
- * request through its sign-in scheme, and only a session it signed in counts. What differs between the two protocols
- * is confined to the abstract members below, so the guarantees this class enforces — the strategy binding on state,
- * the issuing scheme on what it signs in — hold for every strategy rather than being reimplemented per protocol.
+ * What the OpenID Connect and plain OAuth 2.0 strategies share: the state, PKCE, and signing the user in to the sign-in
+ * scheme, which keeps the session.
  */
 export abstract class RemoteAuthenticationHandler<
   O extends RemoteAuthenticationOptions,
@@ -186,7 +148,7 @@ export abstract class RemoteAuthenticationHandler<
     return this.#callbackPath
   }
 
-  /** The path of the route that starts a sign-in. See {@link RemoteAuthenticationOptions.loginPath}. */
+  /** The path of the route that starts a sign-in. */
   get loginPath(): string {
     return this.#loginPath
   }
@@ -210,7 +172,7 @@ export abstract class RemoteAuthenticationHandler<
     codeChallenge: string
   }): Promise<Record<string, string>> | Record<string, string>
 
-  /** Exchanges the code, then turns the response into claims. Protocol-specific throughout. */
+  /** Exchanges the code, then turns the response into claims. */
   protected abstract exchangeAndBuildIdentity(
     ctx: IContext,
     code: string,
@@ -220,37 +182,25 @@ export abstract class RemoteAuthenticationHandler<
   /** Whether this strategy sends PKCE, and with which method. */
   protected abstract resolvePKCEMethod(): Promise<'S256' | 'plain' | 'none'>
 
-  /** Wraps a callback failure in the protocol's error type. Override to change the class only. */
+  /** Wraps a callback failure in the protocol's error type. */
   protected callbackError(message: string): Error {
     return new ErrOAuthCallback(errMessage(message).reference('@caffeinejs/http', ErrOAuthCallback).build())
   }
 
-  /**
-   * A callback failure, named by the strategy that raised it.
-   *
-   * The strategy name rather than the protocol name: with Google, Okta and GitHub all
-   * configured, "OIDC" does not say which handler failed. Names are developer-authored
-   * configuration, never user data, so they stay outside the redaction boundary.
-   */
+  /** A callback failure, naming the strategy that raised it. */
   protected callbackFailure(detail: string): Error {
     return this.callbackError(`Cannot process callback for "${this.name}": ${detail}`)
   }
 
   // ---------------------------------------------------------------- the sign-in scheme
 
-  /**
-   * Wires the scheme the callback signs the user in to, and the service it is reached through. Called by the
-   * authentication builder; `target` is the scheme's handler, whose contract is checked on first use.
-   */
+  /** Gives the strategy the scheme its callback signs users in to, and the service that reaches it. */
   setSignIn(service: AuthenticationService, scheme: string, target: Provider<AuthenticationHandler>): void {
     this.#signIn = { service, scheme, target }
     this.#signInChecked = false
   }
 
-  /**
-   * Called by the authentication feature as the container starts, when `localUsers` is on. The user provider is read
-   * from `users` when a sign-in needs it. `roleClaimType` is the one password sign-in gives the same users.
-   */
+  /** Gives the strategy the provider it finds linked users with, and the claim type their roles are read with. */
   setUserProvider(users: Provider<UserProvider>, roleClaimType = 'roles'): void {
     this.#users = users
     this.#localRoleClaimType = roleClaimType
@@ -305,10 +255,7 @@ export abstract class RemoteAuthenticationHandler<
 
   // ---------------------------------------------------------------- shared behaviour
 
-  /**
-   * Authenticates through the sign-in scheme. A session another scheme signed in is not this strategy's: the request
-   * is then not authenticated here.
-   */
+  /** Authenticates through the sign-in scheme, accepting only a session this strategy signed in. */
   async authenticate(ctx: IContext): Promise<AuthenticateResult> {
     const { result, ours } = await this.issuedHere(ctx)
     if (!result.succeeded) {
@@ -319,12 +266,8 @@ export abstract class RemoteAuthenticationHandler<
   }
 
   /**
-   * Sends a navigation to the provider, and answers anything else `401` with where a navigation should go.
-   *
-   * A redirect to the provider is something only a navigation can follow, so a script is told to send the browser
-   * to {@link loginPath} instead. Nothing is started for it: an authorization round trip, and the state cookie that
-   * carries it, begin when a browser actually goes there. A page that polls while signed out is therefore
-   * challenged as often as it likes at no cost, and without the provider being asked anything.
+   * Redirects to the provider, or answers `401` with the URL that starts a sign-in when `challengeMode` rules a
+   * redirect out.
    */
   override async challenge(ctx: IContext, properties?: AuthenticationProperties): Promise<void> {
     // An explicit destination from the caller wins over the URL the challenge interrupted — that is what
@@ -368,11 +311,8 @@ export abstract class RemoteAuthenticationHandler<
   }
 
   /**
-   * Answers {@link loginPath}: starts a sign-in and sends the browser to the provider.
-   *
-   * `returnTo` on the query string is where the user lands afterwards, as the browser will request it: a leading
-   * `~/` resolves against the base path, as it does in `redirectURI`. It is anybody's to write, so one that would
-   * leave this origin is dropped in favour of `defaultRedirectPath`.
+   * Starts a sign-in that returns to the `returnTo` of the query string, or to `defaultRedirectPath` when that is
+   * missing or would leave this origin.
    */
   async startSignIn(ctx: IContext): Promise<void> {
     // Checked for a string, not for `undefined`: a parameter given twice arrives as an array.
@@ -461,10 +401,8 @@ export abstract class RemoteAuthenticationHandler<
   }
 
   /**
-   * The names of the state cookies of this strategy the request carries.
-   *
-   * Only names this handler could have minted: a cookie planted under the prefix — from a sibling subdomain — with
-   * a name a header cannot carry is not one of its flows, and deleting it would fail the sign-in.
+   * The names of this strategy's state cookies on the request, without a planted one whose name this handler could not
+   * have minted.
    */
   #stateCookieNames(ctx: IContext): string[] {
     const prefix = `${this.options.stateCookieName}.`
@@ -474,15 +412,7 @@ export abstract class RemoteAuthenticationHandler<
     )
   }
 
-  /**
-   * The state cookie name for one authorization round-trip.
-   *
-   * Suffixed with the flow's own `state`, the per-flow random this handler mints, so sign-ins under way in two
-   * tabs each keep their cookie.
-   *
-   * `state` is base64url, which is within the cookie-name charset, so the composed name stays valid —
-   * including under the `__Host-` prefix, which constrains attributes rather than the name.
-   */
+  /** The name of one sign-in's state cookie, which carries its `state` so that two tabs each keep their own. */
   #stateCookieNameFor(state: string): string {
     return `${this.options.stateCookieName}.${state}`
   }
@@ -492,32 +422,13 @@ export abstract class RemoteAuthenticationHandler<
     return shouldRedirectChallenge(this.options.challengeMode, challengeHeaders(ctx))
   }
 
-  /**
-   * Parameters the redirect hook may read but not change.
-   *
-   * Everything else is fair game — adjusting `prompt` or `login_hint` per request is the
-   * hook's whole purpose. These are the ones whose alteration would silently weaken the flow:
-   * a different `redirect_uri` sends the code elsewhere, a missing `code_challenge` disables
-   * PKCE, and a replaced `state` unbinds the callback from this browser.
-   */
+  /** The parameters the redirect hook may read but not change, since altering one would weaken the sign-in. */
   protected guardedAuthorizationParams(): string[] {
     return ['client_id', 'redirect_uri', 'response_type', 'scope', 'state', 'code_challenge', 'code_challenge_method']
   }
 
   /**
-   * Runs the redirect hook against a throwaway copy, then adopts only the changes it is allowed
-   * to make: additions and edits to non-guarded query parameters.
-   *
-   * The hook is handed a clone, never the real authorization URL. That makes the two things it
-   * must not touch structurally unreachable rather than merely restored afterwards:
-   *
-   * - The endpoint. A hook holding the live URL can do `url.host = 'evil.example'`, and a
-   *   restore-the-parameters approach then re-applies `client_id`, `state` and `code_challenge`
-   *   onto the attacker's origin. Since the hook only ever sees the clone, `origin` and
-   *   `pathname` here are never in its reach — provider-specific endpoints belong in a typed
-   *   option, not in a mutable URL.
-   * - The guarded parameters. Their values are taken from this handler after the hook runs, so
-   *   a stray `delete('code_challenge')` or a replaced `redirect_uri` cannot survive.
+   * Runs the redirect hook on a copy of the URL, and adopts only its changes to query parameters that are not guarded.
    */
   async #applyRedirectHook(ctx: IContext, url: URL): Promise<void> {
     if (!this.options.onRedirectToProvider) {
@@ -559,11 +470,9 @@ export abstract class RemoteAuthenticationHandler<
   }
 
   /**
-   * Ends the session this strategy signed in, through its sign-in scheme. A session another scheme signed in is left
-   * alone, and so is one that cannot be read, which no request is let in with.
+   * Ends the session through the sign-in scheme when this strategy signed it in, and leaves any other alone.
    *
-   * @throws ErrAuthSessionStoreUnavailable when the sign-in scheme's session store cannot be read: whose session the
-   * cookie holds cannot be told, so nothing is ended, and the sign-out does not report success.
+   * @throws ErrAuthSessionStoreUnavailable when the sign-in scheme's session store cannot be read: nothing is ended.
    */
   override async revoke(ctx: IContext, properties?: AuthenticationProperties): Promise<void> {
     const { result, ours } = await this.issuedHere(ctx)
@@ -689,9 +598,8 @@ export abstract class RemoteAuthenticationHandler<
   }
 
   /**
-   * Signs the provider's identity in to the sign-in scheme, the linked application user with `localUsers`, or the
-   * ticket `onTicketReceived` returns instead. Either way the session records this strategy as its issuing scheme and
-   * the provider's subject as its login subject, and carries the tokens only with `saveTokens`.
+   * Signs the callback's ticket in to the sign-in scheme, recording this strategy and the provider's subject on the
+   * session.
    */
   async #signInTicket(ctx: IContext, identity: RemoteAuthenticationIdentity): Promise<void> {
     const { service, scheme } = this.signIn()
@@ -763,12 +671,7 @@ export abstract class RemoteAuthenticationHandler<
   }
 }
 
-/**
- * The `error` of an authorization response, fit to be written to a log.
- *
- * It arrives on a URL anyone can craft. RFC 6749 §4.1.2.1 confines it to printable ASCII without `"` and `\`;
- * anything else — a line break that would forge a log entry, most of all — says nothing a provider sent.
- */
+/** The `error` of an authorization response, made safe to log, since anyone can craft the URL it arrives on. */
 function errorCode(error: string): string {
   return /^[\x20-\x21\x23-\x5B\x5D-\x7E]{1,64}$/.test(error) ? error : '(malformed error code)'
 }

@@ -49,7 +49,7 @@ export type RangeAnswer =
   | {
       status: 206
       parts: ReadonlyArray<readonly [start: number, end: number]>
-      /** Sent chunked, with no `Content-Length`: a multipart body is a stream, which Bun sends chunked over a socket. */
+      /** Sent chunked, with no `Content-Length`. */
       chunked?: boolean
     }
   | { status: 416 }
@@ -67,13 +67,7 @@ export interface BytePart {
 // RFC 2046 §5.1.1: one to seventy characters of `bchars`, the last of them not a space.
 const BOUNDARY = /^[0-9A-Za-z'()+_,\-./:=? ]{0,69}[0-9A-Za-z'()+_,\-./:=?]$/
 
-/**
- * Reads a `multipart/byteranges` body as strictly as RFC 9110 §14.6 and RFC 2046 §5.1.1 lay it out: the body opens
- * with the boundary's delimiter; each part holds header lines, a blank line and exactly the bytes its
- * `Content-Range` names, followed at once by the next delimiter; the last part by the closing one, and nothing after
- * it but a line break. Reading a part by the length it declares and then demanding the delimiter is what catches a
- * wrong length, a stray byte or a missing line break.
- */
+/** Reads a `multipart/byteranges` body as strictly as RFC 9110 §14.6 and RFC 2046 §5.1.1 lay it out. */
 export function parseByteRanges(contentType: string | null, body: Uint8Array): BytePart[] {
   const match = /^multipart\/byteranges;\s*boundary=(?:"([^"]+)"|([^\s;]+))$/i.exec(contentType ?? '')
   expect(match, `a multipart/byteranges Content-Type, got ${JSON.stringify(contentType)}`).not.toBeNull()
@@ -129,8 +123,8 @@ export function parseByteRanges(contentType: string | null, body: Uint8Array): B
 }
 
 /**
- * That `res` answers a range of the pattern's first `size` bytes as `expected` says, bytes and headers agreeing. The
- * parts of a multipart answer each carry `partType`, the type the whole body would go out under.
+ * That `res` answers a range of the pattern's first `size` bytes as `expected` says, each part of a multipart answer
+ * carrying `partType`.
  */
 export async function expectRangeAnswer(
   res: Response,

@@ -15,10 +15,7 @@ import { DistLock } from './distlock.js'
 import { ErrDistLockConfiguration, ErrLockBackendTimeout, ErrLockNotAcquired } from './errors.js'
 import { DistributedLock } from './plugin.js'
 
-/**
- * Records the lease duration of every attempt, so a resolved setting can be observed from outside: `ttls[0]`
- * is what `ttl` resolved to, and `ttls.length` is how many times the retry loop came round.
- */
+/** Records the lease duration of every attempt, so a test can observe a resolved setting from outside. */
 class SpyBackend implements DistLockBackend {
   readonly ttls: number[] = []
 

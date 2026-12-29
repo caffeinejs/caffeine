@@ -35,14 +35,9 @@ export class UseList {
   }
 }
 
-/**
- * What one server is built from: its settings, and the plugins it uses. The application's own server and
- * every listener, `.listener(name, ...)`, are each one of these, built the same way; a server serves the routers
- * mounted on it and the controllers bound to it with `@BindTo`, and the application's own server also the unbound
- * ones.
- */
+/** What one server is built from, the application's own or a listener: its settings, its plugins and its routers. */
 export class ServerDefinition<C = unknown> {
-  /** What its `.server(...)` calls return, in call order. */
+  /** What its `.server(...)` calls were given, in call order. */
   readonly server: ServerConfigurer<object, C>[] = []
   /** Its `use` and `on…` method calls in the order written, sealed when its server is built. */
   readonly uses = new UseList()
@@ -50,15 +45,9 @@ export class ServerDefinition<C = unknown> {
   basePath: BasePathConfigurer<C> | undefined
   /** Its `.mount(...)` routers, in call order. */
   readonly routers: AnyRouter[] = []
-  /**
-   * Each mount place's own levels, its route options and detail, kept from the walk that compiles its routers to the
-   * one that compiles what their plugins mount, so a router's configurer runs once per place.
-   */
+  /** Each mount place's own route options and detail, kept so that a router's configurer runs once per place. */
   readonly levels = new ScopeChains<RouteGroupLevel[] | undefined>()
-  /**
-   * Each mount place's {@link FlatParent}, recorded by the walk that compiles its routers, so a router mounted at that
-   * place once the server registers its routes nests under it.
-   */
+  /** Each mount place's {@link FlatParent}, for a router mounted there once the server registers its routes. */
   readonly parents = new ScopeChains<FlatParent<Context>>()
 
   /** @param name - The listener's name; `undefined` for the application's own server. */

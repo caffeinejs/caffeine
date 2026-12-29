@@ -26,12 +26,8 @@ export function IWorker(queue: QueueRef): NamedToken<Worker> {
 export type IQueueEvents = QueueEvents
 
 /**
- * The key of a queue's `QueueEvents`, such as for `job.waitUntilFinished(events, ttl)`. First injection creates it and
- * starts its connection; it receives the events written from its first read of the stream on. The container closes it.
- *
- * Closing it does not end a wait: give `waitUntilFinished` a `ttl`. A `lastEventId` set on the queue applies here too:
- * the object replays from there, and a wait on a reused job id may settle with the earlier job's result. A
- * `@QueueEventsHandler` class listens on an object of its own.
+ * The key of a queue's `QueueEvents`, such as for `job.waitUntilFinished(events, ttl)`. Give each wait a `ttl`: closing
+ * the application does not end it.
  */
 export function IQueueEvents(queue: QueueRef): NamedToken<QueueEvents> {
   return token<QueueEvents>(queue[kKeys].events)
@@ -40,12 +36,7 @@ export function IQueueEvents(queue: QueueRef): NamedToken<QueueEvents> {
 /** The type to inject a contract's events producer as: `IQueueEventsProducer<typeof Emails>`. */
 export type IQueueEventsProducer<Q> = Q extends QueueRef<any, infer E> ? QueueEventsProducerView<E> : never
 
-/**
- * The key of a queue's `QueueEventsProducer`, which publishes the contract's custom events to the queue's listeners:
- * those already reading its events, or replaying them from a `lastEventId`. First injection creates it; the container
- * closes it. On Redis each publish trims the queue's events stream,
- * which job events share, to about `maxEvents` entries, 1000 unless given.
- */
+/** The key of a queue's `QueueEventsProducer`, which publishes the contract's custom events. */
 export function IQueueEventsProducer<E extends EventDefinitions>(
   queue: QueueRef<any, E>,
 ): NamedToken<QueueEventsProducerView<E>> {

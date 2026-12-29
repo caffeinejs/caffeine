@@ -6,13 +6,7 @@ export interface HTTPPickers {
   body<R = unknown>(): ParameterPickOptions<R>
   header<R = unknown>(name?: string): ParameterPickOptions<R>
   context<R = unknown>(): ParameterPickOptions<R>
-  /**
-   * The authenticated principal, `ctx.user`.
-   *
-   * Always present: a request nothing authenticated carries the anonymous principal rather than `undefined`.
-   * One claim is read off it — `p.map(p.user(), u => u.findFirst('sub')?.value)` — rather than through a
-   * picker of its own, since `Principal` already exposes `findFirst`, `findAll`, `hasClaim` and `isInRole`.
-   */
+  /** The authenticated principal, `ctx.user`, or the anonymous one when `authentication()` authenticated nobody. */
   user<R = unknown>(): ParameterPickOptions<R>
   method<R = unknown>(): ParameterPickOptions<R>
   url<R = unknown>(): ParameterPickOptions<R>
@@ -37,10 +31,12 @@ export interface HTTPPickers {
 }
 
 /**
- * The picks a route declares.
+ * The picks a route declares, built-in or custom. A custom one annotates the request it reads.
  *
- * `never` accepts every pick: a built-in, or one whose function annotates its request, as
- * `p.pick((req: { httpContext: IContext }) => …)` does.
+ * @example
+ * ```ts
+ * p.pick((req: { httpContext: IContext }) => req.httpContext.req.url)
+ * ```
  */
 export type Picks = ParameterPickOptions<never>[]
 

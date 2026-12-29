@@ -5,7 +5,7 @@ import { Redis } from 'ioredis'
 import { job, queue } from '../contract.js'
 import { QueueEventsHandler } from './index.js'
 
-/** What `@QueueEventsHandler` takes. Only the types check it, so `npm run test:typecheck` is the test. */
+/** What `@QueueEventsHandler` takes, which only `npm run test:typecheck` checks. */
 
 class Audit {
   readonly entries: string[] = []

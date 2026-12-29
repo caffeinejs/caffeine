@@ -38,10 +38,7 @@ export function isValidationSlot(value: unknown): value is ValidationSlot {
   return typeof value === 'string' && Object.hasOwn(LOCATIONS, value)
 }
 
-/**
- * The code of an entry for a JSON Schema keyword: `ERR_VALIDATION_MIN_LENGTH` for `minLength`. A keyword with no
- * letter or digit gives `ERR_VALIDATION`.
- */
+/** The code of an entry for a JSON Schema keyword: `ERR_VALIDATION_MIN_LENGTH` for `minLength`. */
 export function validationCode(keyword: string): string {
   // Each run of separators is one `_` by the time the ends are trimmed, so none of these backtracks.
   const words = keyword
@@ -106,11 +103,7 @@ export function standardIssue(slot: ValidationSlot, issue: ValidationIssue): Pro
   }
 }
 
-/**
- * The problem a request that failed `slot` answers with: 422 for the body, 400 for the other slots. `issues` are the
- * entries sent, already cut to `maxErrors`, of `total` reported; nothing here trims or logs them. The application's
- * mapper rewrites each, and one that throws leaves the rest as built, `onMapFailure` hearing of it once.
- */
+/** The problem a request that failed `slot` answers with; `issues` are the entries sent, of `total` reported. */
 export function buildValidationProblem(
   ctx: IContext,
   slot: ValidationSlot,

@@ -5,25 +5,14 @@ import { extendMemberInjectableAttributes, extendInjectableAttributes } from './
 import { defineClassOrMemberDecorator } from './util/index.js'
 
 /**
- * Registers the component only when its conditions pass. They are decided when the container compiles, and every
- * condition of every `@Conditional` on the component must pass. A `present(key)` or `missing(key)` waits for every
- * other binding that could answer to `key`, wherever it was declared.
+ * Registers the component only when every condition of every `@Conditional` on it passes.
  *
- * Takes conditions built with `$cond`, or a callback handed `$cond` that returns them. The callback runs once, when
- * the decorator is applied.
- *
- * @throws {@link ErrInvalidDecorator} when given anything but conditions
+ * @throws {@link ErrInvalidDecorator} when given anything but conditions.
  *
  * @example
  * ```ts
- * @Conditional(c => c.missing(Cache))
- * @Injectable()
- * @Extends()
- * class InMemoryCache extends Cache {}
- *
  * @Conditional<AppConfig>(c => [c.present(RedisClient), c.config(cfg => cfg.cache.kind === 'redis')])
  * @Injectable([RedisClient])
- * @Extends()
  * class RedisCache extends Cache {}
  * ```
  */

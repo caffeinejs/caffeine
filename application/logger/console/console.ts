@@ -29,7 +29,7 @@ const LEVELS: LevelMapping = {
 }
 
 export interface ConsoleLoggerOptions {
-  /** One of the `LOG_LEVELS`. Anything else throws {@link ErrInvalidLogLevel}. @defaultValue `'info'` */
+  /** One of the `LOG_LEVELS`. Defaults to `'info'`. */
   level?: string
   /** Fields merged into every record. */
   bindings?: Bindings
@@ -37,9 +37,6 @@ export interface ConsoleLoggerOptions {
 
 /**
  * A {@link Logger} that writes through `console`.
- *
- * Records are written as a timestamped line plus, when there is anything to carry, the merged fields as a
- * second argument — so a terminal keeps them inspectable instead of flattening them to a string.
  *
  * @throws {@link ErrInvalidLogLevel} When a level outside the `LOG_LEVELS` is set.
  */
@@ -102,7 +99,7 @@ export class ConsoleLogger implements Logger {
     })
   }
 
-  /** Does nothing: `console` has already written by the time a call returns. */
+  /** Does nothing: no record is buffered. */
   flush(): void {
     // Nothing is buffered.
   }

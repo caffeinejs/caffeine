@@ -32,11 +32,7 @@ import type { IdempotencyStore } from './store.js'
 
 type Listener = (...args: unknown[]) => void
 
-/**
- * Fluent configuration of the idempotency feature.
- *
- * The store is the one thing with no default. Every setter beats what {@link config} hands over.
- */
+/** Configures the idempotency feature. A store is required, and every other setting has a default. */
 export class IdempotencyBuilder<C = unknown> extends FeatureBuilder<C> {
   get [kFeatureName](): string {
     return idempotencyFeatureName(this.#name)
@@ -60,11 +56,7 @@ export class IdempotencyBuilder<C = unknown> extends FeatureBuilder<C> {
     this.#name = name
   }
 
-  /**
-   * Where records live, as an instance or as a key to resolve it from the container.
-   *
-   * There is no default.
-   */
+  /** Where records live, as an instance or as a key to resolve it from the container. Required. */
   store(store: IdempotencyStore | InjectionToken<IdempotencyStore>): this {
     this.#store = store
     return this
@@ -85,7 +77,7 @@ export class IdempotencyBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
-  /** How long a lease lasts once it stops being renewed. Renewed every third of it while the work runs. */
+  /** How long a lease lasts once it stops being renewed. */
   lockTTL(lockTTL: Duration): this {
     this.#lockTTL = lockTTL
     return this
@@ -103,7 +95,7 @@ export class IdempotencyBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
-  /** The bound on each store call. Below a third of `lockTTL`, so a renewal always lands before the lease lapses. */
+  /** The bound on each store call, below a third of `lockTTL`. */
   storeTimeout(timeout: Duration): this {
     this.#storeTimeout = timeout
     return this

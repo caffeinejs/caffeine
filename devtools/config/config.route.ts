@@ -22,13 +22,6 @@ const sources = config
   .schema({ response: { 200: $t.Array(SourceSchema) } })
   .handler((_, { tool }) => tool.sources())
 
-/**
- * The application's configuration: every value's path and where it came from, and the sources it was loaded from.
- *
- * - `GET /config/properties`: every value
- * - `GET /config/properties/:path`: one value and every layer that set it
- * - `GET /config/sources`: the sources, with when each last loaded and its last failure
- */
 export function configRouter(tool: ConfigTool) {
   return toolRoutes(tool, properties, property, sources)
 }

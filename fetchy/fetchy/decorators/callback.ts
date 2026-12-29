@@ -1,9 +1,8 @@
 import { configureMember } from './decorator_util.js'
 
 /**
- * Opts a method (or field-declared operation) into Node-style callback invocation via
- * `CallbackCallAdapterFactory` (`@caffeinejs/fetchy/callback`) — the last call argument becomes an
- * `(error, response) => void` callback instead of the method returning a `Promise`.
+ * Makes an operation take an `(error, response)` callback as its last argument instead of returning a promise. The
+ * client needs a `CallbackCallAdapterFactory`, from `@caffeinejs/fetchy/callback`.
  */
 export function Callback() {
   return function (_value: unknown, context: ClassMethodDecoratorContext | ClassFieldDecoratorContext): void {

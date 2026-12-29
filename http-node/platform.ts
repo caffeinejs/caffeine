@@ -52,35 +52,23 @@ interface BodyState {
   readonly keepAlive?: boolean
   /** The server's {@link NodePlatform.lingering}, set with {@link keepAlive}. */
   readonly lingering?: WeakSet<Socket>
-  /** The limit the body is held to, told as the answer goes out: what is left of it is dropped up to it. */
+  /** How much of a body nobody read is dropped before its connection closes. */
   limit?: ByteSize
-  /** The body was read whole, by the engine or through `ctx.req.raw`: nothing of it is left to hold or drop. */
+  /** The body was read whole, by the engine or through `ctx.req.raw`. */
   read?: true
-  /** Why the route's read failed part-way: what `ctx.req.raw` refuses its body with, rather than serve what is left. */
+  /** Why the body's read failed: what a later read of `ctx.req.raw` fails with. */
   failure?: Error
   /** Whether that read stopped short of the end: refused, over its limit, or cancelled. */
   stopped?: boolean
-  /**
-   * Starts the route's read if the route took `ctx.req.raw`'s body and the read has not started, so Node leaves the
-   * body to it; whether the route now holds the body. An answer calls it before Node would drop a body it sees unread.
-   */
+  /** Starts the route's read if the route took `ctx.req.raw`'s body, and returns whether the route now holds it. */
   hold?: () => boolean
-  /**
-   * Fails the route's read and drops what is left of the body, held to its limit: called once the answer has gone.
-   * Whether the route's read had started: one that had not is left alone.
-   */
+  /** Fails the route's read and drops what is left of the body; returns `false` when no read was under way. */
   discard?: () => boolean
-  /**
-   * Reads and drops what is left of a body whose read was cancelled, telling `dropped` the size of each chunk: how a
-   * connection closed after its answer reads on ({@link linger}). Unset, the request itself is resumed.
-   */
+  /** Reads and drops what is left of a body whose read was stopped, telling `dropped` the size of each chunk. */
   drain?: (dropped: (bytes: number) => void) => void
-  /** An HTTP/2 stream read on after its answer ({@link stop}): a later stop leaves it to that read. */
+  /** Whether {@link stop} already reads an HTTP/2 stream on after its answer. */
   readingOn?: boolean
-  /**
-   * Set while the client holds its body back for a 100 Continue, which the first read of the body sends: sends it now,
-   * or drops it with `false`, once.
-   */
+  /** Set while the client holds its body back for a 100 Continue: sends it, or drops it with `false`. */
   awaitsContinue?: (send: boolean) => void
 }
 
@@ -95,10 +83,7 @@ interface NodeExchange {
 
 /** How long a connection closed under a client still sending is read on for before it is closed ({@link linger}). */
 const LINGER_TIME: Duration = 5 * Second
-/**
- * How much it reads on, and drops, before it is closed, however small the route's limit: what a client can still have
- * in flight does not shrink with it.
- */
+/** How many bytes such a connection is read on for before it is closed, whatever the route's limit. */
 const LINGER_BYTES: ByteSize = 64 * MiB
 
 /** The Node platform of one server: `logger` hears of a streamed answer whose source failed. */
@@ -218,6 +203,7 @@ function pipeTo(x: NodeExchange, source: NodeJS.ReadableStream, hooks: SendHooks
   hooks.cancelWith(() => destroy(res))
 
   const passing = whileConnected(res)
+  // Ahead of the pipeline, which destroys the response when a stream fails.
   keepFailure(x, source, passing)
   pipeline(source, passing, res as NodeJS.WritableStream, failed)
 
@@ -225,10 +211,7 @@ function pipeTo(x: NodeExchange, source: NodeJS.ReadableStream, hooks: SendHooks
   onceClose(res, () => hooks.sent(!cutShort(res)))
 }
 
-/**
- * Keeps what a stream of the pipe failed with, for {@link watchClient}, unless the client had left: the pipe then fails for
- * that. Called ahead of the pipeline, so before it destroys the response.
- */
+/** Keeps what a stream of the pipe failed with, for {@link watchClient}, unless the client had left. */
 function keepFailure(x: NodeExchange, ...streams: EventEmitter[]): void {
   for (const stream of streams) {
     stream.once('error', (err: Error) => {
@@ -239,15 +222,13 @@ function keepFailure(x: NodeExchange, ...streams: EventEmitter[]): void {
   }
 }
 
-/**
- * The trailers `head` asks for, when the answer can carry them: over HTTP/1.1, whose chunks carry them, or HTTP/2,
- * whose stream Node ends with the HEADERS frame of a 205.
- */
+/** The trailers `head` asks for, or `undefined` when the answer cannot carry them. */
 function trailersOf(res: NodeResponse, head: ResponseHead): ResponseTrailers | undefined {
   if (head.trailers === undefined) {
     return undefined
   }
   const { httpVersionMajor: major, httpVersionMinor: minor } = res.req
+  // HTTP/1.1 carries them in its chunks, and HTTP/2 in all but a 205, whose stream Node ends with its HEADERS frame.
   const carried = major > 1 ? head.status !== 205 : minor >= 1
   return carried ? head.trailers : undefined
 }
@@ -260,10 +241,7 @@ function trailerHead(res: NodeResponse, head: ResponseHead, trailers: ResponseTr
   return headers
 }
 
-/**
- * Writes the body, then the trailers, then ends the response: the trailers are computed once the last chunk has been
- * written to it. The answer has left when the response finishes; one that closes first was cut.
- */
+/** Writes the body, then the trailers, then ends the response. */
 function sendTrailing(
   x: NodeExchange,
   source: NodeJS.ReadableStream,
@@ -294,6 +272,7 @@ function sendTrailing(
   onceClose(res, () => sent(!cutShort(res)))
 
   const passing = whileConnected(res)
+  // Ahead of the pipeline, which destroys the response when a stream fails.
   keepFailure(x, source, passing)
   pipelineTo(source, passing, res as NodeJS.WritableStream, { end: false })
     .then(() => trailers.values())
@@ -311,17 +290,14 @@ function sendTrailing(
     })
 }
 
-/**
- * Passes a streamed answer on while its connection stands. Node's response takes writes after its socket is gone, until
- * the socket's close event runs: a source that always has a chunk ready would be read and dropped without end, and that
- * event, the whole event loop with it, would never run. The pipe fails as a client that left fails it, and the source is
- * cancelled.
- */
+/** Passes a streamed answer on while its connection stands, and fails the pipe once it is gone. */
 function whileConnected(res: NodeResponse): Transform {
   // An HTTP/2 stream is destroyed with its session: only an HTTP/1 socket goes before its response knows.
   const http1 = res instanceof Http2ServerResponse ? undefined : res
   return new Transform({
     transform(chunk: Buffer, _encoding, callback) {
+      // Node's response takes writes until the socket's close event runs, and a source that always has a chunk ready
+      // would keep that event from ever running.
       if (http1?.socket?.destroyed === true) {
         callback(
           Object.assign(new Error('The client left before the answer was sent'), {
@@ -336,9 +312,7 @@ function whileConnected(res: NodeResponse): Transform {
 }
 
 /**
- * Serves one Node request on `engine`, which answers its own failures. One that escapes it, logged there, such as a
- * request scope that cannot open, is answered an empty 500 while the head has not gone out; otherwise, and for a
- * request a forced close cut, the response is destroyed.
+ * Serves one Node request on `engine`; a failure that escapes it ends the request with an empty 500 or a cut response.
  */
 export function serveNode(engine: HTTPServer, platform: NodePlatform, res: NodeResponse): void {
   const h2 = res instanceof Http2ServerResponse
@@ -441,10 +415,7 @@ function http2Headers(incoming: Record<string, string | string[] | undefined>): 
   return all
 }
 
-/**
- * The request as a web `Request`. Its URL names the host the request did, on the connection's scheme, and keeps the
- * target as a path whatever it holds. Its body reads nothing until it is read.
- */
+/** The request as a web `Request`, whose body reads nothing until it is read. */
 function requestOf(x: NodeExchange, protocol: string, signal: AbortSignal, limit: ByteSize): Request {
   const res = x.res
   const incoming = res.req
@@ -499,10 +470,8 @@ function requestOf(x: NodeExchange, protocol: string, signal: AbortSignal, limit
 }
 
 /**
- * The request body as a web stream that reads from `incoming` only once it is read, so building the `Request` takes no
- * byte from it. Once {@link readBody} has read the body, reading it fails with `ErrRequestBodyConsumed`. It fails with
- * a 413 when the body declares or brings more than `limit` bytes; what is left of `incoming` is read and dropped as its
- * connection closes after the answer ({@link stop}, {@link linger}).
+ * The request body as a web stream that reads from `incoming` only once it is read, and fails with a 413 past `limit`
+ * bytes.
  */
 function lazyBody(x: NodeExchange, limit: ByteSize): ReadableStream<Uint8Array> {
   const res = x.res
@@ -683,10 +652,7 @@ function lazyBody(x: NodeExchange, limit: ByteSize): ReadableStream<Uint8Array> 
 
 type ChunkResult = Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array | string>['read']>>
 
-/**
- * What {@link lazyBody} reads a request through: one chunk at a time, at once when one waits; `cancel` destroys the
- * request.
- */
+/** What {@link lazyBody} reads a request through, one chunk at a time; `cancel` destroys the request. */
 interface BodyReader {
   read(): ChunkResult | Promise<ChunkResult>
   cancel(reason?: unknown): Promise<void>
@@ -701,14 +667,8 @@ interface QueuedText {
 }
 
 /**
- * Reads `incoming` one chunk at a time, as a reader of `Readable.toWeb(incoming)` does, handing over a chunk or the end
- * already waiting at once rather than in a promise, and without the copy it makes of each chunk that is its buffer
- * whole: such a chunk is handed on as a `Uint8Array` over the bytes Node read. A chunk that is part of a larger buffer,
- * as an HTTP/2 stream's are, is copied: that buffer can hold another request's bytes.
- * Text, once something set an encoding, is handed on as it is. The request is paused from here on, as Node sees a body
- * being read, and flows while fewer than its high-water mark of bytes wait to be read. A request that fails or closes
- * before its end fails the reads, dropping what was waiting; one closed without an error fails them with an
- * `AbortError`, as `Readable.toWeb` does.
+ * Reads `incoming` one chunk at a time, as a reader of `Readable.toWeb(incoming)` does, handing over what already waits
+ * without a promise.
  */
 function readerOf(incoming: Readable): BodyReader {
   // The chunks waiting, as they came: bytes carry their size, text the size of the bytes it was decoded from.
@@ -741,6 +701,8 @@ function readerOf(incoming: Readable): BodyReader {
 
   const onData = (chunk: Buffer | string): void => {
     // As `Uint8Array`, so that `slice()` copies.
+    // A chunk that is its buffer whole is handed on as it is; a part of one is copied, since that buffer can hold
+    // another request's bytes.
     const value =
       typeof chunk === 'string'
         ? chunk
@@ -825,10 +787,7 @@ const kBodyRead = Symbol('caffeine.http-node.body-read')
 /** What {@link WholeBodyRead} listens to, holding the read its listeners find: one function serves every request. */
 type BodySource = EventEmitter & { [kBodyRead]?: WholeBodyRead }
 
-/**
- * One body being read whole. An async resource: its stream's events run in the connection's async context, and the
- * request goes on in the one that asked for the body.
- */
+/** One body being read whole, finishing in the async context that asked for it. */
 class WholeBodyRead extends AsyncResource {
   readonly #x: NodeExchange
   readonly #limit: ByteSize
@@ -940,6 +899,7 @@ class WholeBodyRead extends AsyncResource {
   }
 
   #over(...result: Parameters<BodyDone>): void {
+    // The stream's events run in the connection's async context, and the request goes on in its own.
     this.runInAsyncScope(this.#done, undefined, ...result)
     // Told now rather than once collected: what tracks async resources may hold this one, its bytes included, until then.
     this.emitDestroy()
@@ -979,7 +939,7 @@ function declaresBody(incoming: IncomingMessage | Http2ServerRequest): boolean {
   return encoding !== undefined || (length !== undefined && length !== '0')
 }
 
-/** Whether something read, or started reading, the body: even one chunk, then `pause()`. A client gone is not one. */
+/** Whether something read, or started reading, the body. */
 function consumed(incoming: IncomingMessage | Http2ServerRequest): boolean {
   return incoming.readableDidRead || incoming.readableFlowing !== null || incoming.readableEnded
 }
@@ -990,15 +950,8 @@ function decoded(incoming: IncomingMessage | Http2ServerRequest): boolean {
 }
 
 /**
- * Keeps the connection of an answer that goes out while the route holds the body, as a route refusing a token before
- * the upload has arrived does: closing under a client still sending would reset the connection before it read the
- * answer. Once the answer has gone, the route's read fails with {@link ErrRequestBodyDiscarded} and what is left of the
- * body is read and dropped, held to the route's limit, as Node drops a body nobody read; {@link stop} closes the
- * connection if the body goes over that limit or the route cancels its read. A body nothing touched is dropped the
- * same way, held to the request's limit. A body the server refused, as declaring or bringing more than its limit or
- * as a read the route cancelled, closes the connection after the answer without a reset ({@link linger}), whether
- * the refusal came before the answer or after its head went out; so does one anything else is reading. The stream of
- * an HTTP/2 answer is kept the same way, and reads on where the connection would close ({@link stop}).
+ * Settles what becomes of the request's body as the answer goes out: left to the route reading it, dropped, or its
+ * connection closed without a reset.
  */
 function keepWhileRead(x: NodeExchange): void {
   const res = x.res
@@ -1076,11 +1029,8 @@ function dropUnread(x: NodeExchange, limit: ByteSize): void {
 }
 
 /**
- * The route's read stopped short of the end. Before the answer, the answer closes the connection, lingering over
- * HTTP/1.1 ({@link linger}), as it does after the head of an answer that closes it. After the head of an answer that
- * kept the connection, the connection closes once the answer has left, reading on what the client still sends
- * ({@link readOn}). An HTTP/2 stream reads on what the client still sends once the answer has left, as
- * {@link dropRest} does, and is reset with `NO_ERROR` after END_STREAM (RFC 9113 §8.1) only past its limits.
+ * Records that the body's read stopped short, so that its connection closes after the answer and an HTTP/2 stream is
+ * read on.
  */
 function stop(x: NodeExchange): void {
   const res = x.res
@@ -1156,11 +1106,9 @@ function stop(x: NodeExchange): void {
   }
 }
 
-/**
- * Sends the 100 Continue of `res` on the first read of its body, by any reader: the engine, `ctx.req.raw`, or Node's
- * own request. On HTTP/2 the request reads by resuming its stream, so the stream is where every reader pulls.
- */
+/** Sends the 100 Continue of `res` on the first read of its body, by any reader. */
 function armContinue(res: NodeResponse, state: BodyState): void {
+  // On HTTP/2 the request reads by resuming its stream, so the stream is where every reader pulls.
   const source = (res instanceof Http2ServerResponse ? res.stream : res.req) as Readable
   // The source's own `read`, as a custom request class may set one, is put back as it was, as `linger` restores
   // `destroySoon`; without one, `Readable.prototype.read` is read again.
@@ -1191,10 +1139,7 @@ function armContinue(res: NodeResponse, state: BodyState): void {
   })
 }
 
-/**
- * Resets `res`'s stream with `NO_ERROR`, past the limits of reading on: its answer, END_STREAM included, has long gone
- * (RFC 9113 §8.1).
- */
+/** Resets `res`'s stream with `NO_ERROR` once its answer has gone (RFC 9113 §8.1). */
 function resetStream(res: Http2ServerResponse): void {
   res.stream.close(http2Constants.NGHTTP2_NO_ERROR)
   // What the client sent and nobody reads would keep the stream, and its session, open.
@@ -1207,12 +1152,8 @@ function lingers(res: NodeResponse): boolean {
 }
 
 /**
- * Closes the connection of an answer that refused its body without resetting it under a client still sending
- * (RFC 9112 §9.6): closed at once, the client's next bytes reset it, and the client can lose the answer it has not read
- * yet. Once the answer has gone, the connection is half-closed and read on ({@link readOn}).
- *
- * Node's server closes such a connection with `destroySoon()` once the answer is out: that call, on this socket, is
- * what lingers.
+ * Has the connection of an answer that refused its body close without a reset under a client still sending (RFC 9112
+ * §9.6).
  */
 function linger(x: NodeExchange): void {
   const res = x.res
@@ -1228,6 +1169,7 @@ function linger(x: NodeExchange): void {
     // Seen being read, Node leaves the body to the platform: one it dropped itself would never be counted.
     ;(incoming as Readable).read(0)
   }
+  // Node's server closes such a connection with `destroySoon()` once the answer is out: on this socket, that lingers.
   // Once: a later call is Node's own again.
   socket.destroySoon = () => {
     Reflect.deleteProperty(socket, 'destroySoon')
@@ -1235,11 +1177,7 @@ function linger(x: NodeExchange): void {
   }
 }
 
-/**
- * Half-closes `socket` once the answer has gone, and reads and drops what the client still sends until it closes its
- * end, {@link LINGER_BYTES} have come, or {@link LINGER_TIME} has passed (RFC 9112 §9.6). A body already whole is
- * closed at once.
- */
+/** Half-closes `socket`, and reads and drops what the client still sends before closing it (RFC 9112 §9.6). */
 function readOn(x: NodeExchange, socket: Socket): void {
   // A body whole by now leaves nothing to read on: closed as Node closes it.
   if (x.res.req.complete) {
@@ -1252,8 +1190,8 @@ function readOn(x: NodeExchange, socket: Socket): void {
 }
 
 /**
- * Reads and drops what the client still sends until it ends, {@link LINGER_BYTES} have come, or {@link LINGER_TIME}
- * has passed, and then `close`s. `closing` emits `close` once the client has ended.
+ * Reads and drops what the client still sends, and calls `close` past {@link LINGER_BYTES} or {@link LINGER_TIME}
+ * unless `closing` closed first.
  */
 function dropRest(x: NodeExchange, close: () => void, closing: EventEmitter): void {
   const timer = setTimeout(close, LINGER_TIME)
@@ -1312,8 +1250,8 @@ function cutShort(res: NodeResponse): boolean {
 }
 
 /**
- * Calls `onLeave` once the client has left: the response closed before it was sent whole, or its connection failed. It is
- * given what the streamed answer failed with, when that closed it. Returns what stops watching.
+ * Calls `onLeave` once the client has left, with what the streamed answer failed with when that closed it; returns what
+ * stops watching.
  */
 function watchClient(x: NodeExchange, onLeave: (reason?: unknown) => void): () => void {
   const res = x.res
@@ -1332,10 +1270,7 @@ function watchClient(x: NodeExchange, onLeave: (reason?: unknown) => void): () =
   return () => (res as EventEmitter).off('close', onClose)
 }
 
-/**
- * Writes the head. One Node refuses, such as a header value holding a CR or LF, leaves nothing on `res`: Node keeps its
- * status text, its length and the headers it had set, and would send them with the next one.
- */
+/** Writes the head, leaving nothing of it on `res` when Node refuses it. */
 function writeHead(res: NodeResponse, status: number, headers: OutgoingHttpHeaders): void {
   // An HTTP/2 response has no status text, and warns when asked for one.
   const http1 = res instanceof Http2ServerResponse ? undefined : res
@@ -1354,6 +1289,7 @@ function writeHead(res: NodeResponse, status: number, headers: OutgoingHttpHeade
     ;(res as { writeHead(status: number, headers: OutgoingHttpHeaders): void }).writeHead(status, headers)
   } catch (err) {
     if (!res.headersSent) {
+      // Node keeps its status text and the headers it had set, and would send them with the next head.
       // Removing `date` stops Node from sending its own.
       const { sendDate } = res
       // Node sets the fields in order, up to the one it refuses: from there on, a value found is the response's own.

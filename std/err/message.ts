@@ -1,17 +1,12 @@
 // Imports nothing on purpose: a package that cannot depend on `std` gets a generated copy of this file, listed in
 // `tools/copy-err-message.json`. Edit this file only; `make err-message` rewrites the copies.
 
-/** Base URL of the error reference pages. Empty until they are published: no reference line is printed. */
+// Base URL of the error reference pages. While it is empty, no reference line is printed.
 const REFERENCE_BASE_URL: string = ''
 
 type ErrorClass = abstract new (...args: never[]) => Error
 
-/**
- * Assembles an error message from its text, its solutions and a footer of links.
- *
- * The first line is always the message as given. The sections follow in a fixed order, solutions, reference,
- * links, whatever order they were added in, and an empty section prints nothing.
- */
+/** Builds an error message from its text, its solutions and links to further reading. */
 export class ErrMessageBuilder {
   readonly #message: string
   readonly #solutions: string[] = []
@@ -23,11 +18,7 @@ export class ErrMessageBuilder {
     this.#message = message
   }
 
-  /**
-   * Adds solutions, one action each, most likely fix first.
-   *
-   * Written without a leading dash: the builder writes the bullets.
-   */
+  /** Adds solutions, one action each, the most likely fix first. Write them without a leading dash. */
   solutions(...solutions: string[]): this {
     this.#solutions.push(...solutions)
     return this
@@ -72,7 +63,7 @@ export class ErrMessageBuilder {
   }
 }
 
-/** Starts an error message. See {@link ErrMessageBuilder}. */
+/** Starts an error message; `build()` returns its text. */
 export function errMessage(message: string): ErrMessageBuilder {
   return new ErrMessageBuilder(message)
 }

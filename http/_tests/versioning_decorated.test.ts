@@ -5,12 +5,8 @@ import { createWebApplication } from '../application.js'
 import { Controller, Get, Version } from '../index.js'
 import { adapter } from '../platform/adapter.testkit.js'
 
-/**
- * `@Version` on a decorated controller must compile to the same `version` constraint a programmatic
- * `.version()` does. Kept in its own file: `@Controller` registers into a module-global registry that every
- * later `new CaffeineIoC()` snapshots, so a decorated `/pets` here would collide with a programmatic `/pets`
- * in a shared file.
- */
+// In a file of its own: every application here serves its controllers.
+/** `@Version` compiles to the constraint a programmatic `.version()` does. */
 describe('API versioning — decorated controllers', () => {
   it('selects the handler by Accept-Version with a class-level @Version', async () => {
     @Controller('/pets')

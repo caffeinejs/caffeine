@@ -19,20 +19,19 @@ import {
 /** What `@Timed` takes; `A` is the decorated method's parameters. */
 export interface TimedOptions<A extends unknown[] = unknown[]> {
   /**
-   * The histogram's name, such as `shop.order.duration`. Methods that share a name record in one histogram: give them
-   * the same `description` and `durationBuckets`, since only one set of boundaries is used.
+   * The histogram's name, such as `shop.order.duration`. Methods that share one must give the same `description` and
+   * `durationBuckets`.
    */
   readonly name: string
   readonly description?: string
   /**
-   * Added to each measurement: fixed, or computed from the call's arguments. Each distinct set of values is a series of
-   * its own, so a value with no bound, such as a user id, makes a series per user.
+   * Added to each measurement: fixed, or computed from the call's arguments. Leave out a value with no bound, such as a
+   * user id: each distinct set of values is a series of its own.
    */
   readonly attributes?: Attributes | ((...args: A) => Attributes)
   /**
-   * The histogram's bucket boundaries, in ascending order, such as `[10 * Millisecond, 1 * Second]`. Defaults to those of
-   * the HTTP semantic conventions, 5 ms to 10 s. A View that sets an aggregation, or a metric reader's own when no View
-   * matches, wins over them.
+   * The histogram's bucket boundaries, in ascending order, such as `[10 * Millisecond, 1 * Second]`. Defaults to those
+   * of the HTTP semantic conventions, 5 ms to 10 s.
    */
   readonly durationBuckets?: readonly Duration[]
 }
@@ -45,38 +44,11 @@ interface TimedFactory {
 }
 
 /**
- * Records how long each call of the method takes, in seconds, in an OpenTelemetry histogram: until it returns or throws,
- * or, for a promise, until it settles. A call that throws or rejects is measured too, and its error reaches the caller
- * unchanged.
+ * Records how long each call of the method takes, in seconds, in an OpenTelemetry histogram, a failed one included. It
+ * reaches methods of classes the container builds, with the `O11y` feature installed.
  *
- * Each measurement carries `code.function.name`, as `ClassName.methodName`, or the method's name alone when the class has
- * none that can be read, and on a failure `error.type`, the error's name. Both are its own: an attribute of either name
- * in the options is dropped.
- *
- * `attributes` is called when the call completes, with its arguments as the method left them, and the time it takes is
- * not measured. When it throws, the call is measured without what it would have added. That failure, and any other
- * failure to record, goes to the OpenTelemetry diagnostics logger and never reaches the caller.
- *
- * What the method returns is observed as `@Traced` observes it:
- * - a `Promise` is measured until it settles, and the caller gets a promise of the same outcome;
- * - a `Promise` subclass, or a promise of another realm, is measured until it settles and returned as it is. Observing it
- *   subscribes to it, which starts a subclass that is lazy. One whose `then` throws is measured until it does;
- * - any other thenable is returned as it is and never subscribed to: its measurement covers the call alone.
- *
- * Beside a decorator of `@caffeinejs/resilience`, each attempt is measured, not each call: a retried call records once
- * per attempt, without the waits between them, and one a circuit breaker refuses records nothing.
- *
- * An override without `@Timed` is measured with the options of the method it overrides. It needs a `@Timed` of its own
- * when it accepts arguments the inherited `attributes` callback cannot take.
- *
- * A decorator kept in a constant goes on any number of methods, each with its own `code.function.name`. A callback names
- * its parameters there, and the decorator goes on methods whose arguments it can take.
- *
- * It reaches methods of classes the container builds, with the `O11y` feature installed.
- *
- * @throws ErrInvalidDecorator when the class is defined, on a static or a private method, on a name OpenTelemetry does
- * not accept, on `durationBuckets` that are negative, not finite or not in ascending order, and on a method that already
- * carries `@Timed`.
+ * @throws ErrInvalidDecorator when the class is defined, on a static or a private method, an invalid `name` or
+ *   `durationBuckets`, or a second `@Timed`.
  *
  * @example
  * ```ts

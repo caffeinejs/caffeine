@@ -21,12 +21,7 @@ import { healthProbes } from '../../health/index.js'
 import { authentication } from '../../security/security.js'
 import { accepts } from './accepts.js'
 
-/**
- * Scenario: several listeners with different settings.
- *
- * Each server is built from its own settings and serves the routers mounted on it and nothing else: one server's
- * authorization, factory options and plugins never reach another, nor the application's own server.
- */
+/** Several listeners whose settings, plugins and authorization never reach another server. */
 
 const listener = { host: '127.0.0.1', port: 0 }
 
@@ -65,8 +60,8 @@ function recording(seen: Array<string | undefined>): HTTPPlugin {
 const operator = { 'x-ops': 'alice:operator' }
 
 /**
- * Two listeners: `admin`, its router authorized behind a gate of its own and with a small body limit, and `metrics`, open and
- * serving the probes. `adminPlugin` is one more plugin on `admin`.
+ * Two listeners: `admin`, behind its own gate with a small body limit, and `metrics`, open and serving the probes;
+ * `adminPlugin` is added to `admin`.
  */
 function twoServers({ metricsPort = 0, adminPlugin }: { metricsPort?: number; adminPlugin?: HTTPPlugin } = {}) {
   return createWebApplication({ adapter: adapter() })

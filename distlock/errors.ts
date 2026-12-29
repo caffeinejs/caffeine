@@ -3,7 +3,6 @@ import { errMessage } from '@caffeinejs/std/err'
 
 import type { LostReason } from './observability/channels.js'
 
-/** Base error for the distributed lock integration. */
 export class ErrDistLock extends Error {
   readonly code: string
 
@@ -15,9 +14,8 @@ export class ErrDistLock extends Error {
 }
 
 /**
- * Thrown when the feature is installed without a backend or with a setting out of range, when a call passes an empty lock
- * key or a `ttl`, `wait` or `retryDelay` out of range, when the PostgreSQL backend is given a table name that is not an
- * identifier, and when that backend cannot read its table at start-up: the `cause` is what its client rejected with.
+ * Thrown when a setting, a key or an option is not valid, and when the PostgreSQL backend cannot read its table at
+ * start-up.
  */
 export class ErrDistLockConfiguration extends ErrDistLock {
   constructor(message: string, options?: ErrorOptions) {
@@ -27,12 +25,12 @@ export class ErrDistLockConfiguration extends ErrDistLock {
 }
 
 /**
- * Thrown when a lock is not granted. `reason` is `taken` when `acquire` or `withLock` spent its whole `wait` budget
- * without taking the key, and `shutdown` when the lock service is disposed and grants no more locks.
+ * Thrown when a lock is not granted. `reason` is `taken` when `wait` ran out, and `shutdown` when the lock service is
+ * disposed.
  */
 export class ErrLockNotAcquired extends ErrDistLock {
   readonly key: string
-  /** The `wait` budget the call had, not the time it spent. `0` from `once`, which does not wait. */
+  /** The `wait` budget the call had, not the time it spent. */
   readonly wait: Duration
   readonly reason: 'taken' | 'shutdown'
 
@@ -59,10 +57,7 @@ export class ErrLockNotAcquired extends ErrDistLock {
   }
 }
 
-/**
- * Thrown when a backend grants a key with a fencing token that is not a positive safe integer. The service tries to
- * hand the key back first; when that fails, its error is the `cause`.
- */
+/** Thrown when a backend grants a key with a fencing token that is not a positive safe integer. */
 export class ErrLockFencingToken extends ErrDistLock {
   constructor(key: string, fencingToken: unknown, options?: ErrorOptions) {
     super(
@@ -113,14 +108,7 @@ export class ErrLockLost extends ErrDistLock {
 /** Which backend call an {@link ErrLockBackendTimeout} gave up on. */
 export type LockBackendOperation = 'acquire' | 'extend' | 'release'
 
-/**
- * Thrown when a backend call takes longer than its limit: `backendTimeout`, or for a background renewal a third of the
- * lease when that is shorter. `timeout` is the limit that passed. For an extension that includes the wait for the one
- * before it, so it may have been sent only as it timed out, or never.
- *
- * A call that was sent may still take effect. A key granted after the timeout is handed back, or left to its lease
- * once the lock service is disposed. An extension that answers late is applied.
- */
+/** Thrown when a backend call takes longer than `timeout`. The call may still take effect. */
 export class ErrLockBackendTimeout extends ErrDistLock {
   readonly key: string
   readonly operation: LockBackendOperation

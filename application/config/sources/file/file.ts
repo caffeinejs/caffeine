@@ -13,48 +13,28 @@ export type ConfigFileParser = (text: string) => Record<string, unknown> | Promi
 
 const kDocuments = Symbol('config file documents')
 
-/**
- * What a parser returns for a file that holds several documents, in the order they apply. Each is a layer of its
- * own, so a later one wins over an earlier one, and an empty one, `null`, adds nothing.
- */
+/** What a parser returns for a file of several documents, each a layer of its own that wins over the ones before it. */
 export function configDocuments(documents: readonly unknown[]): Record<string, unknown> {
   return { [kDocuments]: documents }
 }
 
 export interface FileConfigSourceOptions {
-  /**
-   * Whether a missing base file is acceptable. **Defaults to `true`**: an absent file contributes nothing. A file
-   * that is there and cannot be read or parsed always fails, whatever this says.
-   *
-   * A profile file is always optional: running under a profile that has no overrides is the normal case.
-   */
+  /** Whether the base file may be missing. Defaults to `true`; a profile's file always may. */
   optional?: boolean
   /** Reload whenever the file or one of its profile siblings changes. */
   watch?: boolean
   /** Defaults to `file:<path>`. */
   name?: string
   /**
-   * Whether `${env:NAME}` and `${config:path}` in the file's strings are filled in. **Defaults to `true`.** Every
-   * `${` must then open a well-formed placeholder, or be written `$${`, or the load fails.
-   *
-   * A placeholder can read any environment variable. Turn this off for a file written by someone who should not
-   * read the environment, or for one that must be read as written.
+   * Whether `${env:NAME}` and `${config:path}` in the file are filled in. Defaults to `true`: turn it off for a file
+   * written by someone who must not read the environment.
    */
   interpolate?: boolean
 }
 
 /**
- * Configuration from a file, in whatever format the parser understands, with profile siblings layered over it.
- *
- * Given `./config/app.json` and active profiles `eu` then `canary`, it reads `app.json`, then `app-eu.json`, then
- * `app-canary.json`. A sibling overrides the base, a later profile overrides an earlier one, and a sibling that is
- * not there is skipped.
- *
- * The tree is taken literally, so a key holding a dot is one key. A flat format expands its keys in the parser:
- * `new FileConfigSource('./app.ini', text => expandKeys(ini.parse(text)))`.
- *
- * Its strings are interpolated unless `interpolate` is `false`: `"${env:NAME:-No Name} and ${config:team.nickname}"`
- * reads an environment variable, with a default, and a value of the merged configuration, from any source.
+ * Configuration from a file, in the format its parser reads. With the profile `eu` active, `app-eu.json` is layered
+ * over `app.json`.
  */
 export class FileConfigSource implements ConfigSource {
   readonly name: string
@@ -161,10 +141,7 @@ export class FileConfigSource implements ConfigSource {
     return [{ name: `file:${path}`, data: parsed as ConfigObject }]
   }
 
-  /**
-   * A layer per document that holds anything. With more than one, each is named after its place in the file,
-   * `file:<path>#2` for the second, so a value and a failure both point at the document they came from.
-   */
+  /** A layer per document that holds anything, named `file:<path>#<n>` when there are several. */
   #documents(path: string, documents: readonly unknown[]): Pick<ConfigLayer, 'name' | 'data'>[] {
     const found: [n: number, data: Record<string, unknown>][] = []
 
@@ -197,17 +174,15 @@ export class FileConfigSource implements ConfigSource {
   }
 }
 
-/** `dir/name.ext` becomes `dir/name-<profile>.ext`. A path with no extension gets `-<profile>` appended. */
+/** The file of `profile` beside `path`: `dir/name-<profile>.ext` for `dir/name.ext`. */
 function profilePath(path: string, profile: string): string {
   const ext = extname(path)
   return join(dirname(path), `${basename(path, ext)}-${profile}${ext}`)
 }
 
-/**
- * Watches the directory rather than the file: editors, and mounted volumes such as a Kubernetes config map
- * (`..data`), replace a file instead of writing into it, and a watch on the old file would go quiet.
- */
 function watchFiles(path: string, changed: () => void): () => void {
+  // The directory rather than the file: editors and mounted volumes replace a file instead of writing into it, and a
+  // watch on the old file would go quiet.
   const watcher = watch(dirname(path), (_event, filename) => {
     if (concernsFile(path, filename)) {
       changed()
@@ -221,8 +196,8 @@ function watchFiles(path: string, changed: () => void): () => void {
 }
 
 /**
- * Whether a change the directory watcher reported can affect `path`: the file itself, a profile sibling, the
- * `..data` link a mounted volume swaps, or a change the platform could not name.
+ * Whether a change the directory watcher reported can affect `path`: a change to the file, a profile sibling or the
+ * `..data` link a mounted volume swaps, or one with no name.
  */
 export function concernsFile(path: string, filename: string | null): boolean {
   if (filename === null) {

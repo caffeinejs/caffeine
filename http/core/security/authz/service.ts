@@ -12,8 +12,8 @@ export class AuthorizationService {
   }
 
   /**
-   * Evaluates a named policy against a principal and an optional resource, returning the raw result.
-   * Use {@link authorize} for the throwing, controller-facing variant.
+   * Evaluates a named policy against a principal and an optional resource, and returns the result. Use
+   * {@link authorize} to throw when the policy denies.
    */
   async check(ctx: IContext, user: Principal, policyName: string, resource?: unknown): Promise<AuthzResult> {
     const evaluator = this.#evaluators.get(policyName)
@@ -25,11 +25,11 @@ export class AuthorizationService {
   }
 
   /**
-   * Authorizes the request's current user against a named policy for a loaded resource. This is the imperative,
-   * ownership-check entry point: load the entity in the handler, then call this with it.
+   * Authorizes the request's current user against a named policy, such as an ownership check on a resource the handler
+   * loaded.
    *
-   * @throws ErrHTTPForbidden when the policy denies. What the client is told is "Forbidden" and no more: which
-   * policy refused, and why, would tell a caller how the rules are laid out. Both are on the error's `cause`.
+   * @throws ErrHTTPForbidden when the policy denies. The client is not told which policy or why: both are on the
+   *   error's `cause`.
    */
   async authorize(ctx: IContext, policyName: string, resource?: unknown): Promise<void> {
     const result = await this.check(ctx, ctx.user, policyName, resource)

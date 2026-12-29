@@ -1,8 +1,5 @@
 export const Keys = {
   CONTROLLER: Symbol.for('@caffeinejs/http:controller'),
-  /**
-   * The label every transport gives a class whose methods it calls on a request, a controller here, so a package
-   * that must find them, such as `@caffeinejs/resilience`, reads it without importing the transport.
-   */
+  /** The label of a class whose methods a transport calls on a request, a controller here. */
   ENTRYPOINT: Symbol.for('@caffeinejs:entrypoint'),
 }

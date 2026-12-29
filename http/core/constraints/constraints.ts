@@ -1,4 +1,4 @@
-/** What a {@link ConstraintStrategy} reads a request through. The engine derives before the request is routed. */
+/** What a {@link ConstraintStrategy} reads of a request. */
 export interface ConstraintRequest {
   /** A request header by name, in any case; several lines of one name are joined with `, `. */
   header(name: string): string | undefined
@@ -6,15 +6,12 @@ export interface ConstraintRequest {
 
 export interface ConstraintStrategy<T = string> {
   /**
-   * The name a route declares the constraint under: `@Constraint(name, value)` / `constraint(name, value)`. A
-   * JavaScript identifier, such as `tenant`: the default matcher refuses any other with `ErrConfiguration`.
+   * The name a route declares the constraint under, with `constraint(name, value)` or `@Constraint(name, value)`. The
+   * default matcher takes a JavaScript identifier only, such as `tenant`.
    */
   readonly name: string
 
-  /**
-   * Whether a route that declares no value for this constraint is excluded once a request derives one. Leave it
-   * unset for a constraint an unconstrained route may still match.
-   */
+  /** Whether a route that declares no value for this constraint is excluded once a request derives one. */
   readonly mustMatchWhenDerived?: boolean
 
   /** Builds the per-value handler store the router indexes routes into. */
@@ -23,10 +20,7 @@ export interface ConstraintStrategy<T = string> {
   /** Rejects an unusable value while the route is registered. */
   validate?(value: unknown): void
 
-  /**
-   * Reads the constraint value off the request, through its headers. Returns `undefined` when the request carries
-   * none. On the web-standards engine a throw fails the request: it is answered as an error.
-   */
+  /** Reads the constraint value off the request, `undefined` when it carries none. A throw fails the request. */
   deriveConstraint(req: ConstraintRequest): T | undefined
 }
 

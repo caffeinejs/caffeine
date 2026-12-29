@@ -1,10 +1,8 @@
 import { Controller, Get, Args, $p, type IContext, type ActionResult } from '../index.js'
 
 /**
- * A picker whose function annotates the request it reads is the only way to reach something the built-ins do
- * not expose, and it used to fail overload resolution with `TS2769`: `ParameterPickOptions` holds `R` in a
- * parameter position, so it is contravariant in it, and a list typed `ParameterPickOptions<unknown>[]` is the
- * rejecting end. Nothing at run time can fail when that drifts back, so `npm run test:typecheck` is the test.
+ * A picker whose function annotates the request it reads is accepted among a route's pickers; `npm run test:typecheck`
+ * is the test.
  */
 
 interface WithContext {

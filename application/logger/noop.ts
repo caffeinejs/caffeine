@@ -4,12 +4,7 @@ const noop = () => {
   // Writes nothing.
 }
 
-/**
- * Writes nothing, anywhere.
- *
- * `LoggerBuilder.disable()` and `ApplicationOptions.logger: false` both resolve to this — disabling never
- * means an absent logger.
- */
+/** The {@link Logger} a disabled logger resolves to, which writes nothing. */
 const noopLogger: Logger = {
   level: 'silent',
   levels: { values: {}, labels: {} },

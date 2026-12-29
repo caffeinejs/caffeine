@@ -1,7 +1,4 @@
-/**
- * A File of another implementation, as formdata-node's is: no instance of the global Blob, with the tag and the members
- * of a File.
- */
+/** An object with the tag and the members of a File that is not an instance of the global Blob. */
 export class OtherFile {
   readonly type = 'application/pdf'
   readonly size = 8
@@ -17,10 +14,7 @@ export class OtherFile {
   }
 }
 
-/**
- * A FormData of another implementation, as undici's is to Node's global one: no instance of the global class, with the
- * tag, the methods and the entries of a FormData. An entry is kept as it was given, whatever it is.
- */
+/** A FormData-compatible object that is not an instance of the global class. */
 export class OtherFormData {
   #entries: [string, unknown][] = []
 
