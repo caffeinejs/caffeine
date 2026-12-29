@@ -148,6 +148,7 @@ other interval, such as `7 * Minute`:
 1. A run over a second late, or a manual trigger, skips the next run.
 2. With a `startAt`, the interval counts from it.
 3. A clock set back to before the application started stops the runs until the clock catches up.
+4. The job's `describe()`, `getPattern()` and `match()` answer for every second. Use `nextRuns()` for the times it runs.
 
 ## Context
 
@@ -357,7 +358,34 @@ class Admin {
 ```
 
 `jobs` maps each name to its [croner job](https://croner.56k.guru). A job that has ended stays in it until it is removed
-or its name is used again.
+or its name is used again. Besides `pause`, `resume` and `nextRuns`, a job has:
+
+| Method                          | What it gives                                                               |
+| ------------------------------- | --------------------------------------------------------------------------- |
+| `describe()`                    | The expression in words, such as `At 03:00.`, without the job's `interval`. |
+| `getPattern()`, `getOnce()`     | The expression, or the date of a job that runs once.                        |
+| `match(date)`                   | Whether the expression matches a date. It ignores the job's `interval`.     |
+| `nextRun()`, `msToNext()`       | The next planned time, and the milliseconds until it.                       |
+| `enumerate()`                   | The planned times one by one, for a `for...of` loop. It may never end.      |
+| `previousRuns(n)`               | The last `n` times the schedule had planned, whether or not the job ran.    |
+| `currentRun()`, `previousRun()` | When the current or latest run started, and the latest one that ended.      |
+| `runsLeft()`                    | How many planned runs `maxRuns` leaves.                                     |
+| `isRunning()`, `isBusy()`       | Whether the job has a run planned, and whether it is running now.           |
+| `isStopped()`                   | Whether the job is stopped for good.                                        |
+
+To check an expression before you add it, such as one a user typed, call croner's `validate`:
+
+```ts
+import { Cron as Croner } from 'croner'
+
+const result = Croner.validate('61 * * * *')
+
+if (!result.valid) {
+  console.log(result.field, result.message)
+}
+```
+
+It accepts an expression that matches no date, which `add` refuses.
 
 `add(name, expression, run, options)` adds a job. It starts with the application, or at once when the application is
 running. It throws `ErrScheduleConfiguration` when the job cannot work or its name is taken. `remove(name)` stops a job
