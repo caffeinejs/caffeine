@@ -20,17 +20,11 @@ export interface CaffeineOptions {
   readonly client: string
   /** The module that renders a page on the server: what `frontEnd(ctx)` hands over as `server`. */
   readonly server: string
-  /**
-   * Stylesheets every page links. One a component imports needs no place here, but development applies it only once
-   * the scripts have run. Default `[]`.
-   */
+  /** Stylesheets every page links, besides those a component imports. Default `[]`. */
   readonly styles?: readonly string[]
 }
 
-/**
- * Builds the front end `vite()` serves: `vite build` writes the browser's files, compressed variants included, and the
- * code that renders on the server.
- */
+/** Builds the front end `vite()` serves: the browser's files and the module that renders on the server. */
 export function caffeine({ client, server, styles = [] }: CaffeineOptions): Plugin[] {
   const entries = {
     // Normalized: in development each one ends a URL, which `./web/x.tsx` cannot.
