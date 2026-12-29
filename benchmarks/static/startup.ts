@@ -12,14 +12,7 @@ import { MiB } from '@caffeinejs/std/bytes'
 
 import { printMachineInfo } from '../machine-info.js'
 
-/**
- * `bootstrap()` of an application serving one mount of 100, 1,000 and 5,000 files, the way a build lays them out:
- * a few at the root, the rest in directories of a hundred. Reading the manifest, checking each file on disk and
- * registering the routes is what grows with the count.
- *
- * Each count runs in a process of its own, after one bootstrap of a one-file mount has loaded every module, so the
- * heap it reports is the mount's and not the framework's.
- */
+/** How many files each measured mount serves. */
 const COUNTS = [100, 1_000, 5_000]
 const ROUNDS = 7
 
@@ -38,7 +31,7 @@ async function writeSite(count: number): Promise<void> {
   await buildStatic({ root })
 }
 
-/** Bootstraps a mount of `root`; the heap it holds, measured while the application is up, and the time it took. */
+/** Bootstraps a mount of `root`, and measures the time it took and the heap it holds. */
 async function bootstrap(root: string): Promise<{ time: number; heap: number }> {
   globalThis.gc!()
   const before = process.memoryUsage().heapUsed
@@ -60,6 +53,8 @@ const median = (values: number[]) => values.toSorted((a, b) => a - b)[Math.floor
 const child = process.argv[2]
 
 if (child !== undefined) {
+  // Loads every module first, in the process of this count alone, so the heap measured next is the mount's and not the
+  // framework's.
   await bootstrap(siteOf(1))
   const first = await bootstrap(siteOf(Number(child)))
   const times = [first.time]
