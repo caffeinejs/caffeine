@@ -17,10 +17,7 @@ export class Tokens {
   /** For the client's `headers`: the token as it stands when the call is made. */
   readonly headers = (): Record<string, string> => ({ authorization: `Bearer ${this.access}` })
 
-  /**
-   * Refreshes only when the request still carries the token held, since a call refused for an older one needs only the
-   * current one. Gives up on the second 401: a token just refreshed and still refused will not do better.
-   */
+  /** Refreshes only when the request still carries the token held, and gives up on the second 401. */
   readonly authenticator: Authenticator = async (request, _response, attempt) => {
     if (attempt > 1) {
       return null

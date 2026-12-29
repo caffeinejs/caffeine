@@ -10,12 +10,7 @@ import { brewer, type BrewClient, type BrewOptions } from '../index.js'
 import { logging, retry, signing, tracing } from './_interceptors.js'
 import { Tokens } from './_tokens.js'
 
-/**
- * A client as a production application builds one: requests traced, retried on a transient failure, logged without
- * secrets and signed, under an OAuth token that expires, against a server that fails once and then refuses the token.
- *
- * The server records every request that reached it, so the test asserts on what went over the wire.
- */
+/** A client as a production application builds one, traced, retried, logged, signed and authenticated at once. */
 
 const SIGNING_KEY = 'the shared signing key'
 
