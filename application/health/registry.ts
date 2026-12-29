@@ -37,23 +37,7 @@ interface CacheEntry {
 
 const EMPTY_OUTCOME: GroupOutcome = { ok: true, degraded: false, outcomes: [] }
 
-/**
- * Runs the {@link HealthIndicator}s of one probe group under a bounded budget.
- *
- * Three properties the probe contract depends on, none of which come for free:
- *
- * - **It always answers.** An indicator that ignores its {@link AbortSignal} is raced against the deadline and
- *   reported `down`, rather than holding the response open until the kubelet's own timeout fires.
- * - **It coalesces.** Concurrent probes share one evaluation, so N in-flight requests are never N dependency calls.
- * - **It caches.** Within `cacheTTL` an evaluation is reused, which is what keeps
- *   `replicas × probeInterval` from turning into that many queries per second against a shared dependency.
- *
- * Caching and coalescing are skipped when the caller excludes indicators, since exclusions change the answer.
- *
- * The indicators are resolved on every evaluation, so each may have any lifetime. When they cannot be resolved,
- * `readiness` reports one critical `down` outcome named `indicators`, and the other groups pass: failing those would
- * restart the process. The outcome says nothing of the cause, which is logged as an error.
- */
+/** Evaluates the {@link HealthIndicator}s of a probe group within the configured budgets, and caches the outcome. */
 export class HealthRegistry {
   readonly #cache = new Map<HealthGroup, CacheEntry>()
   readonly #inflight = new Map<HealthGroup, Promise<GroupOutcome>>()
@@ -74,10 +58,7 @@ export class HealthRegistry {
     this.#logger = logger
   }
 
-  /**
-   * Evaluates a group, reusing a cached or in-flight evaluation when possible. `exclude` names indicators to skip
-   * and bypasses both, because a filtered result must never be served to an unfiltered caller.
-   */
+  /** Evaluates a group, reusing a cached or running evaluation of it unless `exclude` names indicators to skip. */
   evaluate(group: HealthGroup, exclude?: ReadonlySet<string>): Promise<GroupOutcome> {
     if (exclude !== undefined && exclude.size > 0) {
       return this.#evaluate(group, exclude)

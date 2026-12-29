@@ -2,7 +2,7 @@ import { errMessage } from '@caffeinejs/std/err'
 
 import { ErrCaffeine } from '../error.js'
 
-/** A level outside the seven `LOG_LEVELS` reached an implementation that only supports those. */
+/** Thrown when a `ConsoleLogger` is set to a level outside the `LOG_LEVELS`. */
 export class ErrInvalidLogLevel extends ErrCaffeine {
   constructor(level: string) {
     super(
@@ -14,7 +14,7 @@ export class ErrInvalidLogLevel extends ErrCaffeine {
   }
 }
 
-/** A logger was provided when one was already configured — there is one slot. */
+/** Thrown when a logger is provided and one already was. */
 export class ErrLoggerAlreadyConfigured extends ErrCaffeine {
   constructor() {
     super(

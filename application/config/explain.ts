@@ -3,8 +3,7 @@ import { readPath } from './tree.js'
 import type { ConfigExplanation, ConfigExplanationLayer, ConfigLayer, ConfigSourceStatus } from './types.js'
 
 /**
- * Why `parts` has the value it has: every layer that defines it, winner first, and the value in the current
- * snapshot. A value no layer defines came from a schema default.
+ * Every layer that defines `parts`, winner first, and the value in the current snapshot.
  *
  * @param layers - All layers in merge order, lowest precedence first.
  */

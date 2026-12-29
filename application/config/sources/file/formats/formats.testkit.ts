@@ -73,10 +73,7 @@ export async function interpolateFixture(
   return mergeInterpolated(layers, env) as Record<string, unknown>
 }
 
-/**
- * Loads `text` as a file of `format`, written to a temp dir, and returns what the load threw along with the file's
- * path. For text that does not parse, which `_testdata` never holds.
- */
+/** Loads `text`, which may not parse, as a file of `format`, and returns what the load threw with the file's path. */
 export async function loadText(format: Format, text: string): Promise<{ error: unknown; path: string }> {
   const dir = await mkdtemp(join(tmpdir(), 'caffeine-config-'))
   try {

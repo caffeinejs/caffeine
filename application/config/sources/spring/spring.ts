@@ -8,7 +8,7 @@ import { expandKeys } from '../../merge.js'
 import { pollDelay } from '../../triggers.js'
 import type { ConfigLayer, ConfigLoadContext, ConfigObject, ConfigSource, ConfigValue } from '../../types.js'
 
-/** The pause before the first retry of a URL. It doubles per retry, as the pause of a failing poll does. */
+/** The pause before the first retry of a URL, in milliseconds. */
 const RETRY_DELAY_MS = 100
 
 export interface SpringCloudConfigSourceOptions {
@@ -25,11 +25,11 @@ export interface SpringCloudConfigSourceOptions {
   dispatcher?: RequestInit['dispatcher']
   /** Called before every attempt, retries included: the place for a token refresh or a request signature. */
   beforeRequest?: (url: string, init: RequestInit) => RequestInit | Promise<RequestInit>
-  /** Attempts per URL after the first, for a network error or a 5xx. A 4xx is not retried. Defaults to 3. */
+  /** Attempts per URL after the first, for a network error or a 5xx. Defaults to 3. */
   retries?: number
   /** Budget of one HTTP call. Defaults to ten seconds. */
   timeout?: Duration
-  /** Start-up proceeds without the server when it cannot be reached; the source is retried like any live one. */
+  /** Whether start-up proceeds without the server when it cannot be reached. Defaults to `false`. */
   optional?: boolean
   /** Reload on this period. Without it the source reloads only when asked. */
   pollInterval?: Duration
@@ -48,10 +48,7 @@ interface ConfigServerResponse {
   propertySources?: { name: string; source: Record<string, unknown> }[]
 }
 
-/**
- * Configuration from a Spring Cloud Config server. The server's property sources become layers: the one the
- * server lists first wins. Keys are expanded, so `server.port` and `servers[0].host` address a tree.
- */
+/** Configuration from a Spring Cloud Config server. The property source the server lists first wins. */
 export class SpringCloudConfigSource implements ConfigSource {
   readonly name: string
   readonly live = true
@@ -188,7 +185,7 @@ export class SpringCloudConfigSource implements ConfigSource {
     return headers
   }
 
-  /** The server lists its highest-precedence source first. Merging is later-wins, so the list is reversed. */
+  /** The server's property sources as layers, reversed because it lists the winning one first. */
   #layers(response: ConfigServerResponse): ConfigLayer[] {
     const layers = (response.propertySources ?? []).toReversed().map(remote => {
       const name = `spring-cloud-config:${remote.name}`

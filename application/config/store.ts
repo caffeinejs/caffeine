@@ -26,12 +26,11 @@ import type {
   ConfigTrigger,
 } from './types.js'
 
-/** Runs the first load. {@link loadConfig} calls it; nothing else should. */
+/** Runs the first load, for {@link loadConfig} alone. */
 export const kFirstLoad: unique symbol = Symbol('@caffeinejs/config:first-load')
 
 /**
- * The first load's merged tree, interpolated, before validation. The application reads its own `caffeine` block
- * from it, once, at start-up.
+ * The first load's merged tree, interpolated and not validated, for the application to read its own `caffeine` block.
  */
 export const kMergedTree: unique symbol = Symbol('@caffeinejs/config:merged-tree')
 
@@ -74,13 +73,11 @@ interface Subscription<T> {
 }
 
 /**
- * The runtime of an application's configuration: it loads the sources, validates the result, swaps in a new frozen
- * snapshot when a live source changes it, and says why every value is what it is.
- *
- * Instances come from {@link loadConfig}.
+ * The runtime of an application's configuration: it holds the current snapshot, reloads it and explains its values.
+ * {@link loadConfig} creates one.
  */
 export class ConfigStore<out T> {
-  /** What `loadConfig()` was given. `ConfigModule` reads the keys off it. */
+  /** What `loadConfig()` was given. */
   readonly definition: ConfigDefinition<T>
   readonly #profiles: readonly string[]
   readonly #logger: () => Logger
@@ -127,9 +124,8 @@ export class ConfigStore<out T> {
   }
 
   /**
-   * The snapshot of the current revision. Frozen: a reload that changes something replaces it and never mutates it,
-   * and one that changes nothing keeps it, identity included. A new snapshot shares with the one before it every
-   * subtree the reload did not change, so comparing a block's identity tells whether it changed.
+   * The snapshot of the current revision, frozen. A reload replaces it and never mutates it, and a block that did not
+   * change keeps its identity.
    */
   get current(): ConfigSnapshot<T> {
     return this.#current
@@ -154,7 +150,7 @@ export class ConfigStore<out T> {
   }
 
   /**
-   * Loads every source, merges, validates and freezes. A source that fails fails the load, unless it is optional.
+   * Runs the first load. A source that fails makes it fail, unless it is optional.
    *
    * @throws ErrConfig `ERR_CONFIG_SOURCE`, `ERR_CONFIG_SOURCE_TIMEOUT`, or the source's own `ErrConfig`.
    * @throws ErrConfigValidation when a placeholder cannot be interpolated, or the merged tree does not satisfy the
@@ -189,13 +185,8 @@ export class ConfigStore<out T> {
   }
 
   /**
-   * Called after every reload that swapped in a new snapshot, synchronously, before the reload resolves. Never for
-   * a reload that changed nothing or was rejected. Returns the call that unsubscribes.
-   *
-   * A reload does not wait for a promise the listener returns, and the listener never runs concurrently with itself:
-   * a swap that lands before that promise settles reaches it once it has, and of several such swaps only the newest,
-   * with `previous` the snapshot it was last called with and every path changed since. A throw or a rejection is
-   * logged, and the other listeners still run.
+   * Calls `listener` after each reload that changed something, and returns the call that unsubscribes. While a promise
+   * it returned is pending, later changes wait and reach it as one.
    */
   onChange(listener: ConfigChangeListener<ConfigSnapshot<T>>): () => void {
     const subscription: Subscription<T> = { listener, seen: this.#current, busy: false, queued: undefined }
@@ -205,10 +196,7 @@ export class ConfigStore<out T> {
     }
   }
 
-  /**
-   * Reloads every live source now. A static source is never loaded again. Never rejects: the outcome says what
-   * happened, and a rejected reload changed nothing at all.
-   */
+  /** Reloads every live source now, and never a static one. It never rejects: read the outcome. */
   reload(): Promise<ConfigReloadOutcome> {
     return this.#request(
       this.#states.filter(state => state.trigger !== 'static'),
@@ -216,7 +204,7 @@ export class ConfigStore<out T> {
     )
   }
 
-  /** Arms the poll timers and the watchers. Idempotent. `loadConfig()` calls it unless told not to. */
+  /** Starts polling and watching the live sources. `loadConfig()` calls it unless told not to. */
   start(): void {
     if (this.#started || this.#closed) {
       return
@@ -236,10 +224,8 @@ export class ConfigStore<out T> {
   }
 
   /**
-   * Why a path has the value it has. A string path splits on `.` and on `[n]`. A key that holds a literal dot needs
-   * the array form.
-   *
-   * Every value comes back as it is, a secret included: treat the result as sensitive.
+   * Why a path has the value it has; a key that holds a dot needs the array form. Every value comes back as it is, a
+   * secret included: treat the result as sensitive.
    */
   explain(path: string | readonly string[]): ConfigExplanation {
     return explainPath(toParts(path), this.#current, this.#layers())
@@ -263,10 +249,7 @@ export class ConfigStore<out T> {
     }
   }
 
-  /**
-   * Aborts loads in flight, disarms every trigger, drops every change listener and closes every source. The last
-   * snapshot stays readable, because shutdown code reads configuration.
-   */
+  /** Stops every reload and closes every source. The last snapshot stays readable. */
   async close(): Promise<void> {
     if (this.#closed) {
       return
@@ -610,8 +593,8 @@ export class ConfigStore<out T> {
   }
 
   /**
-   * Checks the shape of what a source returned and takes a frozen copy of it, without `__proto__`, `constructor` or
-   * `prototype` keys. A copy, so that neither the source nor the store can change the other's data.
+   * Checks the shape of what a source returned and takes a frozen copy of it, without the keys that could reach a
+   * prototype.
    */
   #accept(state: SourceState, layers: unknown): readonly ConfigLayer[] {
     const name = state.source.name
@@ -710,10 +693,7 @@ function validateRoot<T>(definition: ConfigDefinition<T>, merged: ConfigObject):
   return validated
 }
 
-/**
- * Whether two sets of layers carry the same data. Provenance alone does not make a reload; whether a layer
- * interpolates changes what it means, so that does.
- */
+/** Whether two sets of layers carry the same names and data, and interpolate alike. */
 function sameLayers(a: readonly ConfigLayer[], b: readonly ConfigLayer[]): boolean {
   return (
     a.length === b.length &&

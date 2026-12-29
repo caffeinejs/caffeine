@@ -10,11 +10,7 @@ const ARG_PATH = 'caffeine.profiles'
 export const PROFILES_VARIABLE = 'CAFFEINE_PROFILES'
 
 /**
- * Normalizes a raw active-profile value into a unique list, in first-seen order.
- *
- * Accepts a string array, as code names them, or delimited text (`CAFFEINE_PROFILES=eu,dev`), as an environment
- * variable or a command-line argument does. Blank entries are dropped, and a profile named twice keeps only its
- * first position, so no source ever sees a duplicate.
+ * The profiles of a list, or of text such as `eu,dev`, each named once and in first-seen order.
  *
  * @throws ErrConfig `ERR_CONFIG_PROFILE` when a profile is `.` or `..`, or holds `/` or `\`.
  */
@@ -48,28 +44,17 @@ export function activeProfiles(raw: unknown, separator?: string): string[] {
 }
 
 /**
- * The profiles `--caffeine.profiles` or `CAFFEINE_PROFILES` name, read straight from the host — no source, no
- * merge, no load.
+ * The profiles `--caffeine.profiles` names, or else `CAFFEINE_PROFILES`.
  *
- * This runs before any source loads, which is the whole point: it is what lets a single load be profile-aware
- * instead of one probe pass followed by a real one. `loadConfig` calls it once the base dotenv file has loaded, so a
- * `CAFFEINE_PROFILES` set there counts. An argument wins over the environment, and both go through
- * {@link activeProfiles}: `eu,dev` names two profiles, and a repeated one counts once.
- *
- * Reading `process.argv` here is not the same opt-in {@link ArgvConfigSource} is: exactly one flag is
- * matched, so a process whose switches were meant for something else contributes nothing.
- *
- * @param argv - Defaults to the host's own arguments. Present so a test need not touch the real process.
- * @param env - Defaults to the host's own environment, for the same reason.
+ * @param argv - Defaults to the host's own arguments.
+ * @param env - Defaults to the host's own environment.
+ * @throws ErrConfig `ERR_CONFIG_PROFILE` when a profile is `.` or `..`, or holds `/` or `\`.
  */
 export function hostProfiles(argv: readonly string[] = hostArgv(), env = hostEnv()): string[] {
   return activeProfiles(argProfiles(argv) ?? env[PROFILES_VARIABLE] ?? [])
 }
 
-/**
- * `--caffeine.profiles=eu,dev`, `--caffeine.profiles eu,dev`, or the `:` spelling, read as {@link ArgvConfigSource}
- * reads any switch. Last occurrence wins.
- */
+/** What `--caffeine.profiles` was last given, in any spelling {@link ArgvConfigSource} reads. */
 function argProfiles(argv: readonly string[]): string | undefined {
   let found: string | undefined
 
@@ -83,7 +68,7 @@ function argProfiles(argv: readonly string[]): string | undefined {
   return found
 }
 
-/** The host's own environment, read through `globalThis` so this file carries no host binding of its own. */
+/** The host's own environment, empty on a runtime without a `process`. */
 function hostEnv(): Record<string, string | undefined> {
   return (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {}
 }

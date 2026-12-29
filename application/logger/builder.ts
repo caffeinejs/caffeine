@@ -8,13 +8,7 @@ import { ErrLoggerAlreadyConfigured } from './errors.js'
 import { Logger } from './logger.js'
 import { noopLogger } from './noop.js'
 
-/**
- * Configures the application's logger.
- *
- * A `Feature`, unlike the eager `ApplicationOptions.logger` path: `.use()`/`.disable()` run once configuration
- * resolves — `.logger((b, { config }) => b.disable(config.app.logEnabled))` reads a real value, not a schema
- * default.
- */
+/** What `.logger(...)` hands its callback to configure the application's logger. */
 export class LoggerBuilder<C = unknown> extends FeatureBuilder<C> {
   readonly [kFeatureName] = 'logger'
 
@@ -28,12 +22,7 @@ export class LoggerBuilder<C = unknown> extends FeatureBuilder<C> {
   // itself sets it.
   #defaultLogger: Logger | undefined
 
-  /**
-   * Reads every setting from a node of the configuration tree, e.g. `config.app.log`.
-   *
-   * The node is read once, when the feature configures. A fluent method called alongside this one wins over
-   * what the node carries. {@link use} is not covered: a logger instance cannot travel a configuration tree.
-   */
+  /** Reads every setting from a node of the configuration, such as `config.app.log`. A fluent method wins over it. */
   config(config: Partial<LoggerConfig>): this {
     this.#config = config
     return this
@@ -41,9 +30,6 @@ export class LoggerBuilder<C = unknown> extends FeatureBuilder<C> {
 
   /**
    * Provides the logger to use.
-   *
-   * A web application's server is built with whatever logger was available when it was constructed, so a logger
-   * provided here does not reach it — `ApplicationOptions.logger` does, and so does {@link level}.
    *
    * @throws {@link ErrLoggerAlreadyConfigured} When a logger was already provided.
    */
@@ -57,7 +43,7 @@ export class LoggerBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
-  /** Disables the logger — every write goes to a `NoopLogger` — or, called with `false`, re-enables it. */
+  /** Disables the logger, or re-enables it when called with `false`. */
   disable(flag: boolean = true): this {
     this.#disabled = flag
 
@@ -74,10 +60,7 @@ export class LoggerBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Sets the level on whatever logger this resolves to, when the feature configures.
-   *
-   * The level is handed to the logger's own setter, so it decides what it accepts: `ConsoleLogger` and
-   * `PinoLogger` take the seven `LOG_LEVELS`, and `ConsoleLogger` refuses anything else.
+   * Sets the level of the logger in use, which decides the levels it accepts.
    *
    * @throws ErrInvalidLogLevel From `bootstrap()`, when the logger refuses the level.
    */
@@ -87,13 +70,7 @@ export class LoggerBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
-  /**
-   * What was provided, a bare `ConsoleLogger` if nothing was, or the `NoopLogger` if disabled.
-   *
-   * The fallback `ConsoleLogger` is built once and cached, not once per read — `Application` reads this more
-   * than once (its own `#logger` field, and again inside `configure()`'s binding), and each read must agree
-   * on the same instance.
-   */
+  /** What was provided, a `ConsoleLogger` if nothing was, or one that writes nothing if disabled. */
   get logger(): Logger {
     return this.#resolved.disabled ? noopLogger : (this.#logger ?? (this.#defaultLogger ??= new ConsoleLogger()))
   }

@@ -1,8 +1,4 @@
-/**
- * The logger slice of the configuration tree.
- *
- * `use()` is not here: it takes a logger instance, and an instance cannot travel a configuration tree.
- */
+/** The logger's settings, as a node of the configuration gives them. */
 export interface LoggerConfig {
   level?: string
   enabled?: boolean
