@@ -13,22 +13,11 @@ const SLOTS: Array<[slot: 'params' | 'querystring' | 'headers', location: Parame
 ]
 
 /**
- * Headers that describe a credential rather than an input.
- *
- * The specification says these must not be documented as parameters — `securitySchemes` describes them, and a
- * consumer that saw both would render a redundant field next to its own auth control.
+ * Headers that carry a credential, which `securitySchemes` describes and the specification keeps out of the parameters.
  */
 const CREDENTIAL_HEADERS = new Set(['authorization', 'cookie'])
 
-/**
- * Derives an operation's parameters.
- *
- * The authored `@Schema` slots are the real source: each is an object schema, so every property is one
- * parameter and the object's `required[]` says which are mandatory. Where a slot has no schema the `$p`
- * pickers still name what the handler reads, which is enough for a correct — if untyped — parameter. Finally
- * any `{name}` left in the path template gets a parameter regardless, because a template placeholder with no
- * Parameter Object makes the document invalid.
- */
+/** Derives an operation's parameters from the path, schemas, pickers and constraints of its route. */
 export function deriveParameters(
   route: Route,
   pathParams: PathParameter[],
@@ -128,13 +117,7 @@ function fromObjectSchema(
     })
 }
 
-/**
- * Falls back to the `$p` pickers when a slot has no schema.
- *
- * A picker names what the handler actually reads, so `$p.param('id')` is proof a path parameter exists even
- * though nobody wrote a schema for it. Only the named pickers are usable: `$p.query()` with no name hands the
- * handler the whole query object and says nothing about its shape.
- */
+/** The parameters a route's named `$p` pickers read, each typed as a string. */
 function fromPickers(route: Route): ParameterObject[] {
   const parameters: ParameterObject[] = []
 
@@ -159,10 +142,7 @@ function fromPickers(route: Route): ParameterObject[] {
   return parameters
 }
 
-/**
- * A required header parameter for each route-selection constraint that reads one — `Accept-Version` on a
- * versioned route. The value the route requires is not the request's, so the schema stays an open string.
- */
+/** A required header parameter for each route constraint that reads a header, such as `Accept-Version`. */
 function fromConstraints(route: Route): ParameterObject[] {
   const constraints = route.options.constraints
   if (constraints === undefined || constraints === null) {

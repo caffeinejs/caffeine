@@ -14,13 +14,7 @@ import { getRouteGroup, registerRouteGroup } from '@caffeinejs/http/decorators/r
 import type { OpenAPIOptions } from '../options.js'
 import { defaultOpenAPIOptions } from '../options.js'
 
-/**
- * Builds the routes of one group the way a server registers them, without a container or a running application.
- *
- * The generator only ever reads `Route`, so a fixture producing that shape exercises it honestly and keeps a unit test
- * to milliseconds. The integration tests drive a real application instead, which is what proves the fixture and the
- * real thing agree.
- */
+/** Builds the routes of one group the way a server registers them, without an application. */
 export function fixtureRouter(
   path: string,
   configure: (router: RouteGroupBuilder) => void,
@@ -83,7 +77,7 @@ export function fixtureRouter(
   })
 }
 
-/** One level's inputs laid over each other. A fixture writes plain objects, never a function. */
+/** Merges one level's inputs, a later one over the earlier ones. */
 function fold<T>(inputs: ReadonlyArray<T | ((...args: never[]) => unknown)>): T {
   return Object.assign({}, ...inputs)
 }

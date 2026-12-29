@@ -3,13 +3,7 @@ import { errMessage } from '@caffeinejs/std/err'
 
 import { DEFAULT_DOCUMENT_NAME } from './_default_name.js'
 
-/**
- * A configuration that cannot produce a correct document, detected while the application is starting.
- *
- * Every use is a boot-time failure by design: a malformed OpenAPI document is not something a consumer can
- * recover from at request time, and a document that silently omits a route is worse than one that never
- * shipped. The framework already fails before `listen()` on an unconvertible route schema; this matches it.
- */
+/** Thrown when the configuration of a document cannot produce or serve a correct one. */
 export class ErrOpenAPIConfiguration extends ErrCaffeineWebApplication {
   constructor(message: string) {
     super(message, 'ERR_OPENAPI_CONFIGURATION')
@@ -18,11 +12,7 @@ export class ErrOpenAPIConfiguration extends ErrCaffeineWebApplication {
 }
 
 /**
- * Two operations claimed the same `operationId`.
- *
- * Client generators key their emitted method names off `operationId`, so a duplicate silently overwrites one
- * of the two — the caller then gets a method that calls the wrong endpoint. Naming both sites is the whole
- * value of the error, since the default is derived and neither site mentions the id.
+ * Thrown when two operations have the same `operationId`. Give one of them another with `@Operation({ operationId })`.
  */
 export class ErrOpenAPIOperationConflict extends ErrCaffeineWebApplication {
   constructor(operationId: string, first: string, second: string) {
@@ -38,12 +28,7 @@ export class ErrOpenAPIOperationConflict extends ErrCaffeineWebApplication {
   }
 }
 
-/**
- * Two structurally different schemas were hoisted under the same component name.
- *
- * Names come from a schema's `$id`, so this means two `$t` declarations share one id. Emitting either would
- * misdescribe every route that references the other.
- */
+/** Thrown when two different schemas get the same component name, as two with one `$id` do. */
 export class ErrOpenAPISchemaConflict extends ErrCaffeineWebApplication {
   constructor(name: string) {
     super(
@@ -56,12 +41,7 @@ export class ErrOpenAPISchemaConflict extends ErrCaffeineWebApplication {
   }
 }
 
-/**
- * `OpenAPIProvider.docs(name)` named a document no `openapi(...)` plugin registered.
- *
- * The message lists the names that are registered, since the usual cause is a typo or a plugin added to another
- * application.
- */
+/** Thrown by `OpenAPIProvider.docs()` for a name no `openapi()` plugin registered. */
 export class ErrOpenAPIDocumentNotFound extends ErrCaffeineWebApplication {
   constructor(name: string, registered: readonly string[]) {
     const plugin = name === DEFAULT_DOCUMENT_NAME ? 'openapi()' : `openapi("${name}")`
@@ -83,12 +63,7 @@ export class ErrOpenAPIDocumentNotFound extends ErrCaffeineWebApplication {
   }
 }
 
-/**
- * `OpenAPIProvider.docs(name)` was called before the server finished starting.
- *
- * A document is generated once every route has registered, when the server is ready, so it does not exist while
- * the application is still being set up.
- */
+/** Thrown by `OpenAPIProvider.docs()` when it is called before the server is ready, so before the document exists. */
 export class ErrOpenAPIDocumentNotReady extends ErrCaffeineWebApplication {
   constructor(name: string) {
     super(
@@ -103,8 +78,7 @@ export class ErrOpenAPIDocumentNotReady extends ErrCaffeineWebApplication {
 }
 
 /**
- * `OpenAPIProvider.docs()` was called without a name while several documents, none of them `default`, are
- * registered. Returning any one of them would be a guess.
+ * Thrown by `OpenAPIProvider.docs()` without a name when several documents are registered and none is named `default`.
  */
 export class ErrOpenAPIDocumentAmbiguous extends ErrCaffeineWebApplication {
   constructor(registered: readonly string[]) {

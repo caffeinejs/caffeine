@@ -1,24 +1,15 @@
 import type { OpenAPISecurityOptions } from './options.js'
 
 /**
- * Configures who may read the document.
- *
- * Authentication itself is configured the usual way, with `.install(Authentication(...))`; this only references what
- * is already there by name. That keeps one declaration of each scheme rather than a second copy living in the
- * documentation configuration.
+ * Configures who may read the document, by the names of schemes and policies the application registers. With no role
+ * and no policy, it asks for what a bare `@Authorize()` does.
  */
 export class OpenAPISecurityBuilder {
   #schemes: string[] = []
   #roles: string[] = []
   #policy: string[] = []
 
-  /**
-   * Which authentication schemes may satisfy the requirement, by the names given to `Authentication(...)`.
-   * An unknown name fails at boot rather than silently matching nothing.
-   *
-   * Naming a scheme selects which one authenticates and issues the challenge. It never *replaces* the
-   * requirement to be authenticated — see {@link build}.
-   */
+  /** Which authentication schemes may authenticate the caller, by the names given to `Authentication(...)`. */
   schemes(...names: string[]): this {
     this.#schemes.push(...names)
     return this
@@ -36,14 +27,7 @@ export class OpenAPISecurityBuilder {
     return this
   }
 
-  /**
-   * The resolved options.
-   *
-   * Always carries the authenticated-user requirement, which is what an empty options object means to the
-   * routing layer — `schemes` states no requirement of its own, so a configuration carrying only schemes
-   * would otherwise compile to a policy that admits everyone. Documentation naming an auth scheme must never
-   * be the thing that publishes a secured API's shape to anonymous callers.
-   */
+  /** The resolved options. */
   build(): OpenAPISecurityOptions {
     return {
       ...(this.#schemes.length > 0 ? { schemes: [...this.#schemes] } : {}),

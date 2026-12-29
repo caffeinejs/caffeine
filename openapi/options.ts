@@ -18,10 +18,7 @@ import type {
 
 /** Which responses the generator adds that no schema declared. Both are on by default. */
 export interface InferenceOptions {
-  /**
-   * The response produced when request validation rejects the input. Ajv answers it whether or not anyone
-   * documented it, so omitting it describes an API that does not exist.
-   */
+  /** The responses of a request that fails validation. */
   validation: boolean
   /** The `401` and `403` responses on any route the authorization pipeline protects. */
   auth: boolean
@@ -33,7 +30,7 @@ export interface ErrorStatusOptions {
   bodyValidation: number
   /**
    * Answered when path parameters, the query string or headers fail their schema: `400` by default, as the error
-   * handler answers. A route that validates a body and parameters lists both.
+   * handler answers.
    */
   parameterValidation: number
   /** Answered when authentication is required and absent or rejected. */
@@ -42,18 +39,15 @@ export interface ErrorStatusOptions {
   forbidden: number
 }
 
-/** How the document endpoints themselves are protected. Compiled into `RouteAuthzOptions`. */
+/** Who may read the document and its UI. */
 export interface OpenAPISecurityOptions {
-  /**
-   * Which authentication schemes may satisfy the requirement. Names must match schemes registered through
-   * `Authentication(...)`; an unknown one fails at boot.
-   */
+  /** Which authentication schemes may satisfy the requirement, by the names given to `Authentication(...)`. */
   schemes?: string[]
   roles?: string[]
   policy?: string | string[]
 }
 
-/** The fully resolved OpenAPI configuration the generator and the extension read. */
+/** The resolved configuration of one document. */
 export interface OpenAPIOptions {
   version: OpenAPIVersion
   info: InfoObject
@@ -79,13 +73,7 @@ export interface OpenAPIOptions {
     docs: string | undefined
   }
 
-  /**
-   * Configuration handed to the documentation UI, merged over the defaults the page already sets.
-   *
-   * Deliberately untyped: the keys are Scalar's, they are numerous, and they move between releases — a
-   * hand-maintained mirror of them here would be wrong more often than it was right, and would reject options
-   * that work. Nothing in this package reads it; it is passed through verbatim.
-   */
+  /** Configuration handed to the documentation UI as it is. Its keys are Scalar's. */
   ui: Record<string, unknown> | undefined
 
   /** Protection for the document endpoints, or `undefined` when they are public. */
@@ -98,7 +86,7 @@ export interface OpenAPIOptions {
   /** The body of an inferred error response, in place of the RFC 9457 problem the server renders. */
   errorSchema: AnySchema | undefined
 
-  /** Structurally deduplicate repeated anonymous schemas into `components.schemas`. Off by default. */
+  /** Whether each anonymous object schema that declares properties gets a generated name in `components.schemas`. */
   dedupeComponents: boolean
 
   /** Which of the server's routes this document describes. Every route when absent. */
@@ -119,18 +107,9 @@ export interface OpenAPIOptions {
    * nothing is derived from the application's routes.
    */
   source: OpenAPISource | undefined
-  /**
-   * The last word on the document: runs on the finished object in every mode, generated or imported.
-   *
-   * The escape hatch for everything the generator cannot see. Routes registered straight onto the server by a
-   * plugin never reach the router table, so this is where an application adds them; it is equally the place
-   * to strip internal paths per environment or merge a hand-written fragment.
-   */
+  /** Changes the finished document, generated or imported: it returns another one, or changes the one it is given. */
   transformDocument?: (document: OpenAPIDocument) => OpenAPIDocument | void
-  /**
-   * Whether to run the boot-time validation. On for a generated document; off for an imported one, which may
-   * legitimately use constructs the validator rejects — `$ref`-based security schemes among them.
-   */
+  /** Whether to validate the finished document at start-up. `undefined` validates a generated one only. */
   validate: boolean | undefined
 
   /** Raw components merged into the generated ones, for the parts the generator never produces. */
@@ -138,14 +117,8 @@ export interface OpenAPIOptions {
 }
 
 /**
- * What `OpenAPIOptionsBuilder.config` accepts: the part of {@link OpenAPIOptions} that can live in a configuration
- * tree.
- *
- * Absent: everything that is a function (`include`, `operationId`, `tagFor`, `schemaName`, `transformDocument`), a
- * schema (`errorSchema`), a document to serve, and the security policy the endpoints are compiled against (`secure`).
- *
- * `json`, `yaml` and `docs` accept `false` to switch an endpoint off. The specification's objects are read-only here,
- * as a configuration tree hands them over.
+ * The part of {@link OpenAPIOptions} that a configuration tree can hold, for `OpenAPIOptionsBuilder.config()`. `json`,
+ * `yaml` and `docs` take `false` to switch that endpoint off.
  */
 export interface OpenAPIConfig {
   version?: OpenAPIVersion
@@ -172,15 +145,11 @@ export interface OpenAPIConfig {
 /** Where an imported document comes from. */
 export type OpenAPISource = { kind: 'document'; document: OpenAPIDocument } | { kind: 'file'; path: string }
 
-/** Everything the generator needs, with nothing left to default. */
 export const DEFAULT_OPENAPI_VERSION: OpenAPIVersion = '3.1.1'
 
 /**
- * The options a document starts from.
- *
- * The default document is served at `/openapi.json`, `/openapi.yaml` and `/docs`. A named one moves to
- * `/openapi/<name>.json`, `/openapi/<name>.yaml` and `/docs/<name>`, so two documents on one server never collide
- * unless both are given the same path.
+ * The options a document starts from. The paths of a named one hold its name, as in `/openapi/<name>.json` and
+ * `/docs/<name>`.
  */
 export function defaultOpenAPIOptions(name: string = DEFAULT_DOCUMENT_NAME): OpenAPIOptions {
   const named = name !== DEFAULT_DOCUMENT_NAME
@@ -212,18 +181,15 @@ export function defaultOpenAPIOptions(name: string = DEFAULT_DOCUMENT_NAME): Ope
 }
 
 /**
- * Turns the document-endpoint security options into the `RouteAuthzOptions` the routing layer compiles.
- *
- * The authenticated-user requirement is always present, never merely implied by naming a scheme. `schemes`
- * selects which scheme authenticates and issues the challenge; it states no requirement of its own, so a
- * configuration carrying only `schemes` would otherwise compile to a policy that admits everyone. Emitting an
- * empty options object is what the routing layer reads as "require an authenticated user".
+ * The authorization of the document endpoints, or `undefined` when they are public. With no role and no policy, it asks
+ * for what a bare `@Authorize()` does.
  */
 export function toRouteAuthz(secure: OpenAPISecurityOptions | undefined): RouteAuthzOptions | undefined {
   if (secure === undefined) {
     return undefined
   }
 
+  // Built even when `secure` sets nothing: every field unset still protects the endpoints, `undefined` would open them.
   return {
     schemes: secure.schemes,
     roles: secure.roles,

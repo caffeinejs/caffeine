@@ -4,15 +4,8 @@ import type { OpenAPIOptions } from '../options.js'
 import type { SecurityRequirementObject, SecuritySchemeObject } from '../spec/spec.js'
 
 /**
- * Turns the application's registered authentication schemes into `components.securitySchemes`.
- *
- * The descriptors come from http's authentication builder, which records how each scheme expects credentials
- * at the moment it constructs the handler. Nothing here restates configuration: the `Authentication(...)`
- * call that registers a scheme is its single declaration.
- *
- * Explicit `.securityScheme(...)` declarations are merged last, so a user can always override or add one the
- * framework cannot describe — notably a scheme registered through the bare `addStrategy`, which carries no
- * descriptor because nothing can interrogate an arbitrary handler.
+ * Builds `components.securitySchemes` from the registered authentication schemes and those the application declares,
+ * which win.
  */
 export function buildSecuritySchemes(
   descriptors: Map<string, AuthSchemeDescriptor> | undefined,
@@ -98,13 +91,7 @@ export function toSecurityScheme(descriptor: AuthSchemeDescriptor): SecuritySche
   }
 }
 
-/**
- * How a credential is obtained, as a sentence, or nothing when the descriptor does not say.
- *
- * Only reached for a scheme whose transport cannot express the sign-in structurally — in practice the session
- * cookie every OAuth-family strategy writes. The sign-in is a browser round trip, so the sentence names where
- * it starts rather than pretending an API client can perform it.
- */
+/** How a session cookie is obtained, as a sentence, or `undefined` when the descriptor does not say. */
 function obtainedBy(descriptor: AuthSchemeDescriptor): string | undefined {
   if (descriptor.openIdConnectURL !== undefined) {
     return (
@@ -127,12 +114,7 @@ function obtainedBy(descriptor: AuthSchemeDescriptor): string | undefined {
 }
 
 /**
- * The security requirement for one operation, or `undefined` to inherit the document's.
- *
- * `@AllowAnonymous` produces an empty array, which is the specification's way of saying "no security" and the
- * only way to opt a single route out of a document-level requirement. Everything else comes from what
- * `@Authorize` / `@Roles` already stated, so a guarded route is documented as guarded without anyone
- * repeating themselves.
+ * The security requirement of one operation, or `undefined` to inherit the document's. An empty array requires nothing.
  */
 export function deriveSecurity(
   route: Route,
@@ -183,16 +165,12 @@ function hasScopes(scheme: SecuritySchemeObject | undefined): boolean {
   return scheme?.type === 'oauth2' || scheme?.type === 'openIdConnect'
 }
 
-/**
- * Every way of taking one role out of each group. With no group there is one way, which takes no role.
- *
- * A group with nothing in it is skipped. It would otherwise leave no way at all, and a requirement list that
- * comes out empty is how the specification spells "no security".
- */
+/** Every way of taking one role out of each group that has any, without repeats. */
 function roleAlternatives(groups: ReadonlyArray<readonly string[]>): string[][] {
   let alternatives: string[][] = [[]]
 
   for (const group of groups) {
+    // Taken as it is, an empty group would leave no alternative, and an empty requirement list means "no security".
     if (group.length > 0) {
       alternatives = alternatives.flatMap(taken => group.map(role => (taken.includes(role) ? taken : [...taken, role])))
     }
@@ -213,12 +191,7 @@ function roleAlternatives(groups: ReadonlyArray<readonly string[]>): string[][] 
   })
 }
 
-/**
- * A human-readable note about what a route requires beyond authentication, appended to its description.
- *
- * Roles and policies have no OpenAPI representation on most scheme types, and silently dropping them would
- * describe a route as merely "authenticated" when it is not.
- */
+/** The roles and policies a route requires, as text for its description, or `undefined` when it requires none. */
 export function authorizationNote(route: Route): string | undefined {
   const options = route.authorization.options
   if (options === undefined || options.allowAnonymous === true) {

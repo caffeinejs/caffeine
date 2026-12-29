@@ -301,12 +301,7 @@ describe('openapi endpoints', () => {
     expect(asset.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
   })
 
-  /**
-   * Serving the bundle from this origin is pointless if the requests the page then makes are relayed through
-   * someone else's server, which is what the UI does by default: every "Try it" URL, header and credential
-   * would leave the machine. It also breaks a cookie-authenticated API outright, since a relayed request
-   * carries none of the caller's cookies.
-   */
+  // Through the UI's own proxy, the URL, headers and credentials of every "Try it" request would leave the machine.
   it('pins the UI proxy off so requests go straight from the browser', async () => {
     app = buildApp(o => o.public())
     await app.bootstrap()
@@ -341,11 +336,8 @@ describe('openapi endpoints', () => {
   })
 })
 
-/**
- * Behind a gateway forwarding `/api/...`, where the server takes the base off a request before routing. The
- * document describes the routes as the application declares them and names the base as the server they are on;
- * the documentation page's links are followed by a browser, so they carry the base.
- */
+// The server takes the base path off a request before it routes it, and a browser follows the page's links, so only
+// those carry it.
 describe('openapi under a base path', () => {
   let app: WebApplication<never, never, unknown, NodeAdapter> | undefined
 
