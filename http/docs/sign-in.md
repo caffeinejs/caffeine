@@ -123,8 +123,8 @@ In plain OAuth 2.0 the user info is not signed, and users write much of it thems
 fill the role claim: grant roles in a `claimMapper(...)`, which then builds every claim, `sub` included. `subjectClaim`
 must name a field the user cannot change: GitHub's `id`, never its `login`.
 
-`addGithub(name, configure, { includeEmail: true })` fetches the verified primary email when the user's profile
-shows none. When you set `scopes(...)` yourself, include `user:email`.
+`includeEmail()` on the `addGithub` builder fetches the verified primary email when the user's profile shows none. When
+you set `scopes(...)` yourself, include `user:email`.
 
 ### Your own users
 

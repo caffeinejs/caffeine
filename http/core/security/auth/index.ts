@@ -69,6 +69,7 @@ export {
 } from './jwt/index.js'
 export { kAuthSchemeDescriptors } from './keys.js'
 export {
+  GithubAuthenticationOptionsBuilder,
   OAuth2AuthenticationHandler,
   type OAuth2AuthenticationOptions,
   OAuth2AuthenticationOptionsBuilder,
