@@ -16,16 +16,8 @@ import {
 } from './_headers.js'
 
 /**
- * An administration site where the page *and* its bundle are for administrators.
- *
- * There is deliberately no routed mount: a mount's file routes are routes of their own, which carry no
- * authorization of their own and fall to the application's fallback policy — so the bundle of a role-gated
- * site would be readable by anyone, or by any signed-in user. Serving the files from a compiled route instead
- * puts every byte behind the same `authorize` as the page. `sendFile` looks the path up in the manifest, so a
- * `..` or a path the build did not list is a 404.
- *
- * `unrouted: ['**']` is what makes that possible: the mount registers no routes at all, and exists only to
- * name the files and the root `sendFile` resolves against.
+ * An administration site whose page and bundle are both for administrators: an authorized route sends the files, not
+ * the mount's own.
  */
 function adminSite(authenticateByDefault: boolean): WebApplication<never, never, unknown, NodeAdapter> {
   const app = isolated()

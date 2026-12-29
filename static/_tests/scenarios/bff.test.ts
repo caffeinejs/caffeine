@@ -28,11 +28,8 @@ import {
 const SECRET = 'bff-session-secret-that-is-at-least-32-bytes!'
 
 /**
- * A backend-for-frontend: the browser loads the page from the same origin it calls `/api` on, signs in
- * through a route that persists a cookie session, and the application authenticates everything by default.
- *
- * `gatedPages` is the whole difference between the two postures, and it is one `authorize` on the
- * application's own router — not a setting the static plugin knows about.
+ * A backend-for-frontend that keeps a cookie session and authenticates by default; `gatedPages` puts the pages behind
+ * it too.
  */
 function bff(gatedPages: boolean): WebApplication<never, never, unknown, NodeAdapter> {
   const auth = new Router('/auth')

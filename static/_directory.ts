@@ -19,11 +19,7 @@ export function unslashed(ctx: IContext): boolean {
   return !new URL(ctx.req.raw.url).pathname.endsWith('/')
 }
 
-/**
- * Sends the request to `location`, a directory URL as the server registers it, under the base the request came with
- * and with its query: no part of the request's path goes into the `Location`, so it never names another host. The
- * redirect is cached as `cacheControl` says, which is how what it leads to is cached.
- */
+/** Redirects to `location`, a directory URL under the server's path, with the request's base path and query. */
 export function toDirectory(ctx: IContext, location: string, cacheControl: string): IContext {
   // The query as the server reads it: from a "?" that ends the path, up to a "#".
   const url = ctx.req.url
@@ -34,15 +30,13 @@ export function toDirectory(ctx: IContext, location: string, cacheControl: strin
     search = url.slice(end, hash === -1 ? undefined : hash)
   }
 
+  // No part of the request's path goes into the `Location`, so it never names another host.
   return writeCacheControl(ctx, cacheControl).redirect(ctx.req.basePath + location + search, 301)
 }
 
-/**
- * Whether the router decoded a reserved escape (`%2F`, `%2B`, …) into `lookup`, the wildcard's value: it matches one
- * as written and decodes it in the wildcard, which could then name a file by a URL another route answers. A request
- * names `lookup` only when its path ends in it as written.
- */
+/** Whether the router decoded a reserved escape (`%2F`, `%2B`, …) into `lookup`, the wildcard's value. */
 export function escaped(ctx: IContext, lookup: string): boolean {
+  // Decoded, `lookup` could name a file by a URL another route answers.
   return !normalizeRoutePath(ctx.req.path).endsWith(`/${asRequested(lookup)}`)
 }
 
