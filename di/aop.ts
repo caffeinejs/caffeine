@@ -145,7 +145,10 @@ function addedAdvice(
     return new Map()
   }
 
-  const entries = weaving.byInstance.filter(s => s.predicate(ctx, cls as AnyClass)).map(s => s.entry)
+  const entries = weaving.byInstance
+    .filter(s => s.predicate(ctx, cls as AnyClass))
+    .map(s => s.entry)
+    .toSorted(byOrder)
   return buildMethodMap(instance, entries, ctx, cls as AnyClass, given ?? new Map(), e => () => {
     try {
       return ctx.container.get(e.aspectKey)
@@ -161,7 +164,7 @@ function addedAdvice(
 
 export interface Weaving {
   readonly byClass: Map<Function, WeavingEntry[]>
-  // What also reaches an instance through its own class, in the order of the aspects.
+  // What also reaches an instance through its own class, in the order of registration.
   readonly byInstance: ClassSelector[]
 }
 
@@ -209,7 +212,6 @@ export function buildWeaving(container: Container): Weaving {
   for (const list of map.values()) {
     list.sort(byOrder)
   }
-  byInstance.sort((a, b) => byOrder(a.entry, b.entry))
 
   return { byClass: map, byInstance }
 }

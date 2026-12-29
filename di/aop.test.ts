@@ -769,6 +769,38 @@ describe('an instance the container did not build', () => {
     })
 
     // A pointcut refuses a class it cannot protect. Remembered as "nothing to weave", the next instance would run bare.
+    // As for a class a binding names: the order of the aspects decides which runs first, not which is asked first.
+    it('fails with the error of the pointcut registered first when two refuse its class', async () => {
+      const di = container()
+      di.bind(kPayments, t => t.toFunction(() => new Payments()).lifetime(Scopes.TRANSIENT))
+      const errors = [2, 1].map(order => {
+        const refused = new Error(`refused by the aspect of order ${order}`)
+        const refuse = $aop.pointcut((_descriptor, cls) => {
+          if (cls === Payments) {
+            throw refused
+          }
+          return false
+        })
+        di.aspect(recorder([]), t =>
+          t
+            .toSelf()
+            .pointcuts({ ...refuse, annotations: [Audited] })
+            .order(order),
+        )
+        return refused
+      })
+      await di.init()
+
+      let error: unknown
+      try {
+        di.get(kPayments)
+      } catch (reason) {
+        error = reason
+      }
+
+      expect(error).toBe(errors[0])
+    })
+
     it('refuses every instance a pointcut throws for, not only the first', async () => {
       const refusal = new Error('refused')
       const di = container()
