@@ -8,11 +8,14 @@ import {
   type StopKit,
 } from '@caffeinejs/application'
 import { Logger } from '@caffeinejs/application/logger'
-import { Scopes } from '@caffeinejs/di'
+import { $i, Scopes, token } from '@caffeinejs/di'
 
 import { planJobs } from './_jobs.js'
-import { type JobErrorHandlerRef, sharedHandlers } from './error_handler.js'
+import { type ErrorHandlers, type JobErrorHandlerRef, sharedHandlers } from './error_handler.js'
 import { CaffeineScheduler, Scheduler } from './scheduler.js'
+
+const kLog = token<Logger>(Symbol('@caffeinejs/schedule:log'))
+const kErrorHandlers = token<ErrorHandlers>(Symbol('@caffeinejs/schedule:error-handlers'))
 
 export class ScheduleBuilder<C = unknown> extends FeatureBuilder<C> {
   #timezone?: string
@@ -35,28 +38,21 @@ export class ScheduleBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   protected override configure({ container, config }: FeatureConfigureKit<C>): void {
-    const timezone = this.#timezone
-    const handlers = this.#errorHandlers
-    // Planned as the container initializes, once every class is bound: a wrong job fails `bootstrap()`.
+    container.bind(kLog, t =>
+      t.toFunction(logger => logger.child({ name: 'schedule' }), [Logger]).lifetime(Scopes.SINGLETON),
+    )
+    container.bind(kErrorHandlers, t =>
+      t.toFunction(() => sharedHandlers(container, this.#errorHandlers, 'the application')).lifetime(Scopes.SINGLETON),
+    )
     container.bind(CaffeineScheduler, t =>
       t
-        .toFunction(
-          logger => {
-            const scheduler = new CaffeineScheduler(
-              logger.child({ name: 'schedule' }),
-              sharedHandlers(container, handlers, 'the application'),
-              timezone,
-            )
-            planJobs(container, config, scheduler)
-
-            return scheduler
-          },
-          [Logger],
-        )
+        .toSelf([kLog, kErrorHandlers, $i.just(this.#timezone)])
         .names(Scheduler)
         .lifetime(Scopes.SINGLETON)
         // Also in a lazy container: nothing else would build it, and a wrong job would be found only in `run()`.
-        .lazy(false),
+        .lazy(false)
+        // Planned as the container initializes, once every class is bound: a wrong job fails `bootstrap()`.
+        .postConstruct(scheduler => planJobs(container, config, scheduler)),
     )
   }
 

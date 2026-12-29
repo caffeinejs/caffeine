@@ -74,7 +74,7 @@ export class CaffeineScheduler implements Scheduler {
   readonly #timezone: string | undefined
   #running = false
 
-  constructor(log: Logger, handlers: ErrorHandlers = new Map(), timezone?: string) {
+  constructor(log: Logger, handlers: ErrorHandlers, timezone: string | undefined) {
     this.#log = log
     this.#handlers = handlers
     this.#timezone = timezone

@@ -21,7 +21,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-function scheduler(handlers?: ErrorHandlers): { scheduler: CaffeineScheduler; log: RecordingLogger } {
+function scheduler(handlers: ErrorHandlers = new Map()): { scheduler: CaffeineScheduler; log: RecordingLogger } {
   const log = new RecordingLogger()
 
   return { scheduler: new CaffeineScheduler(log, handlers, 'UTC'), log }
