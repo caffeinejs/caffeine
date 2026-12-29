@@ -262,8 +262,8 @@ export function consumerOptions(
 }
 
 /**
- * The error a start-up failure surfaces as: {@link ErrKafkaAuthentication} when the broker refused the SASL handshake
- * or the credentials, the error itself otherwise.
+ * The error a start-up failure surfaces as: {@link ErrKafkaAuthentication} when the connection could not authenticate,
+ * the error itself otherwise.
  */
 export function authenticationFailure(error: unknown, config: ResolvedKafkaConfig): unknown {
   const { mechanism } = config.connection
@@ -299,6 +299,9 @@ export function sendFailure(error: unknown): string {
   const id = brokerErrorID(error)
   if (id !== undefined) {
     return id
+  }
+  if (isAuthenticationFailure(error)) {
+    return 'the client could not authenticate'
   }
   if (findErrorBy(error as Error, 'code', 'PLT_KFK_BUFFER_FULL') !== null) {
     return 'the send would exceed the producer buffer limit'

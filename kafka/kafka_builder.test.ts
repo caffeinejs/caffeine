@@ -9,7 +9,7 @@ import { newConfiguration, createApplication } from '@caffeinejs/application'
 import { ErrConfigValidation, type InferConfig } from '@caffeinejs/application/config'
 import { EnvConfigSource } from '@caffeinejs/application/config/env'
 import { InlineConfigSource } from '@caffeinejs/application/config/inline'
-import { $t } from '@caffeinejs/application/schema'
+import { $t, isSecretSchema } from '@caffeinejs/application/schema'
 import { $i, type Container, Injectable, type OnDestroy, Profile, type Provider, Scopes } from '@caffeinejs/di'
 import { GiB, MiB } from '@caffeinejs/std/bytes'
 import { Day, MAX_TIMER_DELAY, Millisecond, Minute, Second } from '@caffeinejs/std/duration'
@@ -1104,13 +1104,25 @@ describe('connection and producer options', () => {
     expect(config.connection.options().tls?.rejectUnauthorized).toBe(false)
   })
 
-  it('prints no secret from the resolved configuration', async () => {
+  it('replaces the whole OAUTHBEARER block with what k.sasl was given, a token function included', async () => {
+    const token = (): string => 'code-token'
+
     const config = await resolveWith(k =>
       k
         .brokers('b')
-        .sasl({ mechanism: 'PLAIN', username: 'u', password: 'printed-password' })
-        .tls({ key: KEY, passphrase: KEY_PASSPHRASE }),
+        .sasl({ mechanism: 'OAUTHBEARER', token })
+        .config({ sasl: { mechanism: 'OAUTHBEARER', token: 'cfg-token', reauthFraction: 0.5 } }),
     )
+
+    expect(config.connection.options().sasl?.token).toBe(token)
+    expect(config.connection.options().sasl?.reauthFraction).toBe(undefined)
+  })
+
+  it.each([
+    ['PLAIN', { mechanism: 'PLAIN', username: 'u', password: 'printed-password' }],
+    ['OAUTHBEARER', { mechanism: 'OAUTHBEARER', token: 'printed-token' }],
+  ] as const)('prints no secret from the resolved configuration, with %s', async (_mechanism, sasl) => {
+    const config = await resolveWith(k => k.brokers('b').sasl(sasl).tls({ key: KEY, passphrase: KEY_PASSPHRASE }))
 
     const printing = [
       JSON.stringify(config),
@@ -1119,9 +1131,99 @@ describe('connection and producer options', () => {
     ]
     for (const printed of printing) {
       expect(printed).not.toContain('printed-password')
+      expect(printed).not.toContain('printed-token')
       expect(printed).not.toContain(KEY.split('\n')[1]!)
       expect(printed).not.toContain(KEY_PASSPHRASE)
     }
+  })
+
+  it.each([-1 * Millisecond, MAX_TIMER_DELAY + 1])('refuses a sasl.reauthLeadTime of %s', async reauthLeadTime => {
+    const error = await refusalOf(k =>
+      k.brokers('b').sasl({ mechanism: 'PLAIN', username: 'u', password: 'p', reauthLeadTime }),
+    )
+
+    expect(error).toMatchObject({ code: 'ERR_KAFKA_INVALID_DURATION' })
+  })
+
+  it('accepts a sasl.reauthLeadTime of 0', async () => {
+    const config = await resolveWith(k =>
+      k.brokers('b').sasl({ mechanism: 'PLAIN', username: 'u', password: 'p', reauthLeadTime: 0 }),
+    )
+
+    expect(config.connection.options().sasl?.reauthLeadTime).toBe(0)
+  })
+
+  it.each([0, -0.1, 80, Number.NaN])(
+    'refuses a sasl.reauthFraction of %s, which logs in again in a loop or only after the session ends',
+    async reauthFraction => {
+      const error = await refusalOf(k =>
+        k.brokers('b').sasl({ mechanism: 'PLAIN', username: 'u', password: 'p', reauthFraction }),
+      )
+
+      expect(error).toMatchObject({ code: 'ERR_KAFKA_INVALID_OPTION' })
+    },
+  )
+
+  it('accepts a sasl.reauthFraction of 1, the whole session', async () => {
+    const config = await resolveWith(k =>
+      k.brokers('b').sasl({ mechanism: 'PLAIN', username: 'u', password: 'p', reauthFraction: 1 }),
+    )
+
+    expect(config.connection.options().sasl?.reauthFraction).toBe(1)
+  })
+
+  it('marks the password and the token of a sasl block as secrets, for what shows the configuration to mask', () => {
+    const [password, token] = KafkaConfigSchema.properties.sasl.anyOf
+
+    expect(isSecretSchema(password.properties.password)).toBe(true)
+    expect(isSecretSchema(token.properties.token)).toBe(true)
+  })
+
+  it('reads an OAUTHBEARER block with its re-authentication settings', async () => {
+    const sasl = {
+      mechanism: 'OAUTHBEARER',
+      token: 'block-token',
+      oauthBearerExtensions: { traceId: 't-1' },
+      reauthFraction: 0.5,
+      reauthLeadTime: '10s',
+      lazyReauthentication: true,
+    }
+    const conf = newConfiguration(rootSchema)
+      .source(new InlineConfigSource({ kafka: { default: { brokers: ['b:9092'], sasl } } }))
+      .build().config
+    const app = createApplication({ config: conf }).install(
+      KafkaWithClients(noopClients(), (k, { config }) => k.config(config.kafka.default)),
+    )
+    await app.bootstrap()
+
+    const resolved = configOf(app.container, 'default').connection.options().sasl
+    expect(resolved).toMatchObject({
+      mechanism: 'OAUTHBEARER',
+      oauthBearerExtensions: { traceId: 't-1' },
+      reauthFraction: 0.5,
+      reauthLeadTime: 10_000,
+      lazyReauthentication: true,
+    })
+    expect((resolved!.token as () => string)()).toBe('block-token')
+
+    await app.close()
+  })
+
+  it.each([
+    ['OAUTHBEARER without a token', { mechanism: 'OAUTHBEARER' }],
+    ['PLAIN without a password', { mechanism: 'PLAIN', username: 'u' }],
+    ['GSSAPI, which only code can set', { mechanism: 'GSSAPI' }],
+  ])('refuses a configured sasl block of %s', async (_case, sasl) => {
+    const conf = newConfiguration(rootSchema)
+      .source(new InlineConfigSource({ kafka: { default: { brokers: ['b:9092'], sasl } } }))
+      .build().config
+    const app = createApplication({ config: conf }).install(
+      KafkaWithClients(noopClients(), (k, { config }) => k.config(config.kafka.default)),
+    )
+
+    await expect(app.bootstrap()).rejects.toBeInstanceOf(ErrConfigValidation)
+
+    await app.close()
   })
 
   it('accepts fetchMaxWait 0, an immediate answer', async () => {

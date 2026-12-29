@@ -1566,6 +1566,23 @@ describe('sendFailure', () => {
     expect(sendFailure(error)).toBe(expected)
   })
 
+  it('does not blame an unreachable broker for a connection that could not authenticate', () => {
+    const cause = new AuthenticationError('The broker refused the token.')
+    const refused = new NetworkError('Connection to 127.0.0.1:9092 failed.', { cause })
+
+    expect(sendFailure(refused)).toBe('the client could not authenticate')
+  })
+
+  it("names the broker's error for credentials it refused", () => {
+    const cause = new AuthenticationError('SASL authentication failed.', {
+      cause: new ProtocolError('SASL_AUTHENTICATION_FAILED'),
+    })
+
+    expect(sendFailure(new NetworkError('Connection to 127.0.0.1:9092 failed.', { cause }))).toBe(
+      'SASL_AUTHENTICATION_FAILED',
+    )
+  })
+
   it('names the schema that could not be read, not the broker, whatever the registry failure was', () => {
     const cause = new NetworkError('Failed to fetch a schema.')
 

@@ -25,6 +25,7 @@ import {
 import {
   type KafkaConnection,
   type KafkaSASLConfig,
+  type KafkaSASLOptions,
   type KafkaTLSConfig,
   type KafkaTLSOptions,
   resolveConnection,
@@ -457,7 +458,7 @@ export interface KafkaConfig {
   brokers: string | readonly string[]
   /** Client identifier reported to the broker. Defaults to `caffeine-kafka`. */
   clientId?: string
-  /** SASL credentials for the producer, every consumer and the admin client. */
+  /** SASL credentials, or a token, for the producer, every consumer and the admin client. */
   sasl?: KafkaSASLConfig
   /** TLS for the producer, every consumer and the admin client: `true` with the system's CAs, or the PEM settings. */
   tls?: boolean | KafkaTLSConfig
@@ -589,7 +590,8 @@ export interface ResolvedKafkaConfig {
 }
 
 /** Internal: what {@link resolveConfig} reads, the configuration's data and the values set in code on the builder. */
-export type KafkaSettings = Omit<KafkaConfig, 'deadLetter' | 'tls' | 'client' | 'consumer'> & {
+export type KafkaSettings = Omit<KafkaConfig, 'deadLetter' | 'sasl' | 'tls' | 'client' | 'consumer'> & {
+  sasl?: KafkaSASLOptions
   tls?: boolean | KafkaTLSOptions
   client?: KafkaClientOptions
   consumer?: KafkaConsumerOptions
@@ -1177,8 +1179,8 @@ function resolveRegistry(config: KafkaSettings): RegistrySerde | undefined {
  *
  * @throws ErrKafkaInvalidDuration when a duration is out of its range, or the consumer's timeouts are out of order.
  * @throws ErrKafkaInvalidSize when a size is out of its range.
- * @throws ErrKafkaInvalidOption when a count is out of its range, or `fallbackMode` and `fallbackDuration` do not go
- * together.
+ * @throws ErrKafkaInvalidOption when a count or `sasl.reauthFraction` is out of its range, or `fallbackMode` and
+ * `fallbackDuration` do not go together.
  * @throws ErrKafkaIdempotentAcks when the producer is idempotent and `acks` is not `all`.
  * @throws ErrKafkaInvalidTLS when a TLS value and its file are both set, or a file cannot be read.
  * @throws ErrKafkaSchemaRegistryConflict when a schema registry and a value serializer or deserializer are both set.
@@ -1248,6 +1250,21 @@ export function resolveConfig(
   const clientId = config.clientId ?? 'caffeine-kafka'
   checkID('clientId', clientId, client, 'Set the client id without whitespace, such as k.clientID("order-service")')
   const topicProvisioning = resolveTopicProvisioning(config.topicProvisioning)
+  checkDuration(
+    'sasl.reauthLeadTime',
+    config.sasl?.reauthLeadTime,
+    0,
+    'Set sasl.reauthLeadTime to a duration such as 30 * Second',
+  )
+  const reauthFraction = config.sasl?.reauthFraction
+  if (reauthFraction !== undefined && !(Number.isFinite(reauthFraction) && reauthFraction > 0 && reauthFraction <= 1)) {
+    throw new ErrKafkaInvalidOption(
+      'sasl.reauthFraction',
+      reauthFraction,
+      'is not a number above 0 and at most 1',
+      'Set sasl.reauthFraction to a number such as 0.8',
+    )
+  }
   const connection = resolveConnection({
     sasl: config.sasl,
     tls: config.tls,
