@@ -145,8 +145,8 @@ function addedAdvice(
     return new Map()
   }
 
-  const entries = weaving.byInstance.filter(s => s.selects(ctx, cls as AnyClass)).map(s => s.entry)
-  return buildMethodMap(instance, entries.sort(byOrder), ctx, cls as AnyClass, given ?? new Map(), e => () => {
+  const entries = weaving.byInstance.filter(s => s.predicate(ctx, cls as AnyClass)).map(s => s.entry)
+  return buildMethodMap(instance, entries, ctx, cls as AnyClass, given ?? new Map(), e => () => {
     try {
       return ctx.container.get(e.aspectKey)
     } catch (error) {
@@ -161,14 +161,14 @@ function addedAdvice(
 
 export interface Weaving {
   readonly byClass: Map<Function, WeavingEntry[]>
-  // What also reaches an instance through its own class.
-  readonly byInstance: { readonly selects: PointcutClassPredicate; readonly entry: WeavingEntry }[]
+  // What also reaches an instance through its own class, in the order of the aspects.
+  readonly byInstance: ClassSelector[]
 }
 
 export function buildWeaving(container: Container): Weaving {
   const map = new Map<Function, WeavingEntry[]>()
-  const byInstance: Weaving['byInstance'] = []
-  const selectors: { predicate: PointcutClassPredicate; entry: WeavingEntry }[] = []
+  const byInstance: ClassSelector[] = []
+  const selectors: ClassSelector[] = []
   let seq = 0
 
   for (const aspect of container.getBindingsByLabel(kAspectLabel)) {
@@ -191,39 +191,50 @@ export function buildWeaving(container: Container): Weaving {
         selectors.push({ predicate: target, entry: weavingEntry })
         if (annotations.length > 0) {
           byInstance.push({
-            selects: (d, cls) => annotations.some(a => isAnnotated(cls, a)) && target(d, cls),
+            predicate: (d, cls) => annotations.some(a => isAnnotated(cls, a)) && target(d, cls),
             entry: weavingEntry,
           })
         }
       } else {
         registerEntry(map, target, weavingEntry)
-        byInstance.push({ selects: (_, cls) => cls === target, entry: weavingEntry })
+        byInstance.push({ predicate: (_, cls) => cls === target, entry: weavingEntry })
       }
     }
   }
 
   if (selectors.length > 0) {
-    for (const [key, binding] of container.entries()) {
-      const cls = binding.type
-      if (!cls) {
-        continue
-      }
-
-      const descriptor: BindingDescriptor = { key, binding }
-
-      for (let i = 0; i < selectors.length; i++) {
-        if (selectors[i].predicate(descriptor, cls as AnyClass)) {
-          registerEntry(map, cls, selectors[i].entry)
-        }
-      }
-    }
+    registerSelected(container, selectors, map)
   }
 
   for (const list of map.values()) {
     list.sort(byOrder)
   }
+  byInstance.sort((a, b) => byOrder(a.entry, b.entry))
 
   return { byClass: map, byInstance }
+}
+
+interface ClassSelector {
+  readonly predicate: PointcutClassPredicate
+  readonly entry: WeavingEntry
+}
+
+// Registers each entry for the classes that bindings name and its predicate selects.
+function registerSelected(container: Container, selectors: ClassSelector[], map: Map<Function, WeavingEntry[]>): void {
+  for (const [key, binding] of container.entries()) {
+    const cls = binding.type
+    if (!cls) {
+      continue
+    }
+
+    const descriptor: BindingDescriptor = { key, binding }
+
+    for (const { predicate, entry } of selectors) {
+      if (predicate(descriptor, cls as AnyClass)) {
+        registerEntry(map, cls, entry)
+      }
+    }
+  }
 }
 
 function byOrder(a: WeavingEntry, b: WeavingEntry): number {

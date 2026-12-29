@@ -712,6 +712,25 @@ describe('an instance the container did not build', () => {
       await expect(di.init()).rejects.toBeInstanceOf(ErrInvalidAspect)
     })
 
+    it('runs the aspects its class asks for in their order', async () => {
+      const seen: string[] = []
+      const named = (name: string) =>
+        class implements MethodAspect {
+          before() {
+            seen.push(name)
+          }
+        }
+      const di = container()
+      di.bind(kPayments, t => t.toFunction(() => new Payments()))
+      di.aspect(named('second'), t => t.toSelf().pointcuts($aop.annotatedWith(Audited)).order(2))
+      di.aspect(named('first'), t => t.toSelf().pointcuts($aop.annotatedWith(Audited)).order(1))
+      await di.init()
+
+      di.get(kPayments).charge()
+
+      expect(seen).toEqual(['first', 'second'])
+    })
+
     it('tests a pointcut that lists its annotations once per class, not once per instance', async () => {
       const tested: unknown[] = []
       const di = container()
