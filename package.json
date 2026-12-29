@@ -33,6 +33,7 @@
     "kafka",
     "bullmq",
     "distlock",
+    "schedule",
     "resilience",
     "idempotency",
     "o11y",
