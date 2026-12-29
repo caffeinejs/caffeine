@@ -6,11 +6,8 @@ import { withoutTrailingSlashes } from './_util.js'
 export const LOCAL_ORIGIN = 'http://localhost'
 
 /**
- * Builds a concrete URL string from a path template. Decoupled from the router — it takes a plain
- * `/pets/:id` template, never a controller. Fill its parameters with {@link URLBuilder.param}, a wildcard's under
- * `'*'`, as the typed client fills them; the result feeds `new Request(url, ...)` or
- * {@link controllerClient}/{@link controllerTypedClient} (the client honors a Request's URL, so this is how
- * `/pets/:id` becomes `/pets/123`).
+ * Builds a URL from a path template such as `/pets/:id`, filled with {@link URLBuilder.param}, a wildcard under `'*'`.
+ * Hand it in a `Request` to {@link controllerClient} to call a route with parameters.
  */
 export function newURL(path: string): URLBuilder {
   return new URLBuilder(path)
@@ -60,11 +57,9 @@ export class URLBuilder {
   }
 }
 
-/**
- * The URL a concrete `path` names: a full URL as it is, a path joined onto `baseURL`, never resolved against it, since
- * the base URL may name the application's base path and has to keep it. Each of `query` is appended.
- */
+/** The URL a concrete `path` names, on `baseURL` unless it is a full URL, with each of `query` appended. */
 export function urlOf(path: string, baseURL: string, query: URLSearchParams): string {
+  // Joined, never resolved: `baseURL` may name the application's base path and has to keep it.
   const url = URL.canParse(path) ? new URL(path) : new URL(joinURL(withoutTrailingSlashes(baseURL), path))
 
   for (const [key, value] of query) {

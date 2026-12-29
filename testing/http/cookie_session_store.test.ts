@@ -4,11 +4,7 @@ import { describe, it, expect } from 'vitest'
 
 import { TestCookieSessionStore } from './cookie_session_store.js'
 
-/**
- * The store expires sessions against a monotonic clock, which fake timers do not reach.
- * Driving time by hand is also more honest: the assertions say exactly how far the clock
- * moved, with no dependency on which globals the timer library happens to patch.
- */
+/** A clock moved by hand, since fake timers do not reach the store's monotonic one. */
 function manualClock() {
   let ms = 0
   return { now: () => ms, advance: (by: number) => void (ms += by) }
