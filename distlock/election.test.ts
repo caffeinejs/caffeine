@@ -31,11 +31,7 @@ const KEY = 'reports:hourly'
 const TTL = 45 * Second
 const BEAT = 15 * Second
 
-/**
- * One replica's view of a shared {@link ManualClock}: it counts the timers this replica has waiting and those that asked
- * to keep the process alive, and can read a later time than the timers were fired for, as a process whose event loop was
- * blocked does.
- */
+/** One replica's view of a shared {@link ManualClock}, which counts the replica's timers and can read a later time. */
 class TimerClock implements LockClock {
   offset: Duration = 0
   refs = 0
@@ -108,7 +104,7 @@ function newFleet() {
   return { clock, backend, join: () => newReplica(backend, clock) }
 }
 
-/** Whether another holder can take the key now. It gives the key back at once. */
+/** Whether another holder can take the key now, given back at once. */
 async function isFree(backend: DistLockBackend): Promise<boolean> {
   const lease = await backend.tryAcquire(KEY, TTL)
   if (lease === undefined) {

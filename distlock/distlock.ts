@@ -35,16 +35,11 @@ export interface Lock {
 
   /**
    * A number that grows with every acquisition of this key. Send it with each write the lock protects, and have the
-   * store compare it and write in one step, refusing a number lower than the last one it accepted for the data this
-   * key protects. Once a newer holder's write has landed, that refuses the writes of a holder that paused past its
-   * lease; one that lands before is accepted.
+   * store refuse, in the same step, a number lower than the last it accepted.
    */
   readonly fencingToken: number
 
-  /**
-   * The secret this holder extends and releases the key with. Whoever has it can release the key. It is not the
-   * value to fence a write with: it does not grow.
-   */
+  /** The secret this holder extends and releases the key with. Never fence a write with it: it does not grow. */
   readonly holderID: string
 
   /** Identifies this lease in every event it produces, from acquisition to release. */
@@ -54,51 +49,27 @@ export interface Lock {
   readonly expiresAt: number
 
   /**
-   * Aborts when this lock stops protecting the work: with an `ErrLockLost` when the lease is lost, and with the
-   * platform's `AbortError` when the lock is released, by its holder or when the lock service is disposed. Pass it to
+   * Aborts with `ErrLockLost` when the lease is lost, and with an `AbortError` when the lock is released. Pass it to
    * the calls the critical section makes.
-   *
-   * A timer notices a lease that runs out, so code that blocks the event loop past the deadline is told once it
-   * yields.
    */
   readonly signal: AbortSignal
 
-  /**
-   * Whether this lock no longer protects the work: the lease ran out, the backend refused to extend it, the lock was
-   * released, or the `once` action it was handed to ended.
-   */
+  /** Whether this lock no longer protects the work. */
   get lost(): boolean
 
   /**
-   * Extends the lease to at least `ttl` from now; a lease with more time left keeps it. Without `ttl`, the lease's
-   * duration when the extension is sent: the one it was acquired with, or that of the explicit extend that landed last.
-   * To give the key up early, `release()` it.
-   *
-   * Waits for an extension already on the wire to be answered or to time out before it sends.
-   *
-   * `false` means the lock was already `lost`, so whatever the critical section is doing is no longer
-   * protected.
+   * Extends the lease to at least `ttl` from now, or by its current duration when `ttl` is left out. Resolves `false`
+   * when the lock was already lost.
    *
    * @throws ErrDistLockConfiguration when `ttl` is not a finite duration above 0.
-   * @throws ErrLockBackendTimeout when no answer comes within `backendTimeout`, waiting included. The extension may
-   *   still land; when it does, the lock applies it.
+   * @throws ErrLockBackendTimeout when the backend does not answer in time.
    */
   extend(ttl?: Duration): Promise<boolean>
 
   /**
-   * Releases the key while this holder still has it. After a lost lease the backend decides: a key another holder
-   * took is left alone. Does nothing once the `once` action this lock was handed to has ended. Releasing twice is
-   * harmless.
+   * Releases the key if this holder still has it. Resolves `true` when this call freed the key.
    *
-   * It resolves `true` when this call freed the key, and `false` otherwise: the lease had been lost, the lock was
-   * released already, or the `once` action it was handed to has ended. A loss that the release is the first to find is
-   * reported as a `lost` event.
-   *
-   * Once `signal` has aborted with `ErrLockLost`, a release that the backend fails or does not answer resolves `false`
-   * as well, and the failure is logged, so that it does not hide the loss.
-   *
-   * @throws ErrLockBackendTimeout when the backend does not answer within `backendTimeout`, unless `signal` had already
-   *   aborted with `ErrLockLost`. The key may or may not have been released.
+   * @throws ErrLockBackendTimeout when the backend times out on a lock not known to be lost.
    */
   release(): Promise<boolean>
 
@@ -113,41 +84,26 @@ export interface AcquireOptions {
    */
   ttl?: Duration
 
-  /**
-   * How long `acquire` keeps retrying before it gives up. `0` makes it a single attempt, and a negative one is refused:
-   * write a wait computed from a deadline as `Math.max(0, deadline - Date.now())`.
-   */
+  /** How long `acquire` keeps retrying before it gives up. `0` makes it a single attempt. */
   wait?: Duration
 
-  /**
-   * How long to pause before the second attempt, before jitter. The pause doubles after each attempt that finds the key
-   * held, up to 1 second; a longer `retryDelay` is the pause throughout.
-   */
+  /** The delay before the second attempt of `acquire`, before jitter. Later delays can be longer. */
   retryDelay?: Duration
 
   /**
-   * Renews the lease in the background for as long as the lock is held, every third of `ttl`. On by default, so a
-   * lock that is never released keeps its key until the lock service is disposed or the process dies.
-   *
-   * `false` lets the lease run out `ttl` after it was acquired or last extended, whatever the holder is doing.
+   * Renews the lease in the background while the lock is held. On by default; with `false` the lease runs out `ttl`
+   * after it was acquired or last extended.
    */
   renew?: boolean
 
   signal?: AbortSignal
 }
 
-/** How one {@link DistLock.once} call behaves. */
 export interface OnceOptions {
-  /**
-   * The window the key stays taken for, measured from the moment it was acquired — not from when the action
-   * finished, so a job running on a fixed period does not drift.
-   */
+  /** The window the key stays taken for, measured from the moment it was acquired. */
   ttl?: Duration
 
-  /**
-   * Renews the lease while the action runs, so work outliving `ttl` does not reopen the window underneath
-   * itself. The window then ends one `ttl` after the last renewal rather than after the acquisition. Off by default.
-   */
+  /** Renews the lease while the action runs, so the window ends one `ttl` after the last renewal. Off by default. */
   renew?: boolean
 
   /** Whether a throwing action gives the key back, letting another caller retry inside the window. Defaults to `true`. */
@@ -165,94 +121,54 @@ export type OnceResult<T> =
  * Mutual exclusion across every replica of an application, over whatever backend was installed.
  */
 export interface DistLock {
-  /**
-   * What this lock service did, as typed events: `lock.events.on('lost', ...)`.
-   *
-   * Each event is what the matching `node:diagnostics_channel` published, narrowed to this service. A listener
-   * that throws or rejects is logged once per event on the lock service's logger and never reaches the lock.
-   */
+  /** What this lock service did, as typed events: `lock.events.on('lost', ...)`. */
   readonly events: LockEvents
 
   /**
-   * One attempt. `undefined` when the key is held by someone else, when the backend granted it only after its lease had
-   * run out, in which case the service tries to hand the key back, or once the lock service is disposed.
+   * Makes one attempt to take the key. Resolves `undefined` when the key is held or the lock service is disposed.
    *
-   * It takes at most one `backendTimeout`, and one more when the backend grants a key the service hands back: one
-   * whose lease had run out, with an invalid fencing token, or granted while the service was being disposed.
-   *
-   * @throws ErrDistLockConfiguration when the key is empty, or `ttl` is not a finite duration above 0.
-   * @throws ErrLockFencingToken when the backend grants the key with a fencing token that is not a positive safe
-   *   integer.
-   * @throws ErrLockBackendTimeout when the backend does not answer within `backendTimeout`.
+   * @throws ErrDistLockConfiguration when the key is empty or `ttl` is out of range.
+   * @throws ErrLockFencingToken when the backend grants the key with an invalid fencing token.
+   * @throws ErrLockBackendTimeout when the backend does not answer in time.
    */
   tryAcquire(key: string, options?: AcquireOptions): Promise<Lock | undefined>
 
   /**
-   * Retries until the key is taken. When a lock on the same key is released by this service, once the backend has
-   * answered, or loses its lease, one waiting caller tries again at once: the one that has waited longest among those in
-   * a pause. The others try again after their own pauses.
+   * Retries until the key is taken or `wait` runs out. An attempt that the backend fails or does not answer is not
+   * retried.
    *
-   * It takes at most `wait` and one `backendTimeout`, and one more when the backend grants a key the service hands
-   * back: one whose lease had run out, with an invalid fencing token, or granted while the service was being disposed.
-   *
-   * @throws ErrDistLockConfiguration when the key is empty, `ttl` is not a finite duration above 0, `wait` or
-   *   `retryDelay` is negative or not finite, or `retryDelay` is longer than a timer can wait.
-   * @throws ErrLockNotAcquired when the `wait` budget runs out, or once the lock service is disposed: its `reason` says
-   *   which. When `signal` aborts, it rejects with whatever `signal` aborted with.
-   * @throws ErrLockFencingToken when the backend grants the key with a fencing token that is not a positive safe
-   *   integer.
-   * @throws ErrLockBackendTimeout when the backend does not answer an attempt within `backendTimeout`. An attempt that
-   *   times out or fails is not retried.
+   * @throws ErrDistLockConfiguration when the key is empty or an option is out of range.
+   * @throws ErrLockNotAcquired when `wait` runs out or the lock service is disposed: `reason` says which.
+   * @throws ErrLockFencingToken when the backend grants the key with an invalid fencing token.
+   * @throws ErrLockBackendTimeout when the backend does not answer an attempt in time.
    */
   acquire(key: string, options?: AcquireOptions): Promise<Lock>
 
   /**
-   * Acquires the key, runs the action, and releases in a `finally`, on success and on throw alike. A release that
-   * fails is logged and does not change what the call resolves or rejects with, and neither does one that finds the key
-   * gone, which is reported as a `lost` event.
+   * Takes the key, runs the action, and releases the key whether the action succeeds or throws. A release that fails is
+   * logged and does not change the result.
    *
-   * @throws ErrDistLockConfiguration when the key is empty, `ttl` is not a finite duration above 0, `wait` or
-   *   `retryDelay` is negative or not finite, or `retryDelay` is longer than a timer can wait.
-   * @throws ErrLockNotAcquired when the `wait` budget runs out, or once the lock service is disposed: its `reason` says
-   *   which.
-   * @throws ErrLockBackendTimeout when the backend does not answer an attempt within `backendTimeout`. An attempt that
-   *   times out or fails is not retried.
+   * @throws ErrDistLockConfiguration when the key is empty or an option is out of range.
+   * @throws ErrLockNotAcquired when `wait` runs out or the lock service is disposed: `reason` says which.
+   * @throws ErrLockBackendTimeout when the backend does not answer an attempt in time.
    */
   withLock<T>(key: string, fn: (lock: Lock) => T | Promise<T>, options?: AcquireOptions): Promise<T>
 
   /**
-   * Runs the action at most once per window across every replica, and returns immediately when somebody else
-   * already has it.
+   * Runs the action at most once per window across every replica, without waiting when another has the key. When the
+   * action succeeds, the key stays taken until the window ends.
    *
-   * The key is **not** released when the action succeeds: what is left of the lease is the window, which is
-   * what keeps a later caller out as well as a concurrent one.
-   *
-   * The action receives the lock it runs under. An action that calls `lock.release()` gives the window up. When the
-   * action ends, so does its hold on the lock: `lock.signal` aborts, and `lock.release()` and `lock.extend()` do
-   * nothing from then on, so a window still standing stays.
-   *
-   * @throws ErrDistLockConfiguration when the key is empty, or `ttl` is not a finite duration above 0.
-   * @throws ErrLockNotAcquired once the lock service is disposed, without running the action.
-   * @throws ErrLockBackendTimeout when the backend does not answer within `backendTimeout`.
+   * @throws ErrDistLockConfiguration when the key is empty or `ttl` is out of range.
+   * @throws ErrLockNotAcquired when the lock service is disposed.
+   * @throws ErrLockBackendTimeout when the backend does not answer in time.
    */
   once<T>(key: string, fn: (lock: Lock) => T | Promise<T>, options?: OnceOptions): Promise<OnceResult<T>>
 
   /**
-   * Takes part in the election of one leader for `key` among the replicas that call this with it. The leader holds the
-   * key, renewed, until its lease is lost or its lock is released; the others keep trying to take it. A leader that lost
-   * the key tries again too.
+   * Takes part in the election of one leader for `key`, and returns at once. Call it once for each key, name the key
+   * after a role such as `"reports:hourly"`, and stop the election when its component is destroyed.
    *
-   * It returns at once, before the first attempt is answered. A backend that fails is logged and tried again.
-   *
-   * A replica that does not lead stops trying before a running application destroys its components. In one that `run()`
-   * had not finished starting, that happens only when the lock service is disposed, so a component calls
-   * {@link Election.stop} as it is destroyed. Disposal also releases the key of the one that leads.
-   *
-   * Name `key` after the role, such as `"reports:hourly"`, not after an item: it is held or tried for until the election
-   * ends. Call this once for each key and share the election: two calls in one process compete like two replicas, and
-   * the second on one lock service logs a warning.
-   *
-   * @throws ErrDistLockConfiguration when the key is empty, or `ttl` is not a finite duration above 0.
+   * @throws ErrDistLockConfiguration when the key is empty or `ttl` is out of range.
    */
   lead(key: string, options?: LeadOptions): Election
 }
@@ -274,25 +190,14 @@ export const DEFAULT_INSTANCE = 'default'
 
 export type IDistLock = DistLock
 
-/**
- * The key of an instance's lock service, the unnamed instance's when left out: `@Injectable([IDistLock('reports')])`,
- * for an `IDistLock` parameter.
- *
- * The unnamed instance is bound under `DistLock`, so `IDistLock()` and `DistLock` are one key.
- */
+/** The key of a named lock service: `@Injectable([IDistLock('reports')])`. Without a name it is `DistLock`. */
 export function IDistLock(name: string = DEFAULT_INSTANCE): NamedToken<DistLock> {
   return name === DEFAULT_INSTANCE ? DistLock : token<DistLock>(Symbol.for(`@caffeinejs/distlock:dist-lock:${name}`))
 }
 
 /**
- * The lock service the `distlock` feature publishes under the `DistLock` key.
- *
- * Construct one directly to use the package without an application. Its options are the defaults a call falls
- * back to when it carries none of its own. Pass `newNoopLogger()` from `@caffeinejs/application/logger` as `log`
- * to keep it silent.
- *
- * Waiting, retrying, backoff and jitter all happen here rather than in the backend, which only ever makes one
- * attempt.
+ * The lock service the `distlock` feature publishes under the `DistLock` key. Construct one directly to use the package
+ * without an application.
  */
 export class CaffeineDistLock implements DistLock, OnDestroy {
   readonly backend: DistLockBackend
@@ -329,22 +234,8 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
   }
 
   /**
-   * Shuts the lock service down when the container is disposed. It grants nothing from here on, wakes the callers still
-   * waiting for a key, and releases the locks held from `tryAcquire`, `acquire`, `withLock` and `lead`, whose signals
-   * abort. It does not wait for work still running under one: another replica can take the key while that work goes on.
-   *
-   * A `once` window is left standing, or the next replica up would redo the work. It is no longer renewed, and an
-   * action still running under it is told when its lease runs out: its signal aborts at the deadline.
-   *
-   * It waits for the releases it sends, for the extensions on the wire that have not timed out, and for the hand-backs
-   * on the wire, for at most twice `backendTimeout`. It does not wait for a release a holder had already sent, nor for
-   * an extension of a `once` window that does not renew. A release that fails is logged, and its key is left to its
-   * lease.
-   *
-   * Once this resolves the service starts no write of its own, except to hand back a key the backend grants to an
-   * attempt still on the wire. What a `once` action still running does goes out too: its own `extend()` or `release()`,
-   * and the release that gives the key back when it throws. The listeners on {@link events} are removed last, so they
-   * still hear about the releases it waited for.
+   * Shuts the lock service down: it grants no more locks and releases the ones held, except a `once` window. It does
+   * not wait for work still running under a lock.
    */
   async onDestroy(): Promise<void> {
     this.#disposal.abort()
