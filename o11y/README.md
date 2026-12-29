@@ -2,8 +2,8 @@
 
 OpenTelemetry for CaffeineJS applications, built on the official `@opentelemetry/api`. The `O11y` feature starts the
 OpenTelemetry SDK the application builds, and with `o.manageLifecycle()` shuts it down; the HTTP plugin records a span per
-request, one for each of its hooks and guards and for its handler, and one measurement; `@Traced()` puts a method in a span of its own, `@Counted(...)` adds to a counter each time a method
-completes, `@InFlightCounted(...)` counts the calls in flight, and `@Timed(...)` records how long each call takes.
+request, one for each of its hooks and guards and for its handler, and one measurement; `@Traced()` puts a method in a span of its own, `@Counted(...)` counts the calls of a method
+as they complete, `@InFlightCounted(...)` counts the calls in flight, and `@Timed(...)` records how long each call takes.
 Nothing is instrumented unless you ask for it.
 
 ```sh
@@ -274,19 +274,26 @@ app.correlationID(traceCorrelationID)
 The decorators reach methods of classes the container builds, with the `O11y` feature installed. On a static or a
 private method, which is never woven, each throws `ErrInvalidDecorator` when the class is defined.
 
+An override without the decorator uses the options of the method it overrides. It needs a decorator of its own when it
+accepts arguments the inherited callbacks cannot take.
+
+### What the method returns
+
+The four decorators observe what the method returns in the same way:
+
+| The method returns                                  | The caller gets                                                   | The call ends                                                                                                 |
+| --------------------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| A value                                             | The value                                                         | When the method returns                                                                                       |
+| A `Promise`                                         | A promise of the same outcome                                     | When it settles                                                                                               |
+| A `Promise` subclass, or a promise of another realm | The very same object, its own methods included                    | When it settles. Observing it calls its `then`, which starts a lazy one, and counts as handling its rejection |
+| Any other thenable                                  | The same object, never subscribed to, so lazy work does not start | When the method returns, as a success                                                                         |
+
 ### `@Traced()`
 
 `@Traced()` runs a method in a span that is a child of the span active when it is called, named
 `ClassName.methodName`, or the method's name alone when the class has none that can be read, or the name given. What the
-method throws, or rejects with, is recorded with status `ERROR` and reaches the caller unchanged. What it returns
-reaches the caller as follows:
-
-| The method returns   | The caller gets                                                   | The span ends                                                                                                 |
-| -------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| A value              | The value                                                         | When the method returns                                                                                       |
-| A `Promise`          | A promise of the same outcome                                     | When it settles                                                                                               |
-| A `Promise` subclass | The very same object, its own methods included                    | When it settles. Observing it calls its `then`, which starts a lazy one, and counts as handling its rejection |
-| Any other thenable   | The same object, never subscribed to, so lazy work does not start | When the method returns                                                                                       |
+method throws, or rejects with, is recorded with status `ERROR` and reaches the caller unchanged. The span ends with the
+call.
 
 A failure to record the span, such as a span processor that throws, goes to the OpenTelemetry diagnostics logger, in a
 line that names the class and the method, such as `of "Orders.place"`, and never reaches the caller.
@@ -330,8 +337,9 @@ Each span carries these attributes. An attribute of either name in the options i
 
 ### `@Counted(options)`
 
-`@Counted(...)` adds to an OpenTelemetry counter each time a call of the method completes: when it returns or throws, or,
-for a promise, when it settles. A failed call is counted too, and its error reaches the caller unchanged.
+`@Counted(...)` counts calls of the method in an OpenTelemetry counter, each when it completes: when it returns or throws,
+or, for a promise, when it settles. Failed calls are counted too, or alone with `errorsOnly`, and the error reaches the
+caller unchanged.
 
 ```ts
 import { Counted } from '@caffeinejs/o11y/aop'
@@ -380,8 +388,6 @@ Each measurement carries these attributes. An attribute of either name in the op
   A callback kept this way names its parameters, such as `(order: Order) => order.items.length`, and the decorator goes on
   methods whose arguments every callback can take.
 - Each distinct set of attribute values is a series of its own. Leave out values with no bound, such as a user id.
-- A returned `Promise` subclass or other thenable is handled as in the table of `@Traced()`. A thenable that is not a
-  `Promise` counts as a success when the method returns it.
 - With `@Traced()` on the same method, the call is counted inside the span.
 - With a decorator of `@caffeinejs/resilience` on the same method, each attempt is counted: a retried call adds once per
   attempt, a call a circuit breaker refuses adds nothing, and one a fallback recovers counts as a failure.
@@ -433,14 +439,10 @@ Each measurement carries this attribute. An attribute of that name, or of `error
 - A generator or a stream is in flight until the method returns it, and is not counted while it produces.
 - Each distinct set of attribute values is a series of its own. Leave out values with no bound, such as a user id. Past the
   SDK's cardinality limit, a call may be added to one series and taken away from another, which leaves both wrong.
-- An override without `@InFlightCounted` is counted with the options of the method it overrides. It needs an
-  `@InFlightCounted` of its own when it accepts arguments the inherited `attributes` callback cannot take.
 - To reuse one, keep it in a constant: `const inFlight = InFlightCounted({ name: 'shop.active_orders' })`, then
   `@inFlight` on each method. A callback kept this way names its parameters, such as
   `(order: Order) => ({ 'shop.order.channel': order.channel })`, and the decorator goes on methods whose arguments it can
   take.
-- A returned `Promise` subclass or other thenable is handled as in the table of `@Traced()`. A thenable that is not a
-  `Promise` is in flight until the method returns it.
 - With `@Traced()` on the same method, `attributes` is called inside the span. With `@Timed(...)`, it is called outside the
   time `@Timed(...)` measures.
 - With a decorator of `@caffeinejs/resilience` on the same method, each attempt is counted, not each call: a call is not in
@@ -493,14 +495,10 @@ Each measurement carries these attributes. An attribute of either name in the op
 - A View that sets an aggregation, or a metric reader's own when no View matches, wins over `durationBuckets`.
 - Give `@Timed`, `@Counted` and `@InFlightCounted` different names: with one name the SDK exports a metric of that name for
   each of them.
-- An override without `@Timed` is measured with the options of the method it overrides. It needs a `@Timed` of its own
-  when it accepts arguments the inherited `attributes` callback cannot take.
 - To reuse one, keep it in a constant: `const timed = Timed({ name: 'shop.order.duration' })`, then `@timed` on each
   method. A callback kept this way names its parameters, such as `(order: Order) => ({ 'shop.order.channel': order.channel })`,
   and the decorator goes on methods whose arguments it can take.
 - Each distinct set of attribute values is a series of its own. Leave out values with no bound, such as a user id.
-- A returned `Promise` subclass or other thenable is handled as in the table of `@Traced()`. A thenable that is not a
-  `Promise` is measured when the method returns it, so the measurement covers the call alone.
 - With `@Traced()`, `@Counted(...)` and `@InFlightCounted(...)` on the same method, the call is measured inside the span,
   and the measurement leaves out the time the callbacks of `@Counted(...)` and the `attributes` callback of
   `@InFlightCounted(...)` take.

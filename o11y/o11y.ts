@@ -28,9 +28,8 @@ import { ServerOwners } from './server_owners.js'
 import { carriesContext, SCOPE, Telemetry } from './telemetry.js'
 
 /**
- * Thrown at start-up when the OpenTelemetry API already holds a tracer provider, a meter provider or a context manager
- * of another owner: the SDK given to `O11y` could not register its own, and a managed one would clear the other owner's
- * when it closes.
+ * Thrown at start-up when `O11y` is given an SDK and the OpenTelemetry API already holds a tracer provider, a meter
+ * provider or a context manager of another owner.
  */
 export class ErrTelemetrySDKRegistered extends Error {
   readonly code = 'ERR_TELEMETRY_SDK_REGISTERED'
@@ -73,10 +72,7 @@ function registered(): boolean {
   )
 }
 
-/**
- * What the `O11y` feature starts, and shuts down once {@link O11yBuilder.manageLifecycle} hands it the lifecycle: an
- * OpenTelemetry SDK, such as `NodeSDK` from `@opentelemetry/sdk-node`.
- */
+/** The OpenTelemetry SDK the `O11y` feature starts, such as `NodeSDK` from `@opentelemetry/sdk-node`. */
 export interface TelemetrySDK {
   /**
    * Registers the SDK's providers, propagator and context manager with the OpenTelemetry API. A returned promise is
@@ -95,8 +91,8 @@ export class O11yBuilder<C = unknown> extends FeatureBuilder<C> {
   #meterProvider: MeterProvider | undefined
 
   /**
-   * The SDK to start when the container initializes; {@link O11yBuilder.manageLifecycle} also has it shut down on
-   * close.
+   * The SDK to start with the application. Shutting it down is yours, unless {@link O11yBuilder.manageLifecycle} hands
+   * it over.
    */
   sdk(sdk: TelemetrySDK): this {
     this.#sdk = sdk
@@ -104,10 +100,8 @@ export class O11yBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Hands the SDK's lifecycle to the application: the SDK is shut down when the application closes, and when its start
-   * fails, before `bootstrap()` rejects; what it registered with the OpenTelemetry API is then cleared, whoever owns it
-   * by then. Unset, the application starts the SDK and leaves shutting it down, and clearing its registrations, to the
-   * caller. It changes nothing without an SDK.
+   * Shuts the SDK down when the application closes or the SDK's start fails, then clears what is registered with the
+   * OpenTelemetry API, whoever owns it. Unset, both are left to the caller.
    */
   manageLifecycle(): this {
     this.#manage = true
@@ -193,29 +187,11 @@ export class O11yBuilder<C = unknown> extends FeatureBuilder<C> {
 export type O11yConfigurer<C = unknown> = FeatureConfigurer<O11yBuilder<C>, C>
 
 /**
- * OpenTelemetry for an application: starts the SDK it is given and binds {@link Telemetry}, which hands out tracers and
- * meters and reads the active trace id.
+ * OpenTelemetry for an application: starts the SDK it is given and binds {@link Telemetry}. Without an SDK, it records
+ * through what is registered with the OpenTelemetry API.
  *
- * The SDK starts when the container initializes. The feature registers nothing with the OpenTelemetry API itself: the
- * SDK does. Shutting the SDK down and clearing what it registered are the caller's, unless
- * {@link O11yBuilder.manageLifecycle} hands them to the application:
- * - managed, the SDK is shut down when the application closes, after the server has stopped, and what it registered
- *   is cleared from the API, so an application booted after this one closed exports through its own SDK. A failing
- *   shutdown is logged as a warning and does not fail `close()`. An SDK whose start fails is shut down and cleared
- *   before `bootstrap()` rejects. What the container creates before `Telemetry` is destroyed after the SDK has shut
- *   down: install `O11y` first;
- * - unmanaged, the application never shuts the SDK down or clears its registrations, a failed start included.
- *
- * Without an SDK, it records through what is registered with the OpenTelemetry API, such as an SDK the process preloads
- * with `--import`, and closing leaves those registrations in place.
- *
- * @throws ErrTelemetrySDKRegistered at start-up when an SDK is given and a tracer provider, a meter provider or another
- * owner's context manager is already registered with the OpenTelemetry API.
- *
- * @example
- * ```ts
- * .install(O11y((o, { config }) => o.sdk(new NodeSDK({ serviceName: config.app.name })).manageLifecycle()))
- * ```
+ * @throws ErrTelemetrySDKRegistered at start-up when an SDK is given and another owner's is already registered with the
+ *   OpenTelemetry API.
  */
 export function O11y<C = unknown>(configure?: O11yConfigurer<C>): Feature<C> {
   return new O11yBuilder<C>(configure as never)
