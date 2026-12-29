@@ -1,12 +1,13 @@
+import type { BrewEventOf } from './events.js'
 import type { FormDataOf, FormFields } from './form.js'
 
 /**
- * What a client offers at its root beside its routes: reading a download, counting the bytes of a stream, and building
- * an upload.
+ * What a client offers at its root beside its routes: reading a download or an event stream, counting the bytes of a
+ * stream, and building an upload.
  */
-export interface FileHelpers {
+export interface Helpers {
   /**
-   * Reads a download whole into memory, as a `File`. It is named by {@link FileHelpers.$filename}, else by the last
+   * Reads a download whole into memory, as a `File`. It is named by {@link Helpers.$filename}, else by the last
    * segment of its URL, else `fallback`, which is `download` by default.
    */
   $file(response: Pick<Response, 'headers' | 'url' | 'blob'>, fallback?: string): Promise<File>
@@ -37,4 +38,18 @@ export interface FileHelpers {
    * ```
    */
   $formData<T extends FormFields>(values: T): FormDataOf<T>
+
+  /**
+   * Reads a response as server-sent events, each as it arrives. Leaving the loop closes the stream.
+   *
+   * @throws ErrBrewNotEventStream when the response is not an event stream, such as an error.
+   *
+   * @example
+   * ```ts
+   * for await (const event of client.$events(res)) { … }
+   * ```
+   */
+  $events<E = { readonly event?: string; readonly data?: unknown }>(
+    response: Pick<Response, 'body' | 'headers' | 'status'> & { readonly __events?: E },
+  ): AsyncGenerator<BrewEventOf<E>, void, void>
 }

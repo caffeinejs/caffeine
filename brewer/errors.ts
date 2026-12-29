@@ -121,3 +121,19 @@ export class ErrBrewTooManyFollowUps extends ErrBrew {
     this.name = 'ErrBrewTooManyFollowUps'
   }
 }
+
+/** Thrown when `$events` is given a response that is not a stream of server-sent events, such as an error. */
+export class ErrBrewNotEventStream extends ErrBrew {
+  override readonly code = 'ERR_BREW_NOT_EVENT_STREAM'
+
+  constructor(status: number, contentType: string | null) {
+    const type = contentType === null ? 'no content type' : `content type "${contentType}"`
+    super(
+      errMessage(`Cannot read server-sent events: the response has status ${status} and ${type}`)
+        .solutions('Check res.ok before reading the events', 'Call a route that answers with SSE()')
+        .reference('@caffeinejs/brewer', ErrBrewNotEventStream)
+        .build(),
+    )
+    this.name = 'ErrBrewNotEventStream'
+  }
+}

@@ -1,5 +1,5 @@
 import { $t } from '@caffeinejs/application/schema'
-import { Responder, Router, blend, type RouteDef, type RoutesOf, createWebApplication } from '@caffeinejs/http'
+import { Responder, Router, SSE, blend, type RouteDef, type RoutesOf, createWebApplication } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
 import { describe, expectTypeOf, it } from 'vitest'
 
@@ -7,6 +7,7 @@ import type { Authenticator } from '../authenticator.js'
 import { brewer, type Requestable } from '../brewer.js'
 import type { RouteContract } from '../contract.js'
 import type { FormDataOf } from '../form.js'
+import type { BrewEvent, Helpers } from '../index.js'
 import type { Interceptor } from '../interceptor.js'
 import type { BrewResponse } from '../response.js'
 
@@ -288,7 +289,7 @@ describe('the tree', () => {
     })
   })
 
-  it('keeps the names of the file helpers at the root too, and offers them as segments further down', () => {
+  it('keeps the names of the helpers at the root too, and offers them as segments further down', () => {
     typeOnly(async () => {
       const forms = new Router('/$formData').get('/').handler(() => ({ top: true }))
       const api = new Router('/api').get('/$file').handler(() => ({ nested: true }))
@@ -298,6 +299,7 @@ describe('the tree', () => {
 
       // @ts-expect-error -- at the root, `$formData` builds a form; `$request` reaches the segment by its path
       void client.$formData.get()
+      expectTypeOf(client).toExtend<Helpers>()
       expectTypeOf(client.$formData({ caption: 'Rex' })).toEqualTypeOf<FormDataOf<{ caption: string }>>()
       expectTypeOf(await client.$file(res)).toEqualTypeOf<File>()
       expectTypeOf(client.$filename(res)).toEqualTypeOf<string | undefined>()
@@ -1068,6 +1070,122 @@ describe('Dates', () => {
   it('an open query takes a Date and a list of them', () => {
     typeOnly(() => {
       void datedClient.dated.open.get({ query: { since: new Date(), days: [new Date()] } })
+    })
+  })
+})
+
+describe('server-sent events', () => {
+  it('gives one member per named event that carries data, each typing its json()', () => {
+    typeOnly(async () => {
+      const orders = new Router('/orders').get('/watch').handler(() =>
+        SSE(async function* () {
+          yield { event: 'order', data: { total: 1, at: new Date() } }
+          yield { event: 'note', data: 2 }
+          yield { comment: 'ping' }
+          yield { event: 'end' }
+        }),
+      )
+      const client = brewer<typeof orders>('http://localhost')
+
+      for await (const event of client.$events(await client.orders.watch.get())) {
+        expectTypeOf(event.event).toEqualTypeOf<'order' | 'note'>()
+        if (event.event === 'order') {
+          expectTypeOf(event.json()).toEqualTypeOf<{ total: number; at: string }>()
+        } else {
+          expectTypeOf(event.json()).toEqualTypeOf<number>()
+        }
+        // @ts-expect-error -- an event without data is skipped, so its name is never read
+        if (event.event === 'end') {
+          return
+        }
+      }
+    })
+  })
+
+  it('types a stream of strings as unnamed text', () => {
+    typeOnly(async () => {
+      const words = new Router('/words').get('/').handler(() =>
+        SSE(async function* () {
+          yield 'one'
+        }),
+      )
+      const client = brewer<typeof words>('http://localhost')
+
+      for await (const event of client.$events(await client.words.get())) {
+        expectTypeOf(event.event).toEqualTypeOf<undefined>()
+        expectTypeOf(event.data).toEqualTypeOf<string>()
+        expectTypeOf(event.json()).toEqualTypeOf<unknown>()
+      }
+    })
+  })
+
+  it('types both the error body and the events of a route that declares only the error', () => {
+    typeOnly(async () => {
+      const chats = new Router('/chats')
+        .get('/:id')
+        .schema({ params: $t.Object({ id: $t.Integer() }), response: { 404: problemSchema } })
+        .handler(async () =>
+          SSE(async function* () {
+            yield { event: 'message', data: { n: 1 } }
+          }),
+        )
+      const client = brewer<typeof chats>('http://localhost')
+
+      const res = await client.chats({ id: 1 }).get()
+
+      if (res.status === 404) {
+        expectTypeOf(await res.json()).toEqualTypeOf<Problem>()
+      }
+      for await (const event of client.$events(res)) {
+        expectTypeOf(event.event).toEqualTypeOf<'message'>()
+        expectTypeOf(event.json()).toEqualTypeOf<{ n: number }>()
+      }
+    })
+  })
+
+  it('leaves the events of a plain Response open, and takes their type from the caller', () => {
+    typeOnly(async () => {
+      const res = new Response()
+
+      for await (const event of client.$events(res)) {
+        expectTypeOf(event).toEqualTypeOf<BrewEvent<string | undefined, unknown>>()
+      }
+      for await (const event of client.$events<{ readonly event: 'order'; readonly data: Pet }>(res)) {
+        expectTypeOf(event).toEqualTypeOf<BrewEvent<'order', Pet>>()
+        expectTypeOf(event.json()).toEqualTypeOf<Pet>()
+      }
+    })
+  })
+
+  it('loses the inferred events of a route that declares a 200 schema for its body', () => {
+    typeOnly(async () => {
+      const declared = new Router('/declared')
+        .get('/')
+        .schema({ response: { 200: { content: { 'text/event-stream': { schema: $t.String() } } } } })
+        .handler(() =>
+          SSE(async function* () {
+            yield { event: 'order', data: 1 }
+          }),
+        )
+      const client = brewer<typeof declared>('http://localhost')
+
+      for await (const event of client.$events(await client.declared.get())) {
+        expectTypeOf(event).toEqualTypeOf<BrewEvent<string | undefined, unknown>>()
+      }
+    })
+  })
+
+  it('keeps the response type of a route with no event stream, whatever keys its body may hold', () => {
+    typeOnly(async () => {
+      const plain = new Router('/plain')
+        .get('/object')
+        .handler(() => ({ a: 1 }))
+        .get('/record')
+        .handler((): Record<string, string> => ({}))
+      const client = brewer<typeof plain>('http://localhost')
+
+      expectTypeOf(await client.plain.object.get()).toEqualTypeOf<BrewResponse<{ a: number }>>()
+      expectTypeOf(await client.plain.record.get()).toEqualTypeOf<BrewResponse<Record<string, string>>>()
     })
   })
 })

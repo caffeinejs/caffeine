@@ -41,6 +41,11 @@ const DEFAULT_KEEP_ALIVE: Duration = 15 * Second
 const PREAMBLE = ':\n\n'
 const DONE: IteratorReturnResult<undefined> = { done: true, value: undefined }
 
+/** What {@link SSE} returns: a responder that tells a typed client what its events hold. */
+export interface SSEResponder<E> extends Responder {
+  readonly __events?: E
+}
+
 /**
  * Sends what `events` yields as server-sent events, a string as an event's data. Throw an HTTP error before returning
  * it, and pass `signal` to what the source waits on: it aborts when the stream should end.
@@ -58,10 +63,11 @@ const DONE: IteratorReturnResult<undefined> = { done: true, value: undefined }
  * )
  * ```
  */
-export function SSE(
-  events: (signal: AbortSignal) => AsyncIterable<SSEEvent | string>,
+// `N` keeps an event's name a literal, so a client can tell the events of a stream apart by it.
+export function SSE<N extends string, S extends AsyncIterable<(SSEEvent & { readonly event?: N }) | string>>(
+  events: (signal: AbortSignal) => S,
   options?: SSEOptions,
-): Responder {
+): SSEResponder<S extends AsyncIterable<infer E> ? E : never> {
   // Checked before the default: an explicit `null` is refused, not taken as missing.
   if (options?.keepAlive !== undefined && !isTimeout(options.keepAlive)) {
     throw configurationError(
