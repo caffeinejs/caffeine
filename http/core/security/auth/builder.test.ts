@@ -566,6 +566,32 @@ describe('AuthenticationBuilder: the scheme an OAuth strategy signs in to', () =
     expect(described).toMatchObject({ kind: 'apiKey', in: 'cookie', name: 'app_session' })
     expect(described.flows).toBeDefined()
   })
+
+  it("asks GitHub for the email scope when the builder includes the email, and still takes the scheme's configuration", async () => {
+    const scopesOf = async (configure: (builder: AuthenticationBuilder) => void) => {
+      const container = new CaffeineIoC({ decorators: false })
+      const builder = new AuthenticationBuilder()
+        .addCookie(c => c.sessionSecret(SECRET).secure(false))
+        .addGithub('GitHub', o =>
+          o
+            .clientID('client')
+            .clientSecret('client-secret')
+            .sessionSecret(SECRET)
+            .callbackURL('https://app.test/auth/callback')
+            .includeEmail(),
+        )
+        .default('Cookie')
+      configure(builder)
+      void builder[kFeatureConfigure](makeKit(container))
+      await container.init()
+
+      return container.get(kAuthSchemeDescriptors).get('GitHub')!.flows!.authorizationCode!.scopes
+    }
+    const configured = ['read:user', 'user:email', 'read:org']
+
+    expect(await scopesOf(() => {})).toEqual(['read:user', 'user:email'])
+    expect(await scopesOf(b => b.config({ schemes: { GitHub: { scopes: configured } } }))).toEqual(configured)
+  })
 })
 
 describe('AuthenticationBuilder: mapUser', () => {

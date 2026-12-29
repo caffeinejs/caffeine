@@ -125,44 +125,42 @@ export function buildApp(container: Container, options: BuildAppOptions = {}) {
             // the default scheme (Cookie). Two routes come with it: the callback, from callbackURL, and the one
             // that starts a sign-in, at loginPath. includeEmail fetches the verified primary email (adds the
             // user:email scope).
-            .addGithub(
-              'GitHub',
-              o =>
-                o
-                  .clientID(config.auth.github.clientId)
-                  .clientSecret(config.auth.github.clientSecret)
-                  .callbackURL(config.auth.github.callbackUrl)
-                  .sessionSecret(config.auth.github.sessionSecret)
-                  .stateCookieName(GITHUB_STATE_COOKIE)
-                  .defaultRedirectPath('/dashboard')
-                  // Where the homepage's "Sign in" button points, and what a 401 names in `location`: going there
-                  // starts the round trip to GitHub and comes back to `returnTo`, or to the dashboard without one.
-                  .loginPath('/login/github')
-                  // Nothing of GitHub's /user body becomes a claim unless it is named, and a role least of all: the
-                  // body is unsigned, and much of it is whatever the user typed into their profile. Granting a role
-                  // therefore takes a mapper, which also replaces the preset's own mapping — so it names the few
-                  // fields the app renders, and keeps the sealed session cookie well under a browser's ~4 KB.
-                  .claimMapper(u => {
-                    const claims = [
-                      // GitHub's id is a number; a subject is a string wherever it is read.
-                      new Claim('sub', String(u.id), GITHUB_ISSUER),
-                      new Claim('login', u.login, GITHUB_ISSUER),
-                      new Claim('name', u.name ?? u.login, GITHUB_ISSUER),
-                    ]
-                    if (u.email) {
-                      claims.push(new Claim('email', u.email, GITHUB_ISSUER))
-                    }
-                    if (u.avatar_url) {
-                      claims.push(new Claim('avatar_url', u.avatar_url, GITHUB_ISSUER))
-                    }
-                    // Grants every signed-in GitHub user the scope the pet write routes gate on. A real deployment
-                    // would map this from an org/team membership; stated plainly here because "any GitHub account can
-                    // write" is a demo decision, not an accident.
-                    claims.push(new Claim('roles', 'write:pets', GITHUB_ISSUER))
+            .addGithub('GitHub', o =>
+              o
+                .clientID(config.auth.github.clientId)
+                .clientSecret(config.auth.github.clientSecret)
+                .callbackURL(config.auth.github.callbackUrl)
+                .sessionSecret(config.auth.github.sessionSecret)
+                .stateCookieName(GITHUB_STATE_COOKIE)
+                .defaultRedirectPath('/dashboard')
+                // Where the homepage's "Sign in" button points, and what a 401 names in `location`: going there
+                // starts the round trip to GitHub and comes back to `returnTo`, or to the dashboard without one.
+                .loginPath('/login/github')
+                .includeEmail()
+                // Nothing of GitHub's /user body becomes a claim unless it is named, and a role least of all: the
+                // body is unsigned, and much of it is whatever the user typed into their profile. Granting a role
+                // therefore takes a mapper, which also replaces the preset's own mapping — so it names the few
+                // fields the app renders, and keeps the sealed session cookie well under a browser's ~4 KB.
+                .claimMapper(u => {
+                  const claims = [
+                    // GitHub's id is a number; a subject is a string wherever it is read.
+                    new Claim('sub', String(u.id), GITHUB_ISSUER),
+                    new Claim('login', u.login, GITHUB_ISSUER),
+                    new Claim('name', u.name ?? u.login, GITHUB_ISSUER),
+                  ]
+                  if (u.email) {
+                    claims.push(new Claim('email', u.email, GITHUB_ISSUER))
+                  }
+                  if (u.avatar_url) {
+                    claims.push(new Claim('avatar_url', u.avatar_url, GITHUB_ISSUER))
+                  }
+                  // Grants every signed-in GitHub user the scope the pet write routes gate on. A real deployment
+                  // would map this from an org/team membership; stated plainly here because "any GitHub account can
+                  // write" is a demo decision, not an accident.
+                  claims.push(new Claim('roles', 'write:pets', GITHUB_ISSUER))
 
-                    return claims
-                  }),
-              { includeEmail: true },
+                  return claims
+                }),
             )
             // Cookie is the default, so no controller in this application has to name a scheme, and GitHub is the
             // default challenge: anonymous requests to a guarded route are redirected into the OAuth flow rather
