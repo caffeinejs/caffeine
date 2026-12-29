@@ -70,7 +70,7 @@ async function containerWith(
         $i.just(options.order),
         options.storage === true ? ContextStorage : $i.just(undefined),
       ])
-      .pointcuts(resiliencePointcut)
+      .pointcuts(resiliencePointcut(registry, options.order))
       .order(RESILIENCE_ASPECT_ORDER),
   )
   bind(di)

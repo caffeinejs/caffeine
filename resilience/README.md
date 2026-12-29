@@ -647,8 +647,9 @@ r.defaults(p =>
   `r.health(...)` is called twice or its `critical` names a breaker it cannot watch, the order does not list each
   kind once, or a bulkhead or rate limiter inside a method's time limiter may wait as long as its limit. An
   annotation on a static or a `#`-private method fails earlier, with `ErrInvalidDecorator` when the class is
-  defined; one written past the decorator, with `reflect.set`, fails here. A class that no binding names, such as one a
-  function supplies under a token, cannot be checked at start-up: the first call of its method fails instead.
+  defined; one written past the decorator, with `reflect.set`, fails here. An annotated class that no binding names,
+  such as one a function supplies under a token, is checked when its instance is woven: at start-up for a singleton,
+  and at the first resolution for a lazy or a transient one.
 
 ```text
 ErrInvalidOption: Cannot weave "LedgerClient.post": preset "ledger" defines no time limiter

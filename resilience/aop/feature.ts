@@ -347,7 +347,7 @@ export class ResilienceBuilder<C = unknown> extends FeatureBuilder<C> {
     kit.container.aspect(ResilienceAspect, s =>
       s
         .toSelf([ResilienceRegistry, $i.just(order), $i.optional(ContextStorage)])
-        .pointcuts(resiliencePointcut)
+        .pointcuts(resiliencePointcut(registry, order))
         .order(RESILIENCE_ASPECT_ORDER),
     )
   }
