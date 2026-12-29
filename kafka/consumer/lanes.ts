@@ -1,9 +1,8 @@
 import type { KafkaMessage } from '../config.js'
 
 /**
- * What a late ack (one after its record settled) does: `marked` the record still waits behind an earlier one and is
- * committed with the watermark; `commit` it is to be committed now; `covered` a commit at or above it was already
- * named; `stale` the record is not this consumer's to commit any more.
+ * What an ack made after its record settled does: `marked`, waits for the earlier records; `commit`, is to be committed
+ * now; `covered`, changes nothing; `stale`, comes too late.
  */
 export type LateAck = 'marked' | 'commit' | 'covered' | 'stale'
 
@@ -28,10 +27,7 @@ interface Lane {
   readonly signal: AbortSignal
 }
 
-/**
- * The group generation the library stamps on a record (`metadata.consumer.generationId`), the member epoch with the
- * `consumer` protocol; 0 when absent.
- */
+/** The group generation, or the member epoch, that the library stamps on a record; 0 when absent. */
 function generationOf(message: KafkaMessage): number {
   const consumer = (message.metadata as { consumer?: { generationId?: unknown } } | undefined)?.consumer
   return typeof consumer?.generationId === 'number' ? consumer.generationId : 0
@@ -40,12 +36,8 @@ function generationOf(message: KafkaMessage): number {
 const laneKey = (message: KafkaMessage): string => `${message.topic}:${message.partition}`
 
 /**
- * Schedules a consumer's records: partitions in parallel, up to `concurrency` records of one partition at once,
- * records of one key (or, without a key, of the whole partition) in order. Names the record to commit once every
- * earlier record of its partition settled, and never one at or below a commit it already named.
- *
- * After a group join it keeps the partitions still assigned, stops committing for the revoked ones, and drops records
- * fetched for a partition before this consumer last acquired it.
+ * Schedules a consumer's records, up to `concurrency` of a partition at once with those of one key in order, and names
+ * the record each partition may commit.
  */
 export class Lanes {
   readonly #concurrency: number
@@ -59,10 +51,7 @@ export class Lanes {
   readonly #since = new Map<string, number>()
   #assigned?: ReadonlySet<string>
 
-  /**
-   * `signal`, when given, aborts every partition's signal with it. `batchSize`, when given, is the batch size of every
-   * partition: they are taken with {@link takeBatches}, never {@link take}.
-   */
+  /** With a `batchSize`, records are taken with {@link takeBatches}, never {@link take}. */
   constructor(concurrency: number, signal?: AbortSignal, batchSize?: number) {
     this.#concurrency = concurrency
     this.#parent = signal
@@ -221,10 +210,7 @@ export class Lanes {
     return entry?.state === 'running'
   }
 
-  /**
-   * The signal of the record's partition: aborted when a join revokes it, or with the signal the lanes were made with.
-   * Already aborted for a record a join detached.
-   */
+  /** The signal of the record's partition, aborted when a join revokes the partition or the parent signal aborts. */
   signalOf(message: KafkaMessage): AbortSignal {
     const lane = this.#detached.has(message) ? undefined : this.#lanes.get(laneKey(message))
     return lane?.signal ?? AbortSignal.abort()

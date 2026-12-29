@@ -49,11 +49,8 @@ function outbound(records: readonly KafkaOutboundMessage[]): KafkaOutboundMessag
 }
 
 /**
- * A producer of one Kafka instance. It wraps the library's `Producer`, which it creates lazily on first send, so
- * constructing the `KafkaProducer` (which happens eagerly at container init) never opens a broker connection.
- *
- * Its sends take the instance's producer settings, each one overridable per send, and fail as {@link ErrKafkaSend}.
- * What it does not wrap is reached through {@link KafkaProducer.producer}.
+ * Sends records to one Kafka instance, with its producer settings unless a send overrides them. A send that fails
+ * rejects with {@link ErrKafkaSend}.
  */
 export class KafkaProducer {
   readonly #runtime: KafkaRuntime
@@ -66,12 +63,8 @@ export class KafkaProducer {
   }
 
   /**
-   * The library's producer, created on first use, for what this `KafkaProducer` does not wrap: send planning,
-   * metadata and client state. Its sends take the instance's producer settings, `acks` included, and are neither
-   * wrapped in {@link ErrKafkaSend} nor reported to `onSendError`.
-   *
-   * `beginTransaction()` is reachable here, and this package does not support transactions yet. Closing this producer
-   * closes it for this `KafkaProducer` too.
+   * The `@platformatic/kafka` producer, for what this class does not wrap. Its failures are not {@link ErrKafkaSend}
+   * and do not reach `onSendError`, and closing it closes it for this class too.
    */
   producer(): LibraryProducer {
     this.#producer ??= this.#runtime.clients.createProducer(this.#runtime.config)
@@ -79,11 +72,7 @@ export class KafkaProducer {
   }
 
   /**
-   * Sends a single value to a topic. Resolves the producer's result: under `acks` other than `none`, `offsets` holds
-   * one entry per partition written, the offset of the send's first record there; under `none`, `unwritableNodes`
-   * lists the broker nodes whose socket buffer was full when the request was written (with
-   * `client.handleBackPressure`), which is backpressure, not a lost record. A request that fails rejects with
-   * {@link ErrKafkaSend}, the library's error, which holds what was written, as its `cause`.
+   * Sends one value to a topic.
    *
    * @throws ErrKafkaSend when the send fails, with the record built from the arguments.
    */
@@ -93,11 +82,7 @@ export class KafkaProducer {
   }
 
   /**
-   * Sends a fully-formed message. Resolves the producer's result: under `acks` other than `none`, `offsets` holds
-   * one entry per partition written, the offset of the send's first record there; under `none`, `unwritableNodes`
-   * lists the broker nodes whose socket buffer was full when the request was written (with
-   * `client.handleBackPressure`), which is backpressure, not a lost record. A request that fails rejects with
-   * {@link ErrKafkaSend}, the library's error, which holds what was written, as its `cause`.
+   * Sends one message.
    *
    * @throws ErrKafkaSend when the send fails, with the message given.
    */
@@ -109,14 +94,9 @@ export class KafkaProducer {
   }
 
   /**
-   * Sends a batch of messages in one call; the producer sends each partition leader's records in its own request. An
-   * empty batch sends nothing and resolves `{}`. Resolves the producer's result: under `acks` other than `none`,
-   * `offsets` holds one entry per partition written, the offset of the send's first record there, not one per
-   * record; under `none`, `unwritableNodes` lists the broker nodes whose socket buffer was full when the request was
-   * written (with `client.handleBackPressure`), which is backpressure, not a lost record. A request that fails
-   * rejects with {@link ErrKafkaSend}, the library's error, which holds what was written, as its `cause`.
+   * Sends the messages in one call. It is not atomic: when it rejects, some of them may have been written.
    *
-   * @throws ErrKafkaSend when the send fails, with every message given, in order: some may have been written.
+   * @throws ErrKafkaSend when the send fails, with every message given, in order.
    */
   async sendBatch(
     messages: readonly KafkaOutboundMessage[],
@@ -129,13 +109,8 @@ export class KafkaProducer {
   }
 
   /**
-   * The library's streaming send: a `Writable` that batches the records written to it and sends each batch with the
-   * given settings. A batch that fails does so as {@link ErrKafkaSend}, which `onSendError` is told. Each is sent in
-   * the async context the stream was opened in, not in a writer's: the send spans of its records are children of the
-   * span active there. Open a stream that several requests share outside all of them, or each record carries the trace
-   * and baggage of the one that opened it. A failed batch destroys the stream with its error and the records it still
-   * held are not sent, so listen for `error` or use `pipeline()`. {@link KafkaProducer.close} ends the streams still
-   * open; the stream is not counted in `producer().streamsCount`.
+   * A `Writable` that sends the records written to it in batches. A batch that fails destroys the stream, and the
+   * records it still holds are not sent, so listen for `error` or use `pipeline()`.
    *
    * @throws UserError (the library's) under `client.strict` for an option the library refuses.
    */
@@ -225,11 +200,8 @@ export class KafkaProducer {
   }
 
   /**
-   * Ends each open {@link KafkaProducer.asStream} stream, flushing what it holds, then closes the producers that were
-   * created. Stop what writes to a stream first, such as a source piped into it: a write after the stream's end
-   * destroys it, and the records it still holds are not sent. A stream whose last batch fails does not stop the
-   * producers from closing: the first error is rethrown. What is opened or sent once it started is left alone: it gets
-   * a new producer, which another `close()` closes.
+   * Sends what the open streams hold and ends them, then closes the producer. Stop what writes to a stream first: a
+   * later write destroys the stream, and the records it still holds are not sent.
    */
   async close(): Promise<void> {
     const producers = [this.#producer, this.#bytesProducer]

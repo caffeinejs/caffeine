@@ -92,10 +92,7 @@ interface Gate {
   release(): void
 }
 
-/**
- * What the pump scenarios' handlers do, set per test: which values to hold, to fail, or to leave unacked, and what
- * they handled, in start order. A value can be held once per delivery: each `hold` covers the next one.
- */
+/** What the pump scenarios' handlers do, set per test, and what they handled, in start order. */
 class Script {
   readonly handled: string[] = []
   readonly saved = new Map<string, KafkaContext>()

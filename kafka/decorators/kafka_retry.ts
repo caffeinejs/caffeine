@@ -11,37 +11,20 @@ function isStrategy(value: object): value is RetryStrategy {
 }
 
 /**
- * Returns a listener's retry policy or strategy from the application configuration.
- *
- * It runs once per application, at start-up. `config` is the start-up snapshot: a later reload does not change
- * the listener. It must be synchronous. What it throws fails start-up with `ErrKafkaListenerConfiguration`.
+ * Returns a listener's retry policy or strategy from the application's start-up configuration. It must be synchronous,
+ * and what it throws fails start-up with `ErrKafkaListenerConfiguration`.
  */
 export type KafkaRetryConfigurer<C = unknown> = (
   kit: Pick<FeatureConfigureKit<C>, 'config'>,
 ) => RetryPolicy | RetryStrategy
 
 /**
- * Sets a per-listener retry policy or strategy, overriding the instance default from `.install(Kafka(k => k.retry(...)))`.
- * A {@link RetryPolicy} becomes blocking retry; pass a strategy (`retryTopics(...)` or a custom
- * one) for non-blocking retry on just this listener.
+ * Sets this listener's retry, over the instance's. A {@link RetryPolicy} retries in place; pass `retryTopics(...)` to
+ * retry through topics of their own.
  *
+ * @example
  * ```ts
- * @KafkaListener({ topics: 'orders' })
- * @KafkaRetry({ attempts: 3, backoff: { type: 'exponential', delay: 500 * Millisecond } })   // blocking
- * onOrder(order: Order) { ... }
- *
- * @KafkaListener({ topics: 'emails' })
- * @KafkaRetry(retryTopics({ attempts: 4, backoff: { type: 'fixed', delay: 1 * Second } }))   // non-blocking
- * onEmail(email: Email) { ... }
- * ```
- *
- * Pass a function that returns the policy or the strategy from the application configuration. The decorator does not
- * know which application it runs in, so name the configuration's type.
- *
- * ```ts
- * @KafkaListener({ topics: 'orders' })
  * @KafkaRetry<AppConfig>(({ config }) => retryTopics(config.retry))
- * onOrder(message: KafkaMessage<Order>) { ... }
  * ```
  */
 export function KafkaRetry<C = unknown>(policy: RetryPolicy | RetryStrategy | KafkaRetryConfigurer<C>) {

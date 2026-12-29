@@ -10,10 +10,7 @@ import {
 } from '../config.js'
 import type { KafkaProducer } from '../producer.js'
 
-/**
- * Internal key for the engine-facing ack/nack/attempt state carried on a `KafkaContext`. Kept off the
- * documented public surface so `KafkaContext` stays a single class the runtime engine can read from.
- */
+/** Key of the ack, nack and attempt state the engine reads from a `KafkaContext`. */
 export const kSignals = Symbol('@caffeinejs/kafka:context-signals')
 
 /** Engine-facing per-dispatch state, read by the listener container to drive commit/retry. */
@@ -26,7 +23,6 @@ export interface ContextSignals {
   commit?: () => Promise<void>
 }
 
-/** Construction input for a {@link KafkaContext}. */
 export interface KafkaContextInit {
   message: KafkaMessage
   groupID: string
@@ -41,9 +37,8 @@ export interface KafkaContextInit {
 }
 
 /**
- * Per-message operations handed to a `@KafkaListener` via the `$k.context()` picker — the Kafka counterpart of
- * the HTTP `Context`. Exposes the record's metadata, manual acknowledgement (`ack`/`nack`), and
- * producing (`send`). One instance per delivery; reused across retry attempts (its `attempt` advances).
+ * One record handed to a `@KafkaListener`, through the `context()` pick of `@KafkaParams`: its metadata, `ack`, `nack`
+ * and `send`.
  */
 export class KafkaContext<Value = unknown> {
   readonly #message: KafkaMessage<Value>
@@ -54,7 +49,6 @@ export class KafkaContext<Value = unknown> {
   readonly #producer: KafkaProducer
   readonly #sourceTopic: string
 
-  /** Engine-facing signal bag; not part of the documented surface (symbol-keyed). */
   readonly [kSignals]: ContextSignals = { acked: false, nacked: false, attempt: 1 }
 
   constructor(init: KafkaContextInit) {
@@ -68,7 +62,6 @@ export class KafkaContext<Value = unknown> {
     this[kSignals].attempt = init.attempt ?? 1
   }
 
-  /** The whole consumed record (headers, topic, key, value, partition, offset, commit). */
   get message(): KafkaMessage<Value> {
     return this.#message
   }
@@ -103,14 +96,14 @@ export class KafkaContext<Value = unknown> {
   }
 
   /**
-   * The timestamp of the record as read. On a retry topic that is when the record was forwarded: the forward keeps the
-   * timestamp of the record first consumed in the `x-original-timestamp` header, in epoch milliseconds.
+   * The timestamp of the record as read. On a retry topic that is when it was forwarded: the `x-original-timestamp`
+   * header keeps the first one, in epoch milliseconds.
    */
   get timestamp(): bigint {
     return this.#message.timestamp
   }
 
-  /** The consumer group id serving this message. */
+  /** The listener's consumer group id, also on a retry topic. */
   get groupID(): string {
     return this.#groupID
   }
@@ -136,9 +129,8 @@ export class KafkaContext<Value = unknown> {
   }
 
   /**
-   * Acknowledges this record. Under `record` and `manual` it marks the record, and the engine commits it once the
-   * record and every earlier record of its partition settled; an ack after the record settled commits it only when no
-   * later commit already covers it. Under `auto` it calls the library's commit. `message.commit()` bypasses all three.
+   * Acknowledges this record and the earlier ones of its partition. Call it instead of `message.commit()`, which can
+   * commit past records that are still running.
    */
   async ack(): Promise<void> {
     this[kSignals].acked = true
@@ -151,7 +143,8 @@ export class KafkaContext<Value = unknown> {
   }
 
   /**
-   * Requests in-process re-delivery of this message, optionally after a delay.
+   * Asks for another attempt of this record, after `delay` when given. When no attempt is left, the record goes to
+   * recovery.
    *
    * @throws ErrKafkaInvalidDuration when `delay` is not a duration from 0ms to 2147483647ms.
    */

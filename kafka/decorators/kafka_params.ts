@@ -2,15 +2,14 @@ import { $k, type KafkaPickers, type Picks } from '../consumer/pickers.js'
 import { configureListener } from './registrar.js'
 
 /**
- * Declares how a `@KafkaListener` method's arguments are extracted from the message. Mirrors HTTP's `@Args`:
- * pass a function that receives the built-in Kafka pickers and returns an ordered array, one entry per
- * argument. Without `@KafkaParams`, the handler receives the whole {@link KafkaMessage}, or, on a batch listener, the
- * array of records.
+ * Declares what a `@KafkaListener` method receives, one pick per argument. Without it, the method receives the whole
+ * {@link KafkaMessage}, or the array of them on a batch listener.
  *
+ * @example
  * ```ts
  * @KafkaListener({ topics: 'orders' })
  * @KafkaParams(k => [k.value(), k.key(), k.header('trace')])
- * onOrder(order: Order, key: string, trace: string) { ... }
+ * onOrder(order: Order, key: string, trace: string) {}
  * ```
  */
 export function KafkaParams(params: Picks): (target: Function, ctx: ClassMethodDecoratorContext) => void

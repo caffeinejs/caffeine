@@ -74,11 +74,8 @@ import { compileArgs, compileBatchArgs } from './pick_compiler.js'
 import { type DeclaredTopics, provisionTopics } from './provisioning.js'
 
 /**
- * Lifecycle state of a {@link KafkaListenerContainer}, for health checks. `failed`: a consumer's loop failed, or it
- * lost its group membership, and it is reopening after a backoff, or, with `groupLostRejoinDelay` and the `classic`
- * protocol, joining its group again. `disconnected`: a consumer lost a broker and showed no sign of working again within
- * the disconnect grace. `rebalancing`: a consumer's group is rebalancing. `failed` wins over `disconnected`, which wins
- * over `rebalancing`.
+ * Lifecycle state of a {@link KafkaListenerContainer}, for health checks. Over several consumers, `failed` wins over
+ * `disconnected`, which wins over `rebalancing`.
  */
 export type KafkaContainerStatus =
   | 'idle'
@@ -175,10 +172,7 @@ interface FailedAt {
   readonly offset: bigint
 }
 
-/**
- * One opened stream of a worker and the records read from it. A record acts only through the session it started in:
- * once the session is retired or replaced, a record still running commits, forwards, recovers and fails nothing.
- */
+/** One opened stream of a worker; once it is retired or replaced, the records still running in it have no effect. */
 interface Session {
   readonly consumer: ConsumerClient
   readonly stream: ConsumerStream
@@ -329,11 +323,8 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
 }
 
 /**
- * The engine of one Kafka instance. It opens one consumer per `@KafkaListener` method of the instance (plus one
- * isolated consumer per retry topic its strategy declares), and dispatches each message through the listener's
- * {@link RetryStrategy}. The default instance's engine is injectable by this class.
- * It starts in `Application.run()`, once every component is ready, and drains in `Application.close()`, before any
- * component is destroyed.
+ * Runs the `@KafkaListener` methods of one Kafka instance. Inject the default instance's by this class, and any
+ * instance's with `IKafkaListenerContainer(name)`.
  */
 export class KafkaListenerContainer {
   readonly #runtime: KafkaRuntime
@@ -382,11 +373,8 @@ export class KafkaListenerContainer {
   }
 
   /**
-   * Subscribes to an event across every consumer this engine owns: a `@platformatic/kafka` event of
-   * {@link KafkaConsumerEvent}, under the library's own name, with `{ groupID, detail }`, `detail` being the library's
-   * payload; or `error`. `error` is the container's own event: a consume loop failed, or a consumer lost its group
-   * membership. Its payload is `{ groupID, error }`, and the consumer reopens after a backoff, or, for a lost membership
-   * with `groupLostRejoinDelay` and the `classic` protocol, joins again. A listener that throws is ignored.
+   * Subscribes to a {@link KafkaConsumerEvent}, with `{ groupID, detail }`, or to `error`, with `{ groupID, error }`,
+   * when a consumer fails or loses its group. What a listener throws is ignored.
    */
   on(event: ContainerEvent, listener: EventListener): this {
     let set = this.#listeners.get(event)
@@ -398,31 +386,17 @@ export class KafkaListenerContainer {
     return this
   }
 
-  /** Removes a previously registered lifecycle listener. */
   off(event: ContainerEvent, listener: EventListener): this {
     this.#listeners.get(event)?.delete(listener)
     return this
   }
 
   /**
-   * Stops handing the group's records to its listeners, those of its retry topics included, until {@link resume}. The
-   * consumers do not leave the group, and neither `status()` nor readiness changes because of it. Pausing a paused group
-   * does nothing.
+   * Stops handing the group's records to its listeners, in this process, until {@link resume}. Records already started
+   * finish; under `ackMode: 'auto'`, records already fetched may be committed without being handled.
    *
-   * The records already started finish, retries included: at most `concurrency` of them, or one batch, per partition of
-   * the topic and of each retry topic. One waiting out its retry-topic delay is among them, and a failure still uses up
-   * its attempt. Several records may start together, so after a listener or a failure hook pauses its own group, the
-   * listener may still be called for the others.
-   *
-   * It applies to this process only, may be called before the application runs, and holds when a consumer reopens or
-   * the container restarts. What the group reads after that depends on what it committed. With autocommit, under
-   * `ackMode: 'auto'`, a record fetched before the pause may be committed unhandled, and is then skipped. With
-   * `fallbackMode: 'latest'`, a partition without a commit starts at its end, past what arrived during the pause.
-   * With `'duration'`, it starts past what grew too old meanwhile.
-   *
-   * @param groupID - The group id of the listener, such as `KafkaContext.groupID`. An `onFailure` report and an `error`
-   * event of a retry consumer carry that consumer's own group id, which is refused, and what those callbacks throw is
-   * ignored.
+   * @param groupID - The listener's group id, such as `KafkaContext.groupID`. A retry consumer's own group id is
+   *   refused.
    * @throws ErrKafkaUnknownGroup when no listener of this instance consumes in the group.
    */
   pause(groupID: string): void {
@@ -438,8 +412,7 @@ export class KafkaListenerContainer {
   }
 
   /**
-   * Hands the group's records to its listeners again: those it already read, then those it fetches from there on. Does
-   * nothing for a group that is not paused.
+   * Hands the group's records to its listeners again.
    *
    * @throws ErrKafkaUnknownGroup when no listener of this instance consumes in the group.
    */
@@ -508,9 +481,8 @@ export class KafkaListenerContainer {
   }
 
   /**
-   * Wires and starts one consumer per listener (plus one per retry topic), all at once, and resolves once every one
-   * has joined its group. Idempotent: a call while a start is under way joins it. A start after a stop waits for that
-   * stop to finish first.
+   * Starts the consumers of every listener and retry topic, and resolves once each has joined its group. A call while a
+   * start is under way joins it.
    */
   start(): Promise<void> {
     if (this.#running) {
@@ -926,12 +898,10 @@ export class KafkaListenerContainer {
   }
 
   /**
-   * Stops dispatching, waits for in-flight records and their commits, then closes every consumer. The `KafkaProducer` closes
-   * with its binding, after every instance drained. Idempotent: a call made while a stop is under way joins it.
+   * Stops handing out records, waits for the running ones and their commits up to `drainTimeout`, then closes every
+   * consumer. A call while a stop is under way joins it.
    *
-   * The wait is up to `drainTimeout`, or less when `timeLeft` leaves less, keeping 2 seconds of it to close. With no
-   * `timeLeft`, or `Infinity`, it waits the full `drainTimeout`; with 2 seconds or less it does not wait.
-   * @param timeLeft - What is left of the application's shutdown budget.
+   * @param timeLeft - What is left of the application's shutdown budget. The wait is shortened to fit in it.
    */
   stop(timeLeft: Duration = Infinity): Promise<void> {
     if (this.#stopping !== undefined) {
