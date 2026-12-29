@@ -474,16 +474,19 @@ function buildMethodMap(
 
   for (const method of candidates) {
     const given = named?.get(method) ?? []
-    const advice = all.filter(a => {
+    const advice: Advice[] = []
+    for (const a of all) {
       const { methods } = a.entry
       if (includes(given, a)) {
-        return false
+        continue
       }
-      if (typeof methods === 'function') {
-        return methods(method, ctx, cls)
+      const selected =
+        typeof methods === 'function' ? methods(method, ctx, cls) : methods === null || methods.has(method)
+      // An aspect runs once, however many of its pointcuts select the method.
+      if (selected && !includes(advice, a)) {
+        advice.push(a)
       }
-      return methods === null || methods.has(method)
-    })
+    }
     if (advice.length > 0) {
       map.set(method, advice)
     }

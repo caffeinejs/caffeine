@@ -960,6 +960,77 @@ describe('an instance the container did not build', () => {
     })
   })
 
+  describe('selected by more than one pointcut of an aspect', () => {
+    class Sealed extends Payments {
+      constructor() {
+        super()
+        Object.freeze(this)
+      }
+    }
+    class Ledger extends Payments {
+      close(): void {}
+    }
+    const kLedger = token<Ledger>('ledger')
+    const twice = [$aop.forClass(Payments, 'charge'), $aop.annotatedWith(Audited)] as const
+
+    it.each<[string, InjectionToken<Payments>, (t: BindingSpec<Payments>) => unknown]>([
+      ['a class the container builds', Payments, t => t.toClass(Payments)],
+      ['a function under its class', Payments, t => t.toFunction(() => new Payments())],
+      ['a function under a token', kPayments, t => t.toFunction(() => new Payments())],
+    ])('is advised once: %s', async (_way, key, bind) => {
+      const seen: Array<string | symbol> = []
+      const di = container()
+      di.bind(key, t => void bind(t as BindingSpec<Payments>))
+      di.aspect(recorder(seen), t => t.toSelf().pointcuts(...twice))
+      await di.init()
+
+      di.get(key).charge()
+
+      expect(seen).toEqual(['charge'])
+    })
+
+    it.each<[string, InjectionToken<Ledger>, (t: BindingSpec<Ledger>) => unknown]>([
+      ['a class the container builds', Ledger, t => t.toClass(Ledger)],
+      ['a function under a token', kLedger, t => t.toFunction(() => new Ledger())],
+    ])('is advised on each method that only one of them selects: %s', async (_way, key, bind) => {
+      const seen: Array<string | symbol> = []
+      const di = container()
+      di.bind(key, t => void bind(t as BindingSpec<Ledger>))
+      di.aspect(recorder(seen), t => t.toSelf().pointcuts($aop.forClass(Ledger, 'close'), $aop.annotatedWith(Audited)))
+      await di.init()
+
+      di.get(key).charge()
+      di.get(key).close()
+
+      expect(seen).toEqual(['charge', 'close'])
+    })
+
+    it('is advised once when it is frozen, and wrapped instead', async () => {
+      const seen: Array<string | symbol> = []
+      const di = container()
+      di.bind(Sealed, t => t.toSelf())
+      di.aspect(recorder(seen), t => t.toSelf().pointcuts($aop.forClass(Sealed, 'charge'), $aop.annotatedWith(Audited)))
+      await di.init()
+
+      di.get(Sealed).charge()
+
+      expect(seen).toEqual(['charge'])
+    })
+
+    it('keeps its aspects in the order they were registered', async () => {
+      const seen: Array<string | symbol> = []
+      const di = container()
+      di.bind(Payments, t => t.toSelf())
+      di.aspect(recorder(seen, 'first'), t => t.toSelf().pointcuts(...twice))
+      di.aspect(recorder(seen, 'second'), t => t.toSelf().pointcuts($aop.annotatedWith(Audited)))
+      await di.init()
+
+      di.get(Payments).charge()
+
+      expect(seen).toEqual(['first', 'second'])
+    })
+  })
+
   describe('reached through more than one binding', () => {
     it('advises a class bound twice once per call', async () => {
       const kSecond = token<Payments>('second')
