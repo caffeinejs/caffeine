@@ -12,13 +12,8 @@ export interface RequestBodyConverter {
   convert(value: unknown): RequestBody
 
   /**
-   * The media type the body `convert` produces for this value, or `undefined` when the converter has no
-   * opinion about it.
-   *
-   * Asked per value rather than declared once, because a converter that passes some values through untouched
-   * does not describe them all the same way. The request builder sets it only when nothing else already set
-   * `content-type`, so `@ContentType` and `@FormURLEncoded` still win, and never for a `FormData` of any
-   * implementation, which the transport labels with its boundary.
+   * The media type of the body `convert` makes of `value`, or `undefined` when the converter names none. It is sent
+   * only when nothing else sets `content-type`.
    */
   contentType?(value: unknown): string | undefined
 }
@@ -38,9 +33,8 @@ function isNativeBody(value: unknown): boolean {
 }
 
 /**
- * Default request body converter: passes through values that are already valid fetch body types
- * (string, `Blob`, `URLSearchParams`, `ArrayBuffer`, typed arrays, `ReadableStream`, a `FormData` of
- * any implementation), JSON-stringifies everything else.
+ * Sends a value as JSON, and one that `fetch` already takes as a body, such as a string, a `Blob` or a stream, as it
+ * is.
  */
 export const JSONRequestBodyConverter: RequestBodyConverter = {
   convert(value: unknown): RequestBody {
@@ -94,14 +88,10 @@ export function appendFormValue(params: URLSearchParams, key: string, value: unk
 }
 
 /**
- * Converts an object's own fields, a `Map`, a `URLSearchParams` instance, or a 2D array of
- * `[key, value]` pairs into an `application/x-www-form-urlencoded` string, leaving out `undefined`
- * and `null` values, as `@Field()` does. A string, a `Blob`, an `ArrayBuffer`, a typed array or a
- * `ReadableStream` is already encoded and passes through untouched.
+ * Encodes an object, a `Map`, a `URLSearchParams` or an array of `[key, value]` pairs as a form, leaving out
+ * `undefined` and `null`. A string, bytes or a stream is sent as it is.
  *
- * @throws {@link ErrFetchyInvalidFormBody} for an array holding anything but `[key, value]` pairs, a `FormData` of any
- * implementation, which `@Multipart()` sends, a number, boolean, bigint, symbol or function, which is no form, or an
- * object that is not plain and has no field of its own, such as a `Date` or a `Set`.
+ * @throws {@link ErrFetchyInvalidFormBody} for a value that is no form, such as a number, a `FormData` or a `Date`.
  */
 export const FormRequestBodyConverter: RequestBodyConverter = {
   convert(value: unknown): RequestBody {
@@ -215,9 +205,8 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Converts a plain object into a `FormData`, one part per property, under the rules `Part()`
- * follows. A `FormData` of any implementation passes through untouched. Neither carries a
- * `content-type`: the transport labels the body `multipart/form-data` with the boundary it generates.
+ * Sends a plain object as `multipart/form-data`, one part for each property, as `Part()` takes it. A `FormData` is sent
+ * as it is.
  *
  * @throws {@link ErrFetchyInvalidMultipartBody} for any other value, or a property that cannot be a part.
  */

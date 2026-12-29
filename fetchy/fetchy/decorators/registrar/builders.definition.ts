@@ -39,9 +39,6 @@ export interface MethodSpec {
   /** Unset in `chain.meta()` on an operation marked `@NoRetry()`. */
   readonly retry: RetryOptions | undefined
   readonly noRetry: boolean
-  /**
-   * The timeout a call of the operation runs under: its `@Timeout()`, else its client's, else 10 seconds. Read through
-   * `chain.meta()` it is always set.
-   */
+  /** The timeout a call of the operation runs under. It is always set when read through `chain.meta()`. */
   readonly timeout: Duration | undefined
 }

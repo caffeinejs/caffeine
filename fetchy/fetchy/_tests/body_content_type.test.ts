@@ -22,14 +22,9 @@ import {
 } from '../request_body_converter.js'
 import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
 
-/**
- * A body that was JSON-stringified has to say so. Without a `content-type`, `fetch` labels a string body
- * `text/plain;charset=UTF-8`, and a strict server — Keycloak's Admin API, for one — answers 415 to every
- * request. The converter is asked per value, because it passes some values through untouched and those are
- * not JSON.
- */
+// Without a `content-type`, `fetch` labels a string body `text/plain`, and a strict server answers 415 to JSON sent so.
 
-/** A converter written before `contentType` existed: it must still work, and must set no header. */
+/** A converter without the optional `contentType`. */
 const LegacyConverter: RequestBodyConverter = {
   convert(value: unknown) {
     return String(value)
@@ -185,12 +180,7 @@ describe('the content-type of a converted body', () => {
   })
 })
 
-/**
- * An operation may be declared as a field rather than a method. A field decorator is handed `undefined` where
- * a method decorator is handed the function, so `@ContentType` and `@FormURLEncoded` used to be rejected here
- * with `TS1240` — a compile-time failure, which is why `decorators.test-d.ts` is what pins the types. This
- * pins the behaviour they unlock: the decorators have to do their work in this position too.
- */
+/** Operations declared as fields, where a decorator is handed `undefined` in place of a function. */
 @API('/token')
 class FieldDeclaredAPI {
   @POST('/form')
@@ -233,10 +223,7 @@ describe('an operation declared as a field', () => {
   })
 })
 
-/**
- * `@FormURLEncoded()` labels the body `application/x-www-form-urlencoded`, so a `@Body()` value has to be form-encoded
- * too. An object used to go out as JSON under the form label, which the server then reads as one garbled field.
- */
+/** A converter whose result no other converter gives. */
 const MarkedConverter: RequestBodyConverter = {
   convert() {
     return 'marked'

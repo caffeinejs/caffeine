@@ -26,7 +26,6 @@ export interface FetchyOptions {
   callAdapterFactories: readonly CallAdapterFactory[]
   responseConverter?: ResponseConverter
   authenticator?: Authenticator
-  /** Unset, a call with no `@Timeout()` gets 10 seconds. */
   timeout?: Duration
 }
 
@@ -225,9 +224,8 @@ export class Fetchy {
   }
 
   /**
-   * Releases the transport's resources, such as the connection pool `UndiciTransportFactory` opens, once
-   * the requests already sent complete. Every API client this one created shares that transport. A
-   * second call returns the same promise.
+   * Closes the transport, such as the connections of `UndiciTransportFactory`. Every API client this one created shares
+   * it.
    */
   close(): Promise<void> {
     this.closing ??= this.transport.close?.() ?? Promise.resolve()
@@ -242,29 +240,14 @@ export class Fetchy {
   }
 
   /**
-   * Builds a client from a class decorated with `@API()`, or from a subclass of one.
-   *
-   * The client is an instance of the class. It serves every operation the class and its base
-   * classes declare, under the configuration they merge to: where a subclass and a base class both
-   * set something, the subclass wins, and headers merge by name. Every operation is validated before
-   * the class is constructed, so a class that fails validation never runs its constructor.
-   *
-   * A subclass method that overrides an operation without declaring one itself is an ordinary
-   * override: it runs in place of the operation, and reaches it through `super`.
-   *
-   * A method operation lives on the class's prototype and finds its client through `this`, so it
-   * composes with other method decorators and works through `super`. Called detached from its
-   * client, it throws `ErrFetchyClientNotBuilt`. A field operation is bound to its client.
-   *
-   * Each call builds its own client: two clients of one class never share a request.
+   * Builds a client from a class decorated with `@API()`, or from a subclass of one. It is an instance of that class,
+   * constructed with `args`.
    *
    * @throws {@link ErrFetchyMissingAPIDecorator} when neither the class nor a base class carries `@API()`.
    * @throws {@link ErrFetchyEmptyClient} when neither the class nor its base classes declare an operation.
    * @throws {@link ErrFetchyInvalidRoute} when an operation's configuration is invalid.
-   * @throws `ErrFetchyRetryNotInstalled` when an operation carries `@Retry()` and the client has no
-   * `RetryInterceptor`.
-   * @throws `ErrFetchyInvalidRetryOptions` when an operation's `attemptTimeout` is not shorter than its timeout, or its
-   * `idempotencyKeyHeader` has a fixed value, such as one from `@HeaderMap()`.
+   * @throws `ErrFetchyRetryNotInstalled` when an operation carries `@Retry()` and the client has no `RetryInterceptor`.
+   * @throws `ErrFetchyInvalidRetryOptions` when an operation's retry options do not fit its timeout or its headers.
    */
   create<T extends AnyCtor>(TargetAPI: T, ...args: ConstructorParameters<T>): InstanceType<T> {
     const operations = operationsOf(TargetAPI)

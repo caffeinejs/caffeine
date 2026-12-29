@@ -1,15 +1,6 @@
 import { expect, it, vi } from 'vitest'
 
-/**
- * Without a global `Symbol.metadata`, as on Node 24, tsc's decorator emit hands every decorator
- * `context.metadata === undefined`, and fetchy's registries are keyed by that object: the class fails to define. So
- * every entry point has to install the polyfill before a decorated class is evaluated, `./decorators` included. And it
- * has to install the registered symbol, the one di's polyfill and the SWC and Babel helpers use, so that whichever
- * loads first, they all agree.
- *
- * Nothing is imported statically, and the symbol is removed before the entry loads, so the decorators entry is the only
- * thing that can install it.
- */
+// Nothing is imported statically, and the symbol is removed first, so only the decorators entry can install it.
 it('installs the registered Symbol.metadata when only the decorators entry is loaded', async () => {
   const before = Object.getOwnPropertyDescriptor(Symbol, 'metadata')
   delete (Symbol as { metadata?: symbol }).metadata
