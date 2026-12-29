@@ -7,7 +7,7 @@ import type { Authenticator } from '../authenticator.js'
 import { brewer, type Requestable } from '../brewer.js'
 import type { RouteContract } from '../contract.js'
 import type { FormDataOf } from '../form.js'
-import type { BrewEvent, BrewEventOf } from '../index.js'
+import type { BrewEvent } from '../index.js'
 import type { Interceptor } from '../interceptor.js'
 import type { BrewResponse } from '../response.js'
 
@@ -1150,7 +1150,7 @@ describe('server-sent events', () => {
         expectTypeOf(event).toEqualTypeOf<BrewEvent<string | undefined, unknown>>()
       }
       for await (const event of client.$events<{ readonly event: 'order'; readonly data: Pet }>(res)) {
-        expectTypeOf(event).toEqualTypeOf<BrewEventOf<{ readonly event: 'order'; readonly data: Pet }>>()
+        expectTypeOf(event).toEqualTypeOf<BrewEvent<'order', Pet>>()
         expectTypeOf(event.json()).toEqualTypeOf<Pet>()
       }
     })
