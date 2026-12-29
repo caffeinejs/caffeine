@@ -2,6 +2,7 @@ import { discard } from './_discard.js'
 import { encodeParam } from './_path.js'
 import { authenticate, MAX_FOLLOW_UPS, type Answering, type Authenticator } from './authenticator.js'
 import { fileOf, filenameOf } from './download.js'
+import { eventsOf } from './events.js'
 import type { FileHelpers } from './files.js'
 import { formData } from './form.js'
 import { intercept, type Interceptor } from './interceptor.js'
@@ -46,7 +47,13 @@ export interface Requestable {
 const IN_PROCESS_ORIGIN = 'http://localhost'
 
 /** What the root answers beside its routes, under the names `FileHelpers` gives them. */
-const fileHelpers: FileHelpers = { $file: fileOf, $filename: filenameOf, $progress: progress, $formData: formData }
+const fileHelpers: FileHelpers = {
+  $file: fileOf,
+  $filename: filenameOf,
+  $progress: progress,
+  $formData: formData,
+  $events: eventsOf as FileHelpers['$events'],
+}
 
 /** The bodies `fetch` sends as they are, by the brand each carries whatever realm made it. */
 const RAW_BODIES = new Set(['Blob', 'File', 'FormData', 'URLSearchParams', 'ArrayBuffer', 'ReadableStream'])

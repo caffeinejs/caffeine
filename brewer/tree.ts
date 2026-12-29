@@ -149,7 +149,7 @@ type RawInit<R extends RouteContract> = CallInit<R> &
       ? { params?: R['params'] }
       : { params: R['params'] })
 
-/** The client: the route tree, plus the escape hatch and the file helpers, which keep their names at the root. */
+/** The client: the route tree, plus the escape hatch and the helpers, which keep their names at the root. */
 export type BrewClient<T> = Node<EntriesOf<Routes<T>>, '$request' | keyof FileHelpers> &
   RawCall<Routes<T>> &
   FileHelpers
