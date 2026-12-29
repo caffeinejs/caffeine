@@ -6,11 +6,11 @@ export const InfoSchema = $t.Object({
     /** `caffeine.name`; `''` when the configuration sets none. */
     name: $t.String(),
     profiles: $t.Array($t.String()),
-    /** What each feature reported it runs, as `RunInfo.contrib` holds it. */
+    /** What each feature reported it runs. */
     contrib: $t.Array($t.Object({ source: $t.String() }, { additionalProperties: true })),
   }),
   runtime: $t.Object({
-    /** The `@caffeinejs/application` version; absent when a bundle left the manifest behind. */
+    /** The `@caffeinejs/application` version, when it can be read. */
     caffeine: $t.Optional($t.String()),
     node: $t.String(),
     platform: $t.String(),

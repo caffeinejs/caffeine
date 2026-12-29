@@ -45,10 +45,7 @@ class KeeperGuard implements Guard {
   }
 }
 
-/**
- * The routes page answers "what can anyone reach, and what does each route require" for every server, the
- * devtools' own included, served from a server of its own: a route missing from it is one nobody reviews.
- */
+/** The routes tool lists every route of every server, the devtools' own included, with what each requires. */
 describe('routesRouter', () => {
   let app: WebApplication<never, never, unknown, NodeAdapter> | undefined
 

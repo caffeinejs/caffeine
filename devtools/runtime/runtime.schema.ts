@@ -13,7 +13,7 @@ export const RuntimeSchema = $t.Object({
   uptime: $t.Number(),
   /** `process.memoryUsage()`, in bytes. */
   memory: counters<NodeJS.MemoryUsage>(),
-  /** What `v8.getHeapStatistics()` reports, in bytes. */
+  /** What `v8.getHeapStatistics()` reports. */
   heap: counters<ReturnType<typeof getHeapStatistics>>(),
   /** `process.resourceUsage()`: CPU time in microseconds, as Node reports it. */
   resources: counters<NodeJS.ResourceUsage>(),
@@ -21,7 +21,7 @@ export const RuntimeSchema = $t.Object({
   eventLoop: $t.Object({
     /** Since the process started. */
     sinceStart: $t.Number(),
-    /** Since the previous read of this tool, or since it attached for the first read. */
+    /** Since the previous read of this tool. */
     sincePrevious: $t.Number(),
   }),
   /** The handles and requests keeping the event loop alive, counted by type: `TCPSocketWrap`, `Timeout`. */
