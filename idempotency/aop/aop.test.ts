@@ -1,14 +1,5 @@
 import { createApplication, type Application } from '@caffeinejs/application'
-import {
-  $aop,
-  $i,
-  type BindingSpec,
-  CaffeineIoC,
-  Scopes,
-  token,
-  type JoinPoint,
-  type MethodAspect,
-} from '@caffeinejs/di'
+import { $aop, type BindingSpec, CaffeineIoC, Scopes, token, type JoinPoint, type MethodAspect } from '@caffeinejs/di'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { IdempotencyContext } from '../context.js'
@@ -530,41 +521,6 @@ describe('@Idempotent on an instance the container did not build', () => {
       expect([await payments.charge('o1', 10), await payments.charge('o1', 10)]).toEqual(['o1:10:1', 'o1:10:1'])
       expect(payments.runs).toBe(1)
     }
-  })
-
-  // A tracing aspect covers the store, and takes from the container a class its own pointcut covers.
-  it('runs the body once when another aspect advises the store', async () => {
-    class Metrics {
-      count(_name: string): void {}
-    }
-    class Trace implements MethodAspect {
-      constructor(readonly metrics: { get(): Metrics }) {}
-
-      before(jp: JoinPoint) {
-        if (jp.ctor !== Metrics) {
-          this.metrics.get().count(String(jp.methodName))
-        }
-      }
-    }
-    const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(
-      Idempotency(i => i.store(IdempotencyStore)),
-    )
-    app.container.bind(Metrics, t => t.toSelf())
-    app.container.bind(IdempotencyStore, t => t.toClass(MemoryIdempotencyStore))
-    app.container.bind(kPayments, t => t.toFunction(() => new Payments()))
-    app.container.aspect(Trace, t =>
-      t
-        .toSelf([$i.provide(Metrics)])
-        .pointcuts($aop.pointcut((_d, cls) => cls === Metrics || cls === MemoryIdempotencyStore)),
-    )
-    opened.push(app)
-    await app.bootstrap()
-    const payments = app.container.get(kPayments)
-
-    await payments.charge('o1', 10)
-    await payments.charge('o1', 10)
-
-    expect(payments.runs).toBe(1)
   })
 
   // The store waits for a pool that resolves after the payments: start-up must neither fail nor leave them bare.

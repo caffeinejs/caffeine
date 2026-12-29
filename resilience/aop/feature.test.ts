@@ -1,5 +1,5 @@
 import { type Application, createApplication, ErrFeatureAlreadyInstalled, type Feature } from '@caffeinejs/application'
-import { $i, CaffeineIoC, Scopes, token } from '@caffeinejs/di'
+import { type BindingSpec, CaffeineIoC, Scopes, token } from '@caffeinejs/di'
 import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -705,7 +705,7 @@ describe('Resilience() and the client errors of a transport', () => {
     }
   }
 
-  async function serve() {
+  async function serve(supply: (t: BindingSpec<Storefront>) => BindingSpec<Storefront> = t => t.toClass(Storefront)) {
     const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(
       Resilience(r =>
         r.preset('inventory', p =>
@@ -715,7 +715,7 @@ describe('Resilience() and the client errors of a transport', () => {
         ),
       ),
     )
-    app.container.bind(Storefront, t => t.toSelf().labels(kService, kEntrypoint))
+    app.container.bind(Storefront, t => supply(t as BindingSpec<Storefront>).labels(kService, kEntrypoint))
     app.container.bind(Catalog, t => t.toSelf())
     app.container.bind(GRPCTransport, t => t.toSelf().extends(ResilienceTransport))
     opened.push(() => app.close())
@@ -724,17 +724,23 @@ describe('Resilience() and the client errors of a transport', () => {
   }
 
   // One client asking for what does not exist must neither multiply the work nor count against the dependency.
-  it('runs an entrypoint once on an error its transport calls a client error, and leaves the breaker untouched', async () => {
-    const app = await serve()
-    const storefront = app.container.get(Storefront)
-    const breaker = app.container.get(ResilienceRegistry).circuitBreaker('inventory')
+  it.each<[string, (t: BindingSpec<Storefront>) => BindingSpec<Storefront>]>([
+    ['the container builds', t => t.toClass(Storefront)],
+    ['a function supplies', t => t.toFunction(() => new Storefront())],
+  ])(
+    'runs once an entrypoint %s on its transport’s client error, and leaves the breaker untouched',
+    async (_way, supply) => {
+      const app = await serve(supply)
+      const storefront = app.container.get(Storefront)
+      const breaker = app.container.get(ResilienceRegistry).circuitBreaker('inventory')
 
-    const error = await storefront.item(app.container.get(Catalog), 'missing').catch((reason: unknown) => reason)
+      const error = await storefront.item(app.container.get(Catalog), 'missing').catch((reason: unknown) => reason)
 
-    expect(error).toBeInstanceOf(ErrNotFound)
-    expect(storefront.attempts).toBe(1)
-    expect(breaker.metrics().bufferedCalls).toBe(0)
-  })
+      expect(error).toBeInstanceOf(ErrNotFound)
+      expect(storefront.attempts).toBe(1)
+      expect(breaker.metrics().bufferedCalls).toBe(0)
+    },
+  )
 
   // Start-up checks an entrypoint by the class its binding names. A retry only the instance's class carries was never
   // checked: it would replay a request its transport did not clear.
@@ -768,48 +774,6 @@ describe('Resilience() and the client errors of a transport', () => {
       expect(runs).toBe(1)
     }
   })
-
-  // The object is one: retried through its own key, it would be retried through the entrypoint too.
-  it.each([
-    ['the entrypoint', false],
-    ['its own key', false],
-    ['the entrypoint', true],
-    ['its own key', true],
-  ])(
-    'leaves unwoven an instance an unchecked entrypoint hands on, resolved first through %s, deferred: %s',
-    async (first, deferred) => {
-      let runs = 0
-      class Desk {
-        @Retry('inventory')
-        async open(): Promise<string> {
-          runs++
-          throw new Error('down')
-        }
-      }
-      const kDesk = token<Desk>('desk')
-      const kServed = token<Desk>('served')
-      const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(
-        Resilience(inventory),
-      )
-      app.container.bind(kDesk, t => t.toFunction(() => new Desk()).lazy())
-      app.container.bind(kServed, t =>
-        t
-          .toFunction((desk: Desk) => desk, [deferred ? $i.defer(() => kDesk) : kDesk])
-          .labels(kEntrypoint)
-          .lazy(),
-      )
-      opened.push(() => app.close())
-      await app.bootstrap()
-      app.container.get(first === 'the entrypoint' ? kServed : kDesk)
-
-      await app.container
-        .get(kServed)
-        .open()
-        .catch(() => undefined)
-
-      expect(runs).toBe(1)
-    },
-  )
 
   // The classification belongs to the entrypoint's own calls: a client class it calls keeps its policies whole.
   it('still retries and counts the same error in a class the entrypoint calls', async () => {

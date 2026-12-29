@@ -328,45 +328,34 @@ A supplied instance is not advised when:
 
 - its class neither carries the annotation nor extends one that does, as with an object literal;
 - it is frozen, unless a `@Provides` method declares its class;
-- the aspect depends on it, directly or through what it injects;
-- what the aspect injects leads back to a class it advises, directly or through another aspect;
 - the call comes during start-up, before an async binding the aspect needs has resolved.
 
 A pointcut you write with `$aop.pointcut` tests such an instance only when it lists the annotations it reads:
 `{ ...$aop.pointcut(isAudited), annotations: [Audited] }`.
 
-### Inject what an aspect calls
+### Leave what an aspect calls without its annotation
 
-An aspect that calls an annotated method from its own hook would advise that call too, and call itself without end.
-Inject the instance, and the aspect leaves it alone:
+An aspect also advises the calls its own hooks make. When a hook calls a method that carries the annotation the aspect
+selects, the aspect calls itself without end:
 
 ```ts
 class Trail {
-  @Audited()
+  @Audited() // wrong: AuditAspect saves through this method
   async save(method: string | symbol) {}
 }
 
-const kTrail = token<Trail>('trail')
-
-di.bind(kTrail, t => t.toFunction(() => new Trail()))
-
-@Aspect([$aop.annotatedWith(Audited)], [kTrail])
+@Aspect([$aop.annotatedWith(Audited)], [Trail])
 class AuditAspect implements MethodAspect {
   constructor(private readonly trail: Trail) {}
 
   async after(joinPoint: JoinPoint) {
-    await this.trail.save(joinPoint.methodName) // not advised by AuditAspect
+    await this.trail.save(joinPoint.methodName)
   }
 }
 ```
 
-This holds for an instance that a function, a `@Provides` method or a value supplies. A class the container builds is
-always advised, even when it is injected: leave the method its aspect calls without the annotation.
-
-An aspect cannot tell what a hook gets from the container with `container.get()`. When a hook calls itself without end
-through a supplied instance it got that way, the call fails with `ErrInvalidAspect`, but only if the hook reaches it before its first `await`. After an
-`await`, which includes `await joinPoint.proceed()` and the `after` and `afterReturn` hooks of an async method, nothing
-reports it and the call never settles.
+A hook that calls it before its first `await` fails with a `RangeError`. After an `await`, the calls go on without end
+and nothing reports it.
 
 ## Use a symbol as the key
 

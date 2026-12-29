@@ -42,8 +42,8 @@ export interface IdempotentOptions<A extends unknown[] = never[], R = unknown> {
   codec?: IdempotencyCodec<R>
   /**
    * The instance whose service runs the method, as named in `Idempotency(name, ...)`. Default: the unnamed one. When
-   * idempotency is installed and this instance is not, start-up fails with `ErrIdempotencyConfiguration`. For a class only
-   * the instance names, such as one a function supplies under a token, resolving the instance fails instead.
+   * idempotency is installed and this instance is not, start-up fails with `ErrIdempotencyConfiguration` for a class the
+   * container builds. For an instance that a function or a value supplies, resolving it fails instead.
    */
   instance?: string
 }

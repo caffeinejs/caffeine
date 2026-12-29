@@ -632,7 +632,7 @@ r.defaults(p =>
   `@Provides` method or a value supplies is woven too, by its own class, even under a token. A call through `this` goes
   through the policies too. An instance the container never supplies, a frozen one that no `@Provides` method declares
   the class of, and a request entrypoint whose binding does not name the class that carries the annotation are not
-  woven. Such an entrypoint stays unwoven when a function supplies the same instance under another key.
+  woven.
 - **Other aspects.** Aspects run outermost first by ascending order, and the resilience aspect's order is `0`. It
   wraps every aspect with a positive order or none, so a retry runs a transaction aspect once per attempt. An aspect
   with a negative order wraps the whole call instead. An aspect with order `0` ties with it, and the order they were

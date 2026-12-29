@@ -136,8 +136,7 @@ export class ErrInvalidDecorator extends CaffeineIoCError {
 }
 
 /**
- * ErrInvalidAspect is an error that is thrown when an aspect is misconfigured, or when a call finds that a hook of an
- * aspect calls, without end, a method the aspect advises.
+ * ErrInvalidAspect is an error that is thrown when an aspect is misconfigured at compile time.
  */
 export class ErrInvalidAspect extends CaffeineIoCError {
   constructor(message: string) {

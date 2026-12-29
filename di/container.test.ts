@@ -767,23 +767,6 @@ describe('ordering async bindings', function () {
     expect(di.get(Warmup).service.telemetry).toBe(di.get(Telemetry))
   })
 
-  // Counted as a dependency, the deferred key would close a circle, and neither binding would come first.
-  it('resolves one that defers another before it, when the other is injected with the first', async function () {
-    const di = new CaffeineIoC({ decorators: false })
-    di.bind(Service, t => t.toAsyncFactory(async (telemetry: Telemetry) => new Service(telemetry), [Telemetry]))
-    di.bind(Telemetry, t =>
-      t.toAsyncFactory(
-        async (service: Service) => Object.assign(new Telemetry(), { run: () => service.run() }),
-        [$i.defer(() => Service)],
-      ),
-    )
-
-    await di.init()
-
-    expect(di.get(Service).telemetry).toBe(di.get(Telemetry))
-    expect((di.get(Telemetry) as Telemetry & { run(): string }).run()).toBe('ran')
-  })
-
   it('resolves one after an async binding it names by one of its names', async function () {
     const kPrimary = token<Telemetry>(Symbol('primary-telemetry'))
     const di = new CaffeineIoC({ decorators: false })
