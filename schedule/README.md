@@ -11,12 +11,13 @@ Install every `@caffeinejs/*` package at the same exact version: [Versioning](ht
 
 ## Quick start
 
-Install `Schedule(...)`, mark the methods with `@Cron` or `@Every`, and run the application:
+Install `Schedule(...)`, mark the class with `@ScheduledJobs` and its methods with `@Cron` or `@Every`, and run the
+application:
 
 ```ts
 import { createApplication } from '@caffeinejs/application'
 import { Injectable } from '@caffeinejs/di'
-import { Cron, Every, Schedule, type ScheduledRun } from '@caffeinejs/schedule'
+import { Cron, Every, Schedule, ScheduledJobs, type ScheduledRun } from '@caffeinejs/schedule'
 import { Minute } from '@caffeinejs/std/duration'
 
 @Injectable()
@@ -26,7 +27,7 @@ class Reports {
   }
 }
 
-@Injectable([Reports])
+@ScheduledJobs([Reports])
 class ReportJobs {
   constructor(private readonly reports: Reports) {}
 
@@ -43,6 +44,10 @@ const app = createApplication().install(Schedule(s => s.timezone('Europe/Lisbon'
 
 await app.run()
 ```
+
+`@ScheduledJobs` makes the class injectable, so it needs no `@Injectable`, and takes the dependencies of its constructor.
+Without it, the class's `@Cron` and `@Every` methods do not run. A controller or a queue processor with jobs needs it too,
+with the same dependencies in both decorators.
 
 Every job has a name, unique in the application. It names the job in logs and when you trigger it.
 
@@ -71,10 +76,9 @@ Without a timezone, an expression is read in the local timezone of the process. 
 job with `Schedule(s => s.timezone('Europe/Lisbon'))`, or for one job with its `timezone` option:
 
 ```ts
-import { Injectable } from '@caffeinejs/di'
-import { Cron } from '@caffeinejs/schedule'
+import { Cron, ScheduledJobs } from '@caffeinejs/schedule'
 
-@Injectable()
+@ScheduledJobs()
 class NightlyJobs {
   @Cron('reports.nightly', '0 3 * * *', { timezone: 'America/New_York' })
   async nightly() {}
@@ -131,11 +135,10 @@ For a list or a range that must not repeat, set `fixedTimeRule: 'no-wildcard'`, 
 `5 * Minute` runs at :00, :05 and :10, and `1 * Day` at midnight UTC.
 
 ```ts
-import { Injectable } from '@caffeinejs/di'
-import { Every } from '@caffeinejs/schedule'
+import { Every, ScheduledJobs } from '@caffeinejs/schedule'
 import { Minute } from '@caffeinejs/std/duration'
 
-@Injectable()
+@ScheduledJobs()
 class CacheJobs {
   @Every('cache.warm', 5 * Minute, { maxRuns: 10 })
   async warm() {}
@@ -155,10 +158,9 @@ other interval, such as `7 * Minute`:
 The `context` of a job's options is the second argument of its method, and the two types must agree:
 
 ```ts
-import { Injectable } from '@caffeinejs/di'
-import { Cron, type CronSettings, type ScheduledRun } from '@caffeinejs/schedule'
+import { Cron, type CronSettings, ScheduledJobs, type ScheduledRun } from '@caffeinejs/schedule'
 
-@Injectable()
+@ScheduledJobs()
 class RegionJobs {
   @Cron('reports.eu', '0 3 * * *', { context: { region: 'eu' } })
   async europe(run: ScheduledRun, { region }: { region: string }) {}
@@ -182,8 +184,7 @@ alone, to set the expression or the interval too, or after one. Name the configu
 import { createApplication, type FeatureConfigureKit, newConfiguration } from '@caffeinejs/application'
 import { InlineConfigSource } from '@caffeinejs/application/config/inline'
 import { $t, type InferSchema } from '@caffeinejs/application/schema'
-import { Injectable } from '@caffeinejs/di'
-import { Cron, Every, Schedule } from '@caffeinejs/schedule'
+import { Cron, Every, Schedule, ScheduledJobs } from '@caffeinejs/schedule'
 import { Hour } from '@caffeinejs/std/duration'
 
 const schema = $t.Object({
@@ -196,7 +197,7 @@ const schema = $t.Object({
 type AppConfig = InferSchema<typeof schema>
 type Kit = Pick<FeatureConfigureKit<AppConfig>, 'config'>
 
-@Injectable()
+@ScheduledJobs()
 class DigestJobs {
   @Cron('digest', (job, { config }: Kit) => {
     job.expression = config.app.digest.cron
@@ -246,6 +247,7 @@ import {
   JobErrorHandler,
   OnJobError,
   Schedule,
+  ScheduledJobs,
   type ScheduledRun,
   UseJobErrorHandler,
 } from '@caffeinejs/schedule'
@@ -274,7 +276,7 @@ class IgnoreRefused {
 }
 
 @UseJobErrorHandler(AlertOnFailure)
-@Injectable()
+@ScheduledJobs()
 class ImportJobs {
   @Cron('import.orders', '0 2 * * *')
   async orders() {}
@@ -429,7 +431,7 @@ and ask it inside the method:
 
 ```ts
 import { $i, Injectable, Lifetime, type Provider, Scopes } from '@caffeinejs/di'
-import { Cron } from '@caffeinejs/schedule'
+import { Cron, ScheduledJobs } from '@caffeinejs/schedule'
 
 @Injectable()
 @Lifetime(Scopes.TRANSIENT)
@@ -437,7 +439,7 @@ class ReportBuilder {
   async build(): Promise<void> {}
 }
 
-@Injectable([$i.provide(ReportBuilder)])
+@ScheduledJobs([$i.provide(ReportBuilder)])
 class BuilderJobs {
   constructor(private readonly builders: Provider<ReportBuilder>) {}
 

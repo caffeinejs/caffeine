@@ -1,9 +1,9 @@
 import { createApplication, ErrFeatureAlreadyInstalled } from '@caffeinejs/application'
-import { CaffeineIoC, type Container, type OnDestroy } from '@caffeinejs/di'
+import { Injectable, type OnDestroy, Profile } from '@caffeinejs/di'
 import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { Every } from './decorators.js'
+import { Every, ScheduledJobs } from './decorators.js'
 import { Schedule } from './feature.js'
 import { RecordingLogger } from './log.testkit.js'
 import { type ScheduledRun, Scheduler } from './scheduler.js'
@@ -18,11 +18,10 @@ afterEach(async () => {
   }
 })
 
-function newApp(bind: (container: Container) => void, logger?: RecordingLogger) {
-  const app = createApplication({ container: new CaffeineIoC({ decorators: false }), logger })
+function newApp(profile: string, logger?: RecordingLogger) {
+  const app = createApplication({ profiles: [profile], logger })
     .install(Schedule())
     .shutdown(s => s.drainDelay(0).signals(false))
-  bind(app.container)
   opened.push(() => app.close())
 
   return app
@@ -40,14 +39,17 @@ describe('Schedule', () => {
   it('runs no job until the application runs', async () => {
     let runs = 0
 
+    @ScheduledJobs()
+    @Profile('waits-for-run')
     class Jobs {
       @Every('a', Second)
       run(): void {
         runs++
       }
     }
+    void Jobs
 
-    const app = newApp(container => void container.bind(Jobs, t => t.toSelf()))
+    const app = newApp('waits-for-run')
     await app.bootstrap()
     fakeTime()
     await vi.advanceTimersByTimeAsync(3 * Second)
@@ -63,10 +65,14 @@ describe('Schedule', () => {
   })
 
   it('calls the method on the instance of the container, which may inject the scheduler', async () => {
+    @Injectable()
+    @Profile('instance')
     class Records {
       readonly seen: Jobs[] = []
     }
 
+    @ScheduledJobs([Records, Scheduler])
+    @Profile('instance')
     class Jobs {
       constructor(
         readonly records: Records,
@@ -79,10 +85,7 @@ describe('Schedule', () => {
       }
     }
 
-    const app = newApp(container => {
-      container.bind(Records, t => t.toSelf())
-      container.bind(Jobs, t => t.toSelf([Records, Scheduler]))
-    })
+    const app = newApp('instance')
     await app.bootstrap()
     fakeTime()
     await app.run()
@@ -98,12 +101,16 @@ describe('Schedule', () => {
     const events: string[] = []
     const held = Promise.withResolvers<void>()
 
+    @Injectable()
+    @Profile('waits-for-job')
     class Store implements OnDestroy {
       onDestroy(): void {
         events.push('store destroyed')
       }
     }
 
+    @ScheduledJobs([Store])
+    @Profile('waits-for-job')
     class Jobs {
       constructor(readonly store: Store) {}
 
@@ -113,11 +120,9 @@ describe('Schedule', () => {
         events.push('job ended')
       }
     }
+    void Jobs
 
-    const app = newApp(container => {
-      container.bind(Store, t => t.toSelf())
-      container.bind(Jobs, t => t.toSelf([Store]))
-    })
+    const app = newApp('waits-for-job')
     await app.bootstrap()
     fakeTime()
     await app.run()
@@ -136,6 +141,8 @@ describe('Schedule', () => {
   it('aborts a running job 2 seconds before the shutdown budget of the application ends', async () => {
     let signal: AbortSignal | undefined
 
+    @ScheduledJobs()
+    @Profile('aborts')
     class Jobs {
       @Every('a', Second)
       run(run: ScheduledRun): Promise<void> {
@@ -143,8 +150,9 @@ describe('Schedule', () => {
         return new Promise(resolve => run.signal.addEventListener('abort', () => resolve()))
       }
     }
+    void Jobs
 
-    const app = newApp(container => void container.bind(Jobs, t => t.toSelf()))
+    const app = newApp('aborts')
     app.shutdown(s => s.shutdownTimeout(10 * Second))
     await app.bootstrap()
     fakeTime()
@@ -165,14 +173,17 @@ describe('Schedule', () => {
     const err = new Error('boom')
     const log = new RecordingLogger()
 
+    @ScheduledJobs()
+    @Profile('logs')
     class Jobs {
       @Every('a', Second)
       run(): void {
         throw err
       }
     }
+    void Jobs
 
-    const app = newApp(container => void container.bind(Jobs, t => t.toSelf()), log)
+    const app = newApp('logs', log)
     await app.bootstrap()
     fakeTime()
     await app.run()

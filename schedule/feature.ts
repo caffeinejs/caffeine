@@ -72,8 +72,8 @@ export class ScheduleBuilder<C = unknown> extends FeatureBuilder<C> {
 export type ScheduleConfigurer<C = unknown> = FeatureConfigurer<ScheduleBuilder<C>, C>
 
 /**
- * Runs the `@Cron` and `@Every` methods of the application's singletons, from `Application.run()` until it closes.
- * Every process runs every job.
+ * Runs the `@Cron` and `@Every` methods of the application's `@ScheduledJobs` classes, from `Application.run()` until
+ * it closes. Every process runs every job.
  *
  * @example
  * ```ts

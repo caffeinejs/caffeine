@@ -25,7 +25,7 @@ export class ErrScheduleUnknownJob extends ErrSchedule {
       errMessage(`Cannot trigger job "${name}": no job has that name`)
         .solutions(
           'Pass the name given to @Cron, @Every or Scheduler.add',
-          'Bind the class that declares the job in the container',
+          'Decorate the class that declares the job with @ScheduledJobs',
         )
         .reference('@caffeinejs/schedule', ErrScheduleUnknownJob)
         .build(),

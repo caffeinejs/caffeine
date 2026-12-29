@@ -1,9 +1,48 @@
 import type { FeatureConfigureKit } from '@caffeinejs/application'
-import { type Annotation, createAnnotation } from '@caffeinejs/di'
+import {
+  type Annotation,
+  createAnnotation,
+  type Ctor,
+  Injectable,
+  type Injection,
+  type InjectionsFor,
+  Label,
+} from '@caffeinejs/di'
 import type { Duration } from '@caffeinejs/std/duration'
 
 import type { CronExpression, CronOptions } from './cron.js'
 import type { ScheduledRun } from './scheduler.js'
+
+/** The label every `@ScheduledJobs` class carries. */
+export const kScheduledJobs = Symbol.for('@caffeinejs/schedule:jobs')
+
+/**
+ * Makes a class injectable and runs its `@Cron` and `@Every` methods. `dependencies` are its constructor injections.
+ *
+ * @example
+ * ```ts
+ * @ScheduledJobs([Reports])
+ * class ReportJobs {
+ *   constructor(private readonly reports: Reports) {}
+ *
+ *   @Cron('reports.nightly', '0 3 * * *')
+ *   async nightly(run: ScheduledRun) {}
+ * }
+ * ```
+ */
+export function ScheduledJobs(): (target: Ctor<unknown, []>, context: ClassDecoratorContext) => void
+export function ScheduledJobs<A extends unknown[]>(
+  dependencies: [...InjectionsFor<A>],
+): (target: Ctor<unknown, NoInfer<A>>, context: ClassDecoratorContext) => void
+export function ScheduledJobs(dependencies: Injection[] = []) {
+  // The overloads have checked the list. Here it has widened to `Injection[]`, so the call is cast.
+  const injectable = Injectable as (dependencies: Injection[]) => (target: Ctor, context: ClassDecoratorContext) => void
+
+  return (target: Ctor, context: ClassDecoratorContext): void => {
+    injectable(dependencies)(target, context)
+    Label(kScheduledJobs)(target, context)
+  }
+}
 
 type Kit<C> = Pick<FeatureConfigureKit<C>, 'config'>
 
@@ -71,8 +110,8 @@ interface EveryDecorator {
 }
 
 /**
- * Runs the method on a cron expression, or once at a date. `name` is unique in the application, and names the job in
- * logs and in the {@link Scheduler}.
+ * Runs the method of a `@ScheduledJobs` class on a cron expression, or once at a date. `name` is unique in the
+ * application, and names the job in logs and in the {@link Scheduler}.
  *
  * @example
  * ```ts
@@ -96,8 +135,8 @@ export const Cron = createAnnotation.on('method')(
 ) as unknown as CronDecorator & Annotation<CronDefinition, 'method'>
 
 /**
- * Runs the method on every multiple of `interval` in UTC, whenever the process started: `5 * Minute` runs at :00, :05
- * and :10.
+ * Runs the method of a `@ScheduledJobs` class on every multiple of `interval` in UTC, whenever the process started:
+ * `5 * Minute` runs at :00, :05 and :10.
  *
  * @example
  * ```ts

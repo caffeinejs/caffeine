@@ -1,12 +1,12 @@
 import { createApplication, type FeatureConfigureKit, newConfiguration } from '@caffeinejs/application'
 import { InlineConfigSource } from '@caffeinejs/application/config/inline'
 import { $t, type InferSchema } from '@caffeinejs/application/schema'
-import { bindScope, CaffeineIoC, type Container, type Scope, Scopes, token, unbindScope } from '@caffeinejs/di'
+import { bindScope, CaffeineIoC, Lifetime, Profile, type Scope, Scopes, token, unbindScope } from '@caffeinejs/di'
 import { Day, Hour, Minute, Second } from '@caffeinejs/std/duration'
 import { Cron as Croner } from 'croner'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { Cron, type CronSettings, Every, type EverySettings } from './decorators.js'
+import { Cron, type CronSettings, Every, type EverySettings, ScheduledJobs } from './decorators.js'
 import { ErrScheduleConfiguration } from './errors.js'
 import { Schedule, type ScheduleConfigurer } from './feature.js'
 import { type ScheduledRun, Scheduler } from './scheduler.js'
@@ -33,7 +33,8 @@ type AppConfig = InferSchema<typeof schema>
 type Kit = Pick<FeatureConfigureKit<AppConfig>, 'config'>
 
 interface Options {
-  bind: (container: Container) => void
+  /** The profile of the job classes the application holds. */
+  profile: string
   schedule?: ScheduleConfigurer<AppConfig>
   tree?: Record<string, unknown>
   lazy?: boolean
@@ -49,25 +50,16 @@ afterEach(async () => {
   }
 })
 
-function newApp({ bind, schedule, tree = {}, lazy }: Options) {
+function newApp({ profile, schedule, tree = {}, lazy }: Options) {
   const config = newConfiguration(schema)
     .source(new InlineConfigSource({ app: tree }))
     .build().config
-  const app = createApplication({ container: new CaffeineIoC({ decorators: false, lazy }), config })
+  const app = createApplication({ container: new CaffeineIoC({ profiles: [profile], lazy }), config })
     .install(Schedule<AppConfig>(schedule))
     .shutdown(s => s.drainDelay(0).signals(false))
-  bind(app.container)
   opened.push(() => app.close())
 
   return app
-}
-
-function bound(...classes: Array<new () => object>) {
-  return (container: Container) => {
-    for (const type of classes) {
-      container.bind(type, t => t.toSelf())
-    }
-  }
 }
 
 /** Boots and runs the application with the clock standing at `now`, and hands back its scheduler. */
@@ -95,85 +87,34 @@ async function refused(options: Options): Promise<Error> {
   return err as Error
 }
 
-function cronJob(expression: unknown, options?: { timezone?: string; paused?: boolean }) {
+/** Declares a class with one job, `a`, held by the applications of `profile`. */
+function cronJob(profile: string, expression: string, options?: { timezone?: string; paused?: boolean }): void {
+  @ScheduledJobs()
+  @Profile(profile)
   class Jobs {
-    @Cron('a', expression as string, options)
+    @Cron('a', expression, options)
     run(): void {}
   }
-
-  return Jobs
+  void Jobs
 }
 
-function everyJob(interval: number) {
+/** Declares a class with one job, `a`, held by the applications of `profile`. */
+function everyJob(profile: string, interval: number): void {
+  @ScheduledJobs()
+  @Profile(profile)
   class Jobs {
     @Every('a', interval)
     run(): void {}
   }
-
-  return Jobs
+  void Jobs
 }
 
 describe('planJobs lookup', () => {
-  it('lists own and inherited jobs, and those of a class a factory builds', async () => {
-    class Base {
-      @Every('inherited', Minute)
-      inherited(): void {}
-    }
-
-    class Derived extends Base {
-      @Cron('own', '0 3 * * *')
-      own(): void {}
-    }
-
-    class Made {
-      @Every('made', Minute)
-      made(): void {}
-    }
-
-    const app = newApp({
-      bind: container => {
-        container.bind(Derived, t => t.toSelf())
-        container.bind(Made, t => t.toFunction(() => new Made()))
-      },
-    })
-    await app.bootstrap()
-
-    const names = [...app.container.get(Scheduler).jobs.keys()]
-
-    expect(names.toSorted()).toEqual(['inherited', 'made', 'own'])
-  })
-
-  it('lists the jobs of a class bound under a token or an abstract class', async () => {
-    abstract class Port {
-      abstract run(): void
-    }
-
-    class Adapter extends Port {
-      @Every('port', Minute)
-      run(): void {}
-    }
-
-    class Named {
-      @Every('token', Minute)
-      run(): void {}
-    }
-
-    const app = newApp({
-      bind: container => {
-        container.bind(Port, t => t.toClass(Adapter))
-        container.bind(token<Named>(Symbol('named')), t => t.toClass(Named))
-      },
-    })
-    await app.bootstrap()
-
-    const names = [...app.container.get(Scheduler).jobs.keys()]
-
-    expect(names.toSorted()).toEqual(['port', 'token'])
-  })
-
   it('runs both jobs of a method that is a cron job and an interval', async () => {
     let runs = 0
 
+    @ScheduledJobs()
+    @Profile('both-kinds')
     class Jobs {
       @Cron('cron', '*/5 * * * *')
       @Every('every', 5 * Minute)
@@ -181,8 +122,9 @@ describe('planJobs lookup', () => {
         runs++
       }
     }
+    void Jobs
 
-    const scheduler = await run({ bind: bound(Jobs) })
+    const scheduler = await run({ profile: 'both-kinds' })
     await vi.advanceTimersByTimeAsync(5 * Minute)
 
     expect(Object.keys(nextRuns(scheduler)).toSorted()).toEqual(['cron', 'every'])
@@ -192,14 +134,17 @@ describe('planJobs lookup', () => {
   it('runs an interval on its multiples, whenever the application starts', async () => {
     const runs: string[] = []
 
+    @ScheduledJobs()
+    @Profile('multiples')
     class Jobs {
       @Every('a', 5 * Minute)
       run(): void {
         runs.push(new Date().toISOString())
       }
     }
+    void Jobs
 
-    await run({ bind: bound(Jobs) }, NOW + 2 * Minute)
+    await run({ profile: 'multiples' }, NOW + 2 * Minute)
     await vi.advanceTimersByTimeAsync(10 * Minute)
 
     expect(runs).toEqual(['2026-12-29T10:05:00.000Z', '2026-12-29T10:10:00.000Z'])
@@ -208,17 +153,22 @@ describe('planJobs lookup', () => {
   it('keeps an interval an interval when its options carry the settings of a cron job', async () => {
     const shared = { paused: false, expression: '0 3 * * *', interval: 15 * Minute, utcOffset: 60 }
 
+    @ScheduledJobs()
+    @Profile('shared-options')
     class Jobs {
       @Every('a', 5 * Minute, shared)
       run(): void {}
     }
+    void Jobs
 
-    const scheduler = await run({ bind: bound(Jobs) })
+    const scheduler = await run({ profile: 'shared-options' })
 
     expect(nextRuns(scheduler)).toEqual({ a: '2026-12-29T10:05:00.000Z' })
   })
 
   it('reads the expression, the interval, the timezone and paused from the configuration', async () => {
+    @ScheduledJobs()
+    @Profile('from-configuration')
     class Jobs {
       @Cron('cron', (job, { config }: Kit) => {
         job.expression = config.app.cron!
@@ -236,9 +186,10 @@ describe('planJobs lookup', () => {
       })
       off(): void {}
     }
+    void Jobs
 
     const scheduler = await run({
-      bind: bound(Jobs),
+      profile: 'from-configuration',
       tree: { cron: '0 12 * * *', every: '15m', timezone: 'Asia/Tokyo', on: false },
     })
 
@@ -252,6 +203,8 @@ describe('planJobs lookup', () => {
   })
 
   it('takes a setting the configuration does not have as left out', async () => {
+    @ScheduledJobs()
+    @Profile('left-out')
     class Jobs {
       @Cron('a', '0 3 * * *', (job, { config }: Kit) => {
         job.timezone = config.app.timezone
@@ -259,8 +212,9 @@ describe('planJobs lookup', () => {
       })
       run(): void {}
     }
+    void Jobs
 
-    const scheduler = await run({ bind: bound(Jobs), schedule: s => s.timezone('Asia/Tokyo') })
+    const scheduler = await run({ profile: 'left-out', schedule: s => s.timezone('Asia/Tokyo') })
 
     expect(nextRuns(scheduler)).toEqual({ a: '2026-12-29T18:00:00.000Z' })
     expect(scheduler.jobs.get('a')!.isRunning()).toBe(true)
@@ -269,6 +223,8 @@ describe('planJobs lookup', () => {
   it('shows a callback the expression given beside it, which it may replace', async () => {
     const seen: unknown[] = []
 
+    @ScheduledJobs()
+    @Profile('replaced')
     class Jobs {
       @Cron('a', '0 3 * * *', job => {
         seen.push(job.expression)
@@ -276,8 +232,9 @@ describe('planJobs lookup', () => {
       })
       run(): void {}
     }
+    void Jobs
 
-    const scheduler = await run({ bind: bound(Jobs), schedule: s => s.timezone('UTC') })
+    const scheduler = await run({ profile: 'replaced', schedule: s => s.timezone('UTC') })
 
     expect(seen).toEqual(['0 3 * * *'])
     expect(nextRuns(scheduler)).toEqual({ a: '2026-12-29T12:00:00.000Z' })
@@ -286,15 +243,18 @@ describe('planJobs lookup', () => {
   it('counts an interval no expression can say on its multiples', async () => {
     const runs: number[] = []
 
+    @ScheduledJobs()
+    @Profile('odd-interval')
     class Jobs {
       @Every('a', 7 * Minute)
       run(): void {
         runs.push(Date.now())
       }
     }
+    void Jobs
 
     // `bootstrap()` has read the real clock by now, so the faked time must be later.
-    await run({ bind: bound(Jobs) }, (Math.floor(Date.now() / Day) + 1) * Day)
+    await run({ profile: 'odd-interval' }, (Math.floor(Date.now() / Day) + 1) * Day)
     await vi.advanceTimersByTimeAsync(21 * Minute)
 
     expect(runs).toHaveLength(3)
@@ -329,6 +289,8 @@ describe('planJobs settings', () => {
     allowPast: true,
   }
 
+  @ScheduledJobs()
+  @Profile('settings')
   class Jobs {
     @Cron('cron.options', '0 3 * * *', cron)
     cronOptions(_run: ScheduledRun, given: typeof context): void {
@@ -356,6 +318,7 @@ describe('planJobs settings', () => {
       received.push(given)
     }
   }
+  void Jobs
 
   it.each([
     ['cron.options', '0 3 * * *', { ...cron, interval: (2 * Hour) / Second }],
@@ -363,7 +326,7 @@ describe('planJobs settings', () => {
     ['every.options', '*/5 * * * *', { ...every, timezone: 'UTC' }],
     ['every.callback', '*/5 * * * *', { ...every, timezone: 'UTC' }],
   ])('hands croner every setting of %s, and the method its context', async (name, expression, options) => {
-    const scheduler = await run({ bind: bound(Jobs), schedule: s => s.timezone('Asia/Tokyo') })
+    const scheduler = await run({ profile: 'settings', schedule: s => s.timezone('Asia/Tokyo') })
 
     const job = scheduler.jobs.get(name)!
 
@@ -379,6 +342,8 @@ describe('planJobs settings', () => {
 
 describe('planJobs timezones', () => {
   it('prefers the timezone of a job over the one of the application', async () => {
+    @ScheduledJobs()
+    @Profile('own-timezone')
     class Jobs {
       @Cron('own', '0 3 * * *', { timezone: 'America/New_York' })
       own(): void {}
@@ -386,19 +351,23 @@ describe('planJobs timezones', () => {
       @Cron('shared', '0 3 * * *')
       shared(): void {}
     }
+    void Jobs
 
-    const scheduler = await run({ bind: bound(Jobs), schedule: s => s.timezone('Asia/Tokyo') })
+    const scheduler = await run({ profile: 'own-timezone', schedule: s => s.timezone('Asia/Tokyo') })
 
     expect(nextRuns(scheduler)).toEqual({ own: '2026-12-30T08:00:00.000Z', shared: '2026-12-29T18:00:00.000Z' })
   })
 
   it('keeps an interval in UTC, whatever the timezone of the application', async () => {
+    @ScheduledJobs()
+    @Profile('interval-utc')
     class Jobs {
       @Every('a', Day)
       run(): void {}
     }
+    void Jobs
 
-    const scheduler = await run({ bind: bound(Jobs), schedule: s => s.timezone('Asia/Kolkata') })
+    const scheduler = await run({ profile: 'interval-utc', schedule: s => s.timezone('Asia/Kolkata') })
 
     expect(nextRuns(scheduler)).toEqual({ a: '2026-12-30T00:00:00.000Z' })
   })
@@ -425,17 +394,20 @@ describe('planJobs timezones', () => {
       drive: 15 * Hour,
       expected: ['2027-11-07T05:30:00.000Z', '2027-11-07T06:30:00.000Z', '2027-11-07T18:30:00.000Z'],
     },
-  ])('$title as clocks change', async ({ expression, from, drive, expected }) => {
+  ])('$title as clocks change', async ({ title, expression, from, drive, expected }) => {
     const runs: string[] = []
 
+    @ScheduledJobs()
+    @Profile(title)
     class Jobs {
       @Cron('a', expression, { timezone: 'America/New_York' })
       run(): void {
         runs.push(new Date().toISOString())
       }
     }
+    void Jobs
 
-    await run({ bind: bound(Jobs) }, from)
+    await run({ profile: title }, from)
     await vi.advanceTimersByTimeAsync(drive)
 
     expect(runs).toEqual(expected)
@@ -446,14 +418,17 @@ describe('planJobs paused jobs', () => {
   it('lists its next run, does not run it on time and runs it on demand', async () => {
     let runs = 0
 
+    @ScheduledJobs()
+    @Profile('paused')
     class Jobs {
       @Cron('a', '0 3 * * *', { paused: true })
       run(): void {
         runs++
       }
     }
+    void Jobs
 
-    const scheduler = await run({ bind: bound(Jobs), schedule: s => s.timezone('UTC') })
+    const scheduler = await run({ profile: 'paused', schedule: s => s.timezone('UTC') })
     await vi.advanceTimersByTimeAsync(Day)
 
     expect(nextRuns(scheduler)).toStrictEqual({ a: '2026-12-31T03:00:00.000Z' })
@@ -463,66 +438,87 @@ describe('planJobs paused jobs', () => {
   })
 
   it('refuses a wrong expression all the same', async () => {
-    await refused({ bind: bound(cronJob('nonsense', { paused: true })) })
+    cronJob('paused-wrong', 'nonsense', { paused: true })
+
+    await refused({ profile: 'paused-wrong' })
   })
 })
 
 describe('planJobs refusals', () => {
   it.each([
-    ['an expression that is not one', cronJob('nonsense')],
-    ['an unknown timezone', cronJob('0 3 * * *', { timezone: 'Mars/Olympus' })],
-    ['an interval that is not whole seconds', everyJob(1500)],
-  ])('refuses %s', async (_, type) => {
-    await refused({ bind: bound(type) })
+    ['an expression that is not one', (profile: string) => cronJob(profile, 'nonsense')],
+    ['an unknown timezone', (profile: string) => cronJob(profile, '0 3 * * *', { timezone: 'Mars/Olympus' })],
+    ['an interval that is not whole seconds', (profile: string) => everyJob(profile, 1500)],
+  ])('refuses %s', async (title, declare) => {
+    declare(title)
+
+    await refused({ profile: title })
   })
 
   it('refuses an expression the configuration does not set', async () => {
+    @ScheduledJobs()
+    @Profile('no-expression-configured')
     class Jobs {
       @Cron('a', (job, { config }: Kit) => {
         job.expression = config.app.cron!
       })
       run(): void {}
     }
+    void Jobs
 
-    await refused({ bind: bound(Jobs) })
+    await refused({ profile: 'no-expression-configured' })
   })
 
   it('refuses a callback that sets no expression', async () => {
+    @ScheduledJobs()
+    @Profile('no-expression')
     class Jobs {
       @Cron('a', () => {})
       run(): void {}
     }
+    void Jobs
 
-    await refused({ bind: bound(Jobs) })
+    await refused({ profile: 'no-expression' })
   })
 
   it('refuses a callback that sets no interval', async () => {
+    @ScheduledJobs()
+    @Profile('no-interval')
     class Jobs {
       @Every('a', () => {})
       run(): void {}
     }
+    void Jobs
 
-    await refused({ bind: bound(Jobs) })
+    await refused({ profile: 'no-interval' })
   })
 
   it('fails start-up with what a callback throws', async () => {
     const err = new Error('boom')
 
+    @ScheduledJobs()
+    @Profile('callback-throws')
     class Jobs {
       @Cron('a', '0 3 * * *', () => {
         throw err
       })
       run(): void {}
     }
+    void Jobs
 
-    await expect(newApp({ bind: bound(Jobs) }).bootstrap()).rejects.toBe(err)
+    await expect(newApp({ profile: 'callback-throws' }).bootstrap()).rejects.toBe(err)
   })
 
   it('refuses one name in two classes', async () => {
-    await refused({ bind: bound(cronJob('0 3 * * *'), everyJob(Minute)) })
+    cronJob('two-classes', '0 3 * * *')
+    everyJob('two-classes', Minute)
+
+    await refused({ profile: 'two-classes' })
   })
 
   it('refuses one name for a cron job and an interval of one class', async () => {
+    @ScheduledJobs()
+    @Profile('two-kinds')
     class Jobs {
       @Cron('a', '0 3 * * *')
       cron(): void {}
@@ -530,18 +526,26 @@ describe('planJobs refusals', () => {
       @Every('a', Minute)
       every(): void {}
     }
+    void Jobs
 
-    await refused({ bind: bound(Jobs) })
+    await refused({ profile: 'two-kinds' })
   })
 
   it.each([
     ['transient', Scopes.TRANSIENT],
     ['request-scoped', Scopes.REQUEST],
     ['refresh-scoped', Scopes.REFRESH],
-  ])('refuses a job in a %s class, naming both', async (_, scope) => {
-    const Jobs = everyJob(Minute)
+  ])('refuses a job in a %s class, naming both', async (title, scope) => {
+    @ScheduledJobs()
+    @Lifetime(scope)
+    @Profile(title)
+    class Jobs {
+      @Every('a', Minute)
+      run(): void {}
+    }
+    void Jobs
 
-    const err = await refused({ bind: container => void container.bind(Jobs, t => t.toSelf().lifetime(scope)) })
+    const err = await refused({ profile: title })
 
     expect(err.message).toContain('"Jobs"')
     expect(err.message).toContain('"a"')
@@ -561,19 +565,30 @@ describe('planJobs refusals', () => {
     }))
 
     try {
-      const Jobs = everyJob(Minute)
+      @ScheduledJobs()
+      @Lifetime(custom)
+      @Profile('custom-scope')
+      class Jobs {
+        @Every('a', Minute)
+        run(): void {}
+      }
+      void Jobs
 
-      await refused({ bind: container => void container.bind(Jobs, t => t.toSelf().lifetime(custom)) })
+      await refused({ profile: 'custom-scope' })
     } finally {
       unbindScope(custom)
     }
   })
 
   it('refuses an unknown timezone of the application', async () => {
-    await refused({ bind: bound(cronJob('0 3 * * *')), schedule: s => s.timezone('Mars/Olympus') })
+    cronJob('application-timezone', '0 3 * * *')
+
+    await refused({ profile: 'application-timezone', schedule: s => s.timezone('Mars/Olympus') })
   })
 
   it('refuses a wrong expression at start-up in a lazy container too', async () => {
-    await refused({ bind: bound(cronJob('nonsense')), lazy: true })
+    cronJob('lazy', 'nonsense')
+
+    await refused({ profile: 'lazy', lazy: true })
   })
 })

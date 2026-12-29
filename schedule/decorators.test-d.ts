@@ -1,10 +1,11 @@
 import type { FeatureConfigureKit } from '@caffeinejs/application'
+import { Lifetime, Scopes } from '@caffeinejs/di'
 import { Day, type Duration, Minute } from '@caffeinejs/std/duration'
 
-import { type CronSettings, Cron, Every } from './decorators.js'
+import { type CronSettings, Cron, Every, ScheduledJobs } from './decorators.js'
 import type { ScheduledRun } from './scheduler.js'
 
-/** What `@Cron` and `@Every` take and where they go. Only the types check it: `npm run test:typecheck`. */
+/** What `@ScheduledJobs`, `@Cron` and `@Every` take and where they go. Only the types check it: `npm run test:typecheck`. */
 
 interface AppConfig {
   app: { digest: { cron: string; on: boolean; zone?: string; region: string; every: Duration } }
@@ -206,3 +207,44 @@ class Jobs {
 }
 
 void Jobs
+
+class Store {
+  readonly store = true
+}
+
+class Other {
+  readonly other = true
+}
+
+@ScheduledJobs()
+@Lifetime(Scopes.SINGLETON)
+class Independent {}
+
+@ScheduledJobs([Store])
+class Dependent {
+  constructor(readonly store: Store) {}
+}
+
+// @ts-expect-error — the constructor takes a dependency.
+@ScheduledJobs()
+class Missing {
+  constructor(readonly store: Store) {}
+}
+
+// @ts-expect-error — the constructor takes a `Store`.
+@ScheduledJobs([Other])
+class Mismatched {
+  constructor(readonly store: Store) {}
+}
+
+class OnMethod {
+  // @ts-expect-error — it goes on a class.
+  @ScheduledJobs()
+  run(): void {}
+}
+
+void Independent
+void Dependent
+void Missing
+void Mismatched
+void OnMethod

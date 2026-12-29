@@ -10,6 +10,7 @@ import {
   Every,
   type EveryDefinition,
   type EverySettings,
+  kScheduledJobs,
 } from './decorators.js'
 import { type ErrorHandlers, ownHandlers, sharedHandlers, UseJobErrorHandler } from './error_handler.js'
 import { refused } from './errors.js'
@@ -17,19 +18,17 @@ import type { CaffeineScheduler, ScheduledRun } from './scheduler.js'
 
 type Instance = Record<string | symbol, (run: ScheduledRun, second: any) => any>
 
-/** Gives the scheduler the jobs of every class bound in the container. It builds none of them. */
+/** Gives the scheduler the jobs of every `@ScheduledJobs` class, without building any. */
 export function planJobs(
-  container: Pick<Container, 'getBindingsBy' | 'getBinding' | 'wrapBinding'>,
+  container: Pick<Container, 'getBindingsByLabel' | 'getBinding' | 'wrapBinding'>,
   config: ConfigSnapshot<unknown>,
   scheduler: CaffeineScheduler,
 ): void {
   const owners = new Map<string, string>()
 
-  for (const { key, binding } of container.getBindingsBy(() => true)) {
-    const type = binding.type ?? (typeof key === 'function' ? key : undefined)
-    if (type === undefined) {
-      continue
-    }
+  for (const { binding } of container.getBindingsByLabel(kScheduledJobs)) {
+    // Set: `@ScheduledJobs` labels only the binding of a class.
+    const type = binding.type!
 
     // Each kind reads its settings in its own way, once the job has passed the checks below.
     const jobs = [
@@ -44,10 +43,6 @@ export function planJobs(
         settings: () => everySettings(definition, config),
       })),
     ]
-    if (jobs.length === 0) {
-      continue
-    }
-
     const provider = container.wrapBinding(binding as Binding<Instance>)
     let classHandlers: ErrorHandlers[] | undefined
 
@@ -65,7 +60,7 @@ export function planJobs(
       if (first !== undefined) {
         throw refused(`Cannot schedule job "${name}": both "${first}" and "${owner}" declare it`, [
           'Give each job a name of its own',
-          'Or bind the class once, when both are the same method',
+          'Or decorate only one of the classes with @ScheduledJobs, when both inherit the job',
         ])
       }
       owners.set(name, owner)

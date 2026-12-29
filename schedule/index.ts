@@ -7,6 +7,7 @@ export {
   type EveryConfigurer,
   type EveryOptions,
   type EverySettings,
+  ScheduledJobs,
 } from './decorators.js'
 export { JobErrorHandler, type JobErrorHandlerRef, OnJobError, UseJobErrorHandler } from './error_handler.js'
 export { ErrSchedule, ErrScheduleConfiguration, ErrScheduleUnknownJob } from './errors.js'

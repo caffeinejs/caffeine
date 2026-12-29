@@ -1,6 +1,6 @@
-import { Injectable, token } from '@caffeinejs/di'
+import { token } from '@caffeinejs/di'
 
-import { Cron } from './decorators.js'
+import { Cron, ScheduledJobs } from './decorators.js'
 import { JobErrorHandler, OnJobError, UseJobErrorHandler } from './error_handler.js'
 import type { ScheduledRun } from './scheduler.js'
 
@@ -46,7 +46,7 @@ class ForAll {
 const Named = token<JobErrorHandler<ErrA>>(Symbol('handler'))
 
 @UseJobErrorHandler(ForOne, ForTwo, Named)
-@Injectable()
+@ScheduledJobs()
 class Jobs {
   @UseJobErrorHandler(ForAll, Named)
   @Cron('a', '0 3 * * *')

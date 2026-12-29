@@ -3,7 +3,7 @@ import { type Ctor, Injectable, Named, Profile, token } from '@caffeinejs/di'
 import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { Cron } from './decorators.js'
+import { Cron, ScheduledJobs } from './decorators.js'
 import { JobErrorHandler, type JobErrorHandlerRef, OnJobError, UseJobErrorHandler } from './error_handler.js'
 import { ErrScheduleConfiguration } from './errors.js'
 import { Schedule, type ScheduleConfigurer } from './feature.js'
@@ -91,7 +91,7 @@ describe('error handlers order', () => {
     }
 
     @UseJobErrorHandler(...attached('class'))
-    @Injectable()
+    @ScheduledJobs()
     @Profile(profile)
     class Jobs {
       @UseJobErrorHandler(...attached('job'))
@@ -123,7 +123,7 @@ describe('error handlers order', () => {
     const own: string[] = []
     const err = new ErrSub('boom')
 
-    @Injectable()
+    @ScheduledJobs()
     @Profile('nearest-shared')
     class Jobs {
       @Cron('a', NEVER_SOON)
@@ -133,7 +133,7 @@ describe('error handlers order', () => {
     }
     void Jobs
 
-    @Injectable()
+    @ScheduledJobs()
     @Profile('nearest-own')
     class Owned {
       @Cron('a', NEVER_SOON)
@@ -172,7 +172,7 @@ describe('error handlers outcome', () => {
     const err = new ErrBase('boom')
     const seen: unknown[] = []
 
-    @Injectable()
+    @ScheduledJobs()
     @Profile('returns')
     class Jobs {
       @Cron('a', NEVER_SOON)
@@ -201,7 +201,7 @@ describe('error handlers outcome', () => {
     let runs = 0
     let handled = 0
 
-    @Injectable()
+    @ScheduledJobs()
     @Profile('planned')
     class Jobs {
       @Cron('a', '* * * * * *')
@@ -231,7 +231,7 @@ describe('error handlers outcome', () => {
     const ran: Array<[string, unknown]> = []
     const global = shared('wraps', ErrOther, 'application', ran)
 
-    @Injectable()
+    @ScheduledJobs()
     @Profile('wraps')
     class Jobs {
       @Cron('a', NEVER_SOON)
@@ -259,7 +259,7 @@ describe('error handlers outcome', () => {
   it('logs once what the handler of a job throws when nothing else takes it', async () => {
     const wrapped = new ErrOther('wrapped')
 
-    @Injectable()
+    @ScheduledJobs()
     @Profile('wraps-alone')
     class Jobs {
       @Cron('a', NEVER_SOON)
@@ -295,7 +295,7 @@ describe('error handlers outcome', () => {
       }
     }
 
-    @Injectable()
+    @ScheduledJobs()
     @Profile('global-throws')
     class Jobs {
       @Cron('a', NEVER_SOON)
@@ -337,7 +337,7 @@ describe('error handlers outcome', () => {
 
     const err = new ErrBase('boom')
 
-    @Injectable()
+    @ScheduledJobs()
     @Profile('named')
     class Jobs {
       @UseJobErrorHandler(Name)
@@ -371,7 +371,7 @@ describe('error handlers outcome', () => {
 
     let given: ScheduledRun | undefined
 
-    @Injectable()
+    @ScheduledJobs()
     @Profile('one-job')
     class Jobs {
       @UseJobErrorHandler(Attached)
@@ -404,7 +404,7 @@ describe('error handlers outcome', () => {
   it('hands a run that shutdown cut short to the handler, with its signal aborted', async () => {
     const aborted: boolean[] = []
 
-    @Injectable()
+    @ScheduledJobs()
     @Profile('shutdown')
     class Jobs {
       @Cron('a', NEVER_SOON)
@@ -444,7 +444,7 @@ describe('error handlers outcome', () => {
     // Not a subclass of `Error` by its constructor, only by its prototype.
     const reason: unknown = AbortSignal.abort().reason
 
-    @Injectable()
+    @ScheduledJobs()
     @Profile('abort-reason')
     class Jobs {
       @Cron('a', NEVER_SOON)
@@ -468,7 +468,7 @@ describe('error handlers outcome', () => {
     const ran: Array<[string, unknown]> = []
     const global = shared('string', Error, 'application', ran)
 
-    @Injectable()
+    @ScheduledJobs()
     @Profile('string')
     class Jobs {
       @Cron('a', NEVER_SOON)
@@ -520,7 +520,7 @@ describe('error handlers outcome', () => {
       }
     }
 
-    @Injectable()
+    @ScheduledJobs()
     @Profile('inherited')
     class Jobs extends Base {
       @Cron('own', NEVER_SOON)
@@ -557,7 +557,7 @@ describe('error handlers refusals', () => {
 
   function job(profile: string, ...handlers: JobErrorHandlerRef[]): void {
     @UseJobErrorHandler(...handlers)
-    @Injectable()
+    @ScheduledJobs()
     @Profile(profile)
     class Jobs {
       @Cron('a', NEVER_SOON)
@@ -594,7 +594,7 @@ describe('error handlers refusals', () => {
   })
 
   it('refuses two @OnJobError methods for one error', async () => {
-    @Injectable()
+    @ScheduledJobs()
     @Profile('twice-own')
     class Jobs {
       @Cron('a', NEVER_SOON)
