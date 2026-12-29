@@ -6,44 +6,31 @@ import type { LockClock } from './clock.js'
 import type { CaffeineDistLock, Lock } from './distlock.js'
 import { ErrLockLost } from './errors.js'
 
-/** How one {@link DistLock.lead} call behaves. */
 export interface LeadOptions {
   /**
    * How long the lease is good for without a renewal: how soon another replica can lead after this one stops renewing.
-   * A replica that does not lead tries for the key about every third of it. Falls back to the configured `ttl`.
+   * Falls back to the configured `ttl`.
    */
   ttl?: Duration
 
   /**
-   * Called when this replica becomes the leader, with the lock it leads under. Not awaited. When it throws or rejects,
-   * the failure is logged and the lock released, so that another replica can lead.
+   * Called when this replica becomes the leader, with the lock it leads under. It is not awaited, and when it fails the
+   * lock is released so that another replica can lead.
    */
   onAcquired?: (lock: Lock) => unknown
 
-  /**
-   * Called when this replica stops leading, with the lock it led under: the lease was lost, the lock was released, the
-   * election was stopped or the lock service was disposed. Not awaited, so a slow one can still run when `onAcquired` is
-   * called again. A failure is logged.
-   */
+  /** Called when this replica stops leading, with the lock it led under. It is not awaited. */
   onLost?: (lock: Lock) => unknown
 }
 
 /** One replica's part in a leader election, from {@link DistLock.lead}. */
 export interface Election {
-  /**
-   * The lock this replica leads under, or `undefined` while it does not lead.
-   *
-   * It lasts as long as the leadership, so a listener that each run of a job adds to `lock.signal` stays until the job
-   * removes it.
-   */
+  /** The lock this replica leads under, or `undefined` while it does not lead. */
   readonly lock: Lock | undefined
 
   /**
-   * Leaves the election, and releases the key when this replica leads. Stopping twice is harmless.
-   *
-   * It waits for the backend to answer the attempt or the release this election has under way, for at most twice
-   * `backendTimeout`, but not for a release the holder of `lock` started itself. It never rejects: a release that fails
-   * is logged, and its key is left to its lease.
+   * Leaves the election, and releases the key when this replica leads. It never rejects, and stopping twice is
+   * harmless.
    */
   stop(): Promise<void>
 }

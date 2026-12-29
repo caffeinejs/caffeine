@@ -44,11 +44,8 @@ export interface DistLockInstrumentationOptions {
   /** Records metrics. On by default. */
   metrics?: boolean
   /**
-   * Maps a lock key to a bounded label, recorded as `distlock.key.label` on spans and metrics — how metrics split
-   * per use case, e.g. `key => key.split(':')[0]`.
-   *
-   * Metrics never carry the key itself: it is chosen per call and may be unbounded. Spans carry it as
-   * `distlock.key`. Return `undefined` to leave a key unlabelled.
+   * Maps a lock key to a bounded label, recorded as `distlock.key.label`, such as `key => key.split(':')[0]`. Metrics
+   * never carry the key itself.
    */
   keyLabel?: (key: string) => string | undefined
   /** Instruments only this lock service. Every lock service in the process is instrumented when omitted. */
@@ -56,35 +53,8 @@ export interface DistLockInstrumentationOptions {
 }
 
 /**
- * Records OpenTelemetry spans and metrics for the lock services in this process, from their
- * `node:diagnostics_channel` channels. Returns the function that stops it.
- *
- * It needs no reference to a lock service and no application, and can be called before or after one exists.
- * Calling it twice records everything twice.
- *
- * Spans: `distlock.acquire`, `distlock.withLock`, `distlock.once`, `distlock.extend` and `distlock.release`,
- * children of whatever span was active when the call was made. A background renewal is a root span linked to
- * that span instead, since it runs long after the call that took the lock may have ended. A timeout, a backend
- * failure, a lost lease and a critical section that outran its lease set the span status to `ERROR`; an aborted
- * acquisition does not.
- *
- * Metrics: `distlock.acquire.duration` and `distlock.acquire.attempts` (histograms, by outcome and mode),
- * `distlock.hold.duration` (histogram, by whether the lease lapsed), the up-down counter `distlock.leading`, and the
- * counters `distlock.contended`, `distlock.lease.lost`, `distlock.backend.errors` and `distlock.once`.
- *
- * `distlock.acquire.attempts` and `distlock.contended` count attempts. For `acquire` and `withLock` their pause grows the
- * longer a key stays held, so fewer of them are made per second the longer a caller waits. `distlock.acquire.duration`
- * measures the wait itself: alert on it for the mode `wait`.
- *
- * A replica that takes part in an election with `lead` and does not lead makes an attempt about every third of its `ttl`,
- * for as long as it follows. Each is an acquisition of its own with the mode `lead`; one that finds the key held has the
- * outcome `held` and does not count in `distlock.contended`.
- *
- * For one election, `distlock.leading` is 1 while this process leads and 0 otherwise, from its first attempt on. Added up
- * over the replicas it is 0 when nobody leads, but a leader that crashed keeps its 1 until the metrics store drops its
- * series. `keyLabel` tells several elections apart.
- *
- * A handler that throws is reported to `diag.error` and never reaches the lock or the process.
+ * Records OpenTelemetry spans and metrics for the lock services in this process, and returns the function that stops
+ * it. Call it once: a second call records everything twice.
  */
 export function instrumentDistLock(options: DistLockInstrumentationOptions = {}): () => void {
   const subscriptions: Array<[channel: string, onMessage: (message: unknown, name: string | symbol) => void]> = []

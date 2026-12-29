@@ -69,10 +69,7 @@ export class FaultyBackend implements DistLockBackend {
   }
 }
 
-/**
- * Holds every call of an operation in `stalled` until the test answers it, then answers as the memory backend does.
- * Records what reached it, and can report the key taken.
- */
+/** Holds every call of an operation in `stalled` until the test answers it, then answers as the memory backend does. */
 export class StalledBackend implements DistLockBackend {
   readonly stalled = new Set<LockBackendOperation>()
   readonly sent: Record<LockBackendOperation, number> = { acquire: 0, extend: 0, release: 0 }
@@ -95,10 +92,7 @@ export class StalledBackend implements DistLockBackend {
     }
   }
 
-  /**
-   * Resolves when the next call of `operation` reaches the backend, before it is held. Only calls made after this is
-   * called count: call it before the step that makes the call.
-   */
+  /** Resolves when a call of `operation` made after this one reaches the backend, before it is held. */
   nextCall(operation: LockBackendOperation): Promise<void> {
     return new Promise(resolve => {
       this.#waiters[operation].push(resolve)

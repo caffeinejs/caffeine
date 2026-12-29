@@ -1,14 +1,7 @@
 /**
- * The Redis lock backends against real servers: Redis and Valkey, one server each. It runs the fencing token contract
- * every backend passes, and reads the counter the backend keeps on the server.
+ * The Redis lock backends against real servers: `BunRedisLockBackend` under Bun, `RedisLockBackend` elsewhere.
  *
- *   make redis-up && npx vitest run --config test/e2e/vitest.config.ts distlock
- *
- * Under Bun (`npm run test:e2e:bun`) it is `BunRedisLockBackend` on Bun's own client, and elsewhere
- * `RedisLockBackend`.
- *
- * It lives beside the backend, not under `test/e2e`, so it can run the contract: `test/e2e` takes nothing from the
- * package's testkit. The e2e Vitest project picks up every `*.e2e.ts` in the repository.
+ * make redis-up && npx vitest run --config test/e2e/vitest.config.ts distlock
  */
 import { randomUUID } from 'node:crypto'
 import { connect as dial } from 'node:net'

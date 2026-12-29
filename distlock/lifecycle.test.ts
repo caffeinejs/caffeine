@@ -10,17 +10,12 @@ import type { DistLockBuilder } from './builder.js'
 import { DistLock } from './distlock.js'
 import { DistributedLock } from './plugin.js'
 
-/**
- * Counts renewals, so a timer that outlived the application it belongs to is visible.
- *
- * `extend` takes real time on purpose: a renewal that is already on the wire is the case shutdown has to
- * handle, and a backend answering synchronously never produces one.
- */
+/** Counts renewals and takes real time answering them, so that one can be on the wire at shutdown. */
 class CountingBackend implements DistLockBackend {
   /** Renewals sent. */
   extensions = 0
 
-  /** Renewals answered. Below {@link extensions} exactly while one is on the wire. */
+  /** Renewals answered, fewer than {@link extensions} while one is on the wire. */
   settled = 0
 
   readonly #inner = new MemoryLockBackend()

@@ -10,26 +10,15 @@ export interface DistLockOptions {
   /** How long `acquire` spends retrying when a call does not say. */
   wait: Duration
 
-  /**
-   * How long to pause before the second attempt, before jitter. The pause doubles after each attempt that finds the key
-   * held, up to 1 second; a longer `retryDelay` is the pause throughout.
-   */
+  /** The delay before the second attempt of `acquire`, before jitter. Later delays can be longer. */
   retryDelay: Duration
 
-  /**
-   * The fraction of each pause added to it at random, between `0` and `1`.
-   *
-   * A lock is where retries synchronize: without jitter, waiters on the same schedule keep trying together.
-   */
+  /** The fraction of each pause added to it at random, between `0` and `1`. */
   retryJitter: number
 
   /**
-   * The longest the lock service waits on one backend call: an acquisition attempt, an extension or a release. A
-   * call that takes longer rejects with `ErrLockBackendTimeout`. A background renewal is given up at a third of the
-   * lease when that is shorter; one that is given up is logged, and the next one goes out at its time.
-   *
-   * Keep it below a third of `ttl` when the work calls `lock.extend()` on a lock that renews, because no renewal goes
-   * out while that call waits.
+   * The longest an acquisition attempt, an extension or a release may take before it rejects with
+   * `ErrLockBackendTimeout`. Keep it below a third of `ttl` when the work calls `lock.extend()` on a lock that renews.
    */
   backendTimeout: Duration
 
@@ -46,11 +35,8 @@ export const DEFAULT_DIST_LOCK_OPTIONS: DistLockOptions = {
 }
 
 /**
- * What `DistLockBuilder.config` accepts. In a configuration tree a duration is written as text — `'30s'`,
- * `'1m'` — and a bare number such as `'30000'` is refused; an object handed to `config(...)`
- * from code gives a `Duration`, `30 * Second`.
- *
- * The backend is not here: it is an object with methods, and stays on the builder.
+ * What `DistLockBuilder.config` accepts. In a configuration tree a duration is text, such as `'30s'`, and in code a
+ * `Duration`, such as `30 * Second`.
  */
 export interface DistLockConfig {
   ttl?: Duration
