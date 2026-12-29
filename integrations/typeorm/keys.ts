@@ -7,9 +7,8 @@ export const DEFAULT_INSTANCE = 'default'
 export type IDataSource = DataSource
 
 /**
- * The key of an instance's DataSource, the unnamed instance's when left out: `@Injectable([IDataSource('reports')])`.
- *
- * The unnamed instance is bound under TypeORM's `DataSource` class, so `IDataSource()` and `DataSource` are one key.
+ * The key of the DataSource installed under a name: `@Injectable([IDataSource('reports')])`. Without a name, it is
+ * TypeORM's `DataSource` class.
  */
 export function IDataSource(instance: string = DEFAULT_INSTANCE): InjectionToken<DataSource> {
   return instance === DEFAULT_INSTANCE
