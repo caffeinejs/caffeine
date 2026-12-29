@@ -6,11 +6,9 @@ import { TARGET_AUTHORIZATION_VARIABLE, TARGET_URL_VARIABLE, type Config } from 
 import { Layout } from '../layout/Layout.js'
 import { ErrDevToolsAnswered } from './answered.js'
 
-/**
- * What the UI says when it cannot read the devtools: which URL it asked, what came back, and the variable that
- * changes it. Nothing it renders comes from the response body: a page must not show what a server sent unasked.
- */
+/** The page the UI shows when it cannot read the devtools. */
 export function TargetErrorPage(props: { target: string; status: number | undefined; reason: string }): JSX.Element {
+  // Nothing rendered here comes from the response body: a page must not show what a server sent unasked.
   const hint = hintFor(props.status)
 
   return Layout({
@@ -27,10 +25,7 @@ export function TargetErrorPage(props: { target: string; status: number | undefi
   })
 }
 
-/**
- * Renders a page that failed to read the devtools, keeping the status the devtools answered, and any other failure
- * as what it is: a page of the UI that failed.
- */
+/** Renders a failure to read the devtools, and any other failure as one of the UI's own. */
 @Catch(Error, [Logger])
 export class TargetErrorHandler implements ErrorHandler<Error> {
   constructor(private readonly log: Logger) {}
@@ -74,7 +69,7 @@ export class TargetErrorHandler implements ErrorHandler<Error> {
   }
 }
 
-/** Renders a page of the UI's own that does not exist. */
+/** Renders an HTTP error of the UI's own, such as a page that does not exist. */
 @Catch(ErrHTTP)
 export class PageErrorHandler implements ErrorHandler<ErrHTTP> {
   handle(ctx: IContext, err: ErrHTTP): ActionResult {

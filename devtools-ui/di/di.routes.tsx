@@ -7,8 +7,7 @@ import { page } from '../shared/layout/index.js'
 import { drawGraph } from './graph.js'
 
 /**
- * The container's bindings as a table and as a graph. `?internal=true` adds the framework's own bindings, and `?q=`
- * keeps the bindings whose key holds the text, and the graph to them and what they are wired to.
+ * The container's bindings as a table and as a graph, filtered by `?q=`, the framework's own added by `?internal=true`.
  */
 export const diRouter = new Router('/di')
   .inject({ api: DevToolsAPI, config: kConfig })
