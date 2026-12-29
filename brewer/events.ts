@@ -53,7 +53,7 @@ class SentEvent implements BrewEvent {
 // The fields a client reads: a comment, a `retry` and any other field do not match.
 const FIELD = /^(data|event|id): ?(.*)$/s
 
-// The client's `$events`, documented on `FileHelpers`: the body cut into lines, and an event yielded at each blank one.
+// The client's `$events`, documented on `Helpers`: the body cut into lines, and an event yielded at each blank one.
 export async function* eventsOf(
   response: Pick<Response, 'body' | 'headers' | 'status'>,
 ): AsyncGenerator<BrewEvent, void, void> {

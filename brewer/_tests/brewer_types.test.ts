@@ -7,7 +7,7 @@ import type { Authenticator } from '../authenticator.js'
 import { brewer, type Requestable } from '../brewer.js'
 import type { RouteContract } from '../contract.js'
 import type { FormDataOf } from '../form.js'
-import type { BrewEvent } from '../index.js'
+import type { BrewEvent, Helpers } from '../index.js'
 import type { Interceptor } from '../interceptor.js'
 import type { BrewResponse } from '../response.js'
 
@@ -289,7 +289,7 @@ describe('the tree', () => {
     })
   })
 
-  it('keeps the names of the file helpers at the root too, and offers them as segments further down', () => {
+  it('keeps the names of the helpers at the root too, and offers them as segments further down', () => {
     typeOnly(async () => {
       const forms = new Router('/$formData').get('/').handler(() => ({ top: true }))
       const api = new Router('/api').get('/$file').handler(() => ({ nested: true }))
@@ -299,6 +299,7 @@ describe('the tree', () => {
 
       // @ts-expect-error -- at the root, `$formData` builds a form; `$request` reaches the segment by its path
       void client.$formData.get()
+      expectTypeOf(client).toExtend<Helpers>()
       expectTypeOf(client.$formData({ caption: 'Rex' })).toEqualTypeOf<FormDataOf<{ caption: string }>>()
       expectTypeOf(await client.$file(res)).toEqualTypeOf<File>()
       expectTypeOf(client.$filename(res)).toEqualTypeOf<string | undefined>()

@@ -3,8 +3,8 @@ import { encodeParam } from './_path.js'
 import { authenticate, MAX_FOLLOW_UPS, type Answering, type Authenticator } from './authenticator.js'
 import { fileOf, filenameOf } from './download.js'
 import { eventsOf } from './events.js'
-import type { FileHelpers } from './files.js'
 import { formData } from './form.js'
+import type { Helpers } from './helpers.js'
 import { intercept, type Interceptor } from './interceptor.js'
 import type { HeaderValues, RawBody } from './platform.js'
 import { progress } from './progress.js'
@@ -46,13 +46,13 @@ export interface Requestable {
 /** Where a client built over a {@link Requestable} addresses its requests, since there is no origin to speak of. */
 const IN_PROCESS_ORIGIN = 'http://localhost'
 
-/** What the root answers beside its routes, under the names `FileHelpers` gives them. */
-const fileHelpers: FileHelpers = {
+/** What the root answers beside its routes, under the names `Helpers` gives them. */
+const helpers: Helpers = {
   $file: fileOf,
   $filename: filenameOf,
   $progress: progress,
   $formData: formData,
-  $events: eventsOf as FileHelpers['$events'],
+  $events: eventsOf as Helpers['$events'],
 }
 
 /** The bodies `fetch` sends as they are, by the brand each carries whatever realm made it. */
@@ -135,8 +135,8 @@ function node(
             send(baseURL, options, () => fillPath(path, init.params), verb.toUpperCase(), init)
         }
 
-        if (Object.hasOwn(fileHelpers, prop)) {
-          return fileHelpers[prop as keyof FileHelpers]
+        if (Object.hasOwn(helpers, prop)) {
+          return helpers[prop as keyof Helpers]
         }
       }
 
