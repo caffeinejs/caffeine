@@ -782,6 +782,29 @@ describe('onBeforeSerialization', () => {
       expect(await res.text()).toBe('{"b":2}')
     })
 
+    it('writes with the schema of application/json when the hook removes the media type', async () => {
+      const res = await answerOf(
+        new Router('/r')
+          .get('/')
+          .schema({
+            response: {
+              200: {
+                description: 'By version',
+                content: {
+                  'application/json': { schema: $t.Object({ a: $t.Number() }) },
+                  'application/vnd.v1+json': { schema: $t.Object({ b: $t.Number() }) },
+                },
+              },
+            },
+          })
+          .onBeforeSerialization(as(ctx => void ctx.removeHeader('content-type')))
+          .handler(ctx => ctx.header('content-type', 'application/vnd.v1+json').body({ a: 1, b: 2 })),
+      )
+
+      expect(res.status).toBe(200)
+      expect(await res.text()).toBe('{"a":1}')
+    })
+
     // A second answer would go out without the hooks.
     it('drops an answer the hook gives through the context, and runs the hooks after it', async () => {
       const second = vi.fn()
@@ -1648,6 +1671,42 @@ describe('an iterable answer, sent chunk by chunk', () => {
 
     expect(await res.text()).toBe('replaced')
     expect(opened).toBe(1)
+  })
+
+  // Nothing of it is sent, so nothing reads it: only the release tells the cursor that it is done with.
+  it('releases a cursor given to ctx.body, unread, when the answer has no body', async () => {
+    const released = Promise.withResolvers<void>()
+    let cursor: SelfCursor | undefined
+    const router = new Router('/s')
+    router.get('/ctx-body-cursor-head').handler(ctx => {
+      ctx.body((cursor = selfCursor(released)))
+    })
+    const { request } = await serve(router)
+
+    const res = await request('/s/ctx-body-cursor-head', { method: 'HEAD' })
+
+    expect(res.status).toBe(200)
+    await released.promise
+    expect(cursor!.reads).toBe(0)
+  })
+
+  it('never opens an iterable given to ctx.body when the answer has no body', async () => {
+    const open = vi.fn()
+    const left = Promise.withResolvers<void>()
+    const router = new Router('/s')
+    router
+      .get('/ctx-body-iterable-head')
+      .onResponse(() => left.resolve())
+      .handler(ctx => {
+        ctx.body({ [Symbol.asyncIterator]: open })
+      })
+    const { request } = await serve(router)
+
+    const res = await request('/s/ctx-body-iterable-head', { method: 'HEAD' })
+    await left.promise
+
+    expect(res.status).toBe(200)
+    expect(open).toHaveBeenCalledTimes(0)
   })
 
   it('closes a stream it waits on for the first chunk when the client leaves', async () => {

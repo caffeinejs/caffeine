@@ -1838,6 +1838,51 @@ describe('o11y()', () => {
     }
   })
 
+  // Naming the trace in the answer is instrumentation too: its failure costs the header, never the answer.
+  it('answers the request without traceresponse, and still records it, when its span cannot give its context', async () => {
+    const logger: DiagLogger = { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn(), verbose: vi.fn() }
+    diag.setLogger(logger, DiagLogLevel.ERROR)
+    onTestFinished(() => diag.disable())
+    const failure = new Error('span down')
+    const ended: string[] = []
+    const failing: TracerProvider = {
+      getTracer: () =>
+        ({
+          startSpan: (name: string) => ({
+            spanContext: () => {
+              throw failure
+            },
+            setAttribute: () => undefined,
+            end: () => void ended.push(name),
+          }),
+        }) as unknown as Tracer,
+    }
+    const { left, resolve } = leaving()
+    const booted = build({
+      feature: o => {
+        h.register()
+        o.tracerProvider(failing).meterProvider(h.meterProvider)
+      },
+      routers: [
+        new Router('/x')
+          .get('/')
+          .onResponse(resolve)
+          .handler(() => 'body'),
+      ],
+    })
+    await booted.bootstrap()
+
+    const res = await booted.request('/x')
+    await left.promise
+
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('body')
+    expect(res.headers.get('traceresponse')).toBe(null)
+    expect(vi.mocked(logger.error).mock.calls.flat()).toContain(failure)
+    expect(ended).toContain('GET /x')
+    expect((await h.points('http.server.request.duration')).length).toBe(1)
+  })
+
   // Capturing what was active on arrival is instrumentation too: its failure costs the capture, never the request.
   it('answers the request and still measures it when reading the arrival context throws', async () => {
     const logger: DiagLogger = { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn(), verbose: vi.fn() }

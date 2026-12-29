@@ -626,6 +626,21 @@ describe('a request', () => {
     expect(cancelled.toSorted()).toEqual(['handler', 'hook'])
   })
 
+  // RFC 9110 §8.6: a 304 names the length of the body its 200 would have, or none. Nothing tells that of a stream.
+  it('goes out without the Content-Length its handler set on a 304 that drops a stream', async () => {
+    const served = await serve(
+      new Router('/s').get('/').handler(ctx => {
+        ctx.status(304).header('content-length', '5')
+        return new ReadableStream<Uint8Array>({ start: controller => controller.enqueue(new Uint8Array([1])) })
+      }),
+    )
+
+    const res = await served.request('/s')
+
+    expect(res.status).toBe(304)
+    expect(res.headers.get('content-length')).toBe(null)
+  })
+
   // The platform reads and cancels a stream from wherever it is.
   it('reads its generator, and lets go of it, in its own async context, whoever reads the answer', async () => {
     const store = new AsyncLocalStorage<string>()
