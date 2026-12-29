@@ -8,11 +8,7 @@ export type TypeORMConfigurer<C = unknown> = FeatureConfigurer<TypeORMBuilder<C>
 /**
  * Installs a TypeORM DataSource, opened before `bootstrap()` returns and closed on `close()`.
  *
- * The callback is required: a feature with no DataSource has nothing to do.
- *
- * @param instance - Names this DataSource, so an application can install several. The unnamed one is bound
- *   under TypeORM's `DataSource`; a named one under `IDataSource(instance)`.
- *
+ * @param instance - Names this DataSource when the application installs several, for `IDataSource(instance)`.
  * @throws {@link ErrMissingDataSourceOptions} at `bootstrap()`, when no driver `type` was named.
  */
 export function TypeORM<C = unknown>(configure: TypeORMConfigurer<C>): Feature<C>

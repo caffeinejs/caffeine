@@ -16,8 +16,8 @@ import {
 import type { IQueue, IQueueEventsProducer } from './tokens.js'
 
 /**
- * A wrong job name, another job's data and a type JSON does not carry are refused where they are written. Nothing at
- * run time checks any of it, so `npm run test:typecheck` is the test.
+ * A wrong job name, another job's data and a type JSON does not carry are refused, which only `npm run test:typecheck`
+ * checks.
  */
 
 const Emails = queue('emails', {

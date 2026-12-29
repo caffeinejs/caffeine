@@ -108,10 +108,7 @@ async function seen(response: Response | Promise<Response>) {
   return { cache: res.headers.get('x-cache'), body: await res.text() }
 }
 
-/**
- * A request reads its data, then a change commits and evicts the tag, then the request answers. What it answers is
- * older than the eviction, so it must not be what the next request is served.
- */
+/** What a request answers from data it read before an eviction must not be what the next request is served. */
 describe('an answer whose handler started before an eviction', () => {
   // `GET /pets` reads the data, and the first one is then held until `first.open()`. `PUT /pets` changes it and evicts.
   function pets(first: ReturnType<typeof gate>) {

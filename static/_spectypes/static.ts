@@ -3,7 +3,7 @@ import { $t } from '@caffeinejs/application/schema'
 
 import type { StaticOptions } from '../config.js'
 
-/** One mount: its root and the data members of `MountOptions`. `headers` is a function and stays in code. */
+/** One mount: its root and the data members of `MountOptions`. */
 const mountSchema = $t.Object({
   root: $t.String(),
   prefix: $t.Optional($t.String()),
@@ -33,10 +33,7 @@ const mountSchema = $t.Object({
   immutable: $t.Optional($t.Array($t.String())),
 })
 
-/**
- * The schema of the static files configuration block, satisfying {@link StaticOptions}. Hand the node to
- * `staticFiles((s, { config }) => s.config(...))`.
- */
+/** The schema of the static files configuration block, satisfying {@link StaticOptions}. */
 export const StaticConfigSchema = $t.Object({
   mounts: $t.Optional($t.Array(mountSchema)),
 })

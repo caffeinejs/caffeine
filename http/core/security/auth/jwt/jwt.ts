@@ -1,7 +1,6 @@
 import { errors, type JWTPayload } from 'jose'
 
 import type { IContext } from '../../../../context.js'
-import { adopt, callInside, tryInside } from '../../../lifecycle/lifecycle.js'
 import { Claim, Identity, Principal } from '../../identity.js'
 import { parseAuthorizationHeader } from '../authorization_header.js'
 import { BaseAuthenticationHandler } from '../handler.js'
@@ -33,52 +32,30 @@ export class JWTAuthenticationHandler extends BaseAuthenticationHandler<JWTAuthe
       return AuthenticateResult.none()
     }
 
-    let payload: JWTPayload
     try {
-      payload = await this.#jwt.verify(token, this.options.jwtOptions)
-    } catch (e) {
-      return this.#refuse(ctx, e as Error)
-    }
+      const payload = await this.#jwt.verify(token, this.options.jwtOptions)
 
-    const validated = await tryInside(ctx, () => {
       const claims = this.options.claimMapper ? this.options.claimMapper(payload) : mapClaims(payload)
-      const principal = new Principal(true, new Identity(this.#name, true, claims, this.options.roleClaimType))
+      const identity = new Identity(this.#name, true, claims, this.options.roleClaimType)
+      const principal = new Principal(true, identity)
 
-      return adopt(this.options.onTokenValidated?.(ctx, payload)).then(() => principal)
-    })
+      await this.options.onTokenValidated?.(ctx, payload)
 
-    return 'failure' in validated
-      ? this.#refuse(ctx, validated.failure)
-      : AuthenticateResult.success(new AuthenticationTicket(validated.value, this.#name))
+      return AuthenticateResult.success(new AuthenticationTicket(principal, this.#name))
+    } catch (e) {
+      await this.options.onFail?.(ctx, e as Error)
+      return AuthenticateResult.fail(e as Error)
+    }
   }
 
-  async #refuse(ctx: IContext, failure: Error): Promise<AuthenticateResult> {
-    await callInside(ctx, () => this.options.onFail?.(ctx, failure))
-    return AuthenticateResult.fail(failure)
-  }
-
-  /**
-   * Answers 401 with the RFC 6750 §3 challenge.
-   *
-   * A bare `Bearer` says only "credentials required", which is indistinguishable from "your token was
-   * fine but something else went wrong" — the client cannot tell whether to refresh, re-authenticate, or
-   * give up. When this request already tried and failed to validate a token, that reason is named:
-   * `error="invalid_token"` plus, if `includeErrorDetails` is on, the underlying description.
-   *
-   * Nothing is invented: the parameters appear only when this scheme actually failed in this request, which
-   * is what `previous` carries. A caller who presented no credential at all gets the bare challenge, since
-   * there is no token to fault — and so does a caller who challenges without having authenticated.
-   *
-   * The description is about the token and nothing else. A failure that is this server's own — a key set that
-   * could not be fetched, a claim mapper that threw — is answered `invalid_token` with no description.
-   */
+  /** Answers 401 with a `Bearer` challenge. When a token was presented and refused, it says `invalid_token`. */
   override async challenge(
     ctx: IContext,
     _properties?: AuthenticationProperties,
     previous?: AuthenticateResult,
   ): Promise<void> {
     if (this.options.onChallenge) {
-      return callInside(ctx, () => this.options.onChallenge!(ctx))
+      return this.options.onChallenge(ctx)
     }
 
     ctx.status(401).header('WWW-Authenticate', this.#challengeHeader(previous?.error), { append: true })
@@ -99,7 +76,7 @@ export class JWTAuthenticationHandler extends BaseAuthenticationHandler<JWTAuthe
   /** Answers 403 with RFC 6750 §3.1 `insufficient_scope`: the token was good, and it is not enough. */
   override async forbid(ctx: IContext): Promise<void> {
     if (this.options.onForbid) {
-      return callInside(ctx, () => this.options.onForbid!(ctx))
+      return this.options.onForbid(ctx)
     }
 
     ctx.status(403).header('WWW-Authenticate', challenge('Bearer', { error: 'insufficient_scope' }), { append: true })
@@ -118,19 +95,15 @@ const TOKEN_FAULTS: ReadonlySet<string> = new Set([
 ])
 
 /**
- * The `error_description` for a rejected token, or `undefined` when the failure is not the token's.
- *
- * jose's own messages are fixed text about a claim or a signature. Anything else that was caught along the way —
- * a network error from a key resolver, whatever a claim mapper threw — would hand an unauthenticated caller a look
- * inside the server.
- *
- * RFC 6750 §3 admits no `"` and no `\` in the value, escaped or not, and nothing outside printable ASCII.
+ * The `error_description` for a rejected token, or `undefined` when the failure is this server's own, which the caller
+ * must not see.
  */
 function describeTokenFault(error: Error): string | undefined {
   if (!(error instanceof errors.JOSEError) || !TOKEN_FAULTS.has(error.code)) {
     return undefined
   }
 
+  // RFC 6750 §3 admits no `"`, no `\` and nothing outside printable ASCII in the value.
   return error.message.replace(/"/g, "'").replace(/[^\x20-\x21\x23-\x5B\x5D-\x7E]/g, '')
 }
 

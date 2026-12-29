@@ -18,12 +18,8 @@ import type { RetryOptions, RetryOutcome } from './options.js'
 
 export interface RetryInterceptorOptions {
   /**
-   * Stops retries while too many attempts fail, so an outage costs a bounded number of extra requests. Every
-   * retryable failure takes a token, every other response received gives back `tokenRatio`, and a retry goes out
-   * only while more than half of `maxTokens` remain. Defaults: 10 tokens, 0.1 per response.
-   *
-   * The budget belongs to the interceptor: every client it is added to shares it, so use one instance per upstream
-   * service.
+   * Stops retries while too many attempts fail; `maxTokens` defaults to 10 and `tokenRatio` to 0.1. Every client the
+   * interceptor is added to shares it, so use one interceptor for each upstream service.
    */
   budget?: { maxTokens?: number; tokenRatio?: number }
 }
@@ -79,28 +75,8 @@ interface Call {
 }
 
 /**
- * Retries a request per its operation's `@Retry()`: on a response that is not ok whose status is in `statusCodes`, or a
- * network failure (an `ErrFetchyNetwork`, or an error whose code names one), for a method in `methods`, waiting
- * `backoff` between attempts. Every `@Retry()` operation needs it: `Fetchy.create()` throws
- * {@link ErrFetchyRetryNotInstalled} otherwise. Add it with `FetchyBuilder.addInterceptor(RetryInterceptor.INSTANCE)`,
- * or a `new RetryInterceptor({ budget })`.
- *
- * - An aborted call, and a body that can be read only once, such as a stream, are never retried.
- * - A connection that never opened (`ErrFetchyConnectionFailed`) is retried whatever the method, since nothing reached
- *   the server, as is a request carrying the `idempotencyKeyHeader`. A certificate or proxy failure is such a
- *   connection, and fails again quickly on each attempt.
- * - The transport's own timeout (`ErrFetchyTimeout`), an invalid response and any other error are not retried, unless
- *   `shouldRetry` says so; an attempt that runs past `attemptTimeout` is.
- * - A 413 is retried only when the server names a wait.
- * - `retryAfterHeader` or `rateLimitResetHeader` can lengthen a wait; one above `maxRetryAfter` ends retries.
- * - A wait that would end after the call's timeout is not started: the call ends with the last response or error,
- *   not a `TimeoutError`. The check covers the waits only; an attempt itself can still run into the timeout.
- * - `attemptTimeout` bounds each attempt until its response headers.
- * - `shouldRetry` decides first, but cannot retry an aborted call, a body that can be read only once, past
- *   `maxAttempts` or the budget, after a server wait above `maxRetryAfter`, or into a wait past the call's timeout.
- *
- * The retries run inside one `intercept()`: an interceptor added after this one sees every attempt, numbered by
- * `request.attempt`; one added before it sees the call's outcome once.
+ * Carries out `@Retry()`: add it to every client that has an operation marked so. An interceptor added after it sees
+ * each attempt, and one added before it sees the call once.
  */
 export class RetryInterceptor implements Interceptor {
   /** An interceptor without a budget. */

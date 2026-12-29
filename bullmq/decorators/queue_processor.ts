@@ -5,21 +5,16 @@ import type { WorkerSettings } from '../config.js'
 import type { QueueRef } from '../contract.js'
 import { kProcessor } from '../symbols.js'
 
-/** Options for {@link QueueProcessor}. */
 export interface QueueProcessorOptions {
-  /**
-   * The worker's options, BullMQ's own, over the instance's `defaultWorkerOptions`. Its `connection`, which may be a
-   * container key, wins over the queue's and the instance's.
-   */
+  /** The worker's options, which win over the instance's `defaultWorkerOptions` and the queue's `connection`. */
   worker?: WorkerSettings
   /** Errors that fail a job for good, whatever attempts it has left. Added to the instance's `notRetryable`. */
   notRetryable?: Ctor<Error>[]
 }
 
 /**
- * Writes a processor's options from the application configuration. It runs at start-up, once per application whose
- * BullMQ instance registers the queue, on an empty object. Name the configuration's type on the second parameter: the
- * decorator does not know which application it runs in.
+ * Writes a processor's options from the application configuration, at start-up. Name the configuration's type on the
+ * second parameter: the decorator cannot infer it.
  */
 export type QueueProcessorConfigurer<C = unknown> = (
   options: QueueProcessorOptions,
@@ -27,20 +22,8 @@ export type QueueProcessorConfigurer<C = unknown> = (
 ) => void | undefined
 
 /**
- * Marks a class as what runs a queue's jobs: one worker, which calls the class's `@JobHandler` method for each job.
- *
- * Every job of the contract needs a handler and a queue takes one processor: a second one would take jobs the first
- * one knows. Split a large queue by injecting services into its processor.
- *
- * The class is a singleton unless `@Lifetime` says otherwise. With `@Lifetime(Scopes.TRANSIENT)` each job gets an
- * instance of its own, whose `onDestroy` runs once the job ends; a failing `onDestroy` is logged and never changes
- * the job's outcome. Its `@OnJobError` methods run on that instance, but each `@OnWorkerEvent` call builds and destroys
- * an instance of its own, so keep a class with event methods a singleton. With `@JobScoped()` each job gets one
- * instance, shared with every job-scoped component the job resolves and destroyed with them when the job ends. A
- * job-scoped processor cannot declare `@OnWorkerEvent` methods, which start-up refuses. An event method cannot rely on
- * a job: some events fire inside the job that causes them, others after it has ended or with no job at all, so a
- * job-scoped component an event method's instance injects may throw `ErrOutOfScope`. Start-up refuses every other
- * scope: a request-scoped processor has no request, and a refresh would destroy a processor under a running job.
+ * Marks a class that runs a queue's jobs, with one `@JobHandler` method for each job of the contract. It is a
+ * singleton, unless `@Lifetime(Scopes.TRANSIENT)` or `@JobScoped()` gives each job an instance of its own.
  *
  * @example
  * ```ts

@@ -52,6 +52,8 @@ await app.run()
 
 Register each contract with `queue(...)`. A processor whose queue is not registered fails start-up.
 
+`run()` starts the workers. An application only readied with `bootstrap()` can add jobs and runs none.
+
 ## Add a job
 
 ```ts
@@ -243,7 +245,7 @@ export class InvoiceProcessor {
 The processor and the repository get the same `UnitOfWork`. `@JobScoped()` is the short form of `@Lifetime(JobScope)`, and a
 binding made by hand takes `.lifetime(JobScope)`.
 
-`IJob()` injects the job being run. Resolving it outside a job throws `ErrOutOfScope`.
+`IJob()` injects the job being run. Resolving it, or a job-scoped component, outside a job throws `ErrOutOfScope`.
 
 - Read `job.data` in a method the handler calls, not in a constructor. The processor and what it injects are built before
   the job's data is [checked](#check-a-jobs-data), so a constructor sees the data as it was stored, and runs for a job the
@@ -251,6 +253,8 @@ binding made by hand takes `.lifetime(JobScope)`.
 - The `onDestroy` of what the job built runs when the job ends, last built first, before the job's result is recorded. An
   `onDestroy` that fails is logged, and the job keeps its outcome.
 - Each attempt of a retried job gets a scope of its own.
+- A job starts with an empty execution context: it does not see what the code that started the application stored in its
+  own.
 - A singleton cannot inject a job-scoped component directly: start-up fails. It takes one with `$i.provide(...)` and calls
   `.get()` inside the job.
 - A job-scoped processor cannot declare `@OnWorkerEvent` methods: start-up refuses it.
@@ -273,6 +277,7 @@ export const Media = queue('media', {
 ```
 
 - `add()` does not run the schema.
+- Name the job's result next to the schema's type: `job<typeof Resize, number>({ data: Resize })`.
 - Data the schema refuses fails the job with `ErrBullMQInvalidJobData`. It uses its attempts like any other failure, because
   a retry can reach a worker of a newer version, whose schema accepts the data. When no retry can help, fail the job at
   once with `b.notRetryable(ErrBullMQInvalidJobData)`.
@@ -308,6 +313,7 @@ async later(job: Job, error: ErrRateLimited, token?: string) {
 - The method of the nearest error class runs.
 - If it returns, the job fails with the original error. If it throws, that error replaces the original.
 - It cannot complete the job.
+- It also runs for a job the contract does not declare, and for data the schema refuses.
 
 To run code around every job, use `around`. The first one you add is the outermost:
 
@@ -387,6 +393,8 @@ export class EmailEvents {
 - `queueEvents` on `b.queue(...)` sets the options of every `QueueEvents` of the queue, the one `IQueueEvents(...)` gives
   included. A class's own options win.
 - To read a class's options from the configuration, pass a function instead of the object, as for `@QueueProcessor`.
+- The class is a singleton. `@Lifetime(Scopes.TRANSIENT)` gives each event an instance of its own, and any other lifetime
+  fails start-up.
 - An error in an event method is logged.
 
 ### Custom events
@@ -484,7 +492,9 @@ the instance that serves the queues.
 
 The producer uses the instance's connection, or [its own](#give-a-component-its-own-connection), and never a queue's.
 
-## Configure from the environment
+## Configure an instance
+
+`b.config(...)` takes the settings from a node of the application's configuration, or from an object written in code:
 
 ```ts
 BullMQ((b, { config }) => b.config(config.bullmq).queue(Emails))
@@ -594,6 +604,9 @@ BullMQ(b => b.connection({ host: 'localhost' }).telemetry(otel()).queue(Emails))
 
 Spans and metrics go to the SDK registered with the OpenTelemetry API, or to the `tracerProvider` and `meterProvider` passed
 to `otel(...)`. `.telemetry(key)` takes a BullMQ `Telemetry` bound in the container instead.
+
+A trace continues from the code that adds a job into its worker only when a context manager and a propagator are registered
+with the OpenTelemetry API, as `NodeSDK` does. The SDK may start after `otel()` is called.
 
 ## Test without a server
 

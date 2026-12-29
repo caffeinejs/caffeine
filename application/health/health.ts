@@ -2,7 +2,7 @@ import type { ApplicationAvailability } from './availability.js'
 import type { HealthGroup } from './indicator.js'
 import type { GroupOutcome, HealthRegistry, IndicatorOutcome } from './registry.js'
 
-/** One line of a probe's own state — boot, traffic, liveness — evaluated before any indicator runs. */
+/** One line of a probe's own state: boot, traffic or liveness. */
 export interface ProbeCheck {
   name: string
   ok: boolean
@@ -17,28 +17,13 @@ export interface ProbeResult {
 }
 
 export interface ProbeOptions {
-  /**
-   * Names of indicators to skip. A filtered result is never cached or shared, so every call that excludes runs its
-   * own evaluation against the dependencies.
-   */
+  /** Names of indicators to skip. A call that excludes any runs an evaluation of its own, never a cached one. */
   exclude?: readonly string[]
 }
 
 /**
- * The application's liveness, readiness and startup verdicts, from its {@link ApplicationAvailability} and the
- * `HealthIndicator`s bound in its container.
- *
- * Every application binds one, headless included, whether or not anything exposes it: `health()` from
- * `@caffeinejs/http` serves its HTTP probes from it, and anything else — a Watt readiness check, a custom route, a
- * test — gets the same instance, as `app.health` or injected, so all of them share one evaluation per group. Reach
- * it once `bootstrap()` has run.
- *
- * Readiness and startup stay failing until the application runs: `run()` is what marks it started and accepting.
- * An application its host serves calls `runHosted()` from `@caffeinejs/http` instead, with the same effect.
- *
- * No method rejects. An indicator that throws or overruns its budget is reported `down`. When the indicators cannot be
- * resolved, such as a request-scoped one outside a request, readiness fails, liveness and startup do not, and the cause
- * is logged.
+ * The application's liveness, readiness and startup verdicts. Readiness and startup fail until the application runs,
+ * and no method rejects.
  */
 export class ApplicationHealth {
   readonly #availability: ApplicationAvailability
@@ -49,14 +34,7 @@ export class ApplicationHealth {
     this.#registry = registry
   }
 
-  /**
-   * Liveness. Being able to answer is itself most of the answer: the event loop is turning and the process is not
-   * deadlocked, which is the entire question the orchestrator is asking. It fails only on an explicit
-   * `markBroken()` or on an indicator a user deliberately placed in the `liveness` group.
-   *
-   * Only the indicators of the `liveness` group are checked. A liveness probe that can fail because a database
-   * blinked converts a dependency outage into a restart storm.
-   */
+  /** Fails after `markBroken()`, and when a critical indicator of the `liveness` group is down. */
   async liveness(options: ProbeOptions = {}): Promise<ProbeResult> {
     const outcome = this.#livenessChecks().every(check => check.ok)
       ? await this.#evaluate('liveness', options)
@@ -67,8 +45,8 @@ export class ApplicationHealth {
   }
 
   /**
-   * Readiness. Fails while booting, while draining, and when a critical indicator is down. The state checks come
-   * first so a draining process answers without touching a single dependency.
+   * Fails while the application boots, drains or refuses traffic, and when a critical indicator of the `readiness`
+   * group is down.
    */
   async readiness(options: ProbeOptions = {}): Promise<ProbeResult> {
     const outcome = this.#readinessChecks().every(check => check.ok)
@@ -80,7 +58,7 @@ export class ApplicationHealth {
     return result(this.#readinessChecks(), outcome)
   }
 
-  /** Startup. Passes once boot completed, so a slow boot never gets the container killed mid-initialization. */
+  /** Fails until boot has completed, and when a critical indicator of the `startup` group is down. */
   async startup(options: ProbeOptions = {}): Promise<ProbeResult> {
     const availability = this.#availability
     const checks: ProbeCheck[] = [

@@ -1,7 +1,10 @@
+import { createApplication } from '@caffeinejs/application'
+import { CaffeineIoC } from '@caffeinejs/di'
 import { Millisecond, Second } from '@caffeinejs/std/duration'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { itNamesItsHolders } from '../../holder.testkit.js'
+import { DistributedLock } from '../../plugin.js'
 import { RedisLockBackend, type RedisLockClient } from './index.js'
 
 // Answers as a server would, and records what it was sent.
@@ -118,4 +121,19 @@ describe('RedisLockBackend', () => {
 
 describe('RedisLockBackend holder ids', () => {
   itNamesItsHolders(options => new RedisLockBackend(stubClient(), options))
+})
+
+describe('RedisLockBackend at start-up', () => {
+  // The server is asked at the first lock, so an application starts while it is away.
+  it('starts without sending the server anything', async () => {
+    const client = stubClient()
+    const app = createApplication({ container: new CaffeineIoC({ decorators: false }), logger: false }).install(
+      DistributedLock(d => d.backend(new RedisLockBackend(client))),
+    )
+
+    await app.bootstrap()
+    await app.close()
+
+    expect(client.eval).not.toHaveBeenCalled()
+  })
 })

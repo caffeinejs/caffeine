@@ -26,6 +26,7 @@ import {
   NetworkError,
   noopSerializer,
   ProtocolError,
+  ResponseError,
   stringDeserializer,
   stringSerializer,
   TimeoutError,
@@ -100,7 +101,7 @@ const consumeWith = async (
 }
 
 // The adapter's client and the library consumer it built, which the library announces as it creates it.
-function trackedConsumer() {
+function trackedConsumer(settings = config) {
   const created: Array<{ type: string; instance: unknown }> = []
   const collect = (event: unknown): void => {
     created.push(event as (typeof created)[number])
@@ -108,13 +109,13 @@ function trackedConsumer() {
   subscribe(instancesChannel.name, collect)
   let client: ReturnType<typeof defaultKafkaClients.createConsumer>
   try {
-    client = defaultKafkaClients.createConsumer(config, 'clients-test', 'default')
+    client = defaultKafkaClients.createConsumer(settings, 'clients-test', 'default')
   } finally {
     unsubscribe(instancesChannel.name, collect)
   }
   const consumers = created.filter(event => event.type === 'consumer')
   expect(consumers).toHaveLength(1)
-  return { client, consumer: consumers[0]!.instance as EventEmitter }
+  return { client, consumer: consumers[0]!.instance as EventEmitter & Pick<Consumer, 'assignments' | 'generationId'> }
 }
 
 describe('defaultKafkaClients consumer', () => {
@@ -279,6 +280,173 @@ describe('defaultKafkaClients consumer', () => {
     consumer.emit('consumer:group:rebalance', { groupId: 'clients-test' })
 
     expect(seen).toEqual([{ groupID: 'clients-test', detail: { generationId: 2, assignments } }])
+    return client.close(true)
+  })
+
+  const brokerAssigned = resolve({ consumer: { groupProtocol: 'consumer' } })
+  const gained = [{ topic: 't', partitions: [1] }]
+  const atEpoch = (epoch: number) => vi.spyOn(Consumer.prototype, 'memberEpoch', 'get').mockReturnValue(epoch)
+
+  it('reports a new assignment of the consumer protocol once, when the heartbeat that follows it starts', () => {
+    atEpoch(7)
+    const { client, consumer } = trackedConsumer(brokerAssigned)
+    const seen: unknown[] = []
+    client.on?.('assignments', payload => seen.push(payload))
+
+    consumer.assignments = gained
+    consumer.emit('consumer:heartbeat:start')
+    consumer.emit('consumer:heartbeat:start')
+
+    expect(seen).toEqual([{ groupID: 'clients-test', detail: { generationId: 7, assignments: gained } }])
+
+    consumer.assignments = []
+    consumer.emit('consumer:heartbeat:start')
+
+    expect(seen).toHaveLength(2)
+    expect(seen[1]).toEqual({ groupID: 'clients-test', detail: { generationId: 7, assignments: [] } })
+    return client.close(true)
+  })
+
+  it('reports nothing at the rebalance event of the consumer protocol, whose assignments are still the old ones', () => {
+    const { client, consumer } = trackedConsumer(brokerAssigned)
+    const seen: unknown[] = []
+    client.on?.('assignments', payload => seen.push(payload))
+
+    consumer.assignments = gained
+    consumer.emit('consumer:group:rebalance', { groupId: 'clients-test' })
+
+    expect(seen).toEqual([])
+    return client.close(true)
+  })
+
+  it('reports an assignment when the stream has its offsets, before it reads the partition', async () => {
+    atEpoch(7)
+    const stream = new EventEmitter()
+    vi.spyOn(Consumer.prototype, 'consume').mockImplementation(((
+      _options: unknown,
+      callback: (error: null, stream: object) => void,
+    ) => callback(null, stream)) as never)
+    const { client, consumer } = trackedConsumer(brokerAssigned)
+    const seen: unknown[] = []
+
+    try {
+      client.on?.('assignments', payload => seen.push(payload))
+      await client.consume({ topics: ['t'], fallbackMode: 'earliest' })
+      consumer.assignments = gained
+      stream.emit('offsets')
+      // What the library stamps on the first record it reads next.
+      expect(consumer.generationId).toBe(7)
+    } finally {
+      await client.close(true)
+    }
+
+    expect(seen).toEqual([{ groupID: 'clients-test', detail: { generationId: 7, assignments: gained } }])
+  })
+
+  it('has the library stamp the records of the consumer protocol with the member epoch', () => {
+    const epoch = atEpoch(7)
+    const { client, consumer } = trackedConsumer(brokerAssigned)
+    const seen: unknown[] = []
+    client.on?.('assignments', payload => seen.push(payload))
+
+    consumer.assignments = gained
+    consumer.emit('consumer:heartbeat:start')
+
+    expect(consumer.generationId).toBe(7)
+
+    epoch.mockReturnValue(8)
+    consumer.emit('consumer:heartbeat:start')
+
+    expect(consumer.generationId).toBe(8)
+    expect(seen).toHaveLength(1)
+    return client.close(true)
+  })
+
+  it.each(['UNKNOWN_MEMBER_ID', 'FENCED_INSTANCE_ID'])(
+    'reports a consumer-protocol member the broker refuses with %s as lost',
+    id => {
+      const { client, consumer } = trackedConsumer(brokerAssigned)
+      const seen: Array<{ groupID: string; error?: unknown }> = []
+      client.on?.('lost', payload => seen.push(payload))
+      const error = new ProtocolError(id)
+
+      consumer.emit('consumer:heartbeat:error', { error })
+      // The library joins again by itself from this one.
+      consumer.emit('consumer:heartbeat:error', { error: new ProtocolError('FENCED_MEMBER_EPOCH') })
+
+      expect(seen).toHaveLength(1)
+      expect(seen[0]!.groupID).toBe('clients-test')
+      expect(seen[0]!.error).toBe(error)
+      return client.close(true)
+    },
+  )
+
+  it.each([
+    ['UNKNOWN_MEMBER_ID', 25],
+    ['FENCED_INSTANCE_ID', 82],
+  ])('finds %s inside the response error of a refused heartbeat', (_id, code) => {
+    const { client, consumer } = trackedConsumer(brokerAssigned)
+    const seen: Array<{ groupID: string; error?: unknown }> = []
+    client.on?.('lost', payload => seen.push(payload))
+    const error = new ResponseError(68, 1, { '/': [code, null] }, { errorCode: code })
+
+    consumer.emit('consumer:heartbeat:error', { error })
+
+    expect(seen).toHaveLength(1)
+    expect(seen[0]!.error).toBe(error)
+    return client.close(true)
+  })
+
+  it('leaves a heartbeat that failed on the network to the library', () => {
+    const { client, consumer } = trackedConsumer(brokerAssigned)
+    const seen: unknown[] = []
+    client.on?.('lost', payload => seen.push(payload))
+
+    consumer.emit('consumer:heartbeat:error', { error: new MultipleErrors('failed', [new NetworkError('reset')]) })
+    consumer.emit('consumer:heartbeat:error', { error: new Error('of the application') })
+
+    expect(seen).toEqual([])
+    return client.close(true)
+  })
+
+  it('reports a partition the consumer protocol takes away and gives back, at the epoch it came back in', () => {
+    const epoch = atEpoch(0)
+    const { client, consumer } = trackedConsumer(brokerAssigned)
+    const seen: unknown[] = []
+    client.on?.('assignments', payload => seen.push(payload.detail))
+
+    // The heartbeat that joins the group: nothing is known of its assignment yet.
+    consumer.emit('consumer:heartbeat:start')
+    expect(seen).toEqual([])
+
+    for (const [memberEpoch, assignments] of [
+      [5, gained],
+      [0, []],
+      [7, [{ topic: 't', partitions: [1] }]],
+    ] as const) {
+      epoch.mockReturnValue(memberEpoch)
+      consumer.assignments = assignments as unknown as Consumer['assignments']
+      consumer.emit('consumer:heartbeat:start')
+    }
+
+    expect(seen).toEqual([
+      { generationId: 5, assignments: gained },
+      { generationId: 0, assignments: [] },
+      { generationId: 7, assignments: gained },
+    ])
+    expect(consumer.generationId).toBe(7)
+    return client.close(true)
+  })
+
+  it('leaves a refused heartbeat to the library with the classic protocol', () => {
+    const { client, consumer } = trackedConsumer()
+    const seen: unknown[] = []
+    client.on?.('lost', payload => seen.push(payload))
+
+    consumer.emit('consumer:heartbeat:error', { error: new ProtocolError('UNKNOWN_MEMBER_ID') })
+    consumer.emit('consumer:heartbeat:error', { error: new ProtocolError('FENCED_INSTANCE_ID') })
+
+    expect(seen).toEqual([])
     return client.close(true)
   })
 
@@ -801,6 +969,8 @@ describe('client options', () => {
       'protocolsMetadata',
       'assignmentUserData',
       'groupLostRejoinDelay',
+      'groupProtocol',
+      'groupRemoteAssignor',
     ]) {
       expect(Object.keys(producer)).not.toContain(key)
       expect(Object.keys(consumer)).not.toContain(key)
@@ -881,6 +1051,36 @@ describe('client options', () => {
     expect(consumerOptions(tuned, 'g')).toMatchObject({ clientRack: 'rack-1', checkCrcs: true })
     expect(Object.keys(producerOptions(tuned))).not.toContain('clientRack')
     expect(Object.keys(producerOptions(tuned))).not.toContain('checkCrcs')
+  })
+
+  it('hands a consumer its group protocol and remote assignor, and the producer neither', () => {
+    const tuned = resolve({ consumer: { groupProtocol: 'consumer', groupRemoteAssignor: 'range' } })
+
+    expect(consumerOptions(tuned, 'g')).toMatchObject({ groupProtocol: 'consumer', groupRemoteAssignor: 'range' })
+    expect(Object.keys(producerOptions(tuned))).not.toContain('groupProtocol')
+    expect(Object.keys(producerOptions(tuned))).not.toContain('groupRemoteAssignor')
+  })
+
+  it('creates a consumer of the consumer protocol in strict mode', async () => {
+    const strict = resolve({
+      client: { strict: true },
+      consumer: { groupProtocol: 'consumer', groupRemoteAssignor: 'range' },
+    })
+
+    const { client, consumer } = trackedConsumer(strict)
+
+    expect((consumer as Consumer)[kOptions]).toMatchObject({
+      strict: true,
+      groupProtocol: 'consumer',
+      groupRemoteAssignor: 'range',
+    })
+    await client.close(true)
+  })
+
+  it('refuses a group protocol the library does not have', () => {
+    const unknown = resolve({ consumer: { groupProtocol: 'next' as never } })
+
+    expect(() => defaultKafkaClients.createConsumer(unknown, 'g', 'default')).toThrow(UserError)
   })
 
   it.each(['kafka.internal', false])('hands every client the TLS server name %s', tlsServerName => {
@@ -1364,6 +1564,23 @@ describe('sendFailure', () => {
     ['any other error', new UserError('cannot write secret-value'), 'the producer rejected the records'],
   ])('names %s without its message', (_case, error, expected) => {
     expect(sendFailure(error)).toBe(expected)
+  })
+
+  it('does not blame an unreachable broker for a connection that could not authenticate', () => {
+    const cause = new AuthenticationError('The broker refused the token.')
+    const refused = new NetworkError('Connection to 127.0.0.1:9092 failed.', { cause })
+
+    expect(sendFailure(refused)).toBe('the client could not authenticate')
+  })
+
+  it("names the broker's error for credentials it refused", () => {
+    const cause = new AuthenticationError('SASL authentication failed.', {
+      cause: new ProtocolError('SASL_AUTHENTICATION_FAILED'),
+    })
+
+    expect(sendFailure(new NetworkError('Connection to 127.0.0.1:9092 failed.', { cause }))).toBe(
+      'SASL_AUTHENTICATION_FAILED',
+    )
   })
 
   it('names the schema that could not be read, not the broker, whatever the registry failure was', () => {

@@ -8,8 +8,7 @@ import { PolicyBuilder } from './policy_builder.js'
 import { AuthzRouteService } from './route_service.js'
 
 /**
- * How a policy is evaluated, as opposed to what it decides. Most requirements answer at once, so an evaluation is a
- * promise only from the first requirement that has to wait, and it stops at the first one that is not met either way.
+ * How a policy is evaluated: up to the first requirement that is not met, and as a promise only when one has to wait.
  */
 
 const ctx = {} as IContext

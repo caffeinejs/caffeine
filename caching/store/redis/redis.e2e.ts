@@ -5,16 +5,8 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { CaffeineIoC } from '@caffeinejs/di'
 import { Router, createWebApplication } from '@caffeinejs/http'
 /**
- * The Redis stores of the HTTP cache against real servers: Redis and Valkey, each as one server and as a cluster. The
- * cluster rows are what prove the store never names keys from two slots — a one-node cluster still answers CROSSSLOT.
- *
- *   make redis-up && npx vitest run --config test/e2e/vitest.config.ts redis.e2e
- *
- * Under Bun (`npm run test:e2e:bun`) it is `BunRedisHTTPCacheStore`, whose client knows no cluster, and elsewhere
- * `RedisHTTPCacheStore`.
- *
- * It lives beside the store, not under `test/e2e`, so it can run the contract every `HTTPCacheStore` passes; the
- * e2e Vitest project picks up every `*.e2e.ts` in the repository.
+ * The Redis stores of the HTTP cache against real servers, run with `make redis-up && npx vitest run --config
+ * test/e2e/vitest.config.ts redis.e2e`: `BunRedisHTTPCacheStore` under Bun, `RedisHTTPCacheStore` elsewhere.
  */
 import { Second } from '@caffeinejs/std/duration'
 import { createClient, createCluster } from '@redis/client'

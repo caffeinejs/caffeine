@@ -2,6 +2,15 @@
 # reaches every process in the terminal's group, npm forwards it a second time, and a second signal is an order to
 # exit at once, so the application's graceful shutdown never runs.
 
+# $(call example_port,NAME,DEFAULT): the host port that CAFFEINE_EXAMPLES_NAME_PORT sets, or else the default with
+# CAFFEINE_EXAMPLES_PORT_PREFIX before it. The compose files work out the same port. `.env.example` lists the variables.
+example_port = $(or $(CAFFEINE_EXAMPLES_$(1)_PORT),$(CAFFEINE_EXAMPLES_PORT_PREFIX)$(2))
+
+# The ports a config/application.yaml reads, which its target below resolves. `override`, since a port given on make's
+# command line, an empty one included, beats a plain assignment. Exported here: make takes no `override export` in one.
+export CAFFEINE_EXAMPLES_PETSTORE_PORT CAFFEINE_EXAMPLES_PETSTORE_DEVTOOLS_PORT CAFFEINE_EXAMPLES_PETSTORE_COLLECTOR_PORT
+export CAFFEINE_EXAMPLES_AD_EXCHANGE_PORT CAFFEINE_EXAMPLES_AD_EXCHANGE_COLLECTOR_PORT
+
 .PHONY: examples-readme
 examples-readme: ## generate the examples README table of contents
 	@node tools/generate-examples-readme.mjs
@@ -14,7 +23,10 @@ example\:devtools:
 .PHONY: example\:petstore
 # A target-specific export, not a recipe line: make 3.81 (the macOS system make) ignores .ONESHELL, so an
 # `export` written in the recipe dies with the line's own shell and never reaches npm.
-example\:petstore: export DATABASE_URL ?= postgresql://petstore:petstore@localhost:5432/petstore?schema=public
+example\:petstore: export DATABASE_URL ?= postgresql://petstore:petstore@localhost:$(call example_port,PETSTORE_POSTGRES,5432)/petstore?schema=public
+example\:petstore: override CAFFEINE_EXAMPLES_PETSTORE_PORT := $(call example_port,PETSTORE,9999)
+example\:petstore: override CAFFEINE_EXAMPLES_PETSTORE_DEVTOOLS_PORT := $(call example_port,PETSTORE_DEVTOOLS,9090)
+example\:petstore: override CAFFEINE_EXAMPLES_PETSTORE_COLLECTOR_PORT := $(call example_port,PETSTORE_COLLECTOR,4318)
 # config/application-telemetry.yaml: telemetry on, to the collector started below.
 example\:petstore: export CAFFEINE_PROFILES ?= telemetry
 # Not a prerequisite: make 3.81 keeps the backslash in a prerequisite name, so `build\:cli` there names a target
@@ -30,24 +42,29 @@ example\:petstore: ## run the petstore example (Postgres, Prometheus, Tempo, Gra
 	@npm run build -w @caffeinejs/example-petstore
 	@npm run db:migrate -w @caffeinejs/example-petstore
 	@npm run db:seed -w @caffeinejs/example-petstore
-# Right before the app starts, so the build output does not push it out of sight. The ports are the ones
-# config/application.yaml and docker-compose.yml set.
+# Right before the app starts, so the build output does not push it out of sight.
 	@printf '\n'
-	@printf '%-16s %s\n' 'Petstore' 'http://localhost:9999' 'API docs' 'http://localhost:9999/docs' \
-		'Devtools' 'http://127.0.0.1:9090/devtools (UI: make example:petstore-devtools)' \
-		'Grafana' 'http://localhost:3001' 'Prometheus' 'http://localhost:9092' \
-		'OTel Collector' 'http://localhost:4318 (OTLP over HTTP)' 'Postgres' 'localhost:5432'
+	@printf '%-16s %s\n' 'Petstore' 'http://localhost:$(call example_port,PETSTORE,9999)' 'API docs' 'http://localhost:$(call example_port,PETSTORE,9999)/docs' \
+		'Devtools' 'http://127.0.0.1:$(call example_port,PETSTORE_DEVTOOLS,9090)/devtools (UI: make example:petstore-devtools)' \
+		'Grafana' 'http://localhost:$(call example_port,PETSTORE_GRAFANA,3001)' 'Prometheus' 'http://localhost:$(call example_port,PETSTORE_PROMETHEUS,9092)' \
+		'OTel Collector' 'http://localhost:$(call example_port,PETSTORE_COLLECTOR,4318) (OTLP over HTTP)' 'Postgres' 'localhost:$(call example_port,PETSTORE_POSTGRES,5432)'
 	@printf '\n'
 	@cd examples/03-petstore && ../../node_modules/.bin/tsx src/main.ts
 
 .PHONY: example\:petstore-devtools
 # The devtools the petstore serves on its own port; the UI's variables are read as the environment sets them.
-example\:petstore-devtools: export CAFFEINE_DEVTOOLS_TARGET__URL ?= http://127.0.0.1:9090/devtools
+example\:petstore-devtools: export CAFFEINE_DEVTOOLS_TARGET__URL ?= http://127.0.0.1:$(call example_port,PETSTORE_DEVTOOLS,9090)/devtools
+example\:petstore-devtools: export CAFFEINE_DEVTOOLS_SERVER__PORT ?= $(call example_port,PETSTORE_DEVTOOLS_UI,9091)
 example\:petstore-devtools: ## run the devtools UI for a running petstore example (UI at http://127.0.0.1:9091)
 	@npm run build
+	@npm run build:static -w @caffeinejs/devtools-ui
 	@node devtools-ui/dist/main.js
 
 .PHONY: example\:spa-dashboard
+# Only when a variable moves it: an exported port wins over the SPA_SERVER__PORT of the example's own .env.
+ifneq ($(CAFFEINE_EXAMPLES_SPA_DASHBOARD_PORT)$(CAFFEINE_EXAMPLES_PORT_PREFIX),)
+example\:spa-dashboard: export SPA_SERVER__PORT ?= $(call example_port,SPA_DASHBOARD,9010)
+endif
 # Not a prerequisite: make 3.81 keeps the backslash in a prerequisite name, so `build\:cli` there names a target
 # that does not exist and the CLI is never built; `$(MAKE)` resolves the name the way the command line does.
 example\:spa-dashboard: ## run the SPA dashboard example (app on host at http://127.0.0.1:9010)
@@ -65,6 +82,9 @@ example\:watt: ## run the Watt example (entrypoint at http://127.0.0.1:3042/shop
 .PHONY: example\:ad-exchange
 # config/application-telemetry.yaml: telemetry on, to the collector started below.
 example\:ad-exchange: export CAFFEINE_PROFILES ?= telemetry
+# The DSPs of config/application.yaml take the prefix itself.
+example\:ad-exchange: override CAFFEINE_EXAMPLES_AD_EXCHANGE_PORT := $(call example_port,AD_EXCHANGE,9500)
+example\:ad-exchange: override CAFFEINE_EXAMPLES_AD_EXCHANGE_COLLECTOR_PORT := $(call example_port,AD_EXCHANGE_COLLECTOR,9503)
 example\:ad-exchange: ## run the ad exchange example (8 VLatte DSPs, Prometheus, Tempo, Grafana in Docker; exchange on host at http://127.0.0.1:9500)
 	@docker compose -f examples/06-ad-exchange/docker-compose.yml up -d --wait --wait-timeout 60 \
 		dsp-alpha dsp-bravo dsp-charlie dsp-delta dsp-echo dsp-dead dsp-slow dsp-flaky \
@@ -73,19 +93,20 @@ example\:ad-exchange: ## run the ad exchange example (8 VLatte DSPs, Prometheus,
 		exit 1; \
 	}
 	@npm run build
-# The ports are the ones config/application.yaml and docker-compose.yml set.
 	@printf '\n'
-	@printf '%-16s %s\n' 'Ad exchange' 'http://127.0.0.1:9500' 'Grafana' 'http://localhost:9501' \
-		'Prometheus' 'http://localhost:9502' 'OTel Collector' 'http://localhost:9503 (OTLP over HTTP)' \
+	@printf '%-16s %s\n' 'Ad exchange' 'http://127.0.0.1:$(call example_port,AD_EXCHANGE,9500)' 'Grafana' 'http://localhost:$(call example_port,AD_EXCHANGE_GRAFANA,9501)' \
+		'Prometheus' 'http://localhost:$(call example_port,AD_EXCHANGE_PROMETHEUS,9502)' 'OTel Collector' 'http://localhost:$(call example_port,AD_EXCHANGE_COLLECTOR,9503) (OTLP over HTTP)' \
 		'Load test' 'make example:ad-exchange-load' 'Traffic' 'make example:ad-exchange-traffic'
 	@printf '\n'
 	@cd examples/06-ad-exchange && ../../node_modules/.bin/tsx src/main.ts
 
 .PHONY: example\:ad-exchange-load
+example\:ad-exchange-load: export LOAD_URL ?= http://127.0.0.1:$(call example_port,AD_EXCHANGE,9500)
 example\:ad-exchange-load: ## load test a running ad exchange example (fails when p99 or the fill rate miss their budget)
 	@node_modules/.bin/tsx examples/06-ad-exchange/load/load.ts
 
 .PHONY: example\:ad-exchange-traffic
+example\:ad-exchange-traffic: export LOAD_URL ?= http://127.0.0.1:$(call example_port,AD_EXCHANGE,9500)
 example\:ad-exchange-traffic: ## send a running ad exchange example steady traffic with bursts, until Ctrl+C
 	@node_modules/.bin/tsx examples/06-ad-exchange/load/traffic.ts
 

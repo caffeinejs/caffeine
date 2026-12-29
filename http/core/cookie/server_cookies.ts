@@ -2,7 +2,6 @@ import { isValidKey, type Container } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 
 import type { UnsignedCookie } from '../../request.js'
-import { callInside, inside } from '../lifecycle/lifecycle.js'
 import { ErrCookieConfiguration, ErrCookiesDisabled, ErrCookieTooLate } from './errors.js'
 import type { CookiePluginOptions } from './keys.js'
 import type { CookieSerializeOptions } from './options.js'
@@ -28,7 +27,7 @@ import {
 export const kPendingCookies = Symbol('caffeine.http.cookies.pending')
 export const kCookieFlush = Symbol('caffeine.http.cookies.flush')
 
-/** Where one response's cookies stand. `failed`: signing failed, and the batch went with that response. */
+/** Where one response's cookies stand; `failed` when they could not be signed and were dropped. */
 export type CookieFlushState = 'open' | 'done' | 'failed'
 
 export interface PendingCookie {
@@ -47,7 +46,7 @@ export interface CookieJar {
   [kCookieFlush]: CookieFlushState
 }
 
-/** Writes `Set-Cookie` lines on `jar`'s response, after any it already carries. Never handed an empty list. */
+/** Writes `Set-Cookie` lines, never an empty list, on `jar`'s response, after any it already carries. */
 export type CookieWriter<J extends CookieJar> = (jar: J, lines: readonly string[]) => void
 
 /** The signer a server settled on as it started, and what it knows of it. */
@@ -100,8 +99,7 @@ export class ServerCookies<J extends CookieJar> {
   }
 
   /**
-   * What verifying `signed` found: with `secret` when one is given, otherwise with the server's signer. A value that
-   * does not verify is a result, never a rejection.
+   * What verifying `signed` found, with `secret` or else the server's signer; a value that does not verify is a result.
    *
    * @throws ErrCookieConfiguration when there is nothing to verify with.
    */
@@ -200,10 +198,7 @@ export class ServerCookies<J extends CookieJar> {
     pendingOf(jar).set(prepared.key, { op, prepared, value, line: undefined })
   }
 
-  /**
-   * Writes what `jar` queued, signing first what has to be, and marks it `done`. Synchronous unless something is
-   * signed. A rejection leaves the jar `failed`, its batch dropped.
-   */
+  /** Signs and writes what `jar` queued; a rejection leaves the jar `failed`. */
   flush(jar: J): void | Promise<void> {
     // An earlier pass wrote them: the error response a failure in a later hook sends, say.
     if (jar[kCookieFlush] === 'done') {
@@ -223,7 +218,7 @@ export class ServerCookies<J extends CookieJar> {
       return
     }
 
-    return this.#sign(jar, pending).then(
+    return this.#sign(pending).then(
       () => this.#writePending(jar, pending),
       (err: unknown) => {
         // The batch goes with the response it was for. A cookie the error handler sets is queued afresh and
@@ -243,8 +238,7 @@ export class ServerCookies<J extends CookieJar> {
   }
 
   // Until none is left unsigned: a cookie queued while these were signing is signed by the next round.
-  // `jar` is the request's context: the signer and `encode` may be the application's, and are called inside its request.
-  async #sign(jar: J, pending: Map<string, PendingCookie>): Promise<void> {
+  async #sign(pending: Map<string, PendingCookie>): Promise<void> {
     const unsigned = [...pending.values()].filter(cookie => cookie.line === undefined)
     if (unsigned.length === 0) {
       return
@@ -252,12 +246,12 @@ export class ServerCookies<J extends CookieJar> {
 
     await Promise.all(
       unsigned.map(async cookie => {
-        const signed = await callInside(jar, () => this.#signer.sign(cookie.value, cookie.prepared.secret))
-        cookie.line = inside(jar, () => serializeCookie(cookie.op, cookie.prepared, signed))
+        const signed = await this.#signer.sign(cookie.value, cookie.prepared.secret)
+        cookie.line = serializeCookie(cookie.op, cookie.prepared, signed)
       }),
     )
 
-    return this.#sign(jar, pending)
+    return this.#sign(pending)
   }
 
   #writePending(jar: J, pending: Map<string, PendingCookie>): void {

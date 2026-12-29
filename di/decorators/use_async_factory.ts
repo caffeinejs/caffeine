@@ -9,19 +9,12 @@ import { Ctor } from '../types.js'
 import { extendInjectableAttributes } from './registrar/index.js'
 
 /**
- * Replaces the constructor with an async factory function. The container awaits the result, after every async binding
- * its injections reach.
- * Note that async provided bindings can only be singleton or refresh scoped.
+ * Builds the component with an async factory instead of the constructor, and `init()` awaits it. The component has to
+ * be singleton or refresh scoped.
  *
- * Without `injections` the factory is handed a {@link FactoryContext}, which resolves nothing; with them, one argument
- * per injection, in order, typed from the list. They replace the constructor's injections, whichever side of
- * `@Injectable` it is written on.
- *
- * @param factory - Async factory function returning a promise of the instance.
- * @param injections - One injection per parameter, in order: one for each parameter the function counts is
- *   required, and a parameter with a default may take one too.
- * @throws {@link ErrInvalidDecorator} when `injections` has fewer entries than the factory has parameters, before any
- * decorator of the class applies.
+ * @param injections - One per factory parameter, in order, in place of the constructor's. A parameter with a default
+ *   may go without.
+ * @throws {@link ErrInvalidDecorator} when `injections` has fewer entries than the factory has parameters.
  *
  * @example
  * ```ts

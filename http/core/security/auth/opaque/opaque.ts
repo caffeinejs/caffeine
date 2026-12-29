@@ -2,7 +2,6 @@ import type { Provider } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 
 import type { IContext } from '../../../../context.js'
-import { callInside, tryInside } from '../../../lifecycle/lifecycle.js'
 import { parseAuthorizationHeader } from '../authorization_header.js'
 import { ErrAuthConfiguration } from '../errors.js'
 import { BaseAuthenticationHandler } from '../handler.js'
@@ -20,10 +19,7 @@ export class OpaqueTokenAuthenticationHandler extends BaseAuthenticationHandler<
 
   #store!: Provider<OpaqueTokenStore>
 
-  /**
-   * @throws ErrAuthConfiguration when `options.scheme` is not an RFC 9110 token. It goes out as it is in every
-   * challenge, and a header holding a space or a line break is one the server refuses to send.
-   */
+  /** @throws ErrAuthConfiguration when `options.scheme` is not an RFC 9110 token. */
   constructor(name: string, options: OpaqueTokenAuthenticationOptions) {
     super(options)
     this.#name = name
@@ -40,10 +36,7 @@ export class OpaqueTokenAuthenticationHandler extends BaseAuthenticationHandler<
     }
   }
 
-  /**
-   * Called by the authentication feature as the container starts. The store is read from the provider when a request
-   * needs it.
-   */
+  /** Gives the scheme the store it validates tokens with. */
   setStore(store: Provider<OpaqueTokenStore>): void {
     this.#store = store
   }
@@ -54,26 +47,30 @@ export class OpaqueTokenAuthenticationHandler extends BaseAuthenticationHandler<
       return AuthenticateResult.none()
     }
 
-    // On its own: a store that cannot be resolved is a wiring error, not a refused token.
+    // Outside the `try`: a store that cannot be resolved is a wiring error, not a refused token.
     const store = this.#store.get()
 
-    const validated = await tryInside(ctx, () => store.validate(token, ctx))
-    if ('value' in validated && validated.value) {
-      return AuthenticateResult.success(new AuthenticationTicket(validated.value, this.#name))
+    let failure: Error
+    try {
+      const principal = await store.validate(token, ctx)
+      if (principal) {
+        return AuthenticateResult.success(new AuthenticationTicket(principal, this.#name))
+      }
+
+      failure = new Error('Invalid token')
+    } catch (e) {
+      failure = e as Error
     }
 
-    const failure = 'failure' in validated ? validated.failure : new Error('Invalid token')
-    await callInside(ctx, () => this.options.onFail?.(ctx, failure))
+    // Outside the `try`, so a hook that throws is not handed its own error to be called a second time with.
+    await this.options.onFail?.(ctx, failure)
 
     return AuthenticateResult.fail(failure)
   }
 
   /**
-   * Answers 401 with the scheme's challenge, and the realm when one is configured.
-   *
-   * Under the `Bearer` keyword a token that was presented and refused is named as such, `error="invalid_token"`
-   * (RFC 6750 §3), so a client can tell a token that is no good any more from having sent none. Another keyword
-   * has no registered parameter to say it with.
+   * Answers 401 with the scheme's challenge. Under the `Bearer` keyword, it says `invalid_token` when a token was
+   * presented and refused.
    */
   override async challenge(
     ctx: IContext,
@@ -81,7 +78,7 @@ export class OpaqueTokenAuthenticationHandler extends BaseAuthenticationHandler<
     previous?: AuthenticateResult,
   ): Promise<void> {
     if (this.options.onChallenge) {
-      return callInside(ctx, () => this.options.onChallenge!(ctx))
+      return this.options.onChallenge(ctx)
     }
 
     const error = this.#isBearer && previous?.error !== undefined ? 'invalid_token' : undefined
@@ -94,7 +91,7 @@ export class OpaqueTokenAuthenticationHandler extends BaseAuthenticationHandler<
   /** Answers 403, under the `Bearer` keyword with RFC 6750 §3.1 `insufficient_scope`: a good token, not enough. */
   override async forbid(ctx: IContext): Promise<void> {
     if (this.options.onForbid) {
-      return callInside(ctx, () => this.options.onForbid!(ctx))
+      return this.options.onForbid(ctx)
     }
 
     ctx.status(403)

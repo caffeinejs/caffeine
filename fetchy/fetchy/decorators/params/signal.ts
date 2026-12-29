@@ -1,9 +1,6 @@
 import type { APIParameterSpec } from './api_parameter_spec.js'
 
-/**
- * Binds an `AbortSignal` argument, used to cancel the outgoing request. It combines with the operation's timeout:
- * whichever aborts first ends the call, with its reason.
- */
+/** Binds an `AbortSignal` argument, which cancels the call beside its timeout. */
 export function Signal(): APIParameterSpec {
   return {
     apply({ spec, index }) {

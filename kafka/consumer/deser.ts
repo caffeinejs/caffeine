@@ -1,9 +1,6 @@
 import type { KafkaDeserializers, KafkaMessage } from '../config.js'
 
-/**
- * Marks the sentinel a wrapped deserializer returns when the real deserializer throws, so a deserialization
- * failure travels on the record itself (as `message.value`/`message.key`) — no offset-keyed side channel.
- */
+/** Marks the value a wrapped deserializer returns in place of a key or value it could not read. */
 export const kDeserError = Symbol('@caffeinejs/kafka:deser-error')
 
 /** A captured deserialization failure, carried on the record via the {@link kDeserError} sentinel. */
@@ -27,8 +24,8 @@ const kKey = Symbol('@caffeinejs/kafka:raw-key')
 const kFailed = Symbol('@caffeinejs/kafka:failed')
 
 /**
- * What the wrapped deserializers kept of a record: `captured` tells whether the bytes were kept (copies, so no fetch
- * buffer stays pinned); `orderKey` is the key as `latin1`, the key the engine orders the records of a partition by.
+ * What the wrapped deserializers kept of a record: copies of its bytes when `captured`, and `orderKey`, which orders
+ * the records of a partition.
  */
 export interface RawRecord {
   captured: boolean
@@ -77,9 +74,8 @@ function wrap(inner: RawDeserializer | undefined, payloadType: DeserError['paylo
 }
 
 /**
- * Wraps the key and value deserializers so failures are caught and surfaced as a sentinel on the record, and the
- * record's raw bytes are kept on its `metadata` under {@link kRaw}: the key and value when `keepBytes`, else only the
- * order key. A record of a topic `sources` maps (a retry topic) is deserialized as a record of the mapped topic.
+ * Wraps the deserializers so that a failure travels on the record, the record keeps its bytes when `keepBytes`, and a
+ * record of a topic in `sources` is read as one of the topic it maps to.
  */
 export function wrapDeserializers(
   deserializers: KafkaDeserializers,

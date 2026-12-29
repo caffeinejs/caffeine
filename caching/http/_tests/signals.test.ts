@@ -22,7 +22,7 @@ import {
 } from '../index.js'
 import { WatchedStore, turn, whenAborted } from '../latch.testkit.js'
 
-/** Keeps every call with the signal it was handed. `hang` makes a call settle only through that signal. */
+/** Keeps every call with the signal it was handed; `hang` makes a call settle only through that signal. */
 class RecordingStore implements HTTPCacheStore {
   readonly inner = new MemoryHTTPCacheStore()
   readonly calls: { verb: 'get' | 'put' | 'evict'; signal: AbortSignal | undefined }[] = []
@@ -55,10 +55,7 @@ class RecordingStore implements HTTPCacheStore {
   }
 }
 
-/**
- * On a plugin given its dependencies, with an observer of failures alone, so what is checked is the hooks' own doing:
- * which signal each store call is handed, and what the cache reports when one aborts.
- */
+/** Which signal each store call is handed, and what the cache reports when one aborts. */
 describe('the signal a store call carries', () => {
   let close: (() => Promise<unknown>) | undefined
 

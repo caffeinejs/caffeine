@@ -32,12 +32,7 @@ import {
 import { adapter } from '../../../../platform/adapter.testkit.js'
 import type { AuthConfig } from '../config.js'
 
-/**
- * Options that reach a scheme from the configuration tree and from nowhere else in these tests.
- *
- * Each is observed doing what it says, not merely arriving: a key wired to the wrong setter validates, applies,
- * and leaves the deployment running on a default its operator believes was changed.
- */
+/** Options these tests set in the configuration tree alone, each observed doing what it says. */
 
 // What the builder does with a value, not whether the value validates: the block is carried through as written.
 const schema = $t.Object({ auth: $t.Unsafe<AuthConfig>($t.Record($t.String(), $t.Unknown(), { default: {} })) })
@@ -240,11 +235,7 @@ describe('authentication options set from the tree', () => {
     })
   })
 
-  /**
-   * A deployment names its provider in the tree because the provider differs per environment. The wrong
-   * `client_id` runs the flow under a registration that is not this application's, and the wrong `redirect_uri`
-   * has the authorization code delivered to a URL it does not serve.
-   */
+  /** A provider named in the configuration tree gets the `client_id` and the `redirect_uri` the tree carries. */
   describe('an OpenID Connect provider the tree names', () => {
     const DISCOVERY_URL = 'https://provider.test/.well-known/openid-configuration'
     const ISSUER = 'https://provider.test'

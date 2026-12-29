@@ -5,11 +5,8 @@ import { Graphviz } from '@hpcc-js/wasm-graphviz'
 /** Graphviz, loaded once, on the first graph drawn. */
 let graphviz: Promise<Graphviz> | undefined
 
-/**
- * How the UI draws every graph: no page behind it, and Helvetica, a face Graphviz has the metrics of, so the boxes it
- * sizes fit the text the browser sets. Graphviz measures any name it does not know, a list of faces included, as
- * Times. The stylesheet colours the rest by the theme.
- */
+// Helvetica alone, a face Graphviz has the metrics of, so the boxes fit the text: it measures any name it does not
+// know, a list of faces included, as Times.
 const LOOK = [
   'graph [bgcolor=transparent, pad=0.25, nodesep=0.3, ranksep=0.6]',
   'node [fontname=Helvetica, fontsize=12, margin="0.16,0.08"]',
@@ -19,13 +16,11 @@ const LOOK = [
 /**
  * Draws the dependency graph as an SVG document fragment, ready to place in a page.
  *
- * The DOT is written here, from the nodes and edges the devtools answered, never taken from them: Graphviz honours a
- * node's `URL`, so DOT another process wrote could put a link of its choosing in the page. Graphviz escapes every
- * label it draws.
- *
  * @param keep - The ids of the bindings to draw, and the edges between them; every binding when absent.
  */
 export async function drawGraph(graph: DependencyGraph, keep?: ReadonlySet<number>): Promise<string> {
+  // Written here, never taken from the devtools: Graphviz honours a node's `URL`, so DOT another process wrote could
+  // put a link of its choosing in the page.
   const dot = graphToDot(trusted(graph, keep))
 
   if (dot === '') {

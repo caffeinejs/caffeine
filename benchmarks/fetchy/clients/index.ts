@@ -14,10 +14,7 @@ const undiciClients: BenchClient[] =
     ? []
     : [(await import('./undici.js')).undiciClient, (await import('./fetchy_undici.js')).fetchyUndiciClient]
 
-/**
- * Every client benchmarked by `bench.ts`, on Node and on Bun; the undici clients run on Node only. To add another
- * library: implement a new `BenchClient` in this directory and add it here — nothing else needs to change.
- */
+/** The clients `bench.ts` measures: add a new one here. */
 export const clients: BenchClient[] = [
   fetchyClient,
   fetchyMethodClient,

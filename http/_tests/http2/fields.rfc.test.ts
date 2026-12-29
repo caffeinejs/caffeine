@@ -12,12 +12,8 @@ import { closeAllRaw, Flag, FrameType, RawSession, requestFields, streamFrames }
 import { serveHTTP1, serveHTTP2, TRANSPORTS, type Served, type Transport } from './serve.js'
 
 /**
- * What RFC 9113 (HTTP/2) and RFC 9110 (HTTP semantics) ask of a server about the fields of a message over HTTP/2, one
- * `describe` per section, each `it` naming the requirement it checks: field names and values (§8.2, §8.2.1), the
- * connection-specific fields (§8.2.2), cookies (§8.2.3), the request pseudo-header fields (§8.3.1) and the `OPTIONS *`
- * request they carry (RFC 9110 §7.1), CONNECT (§8.5) and a trusted proxy's forwarded fields. Each describe runs over
- * TLS with ALPN (`h2`) and over cleartext with prior knowledge (`h2c`), and a malformed request is read as the stream
- * outcome, the handler never called and a later well-formed request still answered.
+ * What RFC 9113 and RFC 9110 ask of a server about the fields of a message over HTTP/2, one `describe` per section,
+ * over TLS (`h2`) and over cleartext (`h2c`).
  */
 
 afterEach(() => {

@@ -28,18 +28,15 @@ export interface BuildOptions {
   /** The directory to read, written in place. A relative one is resolved against the working directory. */
   readonly root: string
   /**
-   * Which paths with a segment starting with `.` are listed. `'deny'` reads as `'ignore'`. Default `'well-known'`. A
-   * mount serves a listed dotfile only when its own `dotfiles` allows it too. A dotfile without an extension needs its
-   * type in `types`, keyed by its path.
+   * Which paths with a segment starting with `.` are listed. Defaults to `'well-known'`; `'deny'` reads as `'ignore'`.
    */
   readonly dotfiles?: DotfilePolicy
-  /** Globs on root-relative paths, matched after the fixed rules, such as `['assets/*.map']`. Default `[]`. */
+  /** Globs of root-relative paths to leave out, such as `['assets/*.map']`. Defaults to `[]`. */
   readonly exclude?: readonly string[]
-  /** Writes the `br`, `gzip` and `zstd` variants. `false` lists every file with no variant. Default `true`. */
+  /** Whether to write the `br`, `gzip` and `zstd` variants. Defaults to `true`. */
   readonly compress?: boolean
   /**
-   * Content types over the built-in table, keyed by extension (`'.xyz'`) or by root-relative path
-   * (`'.well-known/apple-app-site-association'`), the path first. Default `{}`.
+   * Content types over the built-in table, keyed by extension (`'.xyz'`) or by root-relative path. Defaults to `{}`.
    */
   readonly types?: Readonly<Record<string, string>>
 }
@@ -50,10 +47,7 @@ export interface BuildReport {
   readonly files: number
   /** Variants in the manifest, written or reused. */
   readonly variants: number
-  /**
-   * Of {@link BuildReport.variants}, those kept from the previous build: listed there for the same bytes, and still on
-   * disk with the listed size and SHA-256.
-   */
+  /** Of {@link BuildReport.variants}, those kept from the previous build. */
   readonly reused: number
   /** Bytes of the files in the manifest, uncompressed. */
   readonly bytes: number
@@ -73,32 +67,11 @@ const STORED = /^[a-z0-9_-][a-z0-9._-]{0,63}\.[0-9a-f]{16}\.[0-9a-f]{16}\.(?:br|
 const TEMPORARY = /^\.[0-9a-f]{12}\.tmp$/
 
 /**
- * Writes `br`, `gzip` and `zstd` variants of each compressible file under `root`, and `static.manifest.json` at its
- * root, which a `staticFiles(...)` mount serves from. With `compress: false` it writes none and lists every file
- * without variants.
+ * Writes the `static.manifest.json` a mount serves from at the root, and compressed variants of its files. Run one
+ * build of a root at a time: each can remove what the other is writing.
  *
- * Run it at the end of the front-end build. A file is compressed when its type is compressible and it holds at least
- * 1 KiB, and a variant is kept when it is at most 95% of the file's size. Dotfiles `dotfiles` refuses, and symlinks,
- * are left out. Two builds of one tree write the same bytes. A rebuild keeps a variant the previous manifest lists for the
- * same bytes under a name its variants share while its file is still there with the listed size and SHA-256, and
- * compresses the rest again, a coding that saved too little the last time included. Files are read and compressed as
- * streams, several at once up to the machine's available parallelism, so a file's size is not bounded by memory.
- *
- * The variants live in `.static-variants/` under the root, which is the build's own: each is named by its file's name
- * and the first 8 bytes of the SHA-256 of its file and of its own bytes, and a site's own `x.gz` is a file like any
- * other. Every variant and the manifest are written under a hidden temporary name and renamed into place, the manifest
- * last. A build stopped at any point leaves the previous manifest and every variant it lists as they were: the next
- * build, of any input, succeeds. Once the new manifest is in place, the build removes the variants named as it names
- * them that it no longer lists, and the temporaries a stopped build left. Run one build of a root at a time: each
- * removes what the other is writing.
- *
- * @throws {@link ErrStaticBuild} for a file nothing types, a name the router would read as syntax, a
- * `.static-variants` that is not a directory, or a root that cannot be read
- * @example
- * ```ts
- * const report = await buildStatic({ root: 'web/dist', exclude: ['assets/*.map'] })
- * console.log(`${report.files} files, ${report.variants} variants`)
- * ```
+ * @throws {@link ErrStaticBuild} when a file has no content type or a name the router would read as syntax, or the root
+ *   cannot be read
  */
 export async function buildStatic(options: BuildOptions): Promise<BuildReport> {
   const started = performance.now()
@@ -193,15 +166,15 @@ async function variantDirectory(root: string): Promise<string> {
 }
 
 /**
- * Has `write` write a new hidden file in `directory`, then renames it to the root-relative path `destination` names
- * for what it wrote, or removes it when `destination` names none, or when anything throws. Hidden, so a temporary a
- * stopped build leaves is a dotfile the next scan skips, and the next build removes.
+ * Has `write` write a temporary file in `directory`, then renames it to the root-relative path `destination` returns,
+ * or removes it.
  */
 async function writeAtomically<T>(
   directory: string,
   write: (temporary: string) => Promise<T>,
   destination: (written: T) => string | undefined,
 ): Promise<{ written: T; path: string } | undefined> {
+  // Named as `TEMPORARY` matches it: the next build removes one a stopped build left.
   const temporary = join(directory, `.${randomBytes(6).toString('hex')}.tmp`)
 
   try {
@@ -235,19 +208,13 @@ function sorted(value: unknown): unknown {
   )
 }
 
-/**
- * The key a file's variants are kept by from one build to the next: their names' start, and the file's whole hash,
- * since a name holds only the start of it.
- */
+/** The key a file's variants are kept by from one build to the next. */
 function reuseKey(path: string, hash: string): string {
+  // The whole hash too: the stem holds only the start of it.
   return `${variantStem(path, hash)} ${hash}`
 }
 
-/**
- * The variants the manifest at `root` lists, by {@link reuseKey} of the file they stand for, merged across the files
- * that share that key. None when the manifest is not a regular file or cannot be read: the build then compresses every
- * file.
- */
+/** The variants the manifest at `root` lists, by {@link reuseKey}; none when it cannot be read. */
 async function previousVariants(root: string): Promise<Map<string, ManifestFile['variants']>> {
   let manifest: StaticManifest
 
@@ -303,8 +270,8 @@ async function onDisk(root: string, variant: ManifestVariant | undefined): Promi
 }
 
 /**
- * Calls `each` on every item, at most `limit` at once. Once a call rejects, no other starts; the calls under way
- * settle, then it rejects with the first reason, so nothing is still writing when it settles.
+ * Calls `each` on every item, at most `limit` at once; once a call rejects, it waits for those under way and rejects
+ * with the first reason.
  */
 async function eachLimited<T>(items: readonly T[], limit: number, each: (item: T) => Promise<void>): Promise<void> {
   let next = 0

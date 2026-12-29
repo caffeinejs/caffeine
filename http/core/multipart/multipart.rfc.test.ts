@@ -10,8 +10,7 @@ import { encode, field, file, type RawPart } from './multipart.testkit.js'
 
 /**
  * What the multipart RFCs (RFC 7578, RFC 2046, RFC 8187) and the HTTP semantics RFC ask of a server that reads
- * `multipart/form-data` bodies, one `describe` per section, each `it` naming the requirement it checks. The last two
- * sections are where the server is stricter than the RFCs, and where it reads names as browsers write them.
+ * `multipart/form-data` bodies.
  */
 
 const B = 'rfc-boundary'

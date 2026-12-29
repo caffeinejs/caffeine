@@ -11,8 +11,8 @@ export type VarsFunction<V, C, D, O> = (ctx: IContext<V, C>, deps: D) => O
 export type ReturnedContext = { readonly req: unknown; status: (code: number) => unknown }
 
 /**
- * What a `.vars(...)` function returns: an object of values, the context, which ends the request, or a promise of either. Nothing else is accepted: not a function that returns nothing, a `Response` or an `Error`. An
- * instance of a class or a value typed as an interface is spread into an object.
+ * What a `.vars(...)` function returns: an object of values, the context, which ends the request, or a promise of
+ * either.
  */
 export type VarsResult = MaybePromise<Record<string, unknown> | IContext<any, any, any, any, any, any>>
 
@@ -27,7 +27,7 @@ export type MergeVars<V, A> = [A] extends [never] ? V : Simplify<Omit<V, keyof A
 /** One `.vars(...)` call, as its router or route records it. */
 export interface VarsStep {
   readonly fn: VarsFunction<any, any, any, unknown>
-  /** What this function alone is given. Without it, the function is given what its router or route injects. */
+  /** What this function alone is given, in place of what its router or route injects. */
   readonly services?: ObjectInjectionSpec
   /** What its router or route had injected when the call was made. */
   readonly injection?: ObjectInjectionSpec
@@ -51,10 +51,10 @@ export function varsSteps(args: VarsArgs, injection: ObjectInjectionSpec | undef
 /** One `.vars(...)` function as a route runs it. */
 export type VarsEntry = HookEntry<IContext>
 
-/** Calls `fn` for a request and keeps what it returns on `ctx.vars`. The context, returned, ends the request. */
+/** Calls `fn` for a request and keeps what it returns on `ctx.vars`; the context, returned, ends the request. */
 export function varsEntry(fn: VarsStep['fn'], deps: unknown): VarsEntry {
   return ctx =>
-    andThen(ctx, fn(ctx, deps), added => {
+    andThen(fn(ctx, deps), added => {
       if (added !== ctx) {
         Object.assign(ctx.vars, added)
       } else if (!ctx.sent) {

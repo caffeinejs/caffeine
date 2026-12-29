@@ -20,17 +20,13 @@ import { newProblem } from '../error/problem.js'
 import type { GuardTarget } from '../guards/guard.js'
 import type { HookBatch } from '../lifecycle/batch.js'
 import {
-  adopt,
   asError,
-  follow,
-  inside,
   isThenable,
   runAll,
   runErrorHooks,
   runHooks,
   runRequestHooks,
   runSendHooks,
-  type Runs,
   type SendPayload,
   type ServerHooks,
   type Wrapping,
@@ -58,15 +54,7 @@ import {
 } from './answer.js'
 import { BODY_METHODS } from './body.js'
 import { BodyParserTable, compileBodyParser } from './body_parser.js'
-import {
-  Context,
-  decodedPath,
-  kAppendCookies,
-  logWrapperFailure,
-  pathEnd,
-  type ServerShared,
-  type WorkKeeper,
-} from './context.js'
+import { Context, decodedPath, kAppendCookies, pathEnd, type ServerShared, type WorkKeeper } from './context.js'
 import { Drain, type Drainable } from './drain.js'
 import { answerError, configurationError, defaultProblem, globalStage, sendProblem } from './error.js'
 import { compileLevel, composeRouteHooks, type StoreHooks } from './hooks.js'
@@ -75,7 +63,7 @@ import { engineCompilers } from './parameters.js'
 import type { ContextPlatform, ResponseHead, ResponseTrailers, SendHooks, ServerPlatform } from './platform.js'
 import { isTimeout, MAX_TIMEOUT, type ResolvedServerSettings } from './settings.js'
 
-/** What one route resolves to in the matcher. A miss resolves to the server's not-found store. */
+/** What one route resolves to in the matcher; a miss resolves to the server's not-found store. */
 export interface RouteStore {
   readonly route: IRoute<Context> | undefined
   readonly group: IRouteGroup<Context> | undefined
@@ -89,19 +77,19 @@ export interface RouteStore {
   readonly status: number | undefined
   /** The route's `@Timeout`, else the server's `handlerTimeout`. */
   readonly timeout: Duration | undefined
-  /** The automatic HEAD route of a GET, which replaces `content-length`. */
+  /** The automatic HEAD route of a GET. */
   readonly twin: boolean
   /** How the route reads its body and validates its request; `undefined` for a miss, which reads neither. */
   readonly input: RouteInput | undefined
   /** The serializer an answer of a status is written with, when the route's response schema declares one. */
   readonly serializerFor: SerializerLookup
-  /** The `wrap` hooks a request to this route runs: the root's, then each scope's of its mount chain. */
-  readonly wrap: readonly WrapHook[]
+  /** The `onContext` hooks a request to this route runs. */
+  readonly onContext: readonly ContextHook[]
 }
 
-/** A `wrap` hook, with the kit of the plugin or application that added it. */
-interface WrapHook {
-  readonly fn: ServerHooks['wrap']
+/** An `onContext` hook, with the kit of the plugin or application that added it. */
+interface ContextHook {
+  readonly fn: ServerHooks['onContext']
   readonly kit: HTTPSetupContext
 }
 
@@ -110,26 +98,23 @@ export interface HTTPServerInput {
   readonly settings: ResolvedServerSettings
   readonly basePath: string | undefined
   readonly container: Container
-  /** The slot of each request's frame that holds its context: what the container resolves `IContext` from. */
+  /** The slot of each request's frame that holds its context. */
   readonly contextKey: ContextKey<Context>
   readonly logger: Logger
   readonly correlationID: CorrelationIDProvider
   /**
-   * The hooks in front of the routes, in the order written: the server's root level, and each scope's at one place,
-   * the mount chain `scopes[0..at]`. `scoped` is every scope's hooks, in the order they registered: their server hooks
-   * run whatever routes the scope holds.
+   * The hooks in front of the routes, in the order written: the server's root level, and each scope's at one place, the
+   * mount chain `scopes[0..at]`.
    */
   readonly levels: {
     readonly root: readonly HookBatch[]
+    // Every scope's hooks, in the order they registered: their server hooks run whatever routes the scope holds.
     readonly scoped: Iterable<HookBatch>
     of(scopes: readonly RouteGroupScope[], at: number): readonly HookBatch[]
-    /** The server an `onRoute` hook is handed for a route at the place `scopes`: the server's own for none. */
+    /** The server an `onRoute` hook is handed for a route mounted at `scopes`. */
     serverOf(scopes: readonly RouteGroupScope[]): RouteScopeServer
   }
-  /**
-   * Called with what registers a group while the routes register, and with `undefined` once they have: a route mounted
-   * from an `onRoute` hook is handed to it, and registers at once.
-   */
+  /** Receives what adds route groups while the routes register, and `undefined` once none can be added. */
   readonly registering?: (add: ((groups: readonly IRouteGroup<Context>[]) => void) | undefined) => void
 }
 
@@ -163,7 +148,7 @@ export class HTTPServer {
   readonly #parsers: BodyParserTable
   /** Each scope's level, by mount chain. */
   readonly #scoped = new ScopeChains<ScopeLevel>()
-  /** Every batch whose server hooks run on this server: the root's, then each scope's, in the order they registered. */
+  /** The batches whose server hooks run on this server. */
   readonly #batches = new Set<HookBatch>()
 
   readonly #drain = new Drain()
@@ -171,7 +156,7 @@ export class HTTPServer {
   #closedOnce: Promise<void> | undefined
 
   /**
-   * @throws ErrConfiguration for a route the engine cannot serve yet.
+   * @throws ErrConfiguration for a route the engine cannot serve.
    * @throws ErrRouteConflict for a method and path taken twice.
    */
   constructor(input: HTTPServerInput) {
@@ -196,7 +181,6 @@ export class HTTPServer {
       bodyLimit: settings.bodyLimit,
       cookies: cookieSettings.enabled ? ServerCookies.resolve(cookieSettings, container, writeCookies) : undefined,
       storage,
-      contextKey: input.contextKey,
       responderKit: Object.freeze({ container, closing: this.#drain.signal }),
       constraints: this.#constraints,
     }
@@ -227,15 +211,12 @@ export class HTTPServer {
       twin: false,
       input: undefined,
       serializerFor: NO_SERIALIZER,
-      wrap: wrapHooks(input.levels.root),
+      onContext: contextHooks(input.levels.root),
     }
     this.routes = this.#register(input.routeGroups, settings)
   }
 
-  /**
-   * Serves one request on `platform`. A failure no answer could be sent for is thrown; once the request has to wait, it
-   * rejects the promise returned.
-   */
+  /** Serves one request on `platform`. It throws, or rejects, when no answer could be sent. */
   serve<N, R>(platform: ServerPlatform<N, ContextPlatform, R>, native: N, extra: unknown): R | Promise<R> {
     const closing = this.#drain.signal.aborted
     if (closing) {
@@ -255,7 +236,7 @@ export class HTTPServer {
       )
     }
 
-    const flight = new InFlight(this.#drain, this.#contextKey)
+    const flight = new InFlight(this.#drain, this.#storage, this.#contextKey)
     this.#drain.admit(flight)
 
     try {
@@ -310,69 +291,38 @@ export class HTTPServer {
         !closing,
       )
       flight.ctx = current
-      flight.hooks = store.hooks
+      const hooks = store.hooks
+      flight.hooks = hooks
 
       // Before the request's frame opens: a hook reads the continuation that handed the server the request.
-      if (store.wrap.length > 0) {
-        failure = runWraps(store.wrap, current, failure)
+      if (store.onContext.length > 0) {
+        failure = runContextHooks(store.onContext, current, failure)
       }
 
       const pipeline = new Pipeline<N, R>(this.#shared, platform, native, current, store, flight, method === 'HEAD')
-      current.pipeline = pipeline
 
-      if (store.wrap.length === 0) {
-        return this.#open(pipeline, flight, current, failure)
-      }
-
-      // A wrapper that throws fails the request, which runs without that one: each turn leaves one out.
-      let opened = false
-      for (;;) {
-        try {
-          return current.run(() => {
-            opened = true
-            return this.#open(pipeline, flight, current, failure)
-          })
-        } catch (err) {
-          if (opened) {
-            throw err
+      // One frame per request, holding its context and its request scope, built from the root so no slot of the caller
+      // leaks into it. A request served inside an open request scope is still refused. The scope ends in `sent`, once
+      // the answer has left, and the request is emptied from the frame once it is over.
+      // A promise only when the work turned asynchronous: the pipeline's completion, which a forced close rejects.
+      return this.#container.requestScopeManager.enter(
+        end => {
+          flight.scope = end
+          flight.frame = this.#storage?.getStore()
+          if (hooks.onRequestAborted.length > 0) {
+            flight.watch(current)
           }
-          failure ??= asError(err)
-        }
-      }
+          return pipeline.run(failure)
+        },
+        ExecutionContext.ROOT.with(this.#contextKey, current),
+      )
     } catch (err) {
-      flight.run(() => failed(this.#shared, flight, err))
+      failed(this.#shared, flight, err)
       throw err
     }
   }
 
-  // With a context storage, one frame per request, holding its context and its request scope, built from the root so no slot of the caller
-  // leaks into it. A request served inside an open request scope is still refused. The scope ends in `sent`, once
-  // the answer has left, and the request is emptied from the frame once it is over.
-  // A promise only when the work turned asynchronous: the pipeline's completion, which a forced close rejects.
-  #open<N, R>(pipeline: Pipeline<N, R>, flight: InFlight, ctx: Context, failure: Error | undefined): R | Promise<R> {
-    const start = (): R | Promise<R> => {
-      flight.started = true
-      if (flight.hooks!.onRequestAborted.length > 0) {
-        flight.watch(ctx)
-      }
-      return pipeline.run(failure)
-    }
-
-    const storage = this.#storage
-    if (storage === undefined) {
-      return start()
-    }
-    return this.#container.requestScopeManager.enter(
-      end => {
-        flight.scope = end
-        flight.frame = storage.getStore()
-        return start()
-      },
-      ExecutionContext.ROOT.with(this.#contextKey, ctx),
-    )
-  }
-
-  /** Runs every `onReady`, the root's plugins' first, then each scope's, in the order they registered. */
+  /** Runs every `onReady` hook. */
   async ready(): Promise<void> {
     for (const batch of this.#batches) {
       for (const onReady of batch.onReady) {
@@ -381,10 +331,7 @@ export class HTTPServer {
     }
   }
 
-  /**
-   * Runs every `onListen`, in the order `ready` runs its hooks, until the server begins to close. A failure is logged
-   * and the next one runs. Never rejects.
-   */
+  /** Runs every `onListen` hook until the server begins to close. A failure is logged, and it never rejects. */
   async listening(): Promise<void> {
     for (const batch of this.#batches) {
       for (const onListen of batch.onListen) {
@@ -402,12 +349,8 @@ export class HTTPServer {
   }
 
   /**
-   * Until every `onBeforeClose` has ended and what is in flight has drained, refuses a request that arrives with a 503
-   * through the error handlers, or serves it when `return503OnClosing` is `false`; from then on, `onClose` included,
-   * answers it with a plain 503. Resolves once every `onBeforeClose` has ended, every request in flight has been
-   * answered, its answer has left and its request scope is torn down, registered work has settled, and every `onClose`
-   * has run. A streamed body `request()` handed over is its caller's, and is not waited for. Every hook runs; the first
-   * that failed rejects.
+   * Resolves once every request in flight has been answered, registered work has settled and every close hook has run.
+   * Rejects with the first failure of a close hook.
    */
   close(): Promise<void> {
     // A second call waits for what the first started, both hook points included.
@@ -435,10 +378,7 @@ export class HTTPServer {
     }
   }
 
-  /**
-   * Runs every hook at `point`, in the order `ready` runs its hooks, each one even when one before it failed, and adds
-   * what failed to `failures`.
-   */
+  /** Runs every hook at `point`, each one even when one before it failed, and adds what failed to `failures`. */
   async #runCloseHooks(point: 'onBeforeClose' | 'onClose', failures: unknown[]): Promise<void> {
     for (const batch of this.#batches) {
       for (const hook of batch[point]) {
@@ -453,8 +393,8 @@ export class HTTPServer {
   }
 
   /**
-   * Cuts every answer still being sent; fails every request not yet answered with an `ErrHTTPServiceUnavailable` and
-   * aborts its handler's signal; settles {@link close}; and answers the plain 503 from then on.
+   * Cuts every answer still being sent and fails every request not yet answered with an `ErrHTTPServiceUnavailable`. A
+   * request that arrives from then on gets a plain 503.
    */
   forceClose(): void {
     this.#drain.force()
@@ -463,9 +403,11 @@ export class HTTPServer {
   // What observes `work`, the one subscription to it: settles once `work` has, and never rejects.
   #trackWork(work: Promise<unknown>, reqId: string, open: boolean, host?: ServerContext['waitUntil']): Promise<void> {
     const release = open ? this.#drain.holdWork() : undefined
+    // Subscribed to here, in the frame that registered it: a task that starts as it is subscribed to finds its request.
+    const task = Promise.resolve(work)
     const observed = this.#outsideRequest(async () => {
       try {
-        await work
+        await task
       } catch (err) {
         this.#logBackgroundError({ reqId, err }, 'Background work failed')
       } finally {
@@ -603,7 +545,7 @@ export class HTTPServer {
           }),
           definition,
           twin: false,
-          wrap: wrapHooks(batches.flat()),
+          onContext: contextHooks(batches.flat()),
         }
 
         for (const method of methods) {
@@ -685,10 +627,7 @@ export class HTTPServer {
   }
 }
 
-/**
- * One scope's level at one path: its compiled hooks, the batches its `onRoute` and server hooks come from, and its
- * parsers, laid over its parent's.
- */
+/** What one scope runs at one path: its hooks and its body parsers. */
 interface ScopeLevel {
   readonly hooks: StoreHooks
   readonly batches: readonly HookBatch[]
@@ -710,20 +649,15 @@ function failed(shared: ServerShared, flight: InFlight, err: unknown): void {
   flight.sent(false)
 }
 
-/** One request in flight: what a forced close cuts, and what releases it once its answer has left. */
+/** One request in flight, from its arrival until it is released. */
 class InFlight implements SendHooks, WorkKeeper, Drainable {
   ctx: Context | undefined
   /** Ends the request scope: set as the request enters it. */
-  scope: ((each: Runs['run']) => void | Promise<void>) | undefined
-  /** Whether its pipeline has started. */
-  started = false
-  /**
-   * The request's frame, set as the request enters its scope: the hooks of its end run in it, and the request is
-   * emptied from it once it is over.
-   */
+  scope: (() => void | Promise<void>) | undefined
+  /** The request's frame, once the request has entered its scope. */
   frame: ExecutionContext | undefined
   hooks: StoreHooks | undefined
-  /** The request's pipeline, set once the request waits: what a forced close fails. */
+  /** What a forced close fails, once the request waits. */
   pipeline: { fail(reason: unknown): void } | undefined
 
   readonly #drain: Drain
@@ -733,14 +667,16 @@ class InFlight implements SendHooks, WorkKeeper, Drainable {
   #leaving: Promise<void> | undefined
   #unwatch: (() => void) | undefined
   #unkeep: (() => void) | undefined
-  /** The `waitUntil` tasks still running: the request stays in its frame until the last one settles. */
+  /** How many `waitUntil` tasks still run. */
   #kept = 0
   /** The answer has gone, and the end hooks and the request scope are over. */
   #released = false
 
+  readonly #storage: ContextStorage | undefined
   readonly #contextKey: ContextKey<Context>
 
-  constructor(drain: Drain, contextKey: ContextKey<Context>) {
+  constructor(drain: Drain, storage: ContextStorage | undefined, contextKey: ContextKey<Context>) {
+    this.#storage = storage
     this.#contextKey = contextKey
     this.#drain = drain
   }
@@ -750,36 +686,24 @@ class InFlight implements SendHooks, WorkKeeper, Drainable {
     this.#unwatch = ctx[kOnClientLeave](reason => void this.#leave(reason))
   }
 
-  /**
-   * Runs `onResponse` or `onRequestAborted`, then `onRequestEnd`, then releases the request scope and the drain,
-   * once. An arrow: a platform may call it detached.
-   */
+  /** Ends the request, once: its end hooks run, then its scope and its hold on the drain are released. */
+  // An arrow: a platform may call it detached.
   readonly sent = (whole: boolean, failure?: unknown): void => {
-    if (!this.#finished) {
-      this.#finished = true
-      this.run(() => this.#end(whole, failure))
+    if (this.#finished) {
+      return
     }
-  }
 
-  /**
-   * Runs `fn` inside the request. By now it is answered, or cut: a wrapper that throws is logged, and the request ends
-   * without it.
-   */
-  run<R>(fn: () => R): R {
-    return this.ctx === undefined ? fn() : this.ctx.runAnyway(fn)
-  }
-
-  #end(whole: boolean, failure: unknown): void {
+    this.#finished = true
     this.#unwatch?.()
     this.ctx?.[kUnlinkClient]()
     this.ctx?.markResponded()
 
     const gone = !whole || this.#leaving !== undefined || this.#cutReason !== undefined
     const first = gone ? this.#leave(this.#cutReason ?? failure) : this.#run('onResponse')
-    const ran = isThenable(first) ? follow(this, first, () => this.#run('onRequestEnd')) : this.#run('onRequestEnd')
+    const ran = isThenable(first) ? first.then(() => this.#run('onRequestEnd')) : this.#run('onRequestEnd')
     if (isThenable(ran)) {
       const release = (): void => this.#release()
-      void follow(this, ran, release, release)
+      void Promise.resolve(ran).then(release, release)
     } else {
       this.#release()
     }
@@ -798,10 +722,10 @@ class InFlight implements SendHooks, WorkKeeper, Drainable {
         why = client === undefined ? new DOMException('This operation was aborted', 'AbortError') : client.reason
       }
       this.ctx?.abort(why)
-      const ran = this.run(() => this.#run('onRequestAborted'))
+      const ran = this.#run('onRequestAborted')
       if (isThenable(ran)) {
         const settle = (): void => resolve()
-        void ran.then(settle, settle)
+        void Promise.resolve(ran).then(settle, settle)
       } else {
         resolve()
       }
@@ -810,23 +734,31 @@ class InFlight implements SendHooks, WorkKeeper, Drainable {
     return this.#leaving
   }
 
-  // Called inside the request. One that never started, as a scope that cannot open leaves it, runs none.
+  // In the request's frame, re-entered: a stream's end fires outside it. A request whose scope never opened has none.
   #run(point: 'onResponse' | 'onRequestAborted' | 'onRequestEnd'): void | Promise<void> {
     const ctx = this.ctx
+    const frame = this.frame
     const hooks = this.hooks
 
-    if (ctx === undefined || !this.started || hooks === undefined || hooks[point].length === 0) {
+    if (
+      ctx === undefined ||
+      frame === undefined ||
+      hooks === undefined ||
+      this.#storage === undefined ||
+      hooks[point].length === 0
+    ) {
       return
     }
 
-    const failed = (err: Error): void => {
-      try {
-        ctx.logger.error({ reqId: ctx.req.id, err }, `${point} hook failed`)
-      } catch {
-        // A logger that throws loses the line, never the hooks after it nor the end of the request.
-      }
-    }
-    return runAll(hooks[point], ctx, failed, this)
+    return this.#storage.run(frame, () =>
+      runAll(hooks[point], ctx, err => {
+        try {
+          ctx.logger.error({ reqId: ctx.req.id, err }, `${point} hook failed`)
+        } catch {
+          // A logger that throws loses the line, never the hooks after it nor the end of the request.
+        }
+      }),
+    )
   }
 
   #release(): void {
@@ -836,7 +768,7 @@ class InFlight implements SendHooks, WorkKeeper, Drainable {
     // Once the scope's teardown is over, so its destroy hooks still find the request.
     if (isThenable(ended)) {
       const over = (): void => this.#over()
-      void ended.then(over, over)
+      void Promise.resolve(ended).then(over, over)
     } else {
       this.#over()
     }
@@ -851,7 +783,7 @@ class InFlight implements SendHooks, WorkKeeper, Drainable {
     }
   }
 
-  /** Keeps the request in its frame until `observed` settles: what observes a task `waitUntil` registered. */
+  /** Keeps the request in its frame until `observed` settles. */
   keep(observed: Promise<unknown>): void {
     this.#kept++
     const unkeep = (this.#unkeep ??= () => {
@@ -913,45 +845,39 @@ class InFlight implements SendHooks, WorkKeeper, Drainable {
 
   // A destroy hook that fails is logged: the answer has left by now. What it returns never rejects.
   #endScope(): void | Promise<void> {
-    const ending = this.scope?.(hook => this.run(hook))
+    const ending = this.scope?.()
     if (!isThenable(ending)) {
       return
     }
 
     const ctx = this.ctx!
-    return follow(
-      this,
-      ending,
-      () => undefined,
-      (err: unknown) => {
-        try {
-          ctx.logger.error({ reqId: ctx.req.id, err }, 'Cannot tear down the request scope')
-        } catch {
-          // A logger that throws loses the line, never the release of the request.
-        }
-      },
-    )
+    return Promise.resolve(ending).then(undefined, (err: unknown) => {
+      try {
+        ctx.logger.error({ reqId: ctx.req.id, err }, 'Cannot tear down the request scope')
+      } catch {
+        // A logger that throws loses the line, never the release of the request.
+      }
+    })
   }
 }
 
-/** One request through the engine: hooks, handler and answer, then respond, with no `async` function on the way. */
+/** One request through the engine, from its hooks to its answer. */
 class Pipeline<N, R> {
   readonly #shared: ServerShared
   readonly #platform: ServerPlatform<N, ContextPlatform, R>
   readonly #native: N
-  /** What hooks and handlers are given: another view of the same context once the timeout is being answered. */
-  #ctx: Context
+  readonly #ctx: Context
   readonly #store: RouteStore
   readonly #hooks: InFlight
   readonly #head: boolean
   #answeringError = false
-  /** The error's answer came from the route's or the group's own handling: the global handlers were not asked yet. */
+  /** Whether the route's or the group's own handling gave the error's answer. */
   #scoped = false
-  /** The plain 500 is going out with none of the application's headers: nothing is left to answer with after it. */
+  /** Whether the answer going out is the plain 500 with none of the application's headers. */
   #bare = false
-  /** A last-resort answer carries no trailers, whatever sets one before it goes out. */
+  /** Whether the answer goes out without trailers, whatever sets one. */
   #trailerFree = false
-  /** What ends the request was decided: its answer, its failure or its timeout. What comes after is logged or dropped. */
+  /** What ends the request was decided: what comes after is logged or dropped. */
   #done = false
   #timedOut = false
   #timer: ReturnType<typeof setTimeout> | undefined
@@ -976,6 +902,7 @@ class Pipeline<N, R> {
     this.#head = head
   }
 
+  // No `async` function on the way: a request that stays synchronous makes no promise.
   run(failure: Error | undefined): R | Promise<R> {
     if (failure !== undefined) {
       return this.#rejectable(this.#errorThenRespond(failure))
@@ -1012,56 +939,6 @@ class Pipeline<N, R> {
       : this.#rejectable(this.#respond())
   }
 
-  /**
-   * A wrapper of the request threw once it had called `next`: the error handlers answer, unless something has. What it
-   * had started is dropped.
-   */
-  wrapperFailed(err: unknown): void {
-    if (this.#done || this.#answeringError || this.#ctx.sent) {
-      logWrapperFailure(this.#shared.logger, this.#ctx.req.id, err)
-      return
-    }
-    this.#ctx.expire()
-    // Entered again: it is told as the wrapper returns, outside those it was around.
-    this.#enter(() => this.#workFailed(err))
-  }
-
-  // Runs `step`, which never throws, inside the request: every callback of the runtime comes in through here. A wrapper
-  // that throws fails the request, through `failed`, outside that wrapper.
-  #enter(step: () => void, failed: (err: unknown) => void = err => this.#workFailed(err)): void {
-    try {
-      this.#ctx.run(step)
-    } catch (err) {
-      this.#enter(() => failed(err), failed)
-    }
-  }
-
-  // Goes on with `next` once `pending` settles, or with `failed` when it rejects or a wrapper throws, inside the request.
-  #after<T, U>(
-    pending: PromiseLike<T>,
-    next: (value: Awaited<T>) => U | Promise<U>,
-    failed: (err: unknown) => U | Promise<U>,
-  ): Promise<U> {
-    const enter = (step: () => U | Promise<U>): U | Promise<U> => {
-      let called = false
-      try {
-        return this.#ctx.run(() => {
-          called = true
-          return step()
-        })
-      } catch (err) {
-        if (called) {
-          throw err
-        }
-        return enter(() => failed(err))
-      }
-    }
-    return adopt(pending).then(
-      value => enter(() => next(value)),
-      (err: unknown) => enter(() => failed(err)),
-    )
-  }
-
   // Work that turned asynchronous after the handler, such as an async `onSend` hook or error handler: the request's
   // completion, which a forced close fails.
   #rejectable(result: R | Promise<R>): R | Promise<R> {
@@ -1087,7 +964,7 @@ class Pipeline<N, R> {
   #follow(result: Promise<R>): void {
     result.then(
       answer => this.#succeed(answer),
-      (err: unknown) => this.#hooks.run(() => this.fail(err)),
+      (err: unknown) => this.fail(err),
     )
   }
 
@@ -1095,10 +972,7 @@ class Pipeline<N, R> {
     this.#resolve?.(result)
   }
 
-  /**
-   * Fails the request, as a forced close does: what its work settles with later is logged. The failure is handled once,
-   * as one `serve()` catches is.
-   */
+  /** Fails the request, as a forced close does: what its work settles with later is logged. */
   fail(err: unknown): void {
     this.#done = true
     if (this.#timer !== undefined) {
@@ -1111,9 +985,9 @@ class Pipeline<N, R> {
 
   // Goes on with `next` once `pending` settles. A step returns whether the request waits, as this does.
   #wait<T>(pending: PromiseLike<T>, next: (value: T) => boolean): boolean {
-    adopt(pending).then(
-      value => this.#enter(() => this.#resume(next, value as T)),
-      (err: unknown) => this.#enter(() => this.#workFailed(err)),
+    Promise.resolve(pending).then(
+      value => this.#resume(next, value),
+      (err: unknown) => this.#workFailed(err),
     )
     return true
   }
@@ -1154,13 +1028,22 @@ class Pipeline<N, R> {
       return this.#afterOnRequest()
     }
 
-    // Called at once around the rest, and again each time the server goes on with the request.
-    this.#ctx.addWrapper(wrapping.wrap)(() =>
-      this.#resume(() => {
-        const ran = runRequestHooks(this.#store.hooks.onRequest, this.#ctx, wrapping.next)
-        return isThenable(ran) ? this.#wait(ran, next => this.#goOn(next)) : this.#goOn(ran)
-      }, undefined),
-    )
+    let started = false
+    try {
+      wrapping.wrap(() => {
+        started = true
+        this.#resume(() => {
+          const ran = runRequestHooks(this.#store.hooks.onRequest, this.#ctx, wrapping.next)
+          return isThenable(ran) ? this.#wait(ran, next => this.#goOn(next)) : this.#goOn(ran)
+        }, undefined)
+      })
+    } catch (err) {
+      // The error handlers answer from here on: what the rest still settles with is dropped.
+      if (started && !this.#done && !this.#ctx.sent) {
+        this.#ctx.expire()
+      }
+      throw err
+    }
     return true
   }
 
@@ -1180,15 +1063,13 @@ class Pipeline<N, R> {
     // Asked here, so a request with no body to read makes no callback.
     const waits =
       BODY_METHODS.has(this.#ctx.req.method) &&
-      readBody(this.#ctx, input, err =>
-        this.#enter(() => {
-          if (err === undefined) {
-            this.#resume(() => this.#beforeValidation(input), undefined)
-          } else {
-            this.#workFailed(err)
-          }
-        }),
-      )
+      readBody(this.#ctx, input, err => {
+        if (err === undefined) {
+          this.#resume(() => this.#beforeValidation(input), undefined)
+        } else {
+          this.#workFailed(err)
+        }
+      })
     return waits || this.#beforeValidation(input)
   }
 
@@ -1256,10 +1137,7 @@ class Pipeline<N, R> {
     return isThenable(answered) ? this.#wait(answered, () => false) : false
   }
 
-  /**
-   * Settles with the first of: the answer through `ctx`, the work settling, the timer. What comes after is logged and
-   * dropped.
-   */
+  /** Settles with the first of the answer, the work and the timer: what comes after is logged or dropped. */
   #settle(startedAt: number): Promise<R> {
     const ctx = this.#ctx
     const timeout = this.#store.timeout
@@ -1275,11 +1153,7 @@ class Pipeline<N, R> {
         ctx.abort(err)
         // An `abort` listener may have answered just now: what its `onSend` hooks still write is then not late.
         if (!this.#done && ctx.sent === late) {
-          this.#ctx = this.#hooks.ctx = ctx.openAnswer()
-          this.#enter(
-            () => this.#finish(true, err),
-            thrown => this.#finish(true, thrown),
-          )
+          ctx.answerTimeout(this.#hooks.frame, () => this.#finish(true, err))
         }
       }, Math.ceil(left))
     }
@@ -1298,18 +1172,9 @@ class Pipeline<N, R> {
     if (ready === undefined) {
       this.#finish(false)
     } else {
-      // The answer has yet to go out: it gives way to what a wrapper throws.
       ready.then(
-        () =>
-          this.#enter(
-            () => this.#finish(false),
-            thrown => this.#finish(true, thrown),
-          ),
-        (err: unknown) =>
-          this.#enter(
-            () => this.#finish(true, err),
-            thrown => this.#finish(true, thrown),
-          ),
+        () => this.#finish(false),
+        (err: unknown) => this.#finish(true, err),
       )
     }
   }
@@ -1325,9 +1190,7 @@ class Pipeline<N, R> {
 
     // A timeout or a server close may end the first pass meanwhile: what the hooks settle with is then late.
     const firstPass = !this.#answeringError
-    return follow(
-      this.#ctx,
-      serializing,
+    return serializing.then(
       () => {
         if (firstPass && this.#done && this.#timedOut) {
           this.#late()
@@ -1412,21 +1275,16 @@ class Pipeline<N, R> {
   // What the error handlers answered goes out, a streamed body once it has its first chunk.
   #respondHandled(handled: void | Promise<void>): R | Promise<R> {
     if (isThenable(handled)) {
-      return this.#after(
-        handled,
-        () => this.#respondHandled(),
-        err => this.#respondHandled(this.#resolveError(asError(err), true)),
-      )
+      return Promise.resolve(handled).then(() => this.#respondHandled())
     }
 
     const ready = this.#unready()
     if (ready === undefined) {
       return this.#respond()
     }
-    return this.#after(
-      ready,
+    return ready.then(
       () => this.#respond(),
-      err => this.#bodyFailed(err),
+      (err: unknown) => this.#bodyFailed(err),
     )
   }
 
@@ -1441,11 +1299,7 @@ class Pipeline<N, R> {
 
     const observed = this.#runOnError(err)
     return isThenable(observed)
-      ? this.#after(
-          observed,
-          () => this.#resolveError(err),
-          failure => this.#resolveError(asError(failure)),
-        )
+      ? Promise.resolve(observed).then(() => this.#resolveError(err))
       : this.#resolveError(err)
   }
 
@@ -1469,8 +1323,7 @@ class Pipeline<N, R> {
         ? globalStage(this.#shared, this.#ctx, err)
         : answerError(this.#shared, this.#ctx, this.#store, err)
       if (isThenable(handled)) {
-        return this.#after<void | true, void>(
-          handled,
+        return Promise.resolve(handled).then(
           by => {
             this.#scoped = by === true
           },
@@ -1526,10 +1379,9 @@ class Pipeline<N, R> {
     }
 
     if (isThenable(flushed)) {
-      return this.#after(
-        flushed,
+      return Promise.resolve(flushed).then(
         () => this.#runSend(),
-        err => this.#flushFailed(err),
+        (err: unknown) => this.#flushFailed(err),
       )
     }
 
@@ -1570,10 +1422,9 @@ class Pipeline<N, R> {
     }
 
     if (isThenable(sent)) {
-      return this.#after(
-        sent,
+      return Promise.resolve(sent).then(
         payload => this.#sendWith(payload, origin),
-        err => this.#sendFailed(err),
+        (err: unknown) => this.#sendFailed(err),
       )
     }
 
@@ -1748,9 +1599,7 @@ class Pipeline<N, R> {
       if (head) {
         // The answer says 200 where the GET fails: only the log tells.
         const held = ctx.heldStream
-        held?.onFailure(err =>
-          this.#hooks.run(() => this.#logLate({ reqId: ctx.req.id, err }, 'The body of a HEAD answer failed')),
-        )
+        held?.onFailure(err => this.#logLate({ reqId: ctx.req.id, err }, 'The body of a HEAD answer failed'))
         // The source itself: cancelled as web bytes, one that works fails with an `AbortError`.
         payload = dropped(held ?? payload)
       }
@@ -1777,7 +1626,7 @@ class Pipeline<N, R> {
         // Checked by internal slot: bytes an onSend hook made in another realm are bytes too.
         const body =
           typeof payload === 'string' || ArrayBuffer.isView(payload) ? (payload as string | Uint8Array) : null
-        trailers = { names, values: () => trailerValues(names, set, body, this.#shared.logger, ctx) }
+        trailers = { names, values: () => trailerValues(names, set, body, this.#shared.logger, ctx.req.id) }
       }
     }
 
@@ -1800,10 +1649,7 @@ class Pipeline<N, R> {
   }
 }
 
-/**
- * Refuses a route whose `@Timeout` no timer can wait out, at start-up rather than as a route that never times out as
- * declared.
- */
+/** Refuses a route whose `@Timeout` no timer can wait out. */
 function assertServable(route: { readonly timeout?: Duration }, methods: readonly string[], url: string): void {
   const timeout = route.timeout
 
@@ -1821,32 +1667,24 @@ async function trailerValues(
   set: ReadonlyMap<string, TrailerValue>,
   payload: string | Uint8Array | null,
   logger: Logger,
-  ctx: Context,
+  reqId: string,
 ): Promise<Record<string, string>> {
   const values: Record<string, string> = Object.create(null)
   await Promise.all(
     names.map(async name => {
       try {
-        const value: unknown = await adopt(set.get(name)!(payload))
+        const value: unknown = await set.get(name)!(payload)
         if (typeof value === 'string' && TRAILER_VALUE.test(value)) {
           values[name] = value
         } else {
-          inside(ctx, () =>
-            dropping(
-              logger,
-              { reqId: ctx.req.id, trailer: name },
-              'Cannot send a trailer: its value is not a field value: dropping it',
-            ),
+          dropping(
+            logger,
+            { reqId, trailer: name },
+            'Cannot send a trailer: its value is not a field value: dropping it',
           )
         }
       } catch (err) {
-        inside(ctx, () =>
-          dropping(
-            logger,
-            { reqId: ctx.req.id, err, trailer: name },
-            'Cannot send a trailer: its function failed: dropping it',
-          ),
-        )
+        dropping(logger, { reqId, err, trailer: name }, 'Cannot send a trailer: its function failed: dropping it')
       }
     }),
   )
@@ -1886,33 +1724,41 @@ function queryAfter(url: string, end: number): string {
   return hash === -1 ? url.slice(end + 1) : url.slice(end + 1, hash)
 }
 
-// The `wrap` hooks of these batches, in order, each with the kit it was added with.
-function wrapHooks(batches: Iterable<HookBatch>): readonly WrapHook[] {
-  const hooks: WrapHook[] = []
+// The `onContext` hooks of these batches, in order, each with the kit it was added with.
+function contextHooks(batches: Iterable<HookBatch>): readonly ContextHook[] {
+  const hooks: ContextHook[] = []
   for (const batch of batches) {
-    for (const fn of batch.wrap) {
+    for (const fn of batch.onContext) {
       hooks.push({ fn, kit: batch.kit })
     }
   }
   return hooks
 }
 
-// Runs every hook, and leaves on `ctx` what they returned. The first failure wins: one set before them, then a throw, an
-// answer. An answer is dropped and taken back whatever else the hook did, so the error handler answers instead.
-function runWraps(hooks: readonly WrapHook[], ctx: Context, failure: Error | undefined): Error | undefined {
+// Runs every hook. The first failure wins: one set before them, then a throw, a returned promise, an answer. An answer
+// is dropped and taken back whatever else the hook did, so the error handler answers instead.
+function runContextHooks(hooks: readonly ContextHook[], ctx: Context, failure: Error | undefined): Error | undefined {
   let first = failure
   for (const { fn, kit } of hooks) {
     let refused: Error | undefined
     try {
-      ctx.addWrapper(fn(ctx, kit))
+      const result: unknown = fn(ctx, kit)
+      if (isThenable(result)) {
+        // Observed, so a rejection the hook may still make is not reported as unhandled.
+        Promise.resolve(result).catch(() => undefined)
+        refused = configurationError(
+          'Cannot run an onContext hook: it returned a promise',
+          'Make onContext synchronous: it runs before the request frame opens',
+        )
+      }
     } catch (err) {
       refused = asError(err)
     }
     if (ctx.sent) {
       dropped(ctx.payload)
       refused ??= configurationError(
-        'Cannot run a wrap hook: it answered the request',
-        'Answer from onRequest or the handler: wrap only returns what the request runs in',
+        'Cannot run an onContext hook: it answered the request',
+        'Answer from onRequest or the handler: onContext reads the arrival and sets ctx.vars',
       )
       ctx.startError(refused)
     }
@@ -1927,8 +1773,8 @@ function afterSend(ctx: Context, replaced: boolean): void {
 }
 
 /**
- * Waits until `body`, the streamed answer of `ctx`, has its first chunk or has ended: rejects with what it failed with
- * before that. Over as well once its client leaves, which is the platform's to find, or a server close cuts the request.
+ * Waits until `body`, the streamed answer of `ctx`, has its first chunk, has ended or has nobody left to read it, and
+ * rejects when it fails before that.
  */
 async function bodyStarted(ctx: Context, body: HeldStream | ReadableStream<Uint8Array>): Promise<void> {
   const { promise, resolve, reject } = Promise.withResolvers<void>()

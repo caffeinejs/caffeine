@@ -4,11 +4,8 @@ import { createWebApplication } from '../application.js'
 import { Args, Controller, Get, $p, Post, type HTTPPlugin, Use, type WebApplication } from '../index.js'
 import { adapter } from '../platform/adapter.testkit.js'
 
-/**
- * Scenario: a controller's `@Use(...)` taking an `HTTPPlugin`. The hooks it adds run in front of the controller's
- * routes alone. In a file of its own: every application built here picks up these
- * classes.
- */
+// In a file of its own: every application here serves its controllers.
+/** A controller's `@Use(...)` taking an `HTTPPlugin`. */
 
 function marking(header: string, value = 'yes'): HTTPPlugin {
   return ({ server }) => {

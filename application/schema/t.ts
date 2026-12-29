@@ -35,13 +35,7 @@ export function isSecretSchema(schema: unknown): boolean {
   return typeof schema === 'object' && schema !== null && (schema as Record<string, unknown>).writeOnly === true
 }
 
-/**
- * Whether a schema describes an upload: a file, an array of files, or an object with a file among its
- * properties.
- *
- * This is what tells a route apart as a `multipart/form-data` upload — HTTP leaves such a body slot
- * unvalidated because its parts are streamed rather than parsed, and OpenAPI documents it as multipart.
- */
+/** Whether a schema describes an upload: a file, an array of files, or an object with either among its properties. */
 export function hasFileSchema(schema: unknown): boolean {
   if (isFileSchema(schema)) {
     return true
@@ -74,66 +68,22 @@ export interface ListOptions extends SchemaOptions {
   parse?: (raw: string) => unknown
 }
 
-/**
- * A codec accepts either the text encoding or the value already decoded, so the same schema serves a value from
- * an environment variable and one from a file or the code band.
- */
+/** The type of a codec whose input is text or a `T`. */
 type Codec<T extends TSchema> = TTransform<TUnion<[TString, T]>, Static<T>>
 
 const caffeineT = {
-  /**
-   * A union of literals, written as a list of values rather than `$t.Union([$t.Literal('A'), $t.Literal('B')])`.
-   *
-   * This is sugar: it still emits a TypeBox `anyOf` of consts, so TypeBox's `Value` can check it. HTTP compilation
-   * later collapses that shape into a single `enum` keyword for Ajv. A custom TypeBox Kind would make `Value.Check`
-   * throw `Unknown type` on a configuration schema, so there is none.
-   *
-   * `TLiteralValue` is `boolean | number | string`. For `null`, wrap with `$t.Nullable`:
-   * `$t.Nullable($t.UnionEnum(['A', 'B']))`.
-   */
+  /** A union of literals, written as a list of values: `$t.UnionEnum(['A', 'B'])`. */
   UnionEnum: <const T extends readonly TLiteralValue[]>(values: T, options?: SchemaOptions): TUnion<LiteralsOf<T>> =>
     Type.Union(values.map(value => Type.Literal(value)) as LiteralsOf<T>, options) as TUnion<LiteralsOf<T>>,
 
-  /**
-   * The value, or `null`.
-   *
-   * Emitted as an `anyOf` union rather than the OpenAPI 3.0 `nullable: true` keyword: `nullable` is not JSON
-   * Schema, and Ajv in strict mode rejects keywords it does not know.
-   */
+  /** The value, or `null`. */
   Nullable: <T extends TSchema>(schema: T, options?: SchemaOptions) => Type.Union([schema, Type.Null()], options),
 
-  /**
-   * The value, or `null`, or absent altogether.
-   *
-   * Absence is expressed the JSON Schema way — the property is left out of `required` — not by adding `undefined`
-   * to the union. There is no `undefined` in JSON Schema, and a schema claiming otherwise is rejected outright by
-   * Ajv, so a union of that shape would fail every route it was attached to.
-   */
+  /** The value, or `null`, or absent altogether. */
   MaybeEmpty: <T extends TSchema>(schema: T, options?: SchemaOptions) =>
     Type.Optional(Type.Union([schema, Type.Null()], options)),
 
-  /**
-   * A list that may be written as delimited text — `TAGS=a,b,c` — as well as as an array.
-   *
-   * Declaring the encoding is the whole point. Coercing wherever a schema merely happens to say `array` would
-   * coerce on type rather than on intent, splitting a string from a YAML file that was always meant to be one
-   * string. Here nothing is guessed: a field is a text list because it says so.
-   *
-   * It is also the only way to *shorten* or clear a list from a higher-priority source. The indexed spelling
-   * (`TAGS__0`, `TAGS__1`) still works and is untouched, but it cannot express an empty list, and overriding a
-   * three-element list with a two-element one leaves the third behind.
-   *
-   * ```ts
-   * $t.Object({
-   *   tags:  $t.List($t.String()),                     // TAGS=a,b,c
-   *   hosts: $t.List($t.String(), { separator: ';' }),  // HOSTS=a;b;c
-   *   ports: $t.List($t.Number(), { parse: myParser }), // any other encoding
-   * })
-   * ```
-   *
-   * JSON is deliberately not recognized here — `$t.JSON($t.Array(...))` is that, and a helper that guessed
-   * between the two could not be given an honest name.
-   */
+  /** A list that may also be written as delimited text, such as `a,b,c`, where an empty text is an empty list. */
   List: <T extends TSchema>(items: T, options: ListOptions = {}): Codec<ReturnType<typeof Type.Array<T>>> => {
     const { separator = DEFAULT_LIST_SEPARATOR, parse, ...schemaOptions } = options
     const target = Type.Array(items)
@@ -153,52 +103,21 @@ const caffeineT = {
   },
 
   /**
-   * An uploaded file, in the body of a `multipart/form-data` route.
-   *
-   * ```ts
-   * .schema({ body: $t.Object({ avatar: $t.File(), caption: $t.String() }) })
-   * ```
-   *
-   * Declaring the upload is what documents it: `{ type: 'string', format: 'binary' }` is how JSON Schema and
-   * OpenAPI spell a file, and a consumer reading the document renders a file picker rather than a text box.
-   *
-   * **The declaration does not parse or validate the request.** Read the upload with `multipartBody(ctx)` or
-   * `$multipart` from `@caffeinejs/http/multipart`, on a route `multipart()` covers. The other slots — `params`,
-   * `querystring`, `headers` — still validate.
+   * An uploaded file in a `multipart/form-data` body, which this declares and documents but neither parses nor
+   * validates.
    */
   File: (options: SchemaOptions = {}) => Type.Unsafe<File>({ ...options, type: 'string', format: 'binary' }),
 
   /**
-   * A value nothing may show: a password, a key, a token. It validates and decodes as `schema` does; what reads the
-   * configuration for display, such as the devtools, shows it masked.
-   *
-   * Marked with JSON Schema's own `writeOnly` keyword, so the generated JSON Schema keeps the mark and a validator
-   * reads the schema unchanged.
-   *
-   * ```ts
-   * $t.Object({ db: $t.Object({ url: $t.String(), password: $t.Secret($t.String()) }) })
-   * ```
+   * A password, a key or a token, which the devtools show masked and `store.explain()` and `store.inspect()` do not.
    */
   Secret: <T extends TSchema>(schema: T): T => CloneType(schema, { writeOnly: true }),
 
-  /** Several uploaded files sent under one field name. See {@link caffeineT.File}. */
+  /** Several uploaded files sent under one field name, declared as {@link caffeineT.File} declares one. */
   Files: (options: SchemaOptions = {}) =>
     Type.Unsafe<File[]>({ ...options, type: 'array', items: { type: 'string', format: 'binary' } }),
 
-  /**
-   * A value that may be written as JSON text — `DB={"host":"h","port":5432}` — as well as as itself.
-   *
-   * `inner` can be anything: an object, an array of objects, a union, even a scalar. That generality is why
-   * there is no custom parser here; a parser would make the name a lie, and {@link caffeineT.List} already
-   * covers the encoding that is not JSON.
-   *
-   * ```ts
-   * $t.Object({
-   *   db:    $t.JSON($t.Object({ host: $t.String(), port: $t.Number() })),
-   *   rules: $t.JSON($t.Array($t.Object({ id: $t.Number() }))),
-   * })
-   * ```
-   */
+  /** Reads text as JSON and checks it against `inner`, converting nothing: a number does not satisfy a string. */
   JSON: <T extends TSchema>(inner: T, options: SchemaOptions = {}): Codec<T> =>
     Type.Transform(Type.Union([Type.String(), inner], options))
       .Decode(value =>
@@ -214,26 +133,15 @@ const caffeineT = {
       .Encode(value => JSON.stringify(value)) as never,
 
   /**
-   * A time span written as duration text — `'5s'`, `'1h30m'`, `'7d'` — decoded to a `Duration`, in milliseconds.
-   *
-   * The value is checked against {@link DURATION_PATTERN} first, so `'5 hours'`, `'-5s'` and `'30000'` fail
-   * configuration validation: the grammar is {@link parseDuration}'s, a configured span is never negative, and a
-   * number needs its unit. Only the string form is accepted, and a span too long to hold fails validation as well.
+   * A `Duration` written as text with its unit, such as `'5s'`, `'1h30m'` or `'7d'`: a bare number other than `0` is
+   * refused.
    */
   Duration: (options: SchemaOptions = {}): TTransform<TString, Duration> =>
     Type.Transform(Type.String({ ...options, pattern: DURATION_PATTERN }))
       .Decode(text => parseDuration(text))
       .Encode(d => formatDuration(d)) as never,
 
-  /**
-   * A size written as byte text — `'512kb'`, `'10MB'`, `'2g'`, or a bare `'1024'` — decoded to a `ByteSize`, a count
-   * of bytes.
-   *
-   * Every unit is binary, so `'1kb'` is 1024. The value is checked against {@link BYTES_PATTERN} first, so `'1KiB'`,
-   * `'1.5gb'` and `'-1kb'` fail configuration validation: the grammar is {@link parseBytes}'s, and a size past
-   * `Number.MAX_SAFE_INTEGER` bytes fails validation as well. A bare amount is bytes, so a number a source gives,
-   * such as `1024` from a YAML file, is read as text and passes.
-   */
+  /** A `ByteSize` written as text, such as `'512kb'`, `'10MB'` or a bare `'1024'`, where every unit is binary. */
   Bytes: (options: SchemaOptions = {}): TTransform<TString, ByteSize> =>
     Type.Transform(Type.String({ ...options, pattern: BYTES_PATTERN }))
       .Decode(text => parseBytes(text))
@@ -241,18 +149,7 @@ const caffeineT = {
 }
 
 /**
- * Decodes the text form and checks the result against the schema it claims to be.
- *
- * The check is not optional. TypeBox validates a transform's *encoded* form and never re-examines what `Decode`
- * returned, so without this `DB={"host":123}` would sail through as a valid object with a number where a string
- * was declared. Doing it here rather than in a second pass afterwards also keeps each codec self-contained:
- * nothing downstream has to go looking for transforms to finish their job.
- *
- * A value that did not arrive as text is passed through untouched — it came from a file or the code band and
- * the surrounding schema already governs it.
- *
- * Text the parser cannot read is reported as `unreadable`, and a parsed value of the wrong shape as `complaint`.
- * Neither carries the text itself.
+ * Decodes text and checks the result against `target`, with an error that never quotes the text, which may be a secret.
  */
 function decodeInto<T extends TSchema>(
   target: T,
@@ -273,6 +170,7 @@ function decodeInto<T extends TSchema>(
 
   const decoded = how.convert ? convertValue(target, parsed) : parsed
 
+  // TypeBox checks the encoded form only, never what `Decode` returned.
   if (!Value.Check(target, decoded)) {
     throw new Error(`The value ${how.complaint}`)
   }

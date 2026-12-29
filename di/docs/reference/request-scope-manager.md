@@ -20,7 +20,7 @@ storage, `run` and `enter` throw `ErrNoContextStorage`, and a binding in the
 ```ts
 interface RequestScopeManager {
   run<T>(fn: () => T | Promise<T>): Promise<T>
-  enter<T>(fn: (end: (each?: <R>(hook: () => R) => R) => void | Promise<void>) => T, context?: ExecutionContext): T
+  enter<T>(fn: (end: () => void | Promise<void>) => T, context?: ExecutionContext): T
 }
 ```
 
@@ -43,7 +43,7 @@ throws `ErrIllegalScopeState`.
 ### enter
 
 ```ts
-enter<T>(fn: (end: (each?: <R>(hook: () => R) => R) => void | Promise<void>) => T, context?: ExecutionContext): T
+enter<T>(fn: (end: () => void | Promise<void>) => T, context?: ExecutionContext): T
 ```
 
 Opens a request scope, calls `fn` in it at once, and returns what `fn` returns:
@@ -69,9 +69,6 @@ createServer((req, res) => {
 execution context. It returns `undefined` when no destroy hook was registered;
 otherwise a `Promise`, rejecting with an `AggregateError` of the hooks that
 failed, which the caller must handle. A second call returns what the first did.
-
-A function given to `end` is handed each destroy hook to call. It calls the hook at
-once and returns what the hook returned, so a caller can set up what it runs in.
 
 The scope's execution context extends `context`, else the current one, so a
 server can carry slots of its own in the same frame:

@@ -11,11 +11,8 @@ import { Attachment, Router } from '../../index.js'
 import { adapter } from '../../platform/adapter.testkit.js'
 
 /**
- * That a large download is streamed rather than held: the server's memory stays far below the size of what it
- * sends, and a download a client abandons leaves nothing behind once collected.
- *
- * The bound is a quarter of the body. Streaming a gigabyte peaks near 70 MiB of buffers here, the collector running
- * on its own schedule; a server that read the body into memory first peaks above 2 GiB.
+ * A large download is streamed rather than held in memory, and one a client abandons leaves nothing behind once
+ * collected.
  */
 
 const MiB = 1024 * 1024

@@ -50,10 +50,7 @@ export function controllerClient<ROUTER extends RouterCtor>(
   return client as ControllerTestClient<ROUTER>
 }
 
-/**
- * A request's URL, moved onto `origin`: its path and query joined under it, since `origin` may name the
- * application's base path. A URL already under `origin` is returned as it is.
- */
+/** A request's URL, moved onto `origin` unless it is already under it. */
 function rebase(url: string, origin: string): string {
   const base = withoutTrailingSlashes(origin)
 

@@ -24,11 +24,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { DevTools, devTools, type DevToolsBuilder, type DevToolsRoutes } from './devtools.js'
 
-/**
- * The devtools describe an application to whoever reaches them, so where they are served, who may reach them and
- * whether they start at all are the contract: a test here failing is the devtools showing more than they were told
- * to, or to more people.
- */
+/** Where the devtools are served, who may reach them, and whether they start at all. */
 
 /** Authenticates `user[:role,role]` from `x-user`. */
 class HeaderScheme extends BaseAuthenticationHandler<object> {
@@ -70,10 +66,7 @@ describe('devtools', () => {
 
   const loopback = { host: '127.0.0.1', port: 0 }
 
-  /**
-   * Runs an application with `DevTools(configure)` and answers a client typed by the devtools' own routes, reaching
-   * them on their socket as an operator's tool would.
-   */
+  /** Runs an application with `DevTools(configure)` and answers a client of the devtools on their socket. */
   async function serve(
     configure: (d: DevToolsBuilder) => unknown = () => {},
     options: {

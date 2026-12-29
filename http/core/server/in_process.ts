@@ -1,11 +1,7 @@
 import { inProcessPlatform } from './fetch.js'
 import type { HTTPServer } from './server.js'
 
-/**
- * `IServer.request` for the engine: the request `new Request(input, init)` builds, answered with no socket. A path
- * names a route of this server, on `http://localhost`. An abort rejects the call while it is pending, and fails the
- * streamed body being read once it has been handed over.
- */
+/** `IServer.request` for the engine: the request `new Request(input, init)` builds, answered with no socket. */
 export function requestInProcess(
   server: HTTPServer,
   input: Request | string | URL,

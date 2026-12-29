@@ -1,6 +1,6 @@
 import type { ConfigLayer, ConfigObject, ConfigSource } from '../../types.js'
 
-/** Configuration from a fixed object: embedded defaults, test fixtures. Loaded once, taken literally. */
+/** Configuration from a fixed object, such as embedded defaults or test fixtures. */
 export class InlineConfigSource implements ConfigSource {
   readonly name: string
   readonly #data: ConfigObject

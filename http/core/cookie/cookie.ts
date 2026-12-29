@@ -7,11 +7,12 @@ import type { CookieSecret, CookieSigner, CookieSigningAlgorithm } from './signe
 
 /** How the cookie feature sets up every server's cookies. */
 export interface CookieOptions {
-  /** Whether servers handle cookies at all. Off leaves them without: reading or setting one throws. */
+  /**
+   * Whether servers handle cookies. Defaults to `true`; when off, reading or setting one throws `ErrCookiesDisabled`.
+   */
   enabled: boolean
   /**
-   * The secret signed cookies are signed with. An array rotates secrets: the first signs, and any of them verifies.
-   * Each must be at least 32 characters.
+   * Signs cookies: the first secret of an array signs, and any of them verifies. Each must be at least 32 characters.
    */
   secret?: CookieSecret
   /** The HMAC hash the secret signs with. Defaults to `SHA-256`. */
@@ -21,19 +22,8 @@ export interface CookieOptions {
 }
 
 /**
- * Configures the cookies every application gets.
- *
- * The feature is registered unconditionally and installs ahead of everything `.use(...)` registers, on the
- * application's server and on every listener, each with a signer of its own resolved once as the server starts.
- * Cookies are parsed when first read, so no plugin reading one — the authentication gate included — has an order to
- * get right. The `Set-Cookie` writer runs ahead of every later plugin's `onSend` hook.
- *
- * What a fluent method sets is final. To let the environment carry the secret, declare a block of
- * {@link CookieOptions} in the application's schema and hand its node over:
- *
- * ```ts
- * .cookie((k, { config }) => k.config(config.app.cookie))
- * ```
+ * Configures the cookies of every server of the application: `.cookie(k => k.secret(...))`. A fluent method wins over
+ * the same setting of {@link CookieBuilder.config}.
  */
 export class CookieBuilder<C = unknown> extends FeatureBuilder<C> {
   readonly [kFeatureName] = 'cookie'
@@ -46,10 +36,8 @@ export class CookieBuilder<C = unknown> extends FeatureBuilder<C> {
   #parseOptions: CookieParseOptions | undefined
 
   /**
-   * Reads the settings from a node of the configuration tree, e.g. `config.app.cookie`.
-   *
-   * The node is read once, while the application configures its features. A fluent method wins over what the node carries, and a
-   * {@link signer} over the node's secret and algorithm.
+   * Reads the settings from a node of the configuration tree, e.g. `config.app.cookie`. A {@link signer} replaces both
+   * the node's secret and its algorithm.
    */
   config(config: Partial<CookieOptions>): this {
     this.#config = config
@@ -57,8 +45,8 @@ export class CookieBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Turns cookies off, which leaves every server without them: reading or setting one throws `ErrCookiesDisabled`
-   * rather than answering nothing, and a scheme that keeps its session in a cookie refuses to start.
+   * Turns cookies on or off. When off, reading or setting one throws `ErrCookiesDisabled`, and a scheme that keeps its
+   * session in a cookie refuses to start.
    */
   enabled(enabled: boolean): this {
     this.#enabled = enabled
@@ -78,10 +66,9 @@ export class CookieBuilder<C = unknown> extends FeatureBuilder<C> {
 
   /**
    * Signs with a signer of the application's own, given as the instance or as the container key it resolves from.
-   * A key is resolved once per server, as it starts.
    *
    * @throws ErrCookieConfiguration when the server starts, if the key resolves to nothing, or a {@link secret} or an
-   * {@link algorithm} is set too.
+   *   {@link algorithm} is set too.
    */
   signer(signer: CookieSigner | InjectionToken<CookieSigner>): this {
     this.#signer = signer
@@ -89,7 +76,7 @@ export class CookieBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * The HMAC hash a {@link secret} signs with, and a secret handed to a single call. Defaults to `SHA-256`.
+   * The HMAC hash a {@link secret} signs with, and a secret handed to a single call.
    *
    * @throws ErrCookieConfiguration when the server starts, if a {@link signer} is set too.
    */

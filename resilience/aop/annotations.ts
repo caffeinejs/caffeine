@@ -31,8 +31,8 @@ type FallbackDecorator<K extends string | symbol> = <
 
 export interface RetryAnnotationOptions {
   /**
-   * Declares that running the method twice is safe. An HTTP handler routed for a method that is not safe may be
-   * retried only when it says so, unless the application allows that method; it deduplicates nothing.
+   * Declares that running the method twice is safe, so `ResilienceHTTP()` lets a handler of an unsafe HTTP method be
+   * retried; it deduplicates nothing. Defaults to `false`.
    */
   readonly repeatable?: boolean
 }
@@ -54,8 +54,8 @@ export interface RetryAnnotation {
 
 export interface FallbackAnnotationOptions {
   /**
-   * Which errors are handed to the fallback method: a predicate, or a list of error classes. Defaults to every error,
-   * a programming error included.
+   * Which errors the fallback method answers: a predicate, or a list of error classes. Defaults to every error, a bug
+   * included.
    */
   readonly on?: ErrorMatcher
 }
@@ -91,18 +91,8 @@ function nameOf(decorator: string, name: unknown): string | false {
 }
 
 /**
- * Runs the method through every policy the preset of that name defines, in the order of the `Resilience()` feature,
- * whatever order the preset's builder calls were written in.
- *
- * A stage annotation next to it replaces one policy and keeps the rest: `@Resilient('inventory')` with
- * `@TimeLimiter('inventory-export')` runs the retry and the circuit breaker of `inventory`, the same instances every
- * other method of `inventory` uses, with the time limiter of `inventory-export`. `repeatable` is that of the annotation
- * that gives the method its retry, so a method's own `@Retry('orders', { repeatable: false })` stays unrepeatable under
- * a class's `@Resilient('all', { repeatable: true })`.
- *
- * On a class, it reaches every method the class declares or inherits with `async`, except one a `@Fallback` names; a
- * method that returns a promise without `async` is not reached. A method's own annotations win, kind by kind, and
- * `@Resilient(false)` keeps the class's preset off one method.
+ * Runs the method through every policy of the named preset; `false` keeps the class's preset off it. On a class, it
+ * reaches every method declared with `async`, inherited ones included, except one a `@Fallback` names.
  */
 export const Resilient = createAnnotation.on('class', 'method')(
   (preset: string | false, options?: ResilientAnnotationOptions): ResilientAnnotation => ({
@@ -114,10 +104,8 @@ export const Resilient = createAnnotation.on('class', 'method')(
   Annotation<ResilientAnnotation, 'class' | 'method'>
 
 /**
- * Runs the method again when it fails, with the retry of the preset of that name. `@Retry(false)` runs the method
- * without the retry `@Resilient` or the class would give it.
- *
- * Retrying a method repeats everything it does. On a class, it reaches the methods `@Resilient` on a class reaches.
+ * Runs the method again when it fails, with the retry of the named preset; `false` takes away the one `@Resilient` or
+ * the class gives it. Retrying a method repeats everything it does.
  */
 export const Retry = createAnnotation.on('class', 'method')(
   (preset: string | false, options?: RetryAnnotationOptions): RetryAnnotation => ({
@@ -129,8 +117,8 @@ export const Retry = createAnnotation.on('class', 'method')(
   Annotation<RetryAnnotation, 'class' | 'method'>
 
 /**
- * Guards the method with the circuit breaker of the preset of that name; `false` removes the one `@Resilient` or the
- * class would give it. On a class, it reaches the methods `@Resilient` on a class reaches.
+ * Guards the method with the circuit breaker of the named preset; `false` takes away the one `@Resilient` or the class
+ * gives it.
  */
 export const CircuitBreaker = createAnnotation.on('class', 'method')(
   (preset: string | false): string | false => nameOf('CircuitBreaker', preset),
@@ -138,8 +126,8 @@ export const CircuitBreaker = createAnnotation.on('class', 'method')(
 ) as unknown as ((preset: string | false) => StageDecorator) & Annotation<string | false, 'class' | 'method'>
 
 /**
- * Bounds how long the method may run, with the time limiter of the preset of that name; `false` removes the one
- * `@Resilient` or the class would give it. On a class, it reaches the methods `@Resilient` on a class reaches.
+ * Bounds how long the method may run, with the time limiter of the named preset; `false` takes away the one
+ * `@Resilient` or the class gives it.
  */
 export const TimeLimiter = createAnnotation.on('class', 'method')(
   (preset: string | false): string | false => nameOf('TimeLimiter', preset),
@@ -147,8 +135,8 @@ export const TimeLimiter = createAnnotation.on('class', 'method')(
 ) as unknown as ((preset: string | false) => StageDecorator) & Annotation<string | false, 'class' | 'method'>
 
 /**
- * Limits how many calls of the method run at once, with the bulkhead of the preset of that name; `false` removes the
- * one `@Resilient` or the class would give it. On a class, it reaches the methods `@Resilient` on a class reaches.
+ * Limits how many calls of the method run at once, with the bulkhead of the named preset; `false` takes away the one
+ * `@Resilient` or the class gives it.
  */
 export const Bulkhead = createAnnotation.on('class', 'method')(
   (preset: string | false): string | false => nameOf('Bulkhead', preset),
@@ -156,8 +144,8 @@ export const Bulkhead = createAnnotation.on('class', 'method')(
 ) as unknown as ((preset: string | false) => StageDecorator) & Annotation<string | false, 'class' | 'method'>
 
 /**
- * Limits how often the method starts, with the rate limiter of the preset of that name; `false` removes the one
- * `@Resilient` or the class would give it. On a class, it reaches the methods `@Resilient` on a class reaches.
+ * Limits how often the method starts, with the rate limiter of the named preset; `false` takes away the one
+ * `@Resilient` or the class gives it.
  */
 export const RateLimiter = createAnnotation.on('class', 'method')(
   (preset: string | false): string | false => nameOf('RateLimiter', preset),
@@ -165,13 +153,8 @@ export const RateLimiter = createAnnotation.on('class', 'method')(
 ) as unknown as ((preset: string | false) => StageDecorator) & Annotation<string | false, 'class' | 'method'>
 
 /**
- * Answers a failed call with another method of the same class, called with the error first and then the original
- * arguments: `@Fallback('cachedStock')` on `stock(id)` calls `cachedStock(error, id)`.
- *
- * It wraps every other resilience annotation on the method, and never runs once the caller's signal has aborted.
- * Without `on`, it answers every error, a bug such as a `TypeError` included, which then looks like an outage: narrow
- * it with `on`, such as `{ on: [ErrCallRefused] }`. On an entrypoint, such as a controller, it never answers an error
- * the transport calls the client's own, such as a 403 the method throws to refuse a caller, whatever `on` says.
+ * Answers a failed call with another method of the class, which takes the error, then the original arguments. Without
+ * `on`, it answers a bug as it does an outage: narrow it, such as `{ on: [ErrCallRefused] }`.
  */
 export const Fallback = createAnnotation.on('method')(
   (method: string | symbol, options?: FallbackAnnotationOptions): FallbackAnnotation => {

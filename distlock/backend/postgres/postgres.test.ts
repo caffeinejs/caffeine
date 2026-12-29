@@ -1,9 +1,14 @@
+import { createApplication, type Feature } from '@caffeinejs/application'
+import { CaffeineIoC } from '@caffeinejs/di'
 import { Day, Millisecond, Minute, Second, type Duration } from '@caffeinejs/std/duration'
 import { PGlite } from '@electric-sql/pglite'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import type { LockLease } from '../../backend.js'
+import { DistLock } from '../../distlock.js'
+import { ErrDistLockConfiguration } from '../../errors.js'
 import { itNamesItsHolders } from '../../holder.testkit.js'
+import { DistributedLock } from '../../plugin.js'
 import { distLockBackendContract } from '../../testing/index.js'
 import { PostgresLockBackend, type PostgresLockClient } from './index.js'
 
@@ -202,5 +207,102 @@ describe('PostgresLockBackend', { timeout: 60_000 }, () => {
     expect(deleted.rows).toEqual([{ key: 'old' }])
     expect(await backend.tryAcquire('held', 1 * Minute)).toBeUndefined()
     expect((await acquired(backend, 'old', 1 * Minute)).fencingToken).toBeGreaterThan(old.fencingToken)
+  })
+
+  describe('start-up', () => {
+    const opened: Array<() => Promise<unknown>> = []
+
+    afterEach(async () => {
+      for (const close of opened.splice(0)) {
+        await close()
+      }
+    })
+
+    const newApp = (feature: Feature) =>
+      createApplication({ container: new CaffeineIoC({ decorators: false }), logger: false }).install(feature)
+
+    // A deploy whose migration did not run is told as it starts, not at its first lock.
+    it.each([
+      ['the unnamed lock service', undefined],
+      ['a named one', 'reports'],
+    ])('refuses to start %s when the table is missing', async (_label, name) => {
+      const app = newApp(
+        DistributedLock(name ?? 'default', d => d.backend(new PostgresLockBackend(db, { table: 'missing_locks' }))),
+      )
+
+      const error = await app.bootstrap().catch((e: unknown) => e)
+
+      expect(error).toBeInstanceOf(ErrDistLockConfiguration)
+      expect((error as Error).cause).toMatchObject({ code: '42P01' })
+    })
+
+    it('refuses to start when the database cannot be reached, and says why', async () => {
+      const refused = new Error('connection refused')
+      const client: PostgresLockClient = { query: () => Promise.reject(refused) }
+      const app = newApp(DistributedLock(d => d.backend(new PostgresLockBackend(client))))
+
+      const error = await app.bootstrap().catch((e: unknown) => e)
+
+      expect(error).toBeInstanceOf(ErrDistLockConfiguration)
+      expect((error as Error).cause).toBe(refused)
+    })
+
+    // Such as a setting the application left out: only `false` turns the check off.
+    it('refuses to start when checkOnStart is given as undefined', async () => {
+      const client: PostgresLockClient = { query: () => Promise.reject(new Error('connection refused')) }
+      const app = newApp(DistributedLock(d => d.backend(new PostgresLockBackend(client, { checkOnStart: undefined }))))
+
+      await expect(app.bootstrap()).rejects.toBeInstanceOf(ErrDistLockConfiguration)
+    })
+
+    it('refuses to start on a table of that name that is not a lock table', async () => {
+      await db.query('CREATE TABLE not_locks (id int)')
+      const app = newApp(DistributedLock(d => d.backend(new PostgresLockBackend(db, { table: 'not_locks' }))))
+
+      const error = await app.bootstrap().catch((e: unknown) => e)
+
+      expect(error).toBeInstanceOf(ErrDistLockConfiguration)
+      expect((error as Error).cause).toMatchObject({ code: '42703' })
+    })
+
+    // The table keeps a row for each key ever locked, so a read of its rows would grow with it.
+    it('starts and locks when the table is there, having asked once and read no row', async () => {
+      const table = await newTable()
+      await acquired(new PostgresLockBackend(db, { table }), 'old', 1 * Minute)
+      const rowsRead: number[] = []
+      const client: PostgresLockClient = {
+        query: async (text, values) => {
+          const result = await db.query(text, values)
+          rowsRead.push(result.rows.length)
+
+          return result
+        },
+      }
+      const app = newApp(DistributedLock(d => d.backend(new PostgresLockBackend(client, { table }))))
+
+      await app.bootstrap()
+      opened.push(() => app.close())
+
+      expect(rowsRead).toEqual([0])
+      expect((await app.container.get(DistLock).tryAcquire('k'))?.key).toBe('k')
+    })
+
+    // An application that has to start while the database is away.
+    it('starts without asking the database when checkOnStart is false', async () => {
+      let calls = 0
+      const client: PostgresLockClient = {
+        query: () => {
+          calls++
+
+          return Promise.reject(new Error('connection refused'))
+        },
+      }
+      const app = newApp(DistributedLock(d => d.backend(new PostgresLockBackend(client, { checkOnStart: false }))))
+
+      await expect(app.bootstrap()).resolves.toBeUndefined()
+      opened.push(() => app.close())
+
+      expect(calls).toBe(0)
+    })
   })
 })

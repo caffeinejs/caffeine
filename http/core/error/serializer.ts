@@ -19,9 +19,8 @@ export interface ProblemFormat {
 const serializeJSON: ProblemSerializer = (_ctx, problem) => JSON.stringify(problem)
 
 /**
- * The formats every application offers, keyed by {@link mediaTypeEssence}: `application/json`,
- * `application/problem+json` and `text/markdown`. `application/json` comes first, so it is the one a request
- * that names no format gets.
+ * The formats every application offers, keyed by {@link mediaTypeEssence}. The first, `application/json`, is the one a
+ * request that names no format gets.
  */
 export function defaultProblemFormats(): Map<string, ProblemFormat> {
   return new Map([
@@ -38,12 +37,8 @@ export function mediaTypeEssence(mediaType: string): string {
 }
 
 /**
- * The type of `offered` that `accept` prefers: the highest `q`, then an exact type over a wildcard, then the range
- * listed first in `accept`, a type listed twice at the same `q` counting at its last place; a wildcard alone gives the first
- * offered. Parameters other than `q` are ignored, so `text/markdown; charset=utf-8` asks for `text/markdown`, and
- * types compare without regard to case.
- *
- * The first offered when `accept` is absent or blank; `undefined` when it accepts none of them.
+ * The type of `offered` that `accept` prefers, or `undefined` when it accepts none of them. The first offered when
+ * `accept` is absent or blank.
  */
 export function selectMediaType(accept: string | undefined, offered: readonly string[]): string | undefined {
   if (accept === undefined || accept.trim() === '') {
@@ -53,14 +48,7 @@ export function selectMediaType(accept: string | undefined, offered: readonly st
   return new Negotiator({ headers: { accept: withoutParameters(accept) } }).mediaType([...offered])
 }
 
-/**
- * Picks the format `accept` prefers among `formats`, whose keys are `essences` in order: the highest `q`, then an
- * exact type over a wildcard, then the first listed. Parameters other than `q` are ignored, so
- * `text/markdown; charset=utf-8` asks for Markdown.
- *
- * The first format when the header is absent, is a lone wildcard, or names nothing offered: an error is answered
- * whatever the client accepts.
- */
+/** The format `accept` prefers among `formats`, or the first when it accepts none of them. */
 export function negotiateProblemFormat(
   accept: string | undefined,
   formats: ReadonlyMap<string, ProblemFormat>,

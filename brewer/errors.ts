@@ -10,7 +10,7 @@ export class ErrBrew extends Error {
   }
 }
 
-/** A path was addressed with `$request` and a parameter it declares was not supplied. */
+/** Thrown when a path addressed by its template has a parameter with no value. */
 export class ErrBrewPathParam extends ErrBrew {
   override readonly code = 'ERR_BREW_PATH_PARAM'
 
@@ -25,13 +25,7 @@ export class ErrBrewPathParam extends ErrBrew {
   }
 }
 
-/**
- * A path parameter's value is `.` or `..`, a wildcard holds one as a part, or a segment holding parameters is one
- * once filled, as `:name.:ext` is with two empty values.
- *
- * The URL standard resolves either as a step along the path, percent-encoded or not, so the request would reach
- * another route than the one the call names.
- */
+/** Thrown when a parameter would leave a `.` or `..` segment in the path, which would reach another route. */
 export class ErrBrewPathValue extends ErrBrew {
   override readonly code = 'ERR_BREW_PATH_VALUE'
 
@@ -51,7 +45,7 @@ export class ErrBrewPathValue extends ErrBrew {
   }
 }
 
-/** A query value is a `Date` that holds no time, such as `new Date('soon')`, which has no ISO 8601 text to send. */
+/** Thrown when a query value is a `Date` that holds no time, such as `new Date('soon')`. */
 export class ErrBrewQueryValue extends ErrBrew {
   override readonly code = 'ERR_BREW_QUERY_VALUE'
 
@@ -84,10 +78,8 @@ function labelOf(request: Request): string {
 }
 
 /**
- * An authenticator answered a 401 with a follow-up the client cannot send: one to another origin than the call's, or
- * one for a call whose body is a stream it read as it sent it.
- *
- * The authenticator was asked all the same, so credentials it refreshed serve the calls that follow.
+ * Thrown when an authenticator answers with a request to another origin, or for a call whose body was a stream passed
+ * as it is.
  */
 export class ErrBrewFollowUpNotSent extends ErrBrew {
   override readonly code = 'ERR_BREW_FOLLOW_UP_NOT_SENT'
@@ -110,11 +102,7 @@ export class ErrBrewFollowUpNotSent extends ErrBrew {
   }
 }
 
-/**
- * A call's follow-ups all met a 401, and the next would pass `maxFollowUps`.
- *
- * A `maxFollowUps` that is not a finite number, `NaN` or `Infinity`, allows none: the first 401 rejects with this.
- */
+/** Thrown when a call meets a 401 after all the follow-ups `maxFollowUps` allows. */
 export class ErrBrewTooManyFollowUps extends ErrBrew {
   override readonly code = 'ERR_BREW_TOO_MANY_FOLLOW_UPS'
 

@@ -3,13 +3,7 @@ import { describe, expect, it } from 'vitest'
 
 import { toSecurityScheme } from '../generate/security.js'
 
-/**
- * `toSecurityScheme` maps one vendor-neutral descriptor onto its OpenAPI security scheme.
- *
- * It gets its own tests because the `oauth2` and `openIdConnect` arms lost their producer: every strategy in
- * http's OAuth family now describes itself by the session cookie it actually reads, so those arms are reached
- * only through a hand-written `.securityScheme(...)` and would otherwise go untested.
- */
+// No strategy of http describes itself as `oauth2` or `openIdConnect`, so only these tests reach those arms.
 
 describe('toSecurityScheme', () => {
   it('maps an http scheme, carrying the bearer format when one is known', () => {
@@ -84,11 +78,7 @@ describe('toSecurityScheme', () => {
   })
 })
 
-/**
- * A session cookie obtained through a sign-in is an `apiKey` by transport, and OpenAPI gives an `apiKey`
- * scheme nowhere structured to record the flow that issues it. Dropping it would leave a reader holding a
- * cookie name and no way to get one, so it becomes prose.
- */
+// OpenAPI gives an `apiKey` scheme no field for the sign-in that issues it, so the description says it.
 describe('an apiKey obtained through a sign-in', () => {
   const cookie = { kind: 'apiKey', in: 'cookie', name: 'app_session' } as const
 

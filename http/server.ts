@@ -12,18 +12,15 @@ export interface ServerAddress {
   /** The unix socket or the named pipe the server is bound to. `''` on a TCP bind. */
   readonly path: string
   /**
-   * An origin that can be connected to: `https:` when the server serves TLS, `http:` otherwise. A wildcard
-   * {@link host} is rendered as the matching loopback address, since `0.0.0.0` is an address to accept on, not one
-   * to dial. `''` on a unix socket or a named pipe, which no URL reaches.
+   * An origin that can be connected to, a wildcard {@link host} given as its loopback address. `''` on a unix socket or
+   * a named pipe.
    */
   readonly origin: string
 }
 
 /**
- * The callback `.server(configure)` takes: resolves the server's settings against the setup context,
- * less `server`, which these settings describe, so `config` is the resolved tree and the container resolves. `S` is
- * what the application's adapter takes: `ServerSettings` under none, `NodeServerSettings` under `node()`,
- * `BunServerSettings` under `bun()`.
+ * What `.server(configure)` takes: a function handed the setup context, less `server`, that returns the server's
+ * settings. `S` is what the application's adapter takes.
  */
 export type ServerConfigurer<S extends object, C = unknown> = (
   context: Omit<HTTPSetupContext<C>, 'server'>,
@@ -36,10 +33,8 @@ export type ServerCustomizer<C = unknown, I = unknown> = (
 ) => void | Promise<void>
 
 /**
- * An HTTP server the application runs: where it listens and a way to send it a request, but not its lifecycle,
- * which `app.run()` and `app.close()` drive.
- *
- * The {@link WebApplication} is one, for its own server, and so is each of `app.listeners`.
+ * An HTTP server the application runs: where it listens, and a way to send it a request. The {@link WebApplication} is
+ * one, for its own server, and so is each of `app.listeners`.
  */
 export interface IServer<I = unknown> {
   /** Where the server is listening, or `undefined` while it is not: before it runs, and once it has closed. */
@@ -49,44 +44,16 @@ export interface IServer<I = unknown> {
   readonly instance: I
 
   /**
-   * Sends `request` to this server without a socket, whether or not it is listening: a pass-through, not a client.
+   * Sends `request` to this server without a socket, as if from `127.0.0.1`: strip the `X-Forwarded-*` headers of one a
+   * client sent, which a `trustProxy` that trusts loopback believes. The answer is as the server wrote it.
    *
-   * It takes `fetch`'s arguments but is not `fetch`: the route is handed the `Request` that `new Request(request,
-   * options)` builds, as it is, and the answer comes back as the server wrote it.
-   * A path names a route on `http://localhost`. Nothing is measured or framed as a socket would: the request carries
-   * the headers its caller wrote, and no `Content-Length` it did not. A redirect is neither followed nor refused, and
-   * a compressed body is not decoded. The call settles once the server starts writing, and the body streams as it is
-   * written.
-   *
-   * An abort rejects the call, or fails the streamed body being read, with the signal's reason, and the handler sees its
-   * request close (`ctx.signal`). An answer of text, bytes or a `Blob` is handed over whole, and an abort leaves it
-   * readable.
-   *
-   * A streamed body is the caller's once the call settles: closing the application neither waits for it nor ends it.
-   *
-   * No socket carries the request: it is seen as `http` from `127.0.0.1`, whatever its URL's scheme. Under a
-   * `trustProxy` that trusts loopback, its `X-Forwarded-*` headers decide both, so a runtime handing on the requests it
-   * received must not leave a client's own in them.
-   *
-   * It runs on the fetch platform under every adapter: `ctx.platform.name` is `'fetch'`, under `node()` too. Its
-   * `ctx.req.raw` is the `Request` built from its arguments, not held to the route's body limit: the route's own reads
-   * are.
-   *
-   * A runtime that calls its handler with a second argument of its own hands on the request alone, or that argument is
-   * read as `options`: `Bun.serve({ fetch: request => app.request(request) })`.
-   *
-   * @throws ErrApplicationClosed once the application's close has torn the server down; while it drains, the answer
-   * is a 503, unless `return503OnClosing` is `false`.
+   * @throws ErrApplicationClosed once the application's close has torn the server down.
    */
   request(request: Request | string | URL, options?: RequestInit): Promise<Response>
 
   /**
-   * The runtime entry, as a fetch runtime calls it: Bun's and a worker's `fetch`, `Deno.serve`. What the runtime hands
+   * Answers a request as a fetch runtime calls it, such as `Deno.serve` or a worker's `fetch`. What the runtime hands
    * after the request reaches `ctx.platform.runtime`.
-   *
-   * Unlike {@link request}, it takes no `RequestInit`, and the request keeps the connection it came on. A server that
-   * listens itself answers it as `request` does. On a server that does not, a streamed body holds `app.close()` until
-   * it has been read or cancelled.
    */
   fetch(request: Request, ...runtime: unknown[]): Response | Promise<Response>
 }

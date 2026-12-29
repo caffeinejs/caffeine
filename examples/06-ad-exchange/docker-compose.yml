@@ -1,6 +1,8 @@
 # Eight DSPs on VLatte, each serving the mock files of its directory under dsps/, the exchange that calls them, and the
 # OpenTelemetry Collector, Prometheus and Grafana that show what it does.
-# Every DSP answers bid requests on 810N and its admin API on 820N, in the order of `dsps` in the configuration.
+# Every DSP answers bid requests on 810N and its admin API on 820N by default, in the order of `dsps` in the
+# configuration.
+name: ${CAFFEINE_EXAMPLES_PROJECT:+${CAFFEINE_EXAMPLES_PROJECT}-}06-ad-exchange
 x-dsp: &dsp
   image: ghcr.io/caffeine-projects/vlatte:1.4.3@sha256:58a4221d9984039d4ce64e7d31c8955992c02ca631df688d67c0c1c4b1024037
   # No journal: under load it would write every bid request to disk.
@@ -12,64 +14,64 @@ services:
     volumes:
       - ./dsps/alpha:/vlatte/testdata/vlatte/_mocks:ro
     ports:
-      - '8101:8080'
-      - '8201:8081'
+      - '${CAFFEINE_EXAMPLES_PORT_PREFIX:-}8101:8080'
+      - '${CAFFEINE_EXAMPLES_PORT_PREFIX:-}8201:8081'
 
   dsp-bravo:
     <<: *dsp
     volumes:
       - ./dsps/bravo:/vlatte/testdata/vlatte/_mocks:ro
     ports:
-      - '8102:8080'
-      - '8202:8081'
+      - '${CAFFEINE_EXAMPLES_PORT_PREFIX:-}8102:8080'
+      - '${CAFFEINE_EXAMPLES_PORT_PREFIX:-}8202:8081'
 
   dsp-charlie:
     <<: *dsp
     volumes:
       - ./dsps/charlie:/vlatte/testdata/vlatte/_mocks:ro
     ports:
-      - '8103:8080'
-      - '8203:8081'
+      - '${CAFFEINE_EXAMPLES_PORT_PREFIX:-}8103:8080'
+      - '${CAFFEINE_EXAMPLES_PORT_PREFIX:-}8203:8081'
 
   dsp-delta:
     <<: *dsp
     volumes:
       - ./dsps/delta:/vlatte/testdata/vlatte/_mocks:ro
     ports:
-      - '8104:8080'
-      - '8204:8081'
+      - '${CAFFEINE_EXAMPLES_PORT_PREFIX:-}8104:8080'
+      - '${CAFFEINE_EXAMPLES_PORT_PREFIX:-}8204:8081'
 
   dsp-echo:
     <<: *dsp
     volumes:
       - ./dsps/echo:/vlatte/testdata/vlatte/_mocks:ro
     ports:
-      - '8105:8080'
-      - '8205:8081'
+      - '${CAFFEINE_EXAMPLES_PORT_PREFIX:-}8105:8080'
+      - '${CAFFEINE_EXAMPLES_PORT_PREFIX:-}8205:8081'
 
   dsp-dead:
     <<: *dsp
     volumes:
       - ./dsps/dead:/vlatte/testdata/vlatte/_mocks:ro
     ports:
-      - '8106:8080'
-      - '8206:8081'
+      - '${CAFFEINE_EXAMPLES_PORT_PREFIX:-}8106:8080'
+      - '${CAFFEINE_EXAMPLES_PORT_PREFIX:-}8206:8081'
 
   dsp-slow:
     <<: *dsp
     volumes:
       - ./dsps/slow:/vlatte/testdata/vlatte/_mocks:ro
     ports:
-      - '8107:8080'
-      - '8207:8081'
+      - '${CAFFEINE_EXAMPLES_PORT_PREFIX:-}8107:8080'
+      - '${CAFFEINE_EXAMPLES_PORT_PREFIX:-}8207:8081'
 
   dsp-flaky:
     <<: *dsp
     volumes:
       - ./dsps/flaky:/vlatte/testdata/vlatte/_mocks:ro
     ports:
-      - '8108:8080'
-      - '8208:8081'
+      - '${CAFFEINE_EXAMPLES_PORT_PREFIX:-}8108:8080'
+      - '${CAFFEINE_EXAMPLES_PORT_PREFIX:-}8208:8081'
 
   exchange:
     # Docker's built-in init (tini) becomes PID 1: it forwards SIGTERM to node and reaps zombies.
@@ -101,7 +103,7 @@ services:
       #   CAFFEINE_PROFILES=docker,bare docker compose up
       CAFFEINE_PROFILES: ${CAFFEINE_PROFILES:-docker}
     ports:
-      - '9500:9500'
+      - '${CAFFEINE_EXAMPLES_AD_EXCHANGE_PORT:-${CAFFEINE_EXAMPLES_PORT_PREFIX:-}9500}:9500'
 
   # Every port below is published on loopback only: Grafana lets anonymous visitors view, and none of these is meant
   # to be reached from the network.
@@ -117,7 +119,7 @@ services:
       - prometheus
       - tempo
     ports:
-      - '127.0.0.1:9503:4318'
+      - '127.0.0.1:${CAFFEINE_EXAMPLES_AD_EXCHANGE_COLLECTOR_PORT:-${CAFFEINE_EXAMPLES_PORT_PREFIX:-}9503}:4318'
 
   # Stores the metrics the collector pushes to its OTLP receiver; it scrapes nothing.
   prometheus:
@@ -129,7 +131,7 @@ services:
       # Five exports. With the default of 5 minutes, an exchange that stopped would keep its last in-flight counts.
       - '--query.lookback-delta=5s'
     ports:
-      - '127.0.0.1:9502:9090'
+      - '127.0.0.1:${CAFFEINE_EXAMPLES_AD_EXCHANGE_PROMETHEUS_PORT:-${CAFFEINE_EXAMPLES_PORT_PREFIX:-}9502}:9090'
 
   # Stores the traces the collector pushes. Only the collector and Grafana reach it, so it publishes no port.
   tempo:
@@ -156,7 +158,7 @@ services:
       - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
     ports:
-      - '127.0.0.1:9501:3000'
+      - '127.0.0.1:${CAFFEINE_EXAMPLES_AD_EXCHANGE_GRAFANA_PORT:-${CAFFEINE_EXAMPLES_PORT_PREFIX:-}9501}:3000'
 
 volumes:
   ad-exchange-tempo:

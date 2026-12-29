@@ -14,23 +14,10 @@ type InjectedMemberContext<T> =
   | ClassSetterDecoratorContext<unknown, T>
 
 /**
- * Injects a dependency into a field, an auto-accessor, a setter, or a getter that has a setter of the same name.
- *
- * The container assigns the member once the constructor has returned, so it is still unset inside the
- * constructor. Methods are not injection points.
+ * Injects a dependency into a field, an auto-accessor or a property with a setter. The member is still unset inside the
+ * constructor.
  *
  * @throws {@link ErrInvalidDecorator} when applied to a method.
- *
- * @param key - Injection token: class reference, named token, or `InjectionDescriptor`.
- *
- * @example
- * ```ts
- * @Injectable()
- * class OrderService {
- *   @Inject(UserService)
- *   private userService!: UserService
- * }
- * ```
  */
 export function Inject<T>(
   key: InjectionToken<T>,

@@ -17,13 +17,7 @@ import {
   XHR,
 } from './_headers.js'
 
-/**
- * A public customer application at `/` and an administration application at `/admin`, one origin.
- *
- * Nothing coordinates the two: `/admin/*` beats `/*` by static-prefix length, so they are ordinary routes
- * that happen to be neighbours. The public bundle is anonymous because the sign-in page needs it; the
- * administration bundle is served from a compiled route, so it carries the same role as its page.
- */
+/** A public customer application at `/` and an administration application at `/admin`, on one origin. */
 function origin(authenticateByDefault: boolean): WebApplication<never, never, unknown, NodeAdapter> {
   const app = isolated()
     .install(Authentication(a => a.addStrategy('header', new HeaderAuthenticationHandler())))

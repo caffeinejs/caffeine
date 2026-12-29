@@ -7,9 +7,7 @@ export interface AuthenticationHandler {
   /**
    * Answers a caller the route did not admit, advertising what this scheme accepts.
    *
-   * @param previous - What this scheme decided earlier in the same request, when it ran. A handler that can
-   * say *why* it is challenging reads it from here; it never re-authenticates to find out. `undefined` means
-   * the scheme has not run for this request, so there is nothing to fault.
+   * @param previous - What this scheme decided earlier in the same request, or `undefined` when it has not run.
    */
   challenge(ctx: IContext, properties?: AuthenticationProperties, previous?: AuthenticateResult): Promise<void>
   forbid(ctx: IContext, properties?: AuthenticationProperties): Promise<void>
@@ -19,22 +17,16 @@ export interface AuthenticationHandler {
   revoke(ctx: IContext, properties?: AuthenticationProperties): Promise<void>
 
   /**
-   * Signs the user out everywhere the scheme reaches: the session here, as {@link revoke} does, and then the one at
-   * an identity provider when the scheme signed the user in through one.
-   *
-   * It may answer the request — a provider is left by sending the browser there — so call it last. A scheme with
-   * nowhere else to sign out of does what {@link revoke} does.
+   * Signs the user out everywhere the scheme reaches: the session here, and the one at an identity provider when there
+   * is one. It may answer the request, so call it last.
    */
   signOut(ctx: IContext, properties?: AuthenticationProperties): Promise<void>
 }
 
 /**
- * A scheme that keeps a session, and so can be signed in to: an OAuth strategy's callback persists what it signed in
- * through one.
- *
- * `persist` keeps the session for the ticket it is given, and `authenticate` returns it with the ticket's
- * `properties.issuingScheme` and `properties.tokens` as they were persisted. Tokens are never kept where the client
- * can read them. `revoke` ends the session.
+ * A scheme that keeps a session, so that an OAuth strategy can sign users in to it. `authenticate` must return the
+ * `issuingScheme`, `loginSubject` and `tokens` it persisted, and the tokens must stay where the client cannot read
+ * them.
  */
 export interface SignInAuthenticationHandler extends AuthenticationHandler {
   readonly signsIn: true

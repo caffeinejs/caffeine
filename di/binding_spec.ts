@@ -27,24 +27,15 @@ export const kBuildBinding: unique symbol = Symbol('@caffeinejs/di:build-binding
 export type ToSelfNeedsAClassKey<K> = { readonly __toSelfRequiresAClassKey: K }
 
 /**
- * Parameters accepted by `toSelf` for the key `K`: the injections matching the key's own constructor.
- * A key that cannot be constructed accepts no call at all.
+ * The arguments of `toSelf`: the injections of the key's own constructor, and no valid call for a key that cannot be
+ * constructed.
  */
 export type SelfInjections<K> =
   K extends Ctor<any, infer A> ? [injections?: InjectionsFor<A>] : [key: ToSelfNeedsAClassKey<K>]
 
 /**
- * Configures how a key resolves in the container.
- *
- * Every method returns the same instance, so a binding is described in one chain and registered once, when the
- * callback given to {@link CaffeineIoC.bind} returns.
- *
- * @example
- * ```ts
- * container
- *   .bind(Controller, t => t.toClass(Controller, [Repository]).lifetime(Scopes.SINGLETON))
- *   .bind(kPort, t => t.toValue(8080))
- * ```
+ * Configures how a key resolves in the container. Every method returns the same instance, so one chain describes the
+ * whole binding.
  */
 export class BindingSpec<TValue, K = unknown> {
   protected readonly key: InjectionToken<TValue> | undefined
@@ -60,13 +51,9 @@ export class BindingSpec<TValue, K = unknown> {
   }
 
   /**
-   * Binds the key to the given class constructor.
+   * Resolves the key to an instance of `ctor`. Only `injections` is read, not the decorators of the class.
    *
-   * `ctor` itself cannot appear in `injections` — a component is not its own dependency. Use `$i.defer` when
-   * the cycle is intended.
-   *
-   * @param ctor - The class constructor to bind.
-   * @param injections - One injection per constructor parameter, in order.
+   * @param injections - One per constructor parameter, in order.
    *
    * @example
    * ```ts
@@ -119,22 +106,7 @@ export class BindingSpec<TValue, K = unknown> {
     return this
   }
 
-  /**
-   * Binds the key to itself.
-   * The class constructor will be the key to resolve to itself.
-   * Shortcut for `.bind(Class, t => t.toClass(Class))`.
-   * toSelf only works for class types.
-   *
-   * The key itself cannot appear in the injections — a component is not its own dependency. Use `$i.defer`
-   * when the cycle is intended.
-   *
-   * @example
-   * ```ts
-   * container.bind(Controller, t => t.toSelf([Repository, $i.optional(NotificationService)]))
-   *
-   * const controller = container.get(Controller)
-   * ```
-   */
+  /** Resolves a class to an instance of itself, as {@link BindingSpec.toClass} does with the class as the key. */
   toSelf(...args: SelfInjections<K>): this {
     if (isNamedKey(this.key)) {
       throw new ErrInvalidBinding(
@@ -149,18 +121,7 @@ export class BindingSpec<TValue, K = unknown> {
     return this.toClass(this.key as Ctor, args[0] as InjectionsFor<unknown[]>)
   }
 
-  /**
-   * Binds the key to the given value.
-   *
-   * @param value - The value to bind to the key.
-   *
-   * @example
-   * ```ts
-   * container.bind(key, t => t.toValue(42))
-   *
-   * const value = container.get(key) // 42
-   * ```
-   */
+  /** Resolves the key to `value`, which cannot be `undefined`. */
   toValue<V extends TValue>(value: V): this {
     if (value === undefined) {
       throw new ErrInvalidBinding(
@@ -177,18 +138,8 @@ export class BindingSpec<TValue, K = unknown> {
   }
 
   /**
-   * Binds the key to the given factory.
-   * The factory will be called to create the value when the key is resolved.
-   *
-   * The factory is handed a {@link FactoryContext}, which resolves nothing. One that needs dependencies is bound with
-   * {@link BindingSpec.toFunction}, which takes them as a list.
-   *
-   * @param factory - The factory to bind to the key.
-   *
-   * @example
-   * ```ts
-   * container.bind(Controller, t => t.toFactory(() => new Controller()))
-   * ```
+   * Resolves the key to what a synchronous factory returns. A factory that needs dependencies is bound with
+   * {@link BindingSpec.toFunction}.
    */
   toFactory<V extends TValue>(factory: (ctx: FactoryContext) => V): this {
     if (typeof factory !== 'function') {
@@ -206,19 +157,14 @@ export class BindingSpec<TValue, K = unknown> {
   }
 
   /**
-   * Binds the key to the given async factory. `init()` awaits it, after every async binding its injections reach.
+   * Resolves the key to what an async factory resolves to, which `init()` awaits. The binding has to be singleton or
+   * refresh scoped, and cannot be lazy.
    *
-   * Without `injections` the factory is handed a {@link FactoryContext}, which resolves nothing; with them, one
-   * argument per injection, in order, typed from the list.
-   *
-   * @param factory - The async factory to bind to the key.
-   * @param injections - One injection per parameter, in order: one for each parameter the function counts is
-   *   required, and a parameter with a default may take one too.
+   * @param injections - One per factory parameter, in order. A parameter with a default may go without.
    *
    * @example
    * ```ts
    * container.bind(Pool, t => t.toAsyncFactory(async (config: Config) => createPool(config.url), [Config]))
-   * const pool = container.get(Pool)
    * ```
    */
   toAsyncFactory<V extends TValue>(factory: (ctx: FactoryContext) => Promise<V>): this
@@ -267,24 +213,13 @@ export class BindingSpec<TValue, K = unknown> {
   }
 
   /**
-   * Binds the key to the given function.
-   * The function will be called to create the value when the key is resolved.
-   * The provided function can return anything.
-   * Note that it must be synchronous.
+   * Resolves the key to what `fn` returns when called with the injected values. `fn` must be synchronous.
    *
-   * The function's parameters are typed from `injections`, so a dependency list of
-   * `[Repository]` types the first parameter as `Repository`.
-   *
-   * @param fn - The function to bind to the key.
-   * @param injections - One injection per parameter, in order: one for each parameter the function counts is
-   *   required, and a parameter with a default may take one too.
+   * @param injections - One per parameter of `fn`, in order. A parameter with a default may go without.
    *
    * @example
    * ```ts
    * container.bind(key, t => t.toFunction(repository => ({ greet: () => repository.greet() }), [Repository]))
-   *
-   * const obj = container.get(key)
-   * obj.greet() // 'hello'
    * ```
    */
   toFunction<const I extends readonly Injection<any>[], V extends TValue>(
@@ -320,29 +255,14 @@ export class BindingSpec<TValue, K = unknown> {
     return this
   }
 
-  /**
-   * Sets the scope that controls the instance lifecycle of this binding. A scope the container does not have is refused
-   * when it initializes, with `ErrScopeNotRegistered`.
-   *
-   * @example
-   * ```ts
-   * container.bind(key, t => t.toClass(Service).lifetime(Scopes.SINGLETON))
-   * ```
-   */
+  /** Sets the scope of the binding. A scope the container does not have fails `init()` with `ErrScopeNotRegistered`. */
   lifetime(scopeID: NamedToken<Scope>): this {
     this.binding.scopeID = notNil(scopeID)
 
     return this
   }
 
-  /**
-   * Registers one or more string/symbol names that can be used to resolve this binding.
-   *
-   * @example
-   * ```ts
-   * container.bind(key, t => t.toClass(Service).names('myService', 'legacyService'))
-   * ```
-   */
+  /** Adds names the binding also resolves by. */
   names(name: Identifier, ...names: Identifier[]): this {
     notNil(name, `Parameter name must not be null or undefined`)
 
@@ -352,12 +272,8 @@ export class BindingSpec<TValue, K = unknown> {
   }
 
   /**
-   * Defers instantiation of this binding until it is first resolved.
-   *
-   * @example
-   * ```ts
-   * container.bind(key, t => t.toClass(Service).lazy())
-   * ```
+   * Builds the instance on first use instead of during `init()`. Pass `false` to override the container's `lazy`
+   * option.
    */
   lazy(lazy = true): this {
     this.binding.lazy = lazy
@@ -365,28 +281,14 @@ export class BindingSpec<TValue, K = unknown> {
     return this
   }
 
-  /**
-   * Marks this binding as the preferred candidate when multiple bindings match the same key.
-   *
-   * @example
-   * ```ts
-   * container.bind(Logger, t => t.toClass(FileLogger).primary())
-   * ```
-   */
+  /** Picks this binding when several answer to the same key. */
   primary(primary = true): this {
     this.binding.primary = primary
 
     return this
   }
 
-  /**
-   * Skips all registered post-processors when resolving this binding.
-   *
-   * @example
-   * ```ts
-   * container.bind(key, t => t.toValue(rawConfig).byPassPostProcessors())
-   * ```
-   */
+  /** Leaves the binding out of the container's post-processors. */
   byPassPostProcessors(): this {
     this.binding.byPassPostProcessors = true
 
@@ -394,18 +296,8 @@ export class BindingSpec<TValue, K = unknown> {
   }
 
   /**
-   * Sets the sort position of this binding when resolved via {@link ordered}.
-   * Bindings with lower values are placed first. Bindings without an order are placed last,
-   * preserving their original registration order among themselves.
-   *
-   * @param order - Non-negative integer that determines the position in the sorted result.
-   *
-   * @example
-   * ```ts
-   * container
-   *   .bind(PluginA, t => t.toSelf().extends(Plugin).order(1))
-   *   .bind(PluginB, t => t.toSelf().extends(Plugin).order(2))
-   * ```
+   * Sets the position in a sorted collection, such as `$i.ordered`: the lowest comes first, and a binding without an
+   * order last.
    */
   order(order: number): this {
     this.binding.order = order
@@ -413,14 +305,7 @@ export class BindingSpec<TValue, K = unknown> {
     return this
   }
 
-  /**
-   * Configures property injection for the bound class without relying on decorators.
-   *
-   * @example
-   * ```ts
-   * container.bind(Controller, t => t.toSelf().injectProperty('repo', Repository))
-   * ```
-   */
+  /** Injects a dependency into a property of the class, as `@Inject` does. */
   injectProperty(property: Identifier, injection: Injection): this {
     if (typeof this.key !== 'function') {
       throw new ErrInvalidBinding(
@@ -443,16 +328,8 @@ export class BindingSpec<TValue, K = unknown> {
   }
 
   /**
-   * Attaches one or more symbol labels to the binding, read back with {@link Container.getBindingsByLabel}.
-   *
-   * A label is a plain symbol, not an injection token: it groups bindings, it does not resolve one.
-   *
-   * @example
-   * ```ts
-   * const kPlugin = Symbol('Plugin')
-   * container.bind(MyPlugin, t => t.toSelf().labels(kPlugin))
-   * container.getBindingsByLabel(kPlugin) // [{ key, binding }]
-   * ```
+   * Adds labels, which group bindings for {@link Container.getBindingsByLabel} and `$i.labeled`. A label does not
+   * resolve a binding.
    */
   labels(label: symbol, ...labels: symbol[]): this {
     notNil(label, `Parameter label must not be null or undefined`)
@@ -464,15 +341,7 @@ export class BindingSpec<TValue, K = unknown> {
 
   tags(key: symbol, value: unknown): this
   tags(entries: Map<symbol, unknown>): this
-  /**
-   * Attaches arbitrary symbol-keyed metadata tags to the binding.
-   *
-   * @example
-   * ```ts
-   * const Priority = Symbol('Priority')
-   * container.bind(key, t => t.toClass(Service).tags(Priority, 10))
-   * ```
-   */
+  /** Attaches metadata for tools and frameworks to read. */
   tags(keyOrEntries: symbol | Map<symbol, unknown>, value?: unknown): this {
     notNil(keyOrEntries, `Parameter key or entries must not be null or undefined`)
 
@@ -487,14 +356,7 @@ export class BindingSpec<TValue, K = unknown> {
     return this
   }
 
-  /**
-   * Registers a callback invoked once after the instance is fully constructed and injected.
-   *
-   * @example
-   * ```ts
-   * container.bind(key, t => t.toClass(Service).postConstruct(svc => svc.connect()))
-   * ```
-   */
+  /** Calls `fn` with each new instance, built and injected. A promise it returns is not awaited. */
   postConstruct(fn: (value: TValue) => void): this {
     notNil(fn, `Parameter fn must not be null or undefined`)
 
@@ -503,14 +365,7 @@ export class BindingSpec<TValue, K = unknown> {
     return this
   }
 
-  /**
-   * Registers a callback invoked when the container destroys this binding's instance.
-   *
-   * @example
-   * ```ts
-   * container.bind(key, t => t.toClass(DbService).preDestroy(svc => svc.disconnect()))
-   * ```
-   */
+  /** Calls `fn` before the container destroys an instance. The container never destroys a transient one. */
   preDestroy(fn: (value: TValue) => void | Promise<void>): this {
     notNil(fn, `Parameter fn must not be null or undefined`)
 
@@ -519,14 +374,7 @@ export class BindingSpec<TValue, K = unknown> {
     return this
   }
 
-  /**
-   * Registers a callback invoked automatically by init(), after every binding has been resolved.
-   *
-   * @example
-   * ```ts
-   * container.bind(key, t => t.toClass(CacheWarmer).bootstrap(svc => svc.warm()))
-   * ```
-   */
+  /** Calls `fn` with the instance during `init()`, which awaits it. Only a singleton binding takes one. */
   bootstrap(fn: (value: TValue) => void | Promise<void>): this {
     notNil(fn, `Parameter fn must not be null or undefined`)
 
@@ -535,14 +383,7 @@ export class BindingSpec<TValue, K = unknown> {
     return this
   }
 
-  /**
-   * Adds a post-resolution interceptor that can wrap or transform the resolved instance.
-   *
-   * @example
-   * ```ts
-   * container.bind(key, t => t.toClass(Service).intercept((instance, ctx) => new Proxy(instance, handler)))
-   * ```
-   */
+  /** Passes each new instance through `interceptor`, which returns it or a replacement. */
   intercept(interceptor: PostResolutionInterceptor<TValue>): this {
     notNil(interceptor, `Parameter interceptor must not be null or undefined`)
 
@@ -552,18 +393,13 @@ export class BindingSpec<TValue, K = unknown> {
   }
 
   /**
-   * Registers this binding only when its conditions pass. Calls chain: every condition of every call must pass.
+   * Registers the binding only when every condition of every call passes. A condition never sees its own binding, so
+   * `missing(key)` makes the binding a default for `key`.
    *
-   * Takes conditions built with `$cond`, or a callback handed `$cond` that returns them. They are decided when the
-   * container compiles: a `present(key)` or `missing(key)` waits for every other binding that could answer to `key`,
-   * and never sees the binding itself, which is what lets `missing(key)` make it a default. A key takes one binding,
-   * so conditions that pass while another binding holds the key fail the compilation with `ErrDuplicateBinding`.
-   *
-   * @throws {@link ErrInvalidBinding} when given anything but conditions
+   * @throws {@link ErrInvalidBinding} when given anything but conditions.
    *
    * @example
    * ```ts
-   * container.bind(key, t => t.toClass(ProdService).conditional(c => c.env('NODE_ENV', 'production')))
    * container.bind(Cache, t => t.toClass(InMemoryCache).conditional(c => c.missing(Cache)))
    * ```
    */
@@ -583,15 +419,7 @@ export class BindingSpec<TValue, K = unknown> {
     return this
   }
 
-  /**
-   * Restricts this binding to the given profiles. The binding is only active when
-   * one of the given profiles is enabled in the container.
-   *
-   * @example
-   * ```ts
-   * container.bind(key, t => t.toClass(MockEmailService).profiles('test', 'development'))
-   * ```
-   */
+  /** Registers the binding only when one of the given profiles is active. */
   profiles(profile: string, ...profiles: string[]): this {
     notNil(profile, `Parameter profile must not be null or undefined`)
 
@@ -603,24 +431,7 @@ export class BindingSpec<TValue, K = unknown> {
     return this
   }
 
-  /**
-   * Declares the base class this binding's concrete type extends, enabling polymorphic resolution.
-   * Usually used with abstract classes.
-   * With this, the abstract class constructor can be used as the key to
-   * resolve to the concrete type.
-   *
-   * Omit `base` to infer the extended class automatically.
-   *
-   * @example
-   * ```ts
-   * abstract class Repo {}
-   *
-   * class SqlRepo extends Repo {}
-   *
-   * container.bind(SqlRepo, t => t.toSelf().extends())
-   * container.get(Repo) // SqlRepo instance
-   * ```
-   */
+  /** Makes the binding answer to a base class too, by default the direct superclass of the bound class. */
   extends(): this
   extends(base: Ctor | AbstractCtor): this
   extends(base?: Ctor | AbstractCtor): this {

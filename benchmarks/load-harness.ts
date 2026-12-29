@@ -10,7 +10,7 @@ import { printMachineInfo, printVersions } from './machine-info.js'
 
 export interface ServerConfig {
   name: string
-  /** Defaults to the Node binary running the harness, so the reported version is the measured one. */
+  /** The command to run, by default the binary that runs the harness. */
   cmd?: string
   args: string[]
   port: number
@@ -27,7 +27,7 @@ export interface RequestSpec {
   method?: 'GET' | 'POST'
   headers?: Record<string, string>
   body?: string
-  /** The status class every response must have. Default `'2xx'`; `'3xx'` for a revalidation answered `304`. */
+  /** The status class every response must have, `'2xx'` by default. */
   expect?: '2xx' | '3xx'
 }
 
@@ -301,12 +301,7 @@ function printTable(rows: Row[]): void {
   console.log()
 }
 
-/**
- * Runs every server, or those `BENCH_SERVERS` names, `BENCH_ROUNDS` times and reports the median round.
- *
- * Rounds are interleaved, and each one starts one server later in the list than the round before, wrapping at its
- * end.
- */
+/** Runs the servers of `benchmark` for several rounds and prints the median figures of each. */
 export async function runLoadBenchmark(benchmark: LoadBenchmark): Promise<void> {
   const servers = selectServers(benchmark.servers)
 
@@ -326,6 +321,7 @@ export async function runLoadBenchmark(benchmark: LoadBenchmark): Promise<void> 
 
   for (let round = 0; round < ROUNDS; round++) {
     for (let i = 0; i < servers.length; i++) {
+      // Rounds are interleaved, and each starts one server later in the list than the one before.
       const server = servers[(i + round) % servers.length]!
       if (process.env.CI !== 'true') {
         console.log(`[round ${round + 1}/${ROUNDS}] ${server.name}...`)

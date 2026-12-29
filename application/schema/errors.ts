@@ -2,15 +2,7 @@ import { errMessage } from '@caffeinejs/std/err'
 
 import { ErrCaffeine } from '../error.js'
 
-/**
- * A schema names a type JSON Schema does not define — `undefined`, `void`, `Date`. TypeBox builds these happily
- * because its own `Value` can check them, and they are legitimate in a configuration schema; they only become a
- * problem once the schema is handed to Ajv, which refuses the whole route.
- *
- * Thrown while routes are being configured, so the process fails at startup rather than at the first request.
- *
- * The solutions depend on which type is at fault, so they are composed at the throw site.
- */
+/** Thrown when a schema to convert names a type JSON Schema does not define, such as `undefined`, `void` or `Date`. */
 export class ErrSchemaNotRepresentable extends ErrCaffeine {
   constructor(
     readonly context: string,
@@ -31,12 +23,7 @@ export class ErrSchemaNotRepresentable extends ErrCaffeine {
   }
 }
 
-/**
- * A schema could not be converted to JSON Schema. Thrown while routes are being configured — never while serving a
- * request — so an unusable schema fails the application at startup instead of quietly validating nothing.
- *
- * The solutions are fixed, so they are attached here rather than at each throw site.
- */
+/** Thrown when a Standard Schema cannot be converted to JSON Schema. */
 export class ErrSchemaConversion extends ErrCaffeine {
   constructor(
     readonly vendor: string,

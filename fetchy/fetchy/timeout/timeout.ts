@@ -57,18 +57,8 @@ export function startTimeout(
 }
 
 /**
- * Bounds each call of an operation, or of every operation of a class, from sending until the converted value
- * returns, retries and their waits included.
- *
- * A method-level `@Timeout()` beats a class-level one, a subclass's beats its base class's, and both beat
- * `FetchyBuilder.timeout()` and the 10 second default.
- *
- * At the deadline the call's signal aborts with a `DOMException` named `TimeoutError`, and the call rejects with it.
- * A transport, interceptor or `Authenticator` of your own must honour `request.signal`: one that ignores it holds the
- * call until it returns.
- *
- * A `Signal()` argument still applies, and whichever aborts first ends the call. A `@RawResponse()` body read after
- * the call returns is not bounded.
+ * Sets the timeout of each call of an operation, or of every operation of a class, retries and their waits included. A
+ * call it ends rejects with a `DOMException` named `TimeoutError`.
  *
  * @throws {@link ErrFetchyInvalidTimeout} when `timeout` is 0 or less, or more than about 24.8 days.
  */

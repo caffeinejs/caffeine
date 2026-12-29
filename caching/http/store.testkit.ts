@@ -15,10 +15,7 @@ export async function versionsOf(store: HTTPCacheStore, ...tags: string[]): Prom
   return (await store.get('versions-of', { tags })).versions
 }
 
-/**
- * The clock of a store that reads `Date.now()`: moves `Date` forward by `ms`. `Date` alone is faked, from the first
- * call in a case until the case ends.
- */
+/** Moves `Date` forward by `ms` until the case ends, for a store that reads `Date.now()`. */
 export function elapseDate(ms: number): void {
   if (!vi.isFakeTimers()) {
     vi.useFakeTimers({ toFake: ['Date'] })
@@ -30,9 +27,8 @@ export function elapseDate(ms: number): void {
 }
 
 /**
- * What every {@link HTTPCacheStore} owes the HTTP cache, stated once. `factory` hands back a store nothing
- * else writes to, so a case never reads another one's entries. `elapse` moves the store's clock forward by `ms`:
- * {@link elapseDate} for a store in this process.
+ * What every {@link HTTPCacheStore} owes the HTTP cache: `factory` hands back a store nothing else writes to, and
+ * `elapse` moves its clock forward.
  */
 export function describeHTTPCacheStoreContract(
   name: string,

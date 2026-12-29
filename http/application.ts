@@ -14,13 +14,7 @@ import { resolveCorrelationIDProvider, type CorrelationIDSource } from './core/c
 import { ErrConfiguration } from './core/error/common.js'
 import { ErrorHandlingBuilder } from './core/error/error.js'
 import { hookPlugin } from './core/lifecycle/batch.js'
-import type {
-  HookFn,
-  HookName,
-  RequestHookMethods,
-  ServerHookMethods,
-  ServerHooks,
-} from './core/lifecycle/lifecycle.js'
+import type { HookFn, HookName, RequestHookMethods, ServerHookMethods } from './core/lifecycle/lifecycle.js'
 import { Listeners, type HTTPFeatureConfigureKit, type ListenerConfigurer } from './core/listener/listener.js'
 import { listenerServers } from './core/listener/servers.js'
 import { ControllerRouteSource } from './core/routing/decorated.js'
@@ -85,22 +79,8 @@ export interface WebApplicationOptions<
 }
 
 /**
- * The HTTP application: an {@link Application} whose lifecycle steps build, start and tear down its servers, on the
- * runtime its adapter serves: `createWebApplication({ adapter: node() })`. Under no adapter it answers through
- * {@link fetch}. `setup()` builds routing and the servers; `start()` starts them, unless a host serves the
- * application; `stop()` tears them down.
- * `Application` handles the container, features, and lifecycle hooks.
- *
- * Configures fluently, and is itself the running instance — there is no separate builder. Features (container
- * binders) are installed with `.install(...)`, in any order; server plugins are used with `.use(...)`, in the order
- * that matters:
- *
- * ```ts
- * createWebApplication()
- *   .install(Authentication(auth => auth.addJWTBearer(b => b.secret(SECRET))))
- *   .use(authentication())
- *   .use(staticFiles(s => s.serve('public')))
- * ```
+ * The HTTP application, served on its adapter's runtime, or through {@link fetch} under no adapter. Install features
+ * with `.install(...)` in any order, and use plugins with `.use(...)` in the order they must run.
  */
 export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends AnyServerAdapter = AnyServerAdapter>
   extends Application<C>
@@ -173,8 +153,7 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   }
 
   /**
-   * Where the server is listening, or `undefined` until {@link run}, or the host after {@link runHosted}, has bound a
-   * socket. Reports what the socket actually got, so it is the way to reach an application started on port `0`.
+   * Where the server is listening, or `undefined` while it is not. Read it to reach an application started on port `0`.
    */
   get address(): ServerAddress | undefined {
     return this.#servers?.own?.address
@@ -192,8 +171,8 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   }
 
   /**
-   * The listeners {@link listener} and the features added, by name and in the order they were added: empty when none
-   * was. Each one's `address` is where to point a client at its routes, and its `instance` what serves them.
+   * The listeners {@link listener} and the features added, by name. A listener's `address` is where its routes are
+   * served.
    *
    * @throws ErrApplicationNotReady before {@link bootstrap} has built them.
    */
@@ -207,10 +186,10 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   }
 
   /**
-   * Every route group the application declared, compiled, whichever server serves it: the mounted routers' and the
-   * controllers'. What a plugin adds, with `context.server.mount(...)` or `$route`, is not among them.
+   * Every route group the application declared, compiled, its listeners' included. What a plugin mounts is not among
+   * them.
    *
-   * @throws ErrApplicationNotReady before {@link ready} has built them.
+   * @throws ErrApplicationNotReady before {@link bootstrap} has built them.
    */
   get routeGroups(): IRouteGroup<Context>[] {
     if (!this.started) {
@@ -221,27 +200,18 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   }
 
   /**
-   * Sends `request` to the application's own server, as {@link IServer.request} describes. Bound to the application,
-   * so it can be handed on alone.
+   * Sends `request` to the application's own server without a socket: see {@link IServer.request}. Bound to the
+   * application, so it can be handed on alone.
    *
-   * While {@link close} drains, it is answered 503, unless `return503OnClosing` is `false`; once the server is torn
-   * down, it rejects.
-   *
-   * @throws ErrApplicationNotReady before {@link ready} has built the server.
+   * @throws ErrApplicationNotReady before {@link bootstrap} has built the server.
    * @throws ErrApplicationClosed once {@link close} has torn the server down.
    */
   readonly request = async (request: Request | string | URL, options?: RequestInit): Promise<Response> =>
     this.#ownServer().request(request, options)
 
   /**
-   * Answers `request` as the application's own server does, as {@link IServer.fetch} describes: what a fetch runtime
-   * is handed, `export default { fetch: app.fetch }`. Bound to the application, so it can be handed on alone.
-   *
-   * Under an adapter that listens, `fetch` is {@link request}, and rejects as it does once the server is torn down.
-   * Under no adapter it keeps answering 503.
-   *
-   * Features that take in work, such as Kafka, start only when {@link run} or {@link runHosted} is called. Under no
-   * adapter `run()` opens no socket: call it before handing `fetch` to the runtime.
+   * Answers `request` as a fetch runtime calls it: `export default { fetch: app.fetch }`. Call {@link run} first:
+   * features that take in work, such as Kafka, start only then.
    *
    * @throws ErrApplicationNotReady before {@link bootstrap} has built the server.
    * @throws ErrApplicationClosed under an adapter that listens, once {@link close} has torn the server down.
@@ -250,25 +220,8 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
     this.#ownServer().fetch(request, ...runtime)
 
   /**
-   * Adds a plugin, or the plugin a container key is bound to, to the application's own server. Everything `use` and the
-   * `on…` methods add runs in the order these calls are written, at each hook point, after the framework's own head
-   * slots (error handling, cookies).
-   *
-   * A plugin is a function run once at start-up with the setup context. A key is resolved by the container then, and
-   * carries no arguments: a package's plugin takes its settings at the call, `use(csrf(c => ...))`. A key is typed with
-   * the application's configuration, as the plugin it is bound to is.
-   *
-   * ```ts
-   * const kAuditPlugin = token<HTTPPlugin<AppConfig>>('audit')
-   *
-   * app.use(authentication())
-   * app.use(kAuditPlugin)
-   * ```
-   *
-   * Nothing is deduplicated: used twice, a plugin runs twice. A feature is not a plugin: install it with
-   * {@link Application.install}.
-   *
-   * It covers the application's own server alone. A listener has its own: `.listener(name, l => l.use(...))`.
+   * Adds a plugin, or the plugin a container key is bound to, to the application's own server. Plugins and `on…` hooks
+   * run in the order they are added, and a plugin used twice runs twice.
    *
    * @throws ErrApplicationStarted when {@link bootstrap} has already started.
    */
@@ -319,19 +272,7 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
 
   /**
    * Adds a hook that runs once the request is routed, for a request no route matched too, with `ctx.route` undefined.
-   * Like every `on…` method, it adds to the application's own server, at its place among the `.use(...)` calls: a
-   * request hook covers every route the server serves, and a server hook runs at its point, `wrap` for every
-   * request as soon as its context exists, `onRoute` once for each route, `onReady`, `onListen`, `onBeforeClose` and `onClose` once. A listener takes its own, `.listener(name, l => l.onRequest(...))`. A hook
-   * runs at its point, answers with `ctx.body(...)`, and fails by throwing. This one may also return a function the rest
-   * of the request runs in: see {@link RequestHookMethods.onRequest}.
-   *
-   * ```ts
-   * // With `started: number` declared on ContextVariableMap.
-   * createWebApplication()
-   *   .onRequest(ctx => { ctx.vars.set('started', performance.now()) })
-   *   .onResponse(ctx => metrics.observe(ctx))
-   *   .onReady(({ logger }) => logger.info('ready'))
-   * ```
+   * It may return a function the rest of the request runs in: see {@link RequestHookMethods.onRequest}.
    *
    * @throws ErrApplicationStarted when {@link bootstrap} has already started.
    */
@@ -398,9 +339,8 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   }
 
   /**
-   * Adds a hook to the application's own server that runs when a request ends before its answer has left whole, in
-   * place of `onResponse`. It runs at once, while the handler or an `onRequest` hook may still run: release what a
-   * request holds in `onRequestEnd`.
+   * Adds a hook that runs when a request ends before its answer has left whole, in place of `onResponse`. The handler
+   * may still be running: release what a request holds in `onRequestEnd`.
    *
    * @throws ErrApplicationStarted when {@link bootstrap} has already started.
    */
@@ -428,14 +368,13 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   }
 
   /**
-   * Adds a synchronous function to the application's own server that runs for every request as soon as its context exists,
-   * and returns what the whole request runs in: guards, hooks, handler, answer and error handlers. See
-   * {@link ServerHooks.wrap}.
+   * Adds a synchronous hook that runs for every request as soon as its context exists. Use its `ctx`: nothing
+   * request-scoped can be injected yet.
    *
    * @throws ErrApplicationStarted when {@link bootstrap} has already started.
    */
-  wrap(fn: HookFn<'wrap', C>): this {
-    return this.#hook('wrap', fn)
+  onContext(fn: HookFn<'onContext', C>): this {
+    return this.#hook('onContext', fn)
   }
 
   /**
@@ -477,25 +416,8 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   }
 
   /**
-   * Adds a listener: a server of its own, on its own port, serving the routers mounted on it with `l.mount(...)` and
-   * the controllers bound to it with `@BindTo(name)`, and nothing else. It starts after the application's own server
-   * and closes after it.
-   *
-   * The name is taken at once. `configure` runs at start-up, once the container has initialized, with the builder
-   * and the setup context, so it reads the configuration:
-   *
-   * ```ts
-   * createWebApplication({ config })
-   *   .listener('admin', (l, { config }) =>
-   *     l
-   *       .server(() => ({ bodyLimit: config.app.adminBodyLimit }))
-   *       .use(healthProbes())
-   *       .mount(new Router('/jobs').get('/', () => listJobs())),
-   *   )
-   * ```
-   *
-   * Under no adapter there is no socket: the runtime serves each listener's `app.listeners.get(name).fetch` itself. A
-   * feature adds one from its configure step with `listenersOf(kit).add(name, configure)`.
+   * Adds a listener: a server on its own port, serving only the routers mounted on it and the controllers bound to it
+   * with `@BindTo(name)`. No plugin or hook of the application's own server covers it, authentication included.
    *
    * @throws ErrConfiguration when a listener of that name is already added.
    * @throws ErrApplicationStarted when {@link bootstrap} has already started.
@@ -507,9 +429,8 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   }
 
   /**
-   * Auto-installs authorization when authentication was installed and `Authorization(...)` never was — so a
-   * protected route still gets a default policy — after the {@link bootstrap} callback and before the base
-   * class captures the feature list. Neither installed means authorization stays off, by design.
+   * Installs authorization when the application installed authentication without it, so a protected route has a default
+   * policy.
    */
   protected override beforeConfigure(): void {
     if (this.hasFeature('auth') && !this.hasFeature('authz')) {
@@ -523,20 +444,10 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   }
 
   /**
-   * Configures the server the application builds at {@link ready}: its own. A listener takes its settings from
-   * `.listener(name, l => l.server(...))`.
+   * Configures the application's own server with what `configure` returns: the server's settings and what its adapter
+   * takes. Several calls merge section by section, a later one winning.
    *
-   * `configure` resolves against the setup context and returns the application's settings, and
-   * what its adapter takes besides: under `node()`, `listen` and Node's `http`, `https` or `http2` options.
-   *
-   * Calls accumulate: the settings shallow-merge section by section in call order. A configuration node handed
-   * over as a section is copied, never mutated.
-   *
-   * ```ts
-   * .server(({ config }) => ({ bodyLimit: config.app.bodyLimit, handlerTimeout: 30 * Second }))
-   * ```
-   *
-   * @throws ErrApplicationStarted when {@link ready} has already started.
+   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
    */
   server(configure: ServerConfigurer<AdapterSettings<A>, C>): this {
     this.assertConfigurable()
@@ -545,16 +456,8 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   }
 
   /**
-   * Hands `callback` the setup context, so the application's configuration, and then the server its adapter built, to
-   * configure it: under `node()` right after it is constructed and before it listens; under `bun()` right after
-   * `Bun.serve` started it, since Bun builds and listens in one call. The application's own server alone, never a
-   * listener's. Calls accumulate and run in call order; a failure fails start-up and closes the server.
-   *
-   * ```ts
-   * .serverCallback(({ config }, server) => {
-   *   server.setTimeout(config.app.socketTimeout)
-   * })
-   * ```
+   * Hands `callback` the server the adapter built, to configure it: before it listens under `node()`, once it has
+   * started under `bun()`. Only the application's own server is handed over, never a listener's.
    *
    * @throws ErrApplicationStarted when {@link bootstrap} has already started.
    * @throws ErrConfiguration under no adapter, which builds no server.
@@ -577,31 +480,11 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   }
 
   /**
-   * Serves the whole application under `basePath`, for one placed behind a gateway or a proxy that forwards a
-   * path prefix with the request. A listener is served from its root.
+   * Serves the application under `basePath`, for one behind a proxy that forwards a path prefix. Routes stay declared
+   * as if served from the root, and `undefined`, `''` or `'/'` means no base path.
    *
-   * The server takes the base off a request's path before routing, so everything the application declares stays
-   * written as if it were served from the root: routes from any source, plugin routes such as the health probes, and
-   * fallback-policy exceptions. `ctx.req.path` is that path, `ctx.req.url` that path with
-   * its query, and `ctx.req.basePath` is what was taken off. The redirects this package builds — a sign-in challenge,
-   * its return URL, a denied access — add the base back; one a handler builds itself writes
-   * `ctx.req.basePath + '/somewhere'`.
-   *
-   * A request without the base is routed as it is, and its `ctx.req.basePath` is `''`. The base must end on a
-   * segment boundary (`/api` matches `/api/pets`, never `/apix`) and is compared with the path as sent:
-   * case-sensitively, and percent-encoded.
-   *
-   * `basePath` may be a callback, resolved once at {@link ready} against the same context `.server(...)` gets.
-   * Resolving to `undefined`, `''` or `'/'` means no base path. The last call wins.
-   *
-   * ```ts
-   * .basePath('/api')
-   * .basePath(({ config }) => config.app.basePath)
-   * ```
-   *
-   * @throws ErrApplicationStarted when {@link ready} has already started.
-   * @throws ErrConfiguration from {@link ready}, when the base path starts with "//" or "/\" once rooted, or holds a
-   *   control character.
+   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
+   * @throws ErrConfiguration from {@link bootstrap}, when the base path is not made of path segments only.
    */
   basePath(basePath: string | BasePathConfigurer<C>): this {
     this.assertConfigurable()
@@ -610,22 +493,8 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   }
 
   /**
-   * Sets what gives each request its correlation ID, `ctx.req.id`: the ID its problems and the framework's log
-   * lines about it carry. One provider serves every server of the application, its listeners included. Unset, an
-   * ID is a random UUID.
-   *
-   * Takes a function, a {@link CorrelationIDProvider}, or the container key of one, resolved once at
-   * {@link bootstrap}. A class given as a key extends `CorrelationIDProvider`: any other function is called as the
-   * provider.
-   *
-   * ```ts
-   * .correlationID(ctx => ctx.req.header('traceparent')?.split('-')[1] ?? crypto.randomUUID())
-   * .correlationID(TenantCorrelationIDProvider)
-   * ```
-   *
-   * The provider runs on the first read of `ctx.req.id`, and what it throws reaches that read. It never reads
-   * `ctx.req.id` itself. A server takes the ID from the header its `requestIDHeader` names instead, when the request
-   * carries a non-empty one. The last call wins.
+   * Sets the provider of correlation IDs, `ctx.req.id`, for every server of the application. The default one gives
+   * random UUIDs.
    *
    * @throws ErrApplicationStarted when {@link bootstrap} has already started.
    * @throws ErrNoResolutionForKey from {@link bootstrap}, when nothing is bound to the key.
@@ -637,18 +506,9 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   }
 
   /**
-   * Configures the cookies every application gets: the secret or the signer signed cookies use, the defaults every
-   * cookie starts from, and whether servers handle cookies at all. The feature is registered either way, so this
-   * only overrides the defaults — and it is registered ahead of every plugin, so where in the chain the call is
-   * written makes no difference.
+   * Configures the cookies of every server: the secret or the signer, the defaults, and whether cookies are on at all.
    *
-   * ```ts
-   * .cookie((k, { config }) => k.config(config.app.cookie))
-   * .cookie(k => k.secret([current, previous]))   // rotation: the first signs, either verifies
-   * .cookie(k => k.signer(MyCookieSigner))        // a container key, resolved as each server starts
-   * ```
-   *
-   * @throws ErrApplicationStarted when {@link ready} has already started.
+   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
    */
   cookie(configure: FeatureConfigurer<CookieBuilder<C>, C>): this {
     this.assertConfigurable()
@@ -657,18 +517,10 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   }
 
   /**
-   * Enrols the application's global error handlers. The feature is registered either way and installs ahead of
-   * every plugin, so where in the chain the call is written makes no difference, and an application that never
-   * calls it still renders a thrown `ErrHTTP` as an RFC 9457 problem, in the format the request's `Accept` asks for.
+   * Names the application's global error handlers. A `@Catch` class renders errors application-wide only once it is
+   * named here.
    *
-   * A `@Catch` class renders errors application-wide only once it is named here. One nobody names stays bound
-   * in the container, reachable through `@CatchWith` on a controller or route.
-   *
-   * ```ts
-   * .errorHandling(e => e.globalHandlers(HTTPErrorHandler, FallbackErrorHandler))
-   * ```
-   *
-   * @throws ErrApplicationStarted when {@link ready} has already started.
+   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
    */
   errorHandling(configure: FeatureConfigurer<ErrorHandlingBuilder<C>, C>): this {
     this.assertConfigurable()
@@ -677,17 +529,10 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   }
 
   /**
-   * Mounts programmatic routers, whose routes are then compiled and registered exactly like a controller's.
+   * Mounts routers on the application's own server. The application comes back with their routes in its type, for
+   * `RoutesOf<typeof app>`.
    *
-   * Routing is built once, during start-up, so this has to be called before the application is ready.
-   *
-   * ```ts
-   * app.mount(pets, orders)
-   * await app.bootstrap()
-   * ```
-   *
-   * The application comes back carrying the mounted routers' routes in its type, so `RoutesOf<typeof app>` is the
-   * whole surface a generated client calls on the application's own server.
+   * @throws ErrConfiguration once the application has built its routes.
    */
   mount<const RS extends ReadonlyArray<AnyRouter>>(
     ...routers: RS
@@ -711,16 +556,11 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   }
 
   /**
-   * Readies the application if needed and starts its servers. Under an adapter that listens, `options` merges over the
-   * `listen` that `.server(...)` returned, these winning key by key, and resolves with where it listens; each listener
-   * starts after it, on its own settings alone. Under an adapter that does not listen, it takes no options.
+   * Readies the application if needed and starts its servers. `options` are laid over the `listen` settings of its own
+   * server, and never reach a listener.
    *
-   * Runs once: a second call is refused rather than joined, since it would otherwise lose its listen options.
-   *
-   * @throws ErrApplicationRunning when `run()` or {@link runHosted} has already been called, whatever became of that
-   *   call.
-   * @throws ErrApplicationClosed once {@link close} has been called, including while `run()` was still booting or
-   *   running the features.
+   * @throws ErrApplicationRunning when `run()` or {@link runHosted} has already been called.
+   * @throws ErrApplicationClosed once {@link close} has been called.
    */
   override run(options?: AdapterListen<A>): Promise<RunInfoOf<A>> {
     // The first call's: a second one is refused, and must not change what the first listens with while it boots.
@@ -730,27 +570,12 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   }
 
   /**
-   * Runs the application without listening, for one its host serves, such as Watt in factory mode: the rest is what
-   * {@link run} does. Features such as Kafka take in work, and the application is marked started and accepting traffic.
+   * Runs the application without listening, for one its host serves, such as Watt: the features run, and the host
+   * serves {@link instance}. No {@link listener} opens its port.
    *
-   * It opens no socket: the host serves {@link instance}, by listening on it or by handing it requests in process. A
-   * host that cannot calls {@link close}, since the features already run. No {@link listener} opens its port, one a
-   * feature added included. Under no adapter, it is `run()`.
-   *
-   * ```ts
-   * export async function create() {
-   *   await app.runHosted()
-   *   return app.instance
-   * }
-   * ```
-   *
-   * Runs once, and in place of `run()`.
-   *
-   * @throws ErrConfiguration under an adapter that has no server before it listens, such as `bun()`. Leave the adapter
-   *   out, and hand {@link fetch} to the runtime.
-   * @throws ErrApplicationRunning when `run()` or `runHosted()` has already been called, whatever became of that call.
-   * @throws ErrApplicationClosed once {@link close} has been called, including while it was still booting or running the
-   *   features.
+   * @throws ErrConfiguration under an adapter that has no server before it listens, such as `bun()`.
+   * @throws ErrApplicationRunning when {@link run} or `runHosted()` has already been called.
+   * @throws ErrApplicationClosed once {@link close} has been called.
    */
   runHosted(): Promise<RunInfo> {
     // The first call's, as in run(): a refused second call must not open or keep closed what the first asked for.
@@ -864,23 +689,8 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
 }
 
 /**
- * Creates the HTTP application, served by the web-standards engine on the runtime its adapter serves, and listening
- * once `run()` is called:
- *
- * ```ts
- * import { node } from '@caffeinejs/http-node'
- *
- * const app = createWebApplication({ config, adapter: node() }).mount(pets)
- * const { address } = await app.run({ port: 3000 })
- * ```
- *
- * Under no adapter it has no socket of its own: hand `app.fetch` to the runtime once it is ready, as
- * `export default { fetch: app.fetch }`. Features that take in work, such as Kafka, start only when `run()` or
- * `runHosted()` is called; without an adapter, `run()` opens no socket. A setting only a listening adapter takes is refused at start-up.
- *
- * The adapter's type is inferred from `adapter`. Naming `TConfig` alone turns that inference off, as naming any type
- * argument does: the application then takes any adapter's settings and types `app.instance` as `unknown`. Name the
- * adapter too for its own types, `createWebApplication<AppConfig, NodeAdapter>({ config, adapter: node() })`.
+ * Creates the HTTP application, served by its adapter once `run()` is called, or through `app.fetch` under none. To
+ * name `TConfig`, name the adapter too: `createWebApplication<AppConfig, NodeAdapter>({ config, adapter: node() })`.
  */
 export function createWebApplication<TConfig = unknown>(
   options?: ApplicationOptions<TConfig> & { readonly adapter?: undefined },
@@ -894,10 +704,7 @@ export function createWebApplication<TConfig, A extends AnyServerAdapter>(
   return new WebApplication(options)
 }
 
-/**
- * Where routes come from: the controllers, and what each server in `definitions` has mounted. A route declared any
- * way is compiled the same and registered the same.
- */
+/** Where routes come from: the controllers, and what each server in `definitions` has mounted. */
 function routeSources<C>(definitions: readonly ServerDefinition<C>[]): RouteSource<Context>[] {
   return [
     new ControllerRouteSource<Context>(),

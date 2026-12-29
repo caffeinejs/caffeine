@@ -13,9 +13,8 @@ import type {
 declare module '@caffeinejs/http' {
   interface RouteOptions {
     /**
-     * What only an OpenAPI document reads about a route. What describes the route to any reader, such as its summary,
-     * goes in its detail. A route's value replaces its router's whole value. `false` leaves the routes out of every
-     * document; they are still served.
+     * What only an OpenAPI document reads about a route, in place of the whole value its router sets. `false` leaves
+     * the route out of every document, and it is still served.
      */
     openapi?: OpenAPIRouteOptions | false
   }
@@ -39,59 +38,40 @@ export interface OpenAPIRouteOptions extends Extensions {
   parameters?: Array<Partial<ParameterObject> & Pick<ParameterObject, 'name' | 'in'>>
   /** Merged over the derived request body. */
   requestBody?: Partial<RequestBodyObject>
-  /**
-   * Merged over the derived responses, per status. A status present here but not in `@Schema` is added to the
-   * document, which is how an operation documents a status whose body has no schema.
-   */
+  /** Merged over the derived responses, per status. A status that `@Schema` does not declare is added. */
   responses?: Record<number | string, ResponseDetail>
 }
 
-/**
- * What `@Operation` adds to a route: fields of its detail, and those of its `openapi` route option.
- *
- * Every field here is something routing and JSON Schema genuinely cannot express. Nothing that `@Schema`,
- * `@Status`, `@Produces`, `@Authorize` or the `$p` pickers already state belongs in this type — the generator
- * reads those directly.
- */
+/** What `@Operation` takes: what describes the route to any reader, and the fields of its `openapi` option. */
 export interface OperationDetail
   extends
     Pick<RouteDetail, 'summary' | 'description' | 'operationId' | 'tags' | 'deprecated' | 'externalDocs'>,
     OpenAPIRouteOptions {
-  /** Omits the operation from the document entirely. */
+  /** Omits the operation from every document. */
   hidden?: boolean
 }
 
-/** A response, as authored on `@Operation`. `description` is optional here and defaulted by the generator. */
+/** A response as an application writes it, whose `description` is optional. */
 export interface ResponseDetail extends Omit<Partial<ResponseObject>, 'content'> {
   content?: Record<string, MediaTypeObject>
 }
 
 /**
- * What `@APIGroup` adds to a controller: the tag its routes belong to, plus what applies to each of them.
- *
- * A tag declared here also produces the document's top-level `tags[]` entry, so the description is written once rather
- * than repeated on each operation. Its `x-…` keys are copied onto that entry. Its `summary` is written under 3.2.0
- * only.
- *
- * `security`, `servers` and `responses` reach a route only when the route sets no OpenAPI option of its own: one whose
- * `@Operation` states any of `responses`, `parameters`, `requestBody`, `security`, `servers` or an `x-…` key takes none
- * of the three.
+ * What `@APIGroup` takes: the tag of a controller's routes, and what applies to each of them. A route that sets an
+ * OpenAPI option of its own takes none of `security`, `servers` and `responses` from here.
  */
 export interface APIGroupDetail
   extends
     Pick<RouteGroupDetail, 'name' | 'summary' | 'description' | 'deprecated' | 'externalDocs'>,
     Pick<OpenAPIRouteOptions, 'security' | 'servers' | 'responses'>,
     Extensions {
-  /** Omits every route of the controller from the document. */
+  /** Omits every route of the controller from every document. */
   hidden?: boolean
 }
 
 const OPTION_FIELDS = new Set(['servers', 'security', 'parameters', 'requestBody', 'responses'])
 
-/**
- * The fields of `detail` that make an `openapi` route option, or `undefined` when it sets none. Any other key is left
- * out: a route's option replaces its group's, so one this package does not know must not count as one.
- */
+/** The fields of `detail` that belong in an `openapi` route option, or `undefined` when it sets none. */
 export function openAPIOptionOf(detail: OpenAPIRouteOptions): OpenAPIRouteOptions | undefined {
   const fields = Object.entries(detail).filter(
     ([key, value]) => value !== undefined && (OPTION_FIELDS.has(key) || key.startsWith('x-')),

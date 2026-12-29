@@ -23,20 +23,12 @@ export interface FlatRouteGroup<R> {
 }
 
 /**
- * Turns a router and everything nested under it into one flat list of groups.
+ * Turns a router and everything nested under it into one flat list of groups, leaving the router as it was.
  *
- * Flat is what registration wants: a nested group is a group whose path and configuration start from its
- * parent's, not a structure the engine has to walk. Nothing here mutates the router, so mounting the same one
- * into two applications — as tests do — builds it twice rather than accumulating.
- *
- * @param childrenOf - A router's children at one place, the chain `scopes` ending with it, as start-up sees them: those
- *   it declared, by default, and on a server also those its plugins mounted there.
- * @param parent - What `root` nests under when it is not mounted on a server: the place the routers nest under, a
- *   controller, or a router and those above it, with its spec, full path, scopes, injection and vars.
- * @param levels - Each place's own levels, its route options and detail, kept across walks of one server, so a
- *   router's configurer runs once per place it is mounted at, however often its place is walked.
- * @param parents - Each place's {@link FlatParent}, recorded as it is walked, so a router mounted later at that place
- *   nests under it as a walk from there would.
+ * @param childrenOf - A router's children at one place: by default, those it declared.
+ * @param parent - What `root` nests under when it is not mounted on a server.
+ * @param levels - Each place's own levels, kept across the walks of one server.
+ * @param parents - Each place's {@link FlatParent}, recorded as it is walked.
  */
 export function flattenRouter<R>(
   root: RouterState,
@@ -76,10 +68,7 @@ export interface FlatParent<R> {
   readonly vars?: readonly VarsEntry[]
 }
 
-/**
- * Where a router's routes start at one place: its parent's path, the path it was mounted at, then its own path. A
- * router's children nest under it.
- */
+/** Where a router's routes start at one place: its parent's path, the path it was mounted at, then its own path. */
 export function scopePathOf(parentPath: string, state: RouterState): string {
   const at = state.at ?? ''
   return parentPath + normalizeGroupPath(at) + normalizeGroupPath(state.path.slice(at.length))
@@ -150,8 +139,9 @@ function walk<R>(
 }
 
 /**
- * Refuses a router nested in itself, directly or through the routers under it, by a `.mount(...)` call or by a
- * plugin's `context.server.mount(...)`: its routes would nest without end.
+ * Refuses a router nested in itself, directly or through the routers under it.
+ *
+ * @throws ErrConfiguration naming the loop.
  */
 export function assertNotNestedInItself(state: RouterState, stack: readonly RouterState[]): void {
   const at = stack.indexOf(state)
@@ -248,18 +238,10 @@ export function compileInjection(
   return bag === undefined ? undefined : $p.just(bag)
 }
 
-/**
- * The dependencies `spec` declares, as the one object a function is handed; `undefined` for none.
- *
- * The whole spec becomes one `$i.object` descriptor, so resolution is the container's — the same code an
- * `@Injectable` constructor goes through, with the same support for `$i.optional`, `$i.allOf` and the rest.
- *
- * The bag it produces is built once, here, and reused for every request: its fields are getters that resolve
- * through the binding on each access, so a singleton hands back the one instance, a transient a new one, and a
- * request-scoped binding the instance belonging to the scope the request is running in. Nothing about resolution
- * has to happen per request for that to hold, which is why nothing does.
- */
+/** The dependencies `spec` declares, as the one object a function is handed; `undefined` for none. */
 function injectionBag(container: Container, spec: ObjectInjectionSpec | undefined): unknown {
+  // Built once for all requests: its fields resolve on each access, so a request-scoped binding stays the request's
+  // own.
   return spec === undefined || isEmpty(spec) ? undefined : container.resolver($i.object(spec))()
 }
 
@@ -298,12 +280,7 @@ function assertUniqueRouteNames<R>(routes: RouteSpec<R>[], group: string): void 
   }
 }
 
-/**
- * The name a route goes by when it was not given one: the method and the path it answers, as `get_pets_id`.
- *
- * It ends up in diagnostics and, for a documented application, in the operation identifier — so it is derived
- * from what the route *is*, and stays stable as long as that does.
- */
+/** The name a route goes by when it was not given one: the method and the path it answers, as `get_pets_id`. */
 function defaultRouteName(method: string[], path: string): string {
   const verb = method.length === 1 ? method[0].toLowerCase() : 'any'
   const segments = pathSegments(path)

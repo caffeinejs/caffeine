@@ -375,49 +375,6 @@ describe('RequestScopeManager.enter', function () {
   })
 
   // A server answering at once ends the scope before the callback returns.
-  it('runs each destroy hook through the function given to end', async function () {
-    let inside = false
-    const seen: Array<[string, boolean]> = []
-    const kFirst = token<{ name: string }>('first')
-    const kSecond = token<{ name: string }>('second')
-    const di = new CaffeineIoC({ decorators: false })
-    for (const [key, name] of [
-      [kFirst, 'first'],
-      [kSecond, 'second'],
-    ] as const) {
-      di.bind(key, t =>
-        t
-          .toFactory(() => ({ name }))
-          .lifetime(Scopes.REQUEST)
-          .preDestroy(async () => {
-            seen.push([name, inside])
-            await Promise.resolve()
-          }),
-      )
-    }
-    await di.init()
-    let end!: (each?: <R>(hook: () => R) => R) => void | Promise<void>
-    di.requestScopeManager.enter(done => {
-      end = done
-      di.get(kFirst)
-      di.get(kSecond)
-    })
-
-    await end(hook => {
-      inside = true
-      try {
-        return hook()
-      } finally {
-        inside = false
-      }
-    })
-
-    expect(seen).toEqual([
-      ['second', true],
-      ['first', true],
-    ])
-  })
-
   it('ends the scope from inside its own callback', async function () {
     const di = await containerWith()
 

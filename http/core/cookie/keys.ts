@@ -8,9 +8,9 @@ export interface CookiePluginOptions {
   /** Off leaves the plugin unregistered: reading or setting a cookie then throws `ErrCookiesDisabled`. */
   enabled: boolean
   signer?: CookieSigner | InjectionToken<CookieSigner>
-  /** Builds the HMAC signer. Refused together with {@link signer}. */
+  /** Builds the HMAC signer; refused together with {@link signer}. */
   secret?: CookieSecret
-  /** The HMAC signer's hash. Refused together with {@link signer}. */
+  /** The HMAC signer's hash; refused together with {@link signer}. */
   algorithm?: CookieSigningAlgorithm
   parseOptions?: CookieParseOptions
 }

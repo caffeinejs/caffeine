@@ -36,10 +36,8 @@ export interface ResponseHead {
 /** What the engine hands `respond`: how to say the answer has left, and how to cut it while it streams. */
 export interface SendHooks {
   /**
-   * The answer is over: called once, at once for a whole body, when a streamed one ends. `whole` is `false` when the
-   * platform can tell it did not all leave: the client left, the server cut it, or its source failed. `failure` is what
-   * that source failed with, when {@link ServerPlatform.watch} does not tell it: `ctx.signal` aborts with it. Safe to
-   * pass detached.
+   * Call it once, when the answer is over. `whole` is `false` when not all of it left, and `failure` is what its source
+   * failed with, unless {@link ServerPlatform.watch} tells it.
    */
   readonly sent: (whole: boolean, failure?: unknown) => void
   /** Registers how to cut a streamed answer still being sent, for a forced close. */
@@ -57,7 +55,10 @@ export type BodyDone = (...result: [err: Error, bytes: undefined] | [err: undefi
  */
 export interface ServerPlatform<N, P extends ContextPlatform, R> {
   readonly name: P['name']
-  /** Local work drains with this engine. A host resolver supplies the binding for this invocation. */
+  /**
+   * What backs `ctx.server.waitUntil`: `'local'` for this server alone, or a function that returns the host's own.
+   * Unset, there is none.
+   */
   readonly requestLifetime?: 'local' | ((extra: unknown) => ServerContext['waitUntil'])
   method(native: N): string
   /** Path and query as sent, before the base path is taken off. */
@@ -69,9 +70,8 @@ export interface ServerPlatform<N, P extends ContextPlatform, R> {
   /** Every request header, by lower-case name. */
   headers(native: N): Record<string, string>
   /**
-   * `ctx.req.raw`, built once per request. Where the platform builds it, its body is held to `limit`, reading it
-   * fails once {@link readBody} has read the body, and its signal follows `ctx.signal`, read only then; the fetch
-   * platform hands over the runtime's own, and `request()` the one its caller built, which only their runtime holds.
+   * What `ctx.req.raw` returns, asked for once per request. A `Request` the platform builds holds its body to `limit`,
+   * refuses it once {@link readBody} has read it, and follows `ctx.signal`.
    */
   request(native: N, limit: ByteSize, ctx: { readonly signal: AbortSignal }): Request
   /**
@@ -79,63 +79,48 @@ export interface ServerPlatform<N, P extends ContextPlatform, R> {
    * then reads it as it is.
    */
   readonly requestBodyLimited?: true
-  /**
-   * Whether the request says it carries a body, as its runtime tells: one a request with no `Content-Type` and no
-   * body to tell of is read as having none.
-   */
+  /** Whether the request says it carries a body. */
   hasBody(native: N): boolean
   /** Whether something other than the route started reading the body, or set it to be decoded as text. */
   bodyConsumed(native: N): boolean
   /**
-   * The whole body, counted to at most `limit` bytes. Called once the engine has checked {@link bodyConsumed} and the
-   * declared `Content-Length`, which it passes as `declared`: `undefined` when the request declares none, `NaN` when
-   * it is not a number. Fails with `ErrHTTPContentTooLarge` past the limit, `ErrHTTPBadRequest` for a body cut short
-   * or other than its `Content-Length`.
+   * Reads the whole body and calls `done` once, after returning and in the async context of the call. Fail with
+   * `ErrHTTPContentTooLarge` past `limit` and `ErrHTTPBadRequest` for a body cut short.
    *
-   * Calls `done` once, after `readBody` has returned and in the async context it was called in, such as an
-   * `AsyncLocalStorage` store: the request goes on inside that call, so the platform is through with the body by then.
-   * `done` never throws. A read that cannot start throws instead.
+   * @param declared - The `Content-Length` the request declares, `NaN` when it is not a number.
    */
   readBody(native: N, limit: ByteSize, declared: number | undefined, done: BodyDone): void
   /**
-   * Holds what is left of the request's body to `limit` once the answer has gone: called as the answer is handed over,
-   * on a platform that reads and drops that rest so its connection can serve the next request.
+   * Holds what is left of the request's body to `limit` once the answer has gone. Leave it out on a platform that does
+   * not read that rest.
    */
   holdBodyTo?(native: N, limit: ByteSize): void
   /**
-   * Closes the connection once the answer has gone, whatever its status: called when the engine refuses the body as
-   * larger than its limit before reading a byte of it, and, on a platform that hands over the runtime's own body, when
-   * the route's read of it is cancelled or refused, as past its limit or on a malformed coding. A platform that keeps no
-   * connections leaves it out.
+   * Closes the connection once the answer has gone, because the request's body was refused. Leave it out on a platform
+   * that keeps no connections.
    */
   refuseBody?(native: N): void
   /**
-   * Asks for the connection to close once the answer has gone, where the platform can close it then: called as a
-   * request arrives, for every one that does once the server has begun closing. A platform that keeps no connections
-   * leaves it out.
+   * Asks for the connection to close once the answer has gone, because the server is closing. Leave it out on a
+   * platform that keeps no connections.
    */
   closeConnection?(native: N): void
   /**
-   * Calls `onLeave` once when the client leaves, at once if it already has, with the runtime's reason where it gives
-   * one, or what its streamed answer failed with. Returns what stops watching.
+   * Calls `onLeave` once when the client leaves, at once if it already has, with the reason where there is one. Returns
+   * what stops watching.
    */
   watch(native: N, onLeave: (reason?: unknown) => void): () => void
   remoteAddress(native: N): string | undefined
   /** `extra` is what the runtime handed its entry after the request. */
   context(native: N, extra: unknown): P
   /**
-   * Sends the answer; a list-valued header goes out as one field line per value. Calls `hooks.sent` once it is over,
-   * and, for a stream, registers with `hooks.cancelWith` how to cut it: a reader of its body then fails with the reason.
-   * A `Blob` is the one a handler returned, which no `onSend` hook read.
-   *
-   * Throws when the runtime refuses the head, such as a header value holding a CR or LF, with nothing of it left on
-   * `native`: the engine then calls it again, with the answer to that error.
+   * Sends the answer and calls `hooks.sent` once it is over; for a stream, register with `hooks.cancelWith` how to cut
+   * it. When the runtime refuses the head, throw with nothing of it left on `native`.
    */
   respond(native: N, head: ResponseHead, payload: SendPayload | Blob, hooks: SendHooks): R
   /**
-   * Sends an answer whose body is the Node stream a handler returned, piped as it is, as {@link respond} sends a web
-   * stream. Absent on a platform that cannot: the engine then hands `respond` the stream as web bytes.
-   * Throws as {@link respond} does.
+   * Sends the Node stream a handler returned, piped as it is, under the contract of {@link respond}. Leave it out on a
+   * platform that cannot: `respond` is then handed web bytes.
    */
   respondStream?(native: N, head: ResponseHead, stream: object, hooks: SendHooks): R
 }

@@ -8,10 +8,7 @@ import {
   type KafkaListenerOptions,
 } from '../index.js'
 
-/**
- * What `@KafkaListener` takes when it reads the application configuration. Nothing at run time checks it, so
- * `npx tsc --build kafka/tsconfig.json` is the test.
- */
+/** The configuration `@KafkaListener` reads in these tests, which only the type checker runs. */
 
 interface AppConfig {
   topics: { orders: string; all: string[] }

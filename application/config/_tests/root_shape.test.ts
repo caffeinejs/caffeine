@@ -12,10 +12,7 @@ function definition<T>(data: Record<string, unknown>, schema: ConfigSchema<T>) {
   return { schema, ...testTokens(), sources: [new InlineConfigSource(data)], loadTimeout: 30_000 }
 }
 
-/**
- * The configuration an application reads is its schema and nothing else. A feature never adds a field to it, so the
- * shape of `ctx.config` and of an injected config object is a property of the schema, not of the features installed.
- */
+/** The configuration an application reads is its schema and nothing else: no feature adds a field to it. */
 describe('the configuration an application reads', () => {
   it('drops what the schema does not declare', async () => {
     const schema = $t.Object({ catalog: $t.Object({ pageSize: $t.Number({ default: 25 }) }, { default: {} }) })

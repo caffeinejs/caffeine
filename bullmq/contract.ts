@@ -90,9 +90,7 @@ type FieldsCheck<F> = [F] extends [{ [K in keyof F]-?: string }]
     : [error: { 'BullMQ uses this field name': Extract<keyof F, 'event' | 'eventName'> }]
   : [error: { 'an event field is a required string: the store keeps each one as text': F }]
 
-/**
- * Declares one custom event and its fields. Every field is a required string: the store keeps each one as text.
- */
+/** Declares one custom event and its fields, each of them a required string. */
 export function event<F extends object = {}>(..._check: FieldsCheck<F>): EventDefinition<NoInfer<F>> {
   return {} as EventDefinition<F>
 }
@@ -100,7 +98,7 @@ export function event<F extends object = {}>(..._check: FieldsCheck<F>): EventDe
 // Names BullMQ or Node already give a meaning to on a `QueueEvents`.
 type TakenName = keyof QueueEventsListener | 'newListener' | 'removeListener'
 
-/** A queue's contract: its name, and every job it carries under `jobs`. */
+/** A queue's contract: its name, its jobs under `jobs` and its custom events under `events`. */
 export interface QueueRef<S extends JobDefinitions = any, E extends EventDefinitions = any> {
   readonly name: string
   readonly jobs: JobRefs<S>
@@ -151,7 +149,7 @@ export interface QueueView<S extends JobDefinitions> extends Queue<
 
   addBulk(jobs: BulkEntry<S>[]): Promise<AnyJob<S>[]>
 
-  /** The template names its job: a scheduler's id is free text and says nothing about what it adds. */
+  /** `id` names the scheduler, and the template's `name` the job it adds. */
   upsertJobScheduler<N extends keyof S & string>(
     id: string,
     repeat: Omit<RepeatOptions, 'key'>,
@@ -183,15 +181,8 @@ export type JobHandlers<S extends JobDefinitions> = {
 // `NoInfer` in the results: inside `queue({ ... })` the parameter's `any` would otherwise become the types left out.
 
 /**
- * Declares one job: the data it carries and what its handler returns.
- *
- * BullMQ stores both as JSON, so a type JSON does not carry back, such as a `Date`, does not compile.
- *
- * With a schema, the worker checks each job's data before the handler runs; `add()` does not. The handler gets what the
- * schema returned: it may have dropped a key it does not declare or trimmed a text, and a `$t` one reads `'12'` as the
- * number its type asks for. A schema whose result has another type than its input, through a transform, a codec or a
- * default, does not compile. Name the job's result next to the schema's type:
- * `job<typeof Resize, number>({ data: Resize })`.
+ * Declares one job: the data it carries and what its handler returns, both of types that JSON carries back. With a
+ * schema, the worker checks the data before the handler runs, and `add()` does not.
  */
 export function job<D, R = void>(...check: JobCheck<D, R>): JobDefinition<NoInfer<D>, NoInfer<R>>
 export function job<S extends AnySchema, R = void>(
@@ -203,14 +194,8 @@ export function job(options?: { data: AnySchema }): JobDefinition<unknown, unkno
 }
 
 /**
- * Declares a queue and the jobs it carries, once, for the code that adds them and the code that runs them.
- *
- * `name` is the queue's name in the store. Give each environment its own `prefix`, or its own `schema` on Postgres,
- * rather than its own contract. Share the object: the container tells two contracts apart even under one name, and the
- * store does not.
- *
- * `events` declares the custom events the queue publishes. An event named like one of BullMQ's, such as `completed`,
- * does not compile.
+ * Declares a queue, its jobs and its custom events. Share the one object between the code that adds jobs and the code
+ * that runs them: a second contract of the same name is another queue to the container.
  *
  * @example
  * ```ts

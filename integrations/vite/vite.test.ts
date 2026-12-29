@@ -54,7 +54,7 @@ describe('vite()', () => {
     expect(await res.text()).toBe('built')
   })
 
-  it('gives the front end to the page of a request a later plugin refused', async () => {
+  it('gives the front end to the page of a request an earlier plugin refused', async () => {
     @Catch(ErrHTTPForbidden)
     class RefusedPage {
       async handle(ctx: IContext) {
@@ -66,8 +66,8 @@ describe('vite()', () => {
 
     build = await createBuild()
     const server = createWebApplication({ adapter: node() })
-      .use(vite(v => v.outDir(build!.outDir).dev(false)))
       .use(csrf())
+      .use(vite(v => v.outDir(build!.outDir).dev(false)))
       .errorHandling(e => e.globalHandlers(RefusedPage))
       .mount(new Router('/reviews').post('/', () => 'added'))
     app = server
@@ -77,59 +77,6 @@ describe('vite()', () => {
 
     expect(res.status).toBe(403)
     expect(await res.text()).toBe('built')
-  })
-
-  // What a tracing plugin names the span of a hook after.
-  it('adds a hook named after it', async () => {
-    const hooks: string[] = []
-    build = await createBuild()
-    const server = createWebApplication({ adapter: node() })
-      .onRoute(route => {
-        if (route.url === '/page') {
-          route.trace = (point, name, run) => {
-            hooks.push(`${point} ${name}`)
-            return run
-          }
-        }
-      })
-      .use(vite(v => v.outDir(build!.outDir).dev(false)))
-      .mount(new Router('/page').get('/', () => 'ok'))
-    app = server
-
-    await server.bootstrap()
-
-    // The compiler of the test run may number a name that shadows another; the published build does not.
-    expect(hooks).toEqual([expect.stringMatching(/^onRequest vite\d*$/)])
-  })
-
-  it('has no front end for the page of a request that a plugin before it refused', async () => {
-    let rejected: unknown
-    @Catch(ErrHTTPForbidden)
-    class RefusedPage {
-      async handle(ctx: IContext) {
-        ctx.status(403)
-        rejected = await frontEnd(ctx).then(
-          () => 'loaded',
-          (err: unknown) => err,
-        )
-
-        return 'plain'
-      }
-    }
-
-    build = await createBuild()
-    const server = createWebApplication({ adapter: node() })
-      .use(csrf())
-      .use(vite(v => v.outDir(build!.outDir).dev(false)))
-      .errorHandling(e => e.globalHandlers(RefusedPage))
-      .mount(new Router('/reviews').post('/', () => 'added'))
-    app = server
-    await server.bootstrap()
-
-    const res = await server.request('/reviews', { method: 'POST', headers: { 'sec-fetch-site': 'cross-site' } })
-
-    expect(res.status).toBe(403)
-    expect(rejected).toBeInstanceOf(ErrConfiguration)
   })
 
   it('frontEnd() rejects without the plugin', async () => {

@@ -5,21 +5,8 @@ export type LivenessState = 'correct' | 'broken'
 export type ReadinessState = 'accepting' | 'refusing'
 
 /**
- * The application's availability, as the orchestrator understands it: two independent states plus the boot and
- * drain flags. Probes only **read** it; the application lifecycle and explicit user calls are the only writers.
- *
- * The separation is the point. A dependency failure must move {@link ready}, never {@link live} — a `broken`
- * liveness state gets the container killed, and killing a process because its database blinked turns a dependency
- * outage into a restart storm. Nothing in the health-indicator path can reach the liveness state.
- *
- * Lifecycle, in order:
- *
- * | Phase | live | ready | started | draining |
- * | --- | --- | --- | --- | --- |
- * | constructed | `correct` | `refusing` | `false` | `false` |
- * | after `run()` | `correct` | `accepting` | `true` | `false` |
- * | shutting down | `correct` | `refusing` | `true` | `true` |
- * | closed | `broken` | `refusing` | `true` | `true` |
+ * Whether the application is live, ready, started and draining, as an orchestrator understands it. Report a failing
+ * dependency with a `HealthIndicator` and never with {@link markBroken}, which gets the container restarted.
  */
 export class ApplicationAvailability {
   #live: LivenessState = 'correct'
@@ -42,7 +29,7 @@ export class ApplicationAvailability {
     return this.#started
   }
 
-  /** Whether shutdown began. Once set, it never clears — a draining process never returns to `accepting`. */
+  /** Whether shutdown began. Once set, it never clears. */
   get draining(): boolean {
     return this.#draining
   }
@@ -57,13 +44,13 @@ export class ApplicationAvailability {
     return this.#readinessReason
   }
 
-  /** Marks boot complete. The startup probe passes from here on. */
+  /** Marks boot complete, as the startup probe requires. */
   markStarted(): this {
     this.#started = true
     return this
   }
 
-  /** Starts accepting traffic. Ignored once {@link draining} — shutdown is one-way. */
+  /** Starts accepting traffic. Ignored once {@link draining}. */
   acceptTraffic(): this {
     if (this.#draining) {
       return this
@@ -87,7 +74,7 @@ export class ApplicationAvailability {
     return this.refuseTraffic(reason)
   }
 
-  /** Declares the process unrecoverable. The orchestrator restarts the container. Use sparingly. */
+  /** Declares the process unrecoverable, for the orchestrator to restart the container. */
   markBroken(reason: string): this {
     this.#live = 'broken'
     this.#livenessReason = reason

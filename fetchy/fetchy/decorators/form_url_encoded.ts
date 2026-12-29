@@ -3,10 +3,8 @@ import { FormRequestBodyConverter } from '../request_body_converter.js'
 import { classOrMember } from './decorator_util.js'
 
 /**
- * Marks a method's (or every method's, at class level) request body as
- * `application/x-www-form-urlencoded`, populated from `@Field()` parameters or encoded from a
- * `@Body()` value with {@link FormRequestBodyConverter}. A `@UseRequestBodyConverter()` listed
- * above it on the same target replaces that converter.
+ * Sends the body as `application/x-www-form-urlencoded`: the `Field()` arguments, or the `Body()` argument converted by
+ * {@link FormRequestBodyConverter}. On a class, it applies to every operation.
  */
 export function FormURLEncoded() {
   return classOrMember('FormURLEncoded', spec => {

@@ -617,10 +617,7 @@ describe('a HEAD and the flight', () => {
   })
 })
 
-/**
- * A leader reports back from its store hook. When that hook never runs — a handler that never returns, or one slower
- * than `lockTimeout` — `lockTimeout` alone releases the requests waiting on its run.
- */
+/** When a leader does not report back, `lockTimeout` releases the requests waiting on its run. */
 describe('a handler run its leader does not report back on in time', () => {
   let close: (() => Promise<unknown>) | undefined
 

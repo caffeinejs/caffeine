@@ -7,9 +7,8 @@ export interface KafkaBatchContext {
   /** The 1-based attempt of the batch's first record. */
   readonly attempt: number
   /**
-   * Commits the batch. Under `ackMode: 'record'` a handled batch is committed without it. Under `manual` it is what
-   * commits the batch. Under `auto` it calls the library's commit for the last record, which does something only with
-   * the listener's `autocommit: false`. After a call that failed, its `ack()` does nothing.
+   * Commits the batch. `ackMode: 'manual'` needs it, and so does `auto` with the listener's `autocommit: false`; under
+   * `record` a handled batch is committed without it.
    */
   ack(): Promise<void>
 }
@@ -36,10 +35,7 @@ interface Failure {
   readonly index: number | undefined
 }
 
-/**
- * Runs a batch to its end: invokes the listener, retries what failed, recovers what ran out of attempts and settles
- * what was handled. A failure that names a record moves the batch's head to it and restarts the attempts there.
- */
+/** Runs a batch to its end: invokes the listener, retries what failed, and recovers what ran out of attempts. */
 export async function deliverBatch(d: BatchDelivery): Promise<void> {
   let rest = d.records
   let attempt = 1

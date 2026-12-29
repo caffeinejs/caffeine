@@ -22,7 +22,8 @@ A CaffeineJS HTTP app modelled on the **Modern Petstore OpenAPI 3.2** specificat
 - **Generated API docs** via `@caffeinejs/openapi`: an OpenAPI 3.2 document derived from the routes themselves —
   controllers and routers alike — plus a Scalar UI at `/docs`.
 - **Configuration** in one YAML file, `config/application.yaml`, validated against the schema in
-  `src/app.config.ts`. Only the secrets come from the environment, through placeholders in the file.
+  `src/app.config.ts`. The secrets and the ports come from the environment, through placeholders in the
+  file, each with a default.
   `DATABASE_URL` is Prisma's: the CLI reads it from `prisma.config.ts`, and the client reads it through the
   driver adapter.
 - **Structured logging** with pino, at a level the configuration chooses.
@@ -147,6 +148,9 @@ Postgres comes up, `prisma migrate deploy` applies migrations, the seed adds two
 (`alice` / `wonderland`), and the API listens on **<http://localhost:3000>**. Data survives restarts (named volume
 `petstore-pgdata`).
 
+Clones of this repository share these containers unless each has a name: [CONTRIBUTING.md](../../CONTRIBUTING.md) says
+how to name them and move their ports.
+
 The `docker` profile turns telemetry on, so the app's metrics reach Grafana through the collector and Prometheus, and its
 traces through the collector and Tempo. Every port below but the application's is published on `127.0.0.1` only:
 
@@ -213,6 +217,9 @@ when the configuration loads, and falls back to a demo value so `npm start` work
 | `PETSTORE_GITHUB_CLIENT_SECRET`  | `auth.github.clientSecret`        |
 | `PETSTORE_GITHUB_SESSION_SECRET` | `auth.github.sessionSecret`       |
 | `DATABASE_URL`                   | Prisma CLI and the driver adapter |
+
+The ports of the server, the devtools and the collector are placeholders too. `make example:petstore` sets them from the
+`.env` at the repository root, whose [`.env.example`](../../.env.example) lists them.
 
 `DATABASE_URL` is outside the schema. `prisma.config.ts` reads it for `prisma migrate` and the seed. The driver
 adapter in `src/util/db/prisma.ts` reads it for the client. `src/main.ts` and `prisma.config.ts` load `.env` so it

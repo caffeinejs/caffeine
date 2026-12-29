@@ -2,9 +2,8 @@
 export const everyByte = Uint8Array.from({ length: 256 }, (_, i) => i)
 
 /**
- * A body of every kind a call sends as it is or as JSON, made anew for each call.
- *
- * Forms are left out: their bytes carry a boundary drawn anew for every encoding, so they are compared part by part.
+ * A body of every kind a call sends as it is or as JSON, made anew for each call, without the forms, whose bytes differ
+ * at every encoding.
  */
 export const bodies: ReadonlyArray<readonly [string, () => unknown]> = [
   ['a JSON object', () => ({ name: 'Rex', tags: ['calm', 'ünïcödé'], age: 3 })],

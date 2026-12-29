@@ -4,11 +4,10 @@ import { runConfigurer } from './options.js'
 import type { RouteGroupLevel } from './spec.js'
 
 /**
- * What describes a route to whoever lists the application's routes, such as a generated document. It never changes how
- * the route answers: a setting a plugin acts on is a route option.
+ * Describes a route to a reader of the application's routes, such as a generated document; it never changes how the
+ * route answers. An application may augment it with fields of its own.
  *
- * Set with `.detail(...)` on a route. An application may augment it with fields of its own:
- *
+ * @example
  * ```ts
  * import '@caffeinejs/http'
  *
@@ -22,7 +21,6 @@ import type { RouteGroupLevel } from './spec.js'
 export interface RouteDetail {
   /** A short label, shown in lists. */
   summary?: string
-  /** The long-form explanation. */
   description?: string
   /** A stable name for the route, which a generated client turns into a method name. */
   operationId?: string
@@ -35,9 +33,8 @@ export interface RouteDetail {
     readonly [extension: `x-${string}`]: unknown
   }
   /**
-   * The route is not part of the application's API, so a reader that describes the application's routes skips it: one
-   * the framework or a feature serves on the application's behalf, such as a single-page application's shell, or one
-   * the application keeps to itself. It is still served.
+   * The route is not part of the application's API, so a reader that describes the application's routes skips it. It is
+   * still served.
    */
   internal?: boolean
   /** A reader that describes the routes lists the HEAD the server answers for this GET route beside it. */
@@ -45,17 +42,14 @@ export interface RouteDetail {
 }
 
 /**
- * What describes a router or a controller itself, the group-level counterpart of {@link RouteDetail}.
- *
- * It is not copied into the routes: a reader that wants both levels reads them separately. A router nested in another
- * starts from its parent's, field by field.
+ * Describes a router or a controller itself, as {@link RouteDetail} describes a route. A nested router starts from its
+ * parent's, field by field.
  */
 export interface RouteGroupDetail {
   /** What a reader lists the group's routes under. Default: a name derived from the group's own. */
   name?: string
   /** A short label, shown beside the longer description. */
   summary?: string
-  /** The long-form explanation. */
   description?: string
   /** Every route of the group is deprecated, unless it says otherwise. */
   deprecated?: boolean
@@ -65,22 +59,15 @@ export interface RouteGroupDetail {
 }
 
 /**
- * Writes the detail of one route or router from what the application resolved at start-up.
- *
- * It runs while routes compile: once per route for a route's, and once per router for its own, each time the router is
- * mounted. It sees what was written before it on its own level only. `context.config` is the start-up snapshot. What it
- * throws fails start-up, naming the route or the router that set it.
- *
- * Assigning `undefined` to a field clears it, one a parent router set included, where a plain object holding `undefined`
- * leaves it. It must be synchronous. Replace a nested value rather than mutate one: what a plain object gave is shared
- * by every place the route or the router is served at.
+ * Writes the detail of a route or a router from the start-up configuration. It must be synchronous; assign `undefined`
+ * to clear a field, and replace a nested value rather than mutate it, since other routes may share it.
  */
 export type RouteDetailConfigurer<D extends RouteDetail | RouteGroupDetail, C = unknown> = (
   detail: D,
   context: Omit<HTTPSetupContext<C>, 'server'>,
 ) => void | undefined
 
-/** Fields laid over what the level holds, one that is `undefined` leaving it, or a function that writes them. */
+/** Fields laid over those already set, or a function that writes them. A field that is `undefined` is ignored. */
 export type RouteDetailInput<D extends RouteDetail | RouteGroupDetail, C = unknown> = D | RouteDetailConfigurer<D, C>
 
 /**
@@ -115,8 +102,7 @@ export function applyDetail<D extends RouteDetail | RouteGroupDetail>(
 }
 
 /**
- * Folds each level's detail on its own, then lays them over each other, outermost first. A level already in `resolved`
- * is not folded again, so a router's configurer runs once per mount, shared by every group nested under it.
+ * Lays the detail of each level over the one above it, folding a level once however many groups share it.
  *
  * @returns `undefined` when no level declared a detail.
  */

@@ -4,7 +4,7 @@ import { expectTypeOf } from 'vitest'
 import { BullMQConfigSchema } from './_spectypes/index.js'
 import * as bullmq from './index.js'
 
-/** What the package entry publishes. Only the types check it, so `npm run test:typecheck` is the test. */
+/** What the package entry publishes, which only `npm run test:typecheck` checks. */
 
 // @ts-expect-error — the builder is a type only: `BullMQ()` makes one.
 void bullmq.BullMQBuilder

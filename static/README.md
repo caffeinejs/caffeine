@@ -58,11 +58,14 @@ regular file, or has another size.
   its content type in `types`, keyed by its path. A mount serves a listed dotfile only when its own `dotfiles` allows it
   too.
 - `compress`: `false` lists every file with no variant. Default `true`.
-- `types`: content types over the built-in table, keyed by extension (`'.xyz'`) or by root-relative path. Default `{}`.
+- `types`: content types over the built-in table, keyed by extension (`'.xyz'`) or by root-relative path, which wins
+  over the extension. Default `{}`.
 
 A file gets variants when its content type is compressible and it holds at least 1 KiB, and a variant is kept when it is
 at most 95% of the file's size. Dotfiles `dotfiles` refuses, and symlinks, are left out. Two builds of one tree
 write the same bytes, and a rebuild reuses the variants of files that did not change: `BuildReport.reused` counts them.
+
+Run one build of a root at a time: each can remove what the other is writing.
 
 ### Vite
 
@@ -120,13 +123,26 @@ option is optional.
 | `cacheControl`    | `'no-cache'`   | `Cache-Control` of a file `immutable` does not match. It may not name `public` or `private`.                                                                                                                              |
 | `immutableMaxAge` | `365 * Day`    | How long an `immutable` file and every fingerprinted URL is cached. At least one second.                                                                                                                                  |
 | `immutable`       | `[]`           | Globs of files whose names a bundler fingerprinted, such as `['assets/**']`.                                                                                                                                              |
-| `headers`         | none           | `(file, path) => headers`: extra headers per file, computed once at start-up. `Cache-Control` is refused.                                                                                                                 |
+| `headers`         | none           | `(file, path) => headers`: extra headers per file. `Cache-Control` and the headers the server computes are refused; `Vary` is merged.                                                                                     |
 
-A directory index or listing requested without its trailing slash gets a `301` to the URL with the slash, and a file requested with one is served as without; `trailingSlash` changes either. Two mounts whose files share a top-level directory under one prefix must agree on it.
+A directory index or listing requested without its trailing slash gets a `301` to the URL with the slash, and a file requested with one is served as without; `trailingSlash` changes either, and with it how the page's relative URLs resolve. Two mounts whose files share a top-level directory under one prefix must agree on it.
 
 One `staticFiles(...)` takes several `.serve(...)` calls, one mount each. Two mounts that answer one URL fail start-up
 with `ErrStaticRouteConflict`. When no `.serve(...)` was called, `.config(config.app.static)` reads the mounts from a
 node of the configuration tree: `{ mounts: [{ root: 'web/dist', immutable: ['assets/**'] }] }`. `headers` and a `listing` renderer stay in code; the tree takes `listing: true`.
+
+### Routes beside the application's
+
+`staticFiles(...)` serves under the path of the application or the router it is installed on. A file at the mount's root
+is a route of its own, and each top-level directory is one route.
+
+- A miss under a served directory is a `404`. A miss elsewhere falls through to the application's routes, or to
+  `fallback`.
+- An application `GET` route fails start-up with `ErrRouteConflict` when its path is the URL of a file at the mount's
+  root, the wildcard of a top-level directory, such as `/assets/*`, or the URL of a top-level directory that holds an
+  index.
+- An application route at the URL of one file under a served directory, such as `/assets/app.js`, answers instead of the
+  mount.
 
 ### Dotfiles and excluded paths
 
@@ -223,9 +239,9 @@ staticFiles(s => s.serve('web/dist', { anonymous: true, fallback: 'index.html' }
 ```
 
 `isDocumentRequest` decides. A URL whose last segment has an extension other than `.html` names a file and stays a
-`404`, and so does a request that is not a navigation, such as a `fetch`. Application routes at other paths, such as
-`/api/users`, still answer their own URLs. An application `GET` route at the fallback's prefix, or a `GET` wildcard
-there, fails start-up with `ErrRouteConflict`.
+`404`, and so does a request that is not a navigation, such as a `fetch`. A request that sends neither Fetch Metadata
+nor `Accept` gets the document. Application routes at other paths, such as `/api/users`, still answer their own URLs. An
+application `GET` route at the fallback's prefix, or a `GET` wildcard there, fails start-up with `ErrRouteConflict`.
 
 When client routes need different authorization, declare them as application routes that return the document with
 `sendFile`, each router with its own policy, and keep the document off the mount's own routes with `unrouted`:
@@ -266,6 +282,11 @@ challenge before it reaches the document.
 `Cache-Control` it sends names `private`, never `public`. [`examples/04-spa-dashboard`](../examples/04-spa-dashboard)
 declares public, member and admin pages this way.
 
+The path `sendFile`, `assetURL` and `assetIntegrity` take is the file's manifest key, such as `'assets/app.js'`. With a
+leading `/` it is read as a URL path, percent-decoded, so a handler of a mount at `/` can pass `ctx.req.path`. A path
+the manifest does not list, `..` included, is a `404` from `sendFile`. A status other than `200` that the handler set is
+kept, and a `Range` is then ignored.
+
 ## Fingerprinted URLs
 
 Each routed file also answers at a URL with a fingerprint before its extension: `assets/logo.png` at
@@ -292,9 +313,9 @@ class HomeController {
 }
 ```
 
-Both throw `ErrStaticFileUnavailable` for a file the mount does not list, and on a request that matched no route, such as
-one an error handler answers. `assetURL` also throws for a file `unrouted` keeps off the router, which has no
-fingerprinted URL; `assetIntegrity` does not.
+Both throw `ErrStaticFileUnavailable` for a file the mount does not list. Like `sendFile`, they also throw it on a
+request that matched no route, such as one an error handler answers. `assetURL` also throws for a file `unrouted` keeps
+off the router, which has no fingerprinted URL; `assetIntegrity` does not.
 
 ## Caching
 

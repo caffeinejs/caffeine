@@ -14,13 +14,7 @@ import { bodies, profileForm } from './_bodies.js'
 import { formOf } from './_forms.js'
 import { Tokens } from './_tokens.js'
 
-/**
- * Uploads that meet an expired token: forms with files, every kind of body, a large file from disk, a body the server
- * refuses before reading, and streams, opened by a function or passed as they are.
- *
- * Every route answers with what reached it, a body by its SHA-256, so each test asserts that a follow-up carried the
- * very bytes the first send did.
- */
+/** Uploads that meet an expired token, asserted on the bytes each follow-up carried. */
 
 const LARGE = 8 * MiB
 const ACCESS = 'Bearer fresh'

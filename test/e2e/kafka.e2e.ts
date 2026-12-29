@@ -47,6 +47,7 @@ import {
   findErrorBy,
   type GroupPartitionsAssigner,
   roundRobinAssigner,
+  saslPlain,
   jsonDeserializer,
   ListOffsetTimestamps,
   type Message,
@@ -66,6 +67,7 @@ import {
   KAFKA_PROXIED_BROKER,
   KAFKA_SECURE_BROKER,
   latestOffset,
+  oauthToken,
   produceRaw,
   reachable,
   readRecords,
@@ -98,6 +100,10 @@ const SPLIT = `caffeine-e2e-concurrency-split-${RUN}`
 const KEPT = `caffeine-e2e-rebalance-kept-${RUN}`
 const WAITED = `caffeine-e2e-rebalance-waited-${RUN}`
 const MEMBER_PAUSED = `caffeine-e2e-member-paused-${RUN}`
+const MEMBER_BROKER = `caffeine-e2e-member-broker-${RUN}`
+const MEMBER_BROKER_BACK = `caffeine-e2e-member-broker-back-${RUN}`
+const MEMBER_BROKER_PAUSED = `caffeine-e2e-member-broker-paused-${RUN}`
+const MEMBER_BROKER_REMOVED = `caffeine-e2e-member-broker-removed-${RUN}`
 const MEMBER_STATIC = `caffeine-e2e-member-static-${RUN}`
 const MEMBER_ROUND = `caffeine-e2e-member-round-${RUN}`
 const MEMBER_ASSIGNER = `caffeine-e2e-member-assigner-${RUN}`
@@ -332,6 +338,46 @@ class WaitedConsumer {
 @Profile('kafka-member-paused')
 class MemberPausedConsumer {
   @KafkaListener({ topics: MEMBER_PAUSED })
+  @KafkaParams(k => [k.context()])
+  onRecord(ctx: KafkaContext): Promise<void> {
+    return recorder.record(this, ctx.topic, ctx.value as string, ctx.partition)
+  }
+}
+
+@KafkaHandler()
+@Profile('kafka-member-broker')
+class MemberBrokerConsumer {
+  @KafkaListener({ topics: MEMBER_BROKER })
+  @KafkaParams(k => [k.context()])
+  onRecord(ctx: KafkaContext): Promise<void> {
+    return recorder.record(this, ctx.topic, ctx.value as string, ctx.partition)
+  }
+}
+
+@KafkaHandler()
+@Profile('kafka-member-broker-back')
+class MemberBrokerBackConsumer {
+  @KafkaListener({ topics: MEMBER_BROKER_BACK, maxBuffered: 1 })
+  @KafkaParams(k => [k.context()])
+  onRecord(ctx: KafkaContext): Promise<void> {
+    return recorder.record(this, ctx.topic, ctx.value as string, ctx.partition)
+  }
+}
+
+@KafkaHandler()
+@Profile('kafka-member-broker-paused')
+class MemberBrokerPausedConsumer {
+  @KafkaListener({ topics: MEMBER_BROKER_PAUSED })
+  @KafkaParams(k => [k.context()])
+  onRecord(ctx: KafkaContext): Promise<void> {
+    return recorder.record(this, ctx.topic, ctx.value as string, ctx.partition)
+  }
+}
+
+@KafkaHandler()
+@Profile('kafka-member-broker-removed')
+class MemberBrokerRemovedConsumer {
+  @KafkaListener({ topics: MEMBER_BROKER_REMOVED })
   @KafkaParams(k => [k.context()])
   onRecord(ctx: KafkaContext): Promise<void> {
     return recorder.record(this, ctx.topic, ctx.value as string, ctx.partition)
@@ -627,6 +673,7 @@ describe.skipIf(!up)('kafka', () => {
     await createTopics([SOURCE], 3)
     await createTopics([ROUNDTRIP, RESTART, MIDBATCH, START, DRAIN, PAUSE, START_AGE, LINGER, DESER], 1)
     await createTopics([PARTS, KEPT, WAITED, MEMBER_PAUSED, MEMBER_STATIC, MEMBER_ROUND, MEMBER_ASSIGNER], 2)
+    await createTopics([MEMBER_BROKER, MEMBER_BROKER_BACK, MEMBER_BROKER_PAUSED, MEMBER_BROKER_REMOVED], 2)
     await createTopics([SPLIT], 4)
     await createTopics([PAIR_A, PAIR_B, PAIR_SHARED], 2)
     await createTopics([KEYS, INPLACE, TIERS, BYTES, FATAL, RECOVER, ISOLATION], 1)
@@ -684,6 +731,15 @@ describe.skipIf(!up)('kafka', () => {
       engine: delivery.container.get(KafkaListenerContainer),
     }
   }
+
+  // Calls `onRead` with each value a consumer reads off the wire, handled or not.
+  const observing = (onRead: (value: string) => void) => ({
+    value: (data?: Buffer): unknown => {
+      const value = jsonDeserializer(data) as string
+      onRead(value)
+      return value
+    },
+  })
 
   // Resolves once `group` has `members` members, each owning a partition, that own `partitions` between them. Checks
   // again at each join `engine` sees, and rejects when `deadline` aborts.
@@ -1058,14 +1114,6 @@ describe.skipIf(!up)('kafka', () => {
 
   describe('group membership', { timeout: 90_000 }, () => {
     const cooperative = { protocols: [{ name: COOPERATIVE_STICKY_ASSIGNOR, version: 3 }] }
-    // Calls `onRead` with each value a consumer reads off the wire, handled or not.
-    const observing = (onRead: (value: string) => void) => ({
-      value: (data?: Buffer): unknown => {
-        const value = jsonDeserializer(data) as string
-        onRead(value)
-        return value
-      },
-    })
 
     it('keeps a paused group paused through a cooperative rebalance', async context => {
       const group = `caffeine-e2e-member-paused-${RUN}`
@@ -1270,6 +1318,201 @@ describe.skipIf(!up)('kafka', () => {
       await sendMessages([0, 1].map(partition => ({ topic: MEMBER_ASSIGNER, value: `a${partition}`, partition })))
       const handlers = [first, second].map(({ app: delivery }) => delivery.container.get(MemberAssignerConsumer))
       expect(await recorder.receivedDistinct(handlers, MEMBER_ASSIGNER, 2)).toEqual(new Set(['a0', 'a1']))
+    })
+  })
+
+  describe('consumer group protocol', { timeout: 90_000 }, () => {
+    const brokerAssigned = { groupProtocol: 'consumer' } as const
+
+    // Resolves once `engine` gave partitions up and holds its new assignment. Called before the member that causes it
+    // starts.
+    const rebalanced = async (engine: KafkaListenerContainer): Promise<void> => {
+      const started = Promise.withResolvers<void>()
+      engine.on('consumer:group:rebalance', () => started.resolve())
+      await started.promise
+      await expect.poll(() => engine.status(), { timeout: 60_000 }).toBe('running')
+    }
+
+    it('hands a partition over without handling what it had read from it', async context => {
+      const group = `caffeine-e2e-member-broker-${RUN}`
+      const holds = ['p0-1', 'p1-1'].map(value => recorder.hold(value, context))
+      const read: string[] = []
+      const allRead = Promise.withResolvers<void>()
+      await sendMessages(
+        [0, 1].flatMap(partition =>
+          [1, 2].map(n => ({ topic: MEMBER_BROKER, value: `p${partition}-${n}`, partition })),
+        ),
+      )
+      const first = await startDelivery(
+        context,
+        group,
+        k =>
+          k.consumer(brokerAssigned).deserializers(
+            observing(value => {
+              read.push(value)
+              if (read.length === 4) {
+                allRead.resolve()
+              }
+            }),
+          ),
+        'kafka-member-broker',
+      )
+      const firstHandler = first.app.container.get(MemberBrokerConsumer)
+      await Promise.all([allRead.promise, ...holds.map(hold => hold.started)])
+
+      const [second] = await Promise.all([
+        startDelivery(context, group, k => k.consumer(brokerAssigned), 'kafka-member-broker'),
+        rebalanced(first.engine),
+      ])
+      const secondHandler = second.app.container.get(MemberBrokerConsumer)
+      // Never committed, so the new owner starts at the record the first application still handles.
+      const [handedOver] = await recorder.received(secondHandler, MEMBER_BROKER, 1)
+      const [moved, kept] = handedOver === 'p0-1' ? ['p0', 'p1'] : ['p1', 'p0']
+      for (const hold of holds) {
+        hold.release()
+      }
+      await recorder.received(secondHandler, MEMBER_BROKER, 2)
+      await recorder.received(firstHandler, MEMBER_BROKER, 3)
+      await sendMessages([0, 1].map(partition => ({ topic: MEMBER_BROKER, value: `p${partition}-3`, partition })))
+
+      expect(await recorder.received(secondHandler, MEMBER_BROKER, 3)).toEqual([1, 2, 3].map(n => `${moved}-${n}`))
+      const handled = await recorder.received(firstHandler, MEMBER_BROKER, 4)
+      expect(new Set(handled)).toEqual(new Set([`${moved}-1`, ...[1, 2, 3].map(n => `${kept}-${n}`)]))
+    })
+
+    it('handles nothing again that it had read of a partition before it left and came back', async context => {
+      const group = `caffeine-e2e-member-broker-back-${RUN}`
+      // The assignor has the first member keep partition 0.
+      const settings = { ...brokerAssigned, groupRemoteAssignor: 'uniform' }
+      const hold = recorder.hold('p0-1', context)
+      let reads = 0
+      const allRead = Promise.withResolvers<void>()
+      const readBack = Promise.withResolvers<void>()
+      await sendMessages(
+        [0, 1].flatMap(partition =>
+          [1, 2, 3].map(n => ({ topic: MEMBER_BROKER_BACK, value: `p${partition}-${n}`, partition })),
+        ),
+      )
+      const first = await startDelivery(
+        context,
+        group,
+        k =>
+          k.consumer(settings).deserializers(
+            observing(value => {
+              reads++
+              if (reads === 6) {
+                allRead.resolve()
+              }
+              if (value === 'p1-4') {
+                readBack.resolve()
+              }
+            }),
+          ),
+        'kafka-member-broker-back',
+      )
+      const firstHandler = first.app.container.get(MemberBrokerBackConsumer)
+      // With its buffer full of partition 0, the records of partition 1 wait in the stream.
+      await Promise.all([allRead.promise, hold.started])
+
+      const [second] = await Promise.all([
+        startDelivery(context, group, k => k.consumer(settings), 'kafka-member-broker-back'),
+        rebalanced(first.engine),
+      ])
+      const secondHandler = second.app.container.get(MemberBrokerBackConsumer)
+      expect(await recorder.received(secondHandler, MEMBER_BROKER_BACK, 3)).toEqual(['p1-1', 'p1-2', 'p1-3'])
+      await second.app.close()
+      await sendMessages([{ topic: MEMBER_BROKER_BACK, value: 'p1-4', partition: 1 }])
+      await readBack.promise
+      hold.release()
+
+      await recorder.includes(firstHandler, MEMBER_BROKER_BACK, 'p1-4')
+      await recorder.includes(firstHandler, MEMBER_BROKER_BACK, 'p0-3')
+      expect(new Set(recorder.values(firstHandler, MEMBER_BROKER_BACK))).toEqual(
+        new Set(['p0-1', 'p0-2', 'p0-3', 'p1-4']),
+      )
+    })
+
+    it('keeps a paused group paused through a rebalance', async context => {
+      const group = `caffeine-e2e-member-broker-paused-${RUN}`
+      const round = (name: string): Promise<void> =>
+        sendMessages(
+          [0, 1].map(partition => ({ topic: MEMBER_BROKER_PAUSED, value: `p${partition}-${name}`, partition })),
+        )
+      const read: string[] = []
+      await round('0')
+      const first = await startDelivery(
+        context,
+        group,
+        k => k.consumer(brokerAssigned).deserializers(observing(value => read.push(value))),
+        'kafka-member-broker-paused',
+      )
+      const firstHandler = first.app.container.get(MemberBrokerPausedConsumer)
+      await recorder.received(firstHandler, MEMBER_BROKER_PAUSED, 2)
+      await expect
+        .poll(() => committedOffset(group, MEMBER_BROKER_PAUSED, [0, 1]), { timeout: 10_000, interval: 100 })
+        .toBe(2n)
+      first.engine.pause(group)
+
+      const [second] = await Promise.all([
+        startDelivery(context, group, k => k.consumer(brokerAssigned), 'kafka-member-broker-paused'),
+        rebalanced(first.engine),
+      ])
+      const secondHandler = second.app.container.get(MemberBrokerPausedConsumer)
+      // Catches a resumed stream that reads before the second application handled two rounds. That the stream is paused
+      // again at the assignment itself is pinned in pause_resume.test.ts.
+      for (const n of [1, 2]) {
+        await round(String(n))
+        await recorder.received(secondHandler, MEMBER_BROKER_PAUSED, n)
+      }
+      expect(read).toHaveLength(2)
+
+      first.engine.resume(group)
+
+      expect(await recorder.received(firstHandler, MEMBER_BROKER_PAUSED, 4)).toHaveLength(4)
+    })
+
+    it('fails start-up when the broker does not have the assignor', async context => {
+      const starting = startDelivery(
+        context,
+        `caffeine-e2e-member-broker-assignor-${RUN}`,
+        k => k.consumer({ ...brokerAssigned, groupRemoteAssignor: 'nope' }),
+        'kafka-member-broker',
+      )
+
+      const error: unknown = await starting.then(
+        () => undefined,
+        (reason: unknown) => reason,
+      )
+      expect(findErrorBy(error as Error, 'apiId', 'UNSUPPORTED_ASSIGNOR')).not.toBe(null)
+    })
+
+    it('joins its group again after the broker removed it', async context => {
+      const group = `caffeine-e2e-member-broker-removed-${RUN}`
+      const members: string[] = []
+      const delivery = createApplication({ profiles: ['kafka-member-broker-removed'] }).install(
+        Kafka(k => k.brokers(KAFKA_BROKER).clientID('caffeine-e2e').groupID(group).consumer(brokerAssigned)),
+      )
+      context.onTestFinished(() => delivery.close())
+      await delivery.bootstrap()
+      const engine = delivery.container.get(KafkaListenerContainer)
+      const failed = Promise.withResolvers<unknown>()
+      engine.on('consumer:group:join', payload => members.push((payload.detail as { memberId: string }).memberId))
+      engine.on('error', payload => failed.resolve(payload.error))
+      await delivery.run()
+
+      await app.container
+        .get(KafkaAdmin)
+        .removeMembersFromConsumerGroup({ groupId: group, members: [{ memberId: members[0]! }] })
+
+      expect(findErrorBy((await failed.promise) as Error, 'apiId', 'UNKNOWN_MEMBER_ID')).not.toBe(null)
+      await expect.poll(() => engine.status(), { timeout: 60_000 }).toBe('running')
+      expect(members).toHaveLength(2)
+      expect(members[1]).not.toBe(members[0])
+      await sendMessages(
+        [0, 1].map(partition => ({ topic: MEMBER_BROKER_REMOVED, value: `back-${partition}`, partition })),
+      )
+      const handler = delivery.container.get(MemberBrokerRemovedConsumer)
+      expect(new Set(await recorder.received(handler, MEMBER_BROKER_REMOVED, 2))).toEqual(new Set(['back-0', 'back-1']))
     })
   })
 
@@ -1790,6 +2033,102 @@ describe.skipIf(!up)('kafka', () => {
       expect(error).toBeInstanceOf(ErrKafkaAuthentication)
       expect(error).toMatchObject({ code: 'ERR_KAFKA_AUTHENTICATION' })
       expect((error as Error).message).not.toContain(password)
+    })
+
+    it('connects with SASL OAUTHBEARER', async context => {
+      const secured = secureApp(context, 'kafka-secure', `caffeine-e2e-oauth-${RUN}`, k =>
+        k
+          .brokers(KAFKA_SECURE_BROKER)
+          .sasl({ mechanism: 'OAUTHBEARER', token: () => oauthToken(1 * Hour) })
+          .tls({ ca: testTLSCertificate() }),
+      )
+
+      await roundTrip(secured, `oauth-${RUN}`)
+    })
+
+    it('fails start-up with ErrKafkaAuthentication on an expired token', async context => {
+      const token = oauthToken(-30 * Second)
+      const secured = secureApp(context, 'kafka-secure', `caffeine-e2e-oauth-expired-${RUN}`, k =>
+        k
+          .brokers(KAFKA_SECURE_BROKER)
+          .sasl({ mechanism: 'OAUTHBEARER', token: () => token })
+          .tls({ ca: testTLSCertificate() }),
+      )
+
+      const error = await secured.run().catch((reason: unknown) => reason)
+
+      expect(error).toBeInstanceOf(ErrKafkaAuthentication)
+      expect(error).toMatchObject({ code: 'ERR_KAFKA_AUTHENTICATION' })
+      expect((error as Error).message).not.toContain(token)
+    })
+
+    it('re-authenticates an idle connection with a token read again', async context => {
+      let reads = 0
+      const producing = secureApp(context, 'kafka-producer', `caffeine-e2e-oauth-reauth-${RUN}`, k =>
+        k
+          .brokers(KAFKA_SECURE_BROKER)
+          .sasl({
+            mechanism: 'OAUTHBEARER',
+            token: () => {
+              reads++
+              return oauthToken(1 * Hour)
+            },
+            // Half of the 5 s session the broker announces.
+            reauthFraction: 0.5,
+          })
+          .tls({ ca: testTLSCertificate() }),
+      )
+      await producing.run()
+      const kafkaProducer = producing.container.get<KafkaProducer>(KafkaProducer)
+      await kafkaProducer.send(SECURE, `oauth-reauth-first-${RUN}`)
+      const readsBefore = reads
+
+      // Only a connection already authenticated emits it.
+      const extended = Promise.withResolvers<void>()
+      kafkaProducer.producer().once('client:broker:sasl:authentication:extended', () => extended.resolve())
+      await extended.promise
+
+      expect(reads).toBeGreaterThan(readsBefore)
+      await expect(kafkaProducer.send(SECURE, `oauth-reauth-next-${RUN}`)).resolves.toMatchObject({
+        offsets: [{ topic: SECURE, partition: 0 }],
+      })
+    })
+
+    it("connects through an authenticate of the application's own", async context => {
+      const secured = secureApp(context, 'kafka-secure', `caffeine-e2e-authenticate-${RUN}`, k =>
+        k
+          .brokers(KAFKA_SECURE_BROKER)
+          .sasl({
+            mechanism: 'PLAIN',
+            // The only place with credentials: the library's own exchange would have none.
+            authenticate: (_mechanism, connection, api, _username, _password, _token, callback) =>
+              saslPlain.authenticate(api, connection, SASL_USERS.plain.username, SASL_USERS.plain.password, callback),
+          })
+          .tls({ ca: testTLSCertificate() }),
+      )
+
+      await roundTrip(secured, `authenticate-${RUN}`)
+    })
+
+    it('fails start-up with ErrKafkaAuthentication when an async authenticate rejects', async context => {
+      const refused = Object.assign(new Error('no ticket'), { code: 'E2E_NO_TICKET' })
+      const secured = secureApp(context, 'kafka-secure', `caffeine-e2e-authenticate-rejects-${RUN}`, k =>
+        k
+          .brokers(KAFKA_SECURE_BROKER)
+          .sasl({
+            mechanism: 'PLAIN',
+            ...SASL_USERS.plain,
+            authenticate: async () => {
+              throw refused
+            },
+          })
+          .tls({ ca: testTLSCertificate() }),
+      )
+
+      const error = await secured.run().catch((reason: unknown) => reason)
+
+      expect(error).toBeInstanceOf(ErrKafkaAuthentication)
+      expect(findErrorBy((error as Error).cause as Error, 'code', refused.code)).toBe(refused)
     })
 
     // A frame no Kafka request fits is a broken stream: the proxy cuts its connection and serves the next one.

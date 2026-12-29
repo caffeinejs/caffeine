@@ -71,13 +71,7 @@ export interface AuthenticationOptions {
   defaultForbidScheme?: string
 }
 
-/**
- * A scheme the application asked for, before anything was built.
- *
- * Nothing is constructed inside the `addX(...)` callback: the callback is held here and run while the feature
- * configures, which is after configuration has resolved. That is what lets a JWT secret or an OIDC client secret
- * come from the environment — the handler is built from the merged options, once.
- */
+/** A scheme the application asked for, built once the configuration has resolved. */
 interface SchemeRegistration {
   name: string
   kind: SchemeKind
@@ -87,10 +81,7 @@ interface SchemeRegistration {
 
 interface BuiltScheme {
   handler: AuthenticationHandler
-  /**
-   * How the scheme expects its credential, for whoever documents the routes it protects. Unset for the OAuth-family
-   * kinds, whose credential is their sign-in scheme's, known only once the defaults resolve.
-   */
+  /** How the scheme expects its credential, unset for the OAuth-family kinds, which take their sign-in scheme's. */
   descriptor?: AuthSchemeDescriptor
   /** How an OAuth-family strategy's sign-in is obtained, which its descriptor carries on top of its sign-in scheme's. */
   obtainedBy?: ObtainedBy
@@ -226,16 +217,8 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
   #refresh: RefreshTokenOptions | undefined
 
   /**
-   * Reads the default schemes, each scheme's own options, the credentials block and the refresh block from a
-   * node of the configuration tree, e.g. `config.app.auth`.
-   *
-   * Configuration is applied **over** what the scheme's `addX(...)` callback set, so a secret written in code
-   * is a default the environment can redirect. Each scheme is matched by the name it was registered under —
-   * see {@link AuthConfig} for how that name has to be spelled for an environment variable to reach it.
-   *
-   * ```ts
-   * .install(Authentication((a, { config }) => a.config(config.app.auth).addJWTBearer('jwt', j => j.issuer('local'))))
-   * ```
+   * Reads the default schemes, each scheme's options, and the `credentials` and `refresh` blocks from a node of the
+   * configuration tree, such as `config.app.auth`. A value in the node wins over the one set on this builder.
    */
   config(config: Partial<AuthConfig>): this {
     this.#config = config
@@ -262,13 +245,7 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
-  /**
-   * Records a scheme to be built once configuration has resolved.
-   *
-   * The scheme's slot is reserved now even though the handler does not exist yet: registration order decides
-   * which scheme is the implicit default when only one exists, and a `Map` keeps a key's original position
-   * when its value is replaced later.
-   */
+  /** Records a scheme to be built once the configuration has resolved. */
   #register<B, K extends object>(
     name: string,
     kind: SchemeKind,
@@ -291,15 +268,14 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
         return spec.build(name, options)
       },
     })
+    // Takes the name's place now, so that the schemes keep the order they were registered in.
     this.#schemes.set(name, undefined as unknown as AuthenticationHandler)
     return this
   }
 
   /**
-   * A second scheme under a name would replace the first without a word, whichever kind either of them is.
-   *
-   * Unique names are also what keeps the OAuth strategies' sealed cookies apart: each derives its keys from its
-   * name, so two sharing one could open each other's sessions, even across protocols.
+   * Refuses a second scheme under a name, which would replace the first and, for an OAuth strategy, share its cookie
+   * keys.
    */
   #reserve(name: string): void {
     if (this.#schemes.has(name)) {
@@ -311,11 +287,7 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
     }
   }
 
-  /**
-   * Records how `name` expects credentials. Called by the `addX` methods, which are the only ones that know;
-   * a scheme registered through a bare `addStrategy` stays undescribed, unless it is a built
-   * `CookieAuthenticationHandler`.
-   */
+  /** Records how the scheme `name` expects its credential. */
   #describe(name: string, descriptor: AuthSchemeDescriptor): void {
     this.#descriptors.set(name, descriptor)
   }
@@ -355,23 +327,8 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Registers a session-cookie scheme, named `Cookie` unless given one.
-   *
-   * The cookie is an **encrypted JWT** — `dir` + `A256GCM` under a key derived per scheme and purpose, so the
-   * principal's claims are not readable by whoever holds the cookie — and it is `HttpOnly`, so script cannot
-   * reach it either. `sameSite`, `secure` and `maxAge` are the tunable parts.
-   *
-   * Prefer this for a browser-first application, including a single-page application and its API on one
-   * origin: the challenge adapts to the caller, so an anonymous **navigation** is redirected to `loginPath`
-   * while an anonymous `fetch` gets 401 with the login URL in the body, and one scheme serves both. The
-   * browser sends the cookie on same-origin `fetch` on its own, so the API needs no second credential.
-   *
-   * Prefer {@link addJWTBearer} instead when the caller cannot hold a cookie — a cross-origin front end, a
-   * mobile client, or a machine calling the API with `Authorization: Bearer`. The two can be registered
-   * together, with {@link forward} choosing per request.
-   *
-   * Sign-in is `AuthenticationService.persist`, not a method here: verify the credentials in a route (see
-   * {@link addCredentials}) and persist the resulting principal.
+   * Registers a session-cookie scheme, named `Cookie` unless given one. Verify the user's credentials in a route, then
+   * sign the user in with `AuthenticationService.persist`.
    */
   addCookie(opts: (opts: CookieAuthenticationOptionsBuilder) => void): this
   addCookie(name: string, opts: (opts: CookieAuthenticationOptionsBuilder) => void): this
@@ -391,9 +348,8 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Registers the credential module: a `CredentialsService` (for login endpoints) plus a default
-   * `PasswordHasher` (`ScryptPasswordHasher`), used unless the application binds its own. The user must bind a
-   * `UserProvider` implementation to the container. Not a scheme — pair it with `addCookie` for session login.
+   * Binds a {@link CredentialsService} for login endpoints, and {@link ScryptPasswordHasher} unless the application
+   * binds its own {@link PasswordHasher}. The application must bind a {@link UserProvider}.
    */
   addCredentials(options: CredentialsServiceOptions = {}): this {
     this.#credentials = options
@@ -427,10 +383,8 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Registers a plain OAuth 2.0 strategy, for providers that do not implement OpenID Connect.
-   *
-   * Prefer `addOIDC` wherever a provider supports it: a signed id_token is a stronger identity
-   * assertion than a JSON body fetched with a bearer token.
+   * Registers a plain OAuth 2.0 strategy, for a provider that does not implement OpenID Connect. Prefer `addOIDC`
+   * wherever a provider supports it.
    */
   addOAuth2(name: string, configure: (opts: OAuth2AuthenticationOptionsBuilder) => void): this {
     return this.#register(name, 'oauth', oauthKind(), configure)
@@ -481,9 +435,8 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Enables the bearer refresh-token grant. Binds a {@link RefreshTokenService} (issue / refresh /
-   * revoke) that signs access tokens with the default JWT scheme's shared service and persists refresh
-   * tokens in the container-bound {@link RefreshTokenStore}. Requires a JWT bearer scheme.
+   * Enables the bearer refresh-token grant by binding a {@link RefreshTokenService}. Requires a JWT bearer scheme, and
+   * a {@link RefreshTokenStore} bound in the container.
    */
   addRefreshTokens(configure: (options: RefreshTokenOptionsBuilder) => void): this {
     this.#refreshConfigure = configure
@@ -494,14 +447,7 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
     this.#doConfigure(kit)
   }
 
-  /**
-   * Builds each declared scheme from its merged options, then wires everything into the container.
-   *
-   * Per scheme, in this order: run the application's own callback (code values), replay whatever configuration
-   * resolved over the top, then `build()`. Building last is what makes each scheme's own validation —
-   * `assertSecureEndpoint`, the session-secret length check, "authorizationEndpoint is required" — see the
-   * *merged* options rather than only the half that was written in code.
-   */
+  /** Builds each declared scheme from the values set in code and the ones from the configuration. */
   #buildSchemes(): void {
     for (const registration of this.#registrations) {
       const built = registration.build(this.#config?.schemes?.[registration.name])
@@ -531,11 +477,7 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
     }
   }
 
-  /**
-   * The claim type the application's own users' roles are read with, whichever way they sign in: password, a linked
-   * provider login, or a remember-me restore. `credentials.roleClaimType` from configuration or `addCredentials(...)`,
-   * even when no password sign-in is registered.
-   */
+  /** The claim type the roles of the application's own users are read with, however they sign in. */
   #localRoleClaimType(): string {
     return this.#credentials?.roleClaimType ?? this.#config?.credentials?.roleClaimType ?? 'roles'
   }
@@ -765,16 +707,12 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Checks the scheme every OAuth-family strategy's callback signs users in to — its `signInScheme`, or else the
-   * default authenticate scheme — and describes the strategy by that scheme's credential.
-   *
-   * A strategy keeps no session of its own, so one whose sign-in scheme cannot keep one would sign nobody in: refused
-   * here, before any request. A scheme registered by container key cannot be looked at yet, and is checked by the
-   * strategy on first use.
+   * Refuses an OAuth-family strategy whose sign-in scheme cannot keep its session, and describes the strategy by that
+   * scheme's credential.
    *
    * @throws ErrAuthSchemeNotFound when the sign-in scheme is not registered.
    * @throws ErrAuthConfiguration when the sign-in scheme forwards or keeps no session, or when the strategy saves
-   * tokens and its cookie sign-in scheme has no session store.
+   *   tokens and its cookie sign-in scheme has no session store.
    */
   #checkSignIn(defaultScheme: string): void {
     for (const [strategyName, strategy] of this.#schemes) {
@@ -788,6 +726,7 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
       }
 
       const target = this.#schemes.get(name)
+      // A scheme registered by container key cannot be looked at yet: the strategy checks it on first use.
       if (!isValidKey(target)) {
         const reason =
           target instanceof ForwardAuthenticationHandler
@@ -835,17 +774,7 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
     }
   }
 
-  /**
-   * Rejects configurations where two OIDC strategies would collide.
-   *
-   * Every check here is for a failure that is silent at runtime: colliding cookies look like
-   * failed sign-ins, and a duplicate callback path resolves to whichever route registered first.
-   * Both are cheap to detect at startup and expensive to diagnose in production.
-   *
-   * Note that two strategies sharing an *issuer* is allowed: one identity provider with two
-   * client registrations is a normal setup, and it is safe once cookies, callback paths and
-   * derived keys are distinct.
-   */
+  /** Refuses OAuth-family strategies that share a callback or a sign-in path. */
   #assertOIDCIsolation(): void {
     // A callback path and a sign-in path are both routes, so they are kept apart from each other as well. The
     // cookies are kept apart across every kind of scheme, by `#assertCookieIsolation`.
@@ -879,14 +808,7 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
     }
   }
 
-  /**
-   * Rejects two schemes writing cookies of one name, whatever their kinds: each would overwrite the other's, which
-   * reads as random sign-outs. A cookie scheme writes its session cookie, and its remember-me cookie when that is on;
-   * an OAuth-family strategy writes a family of state cookies under one name.
-   *
-   * An OAuth-family handler the application builds and hands to `addStrategy` is not checked: it gets no sign-in or
-   * callback route either, so it never signs anyone in.
-   */
+  /** Refuses two schemes writing cookies of one name, since each would overwrite the other's. */
   #assertCookieIsolation(): void {
     const cookies = new Map<string, string>()
     const states = new Map<string, string>()
@@ -926,19 +848,12 @@ function noOptions(): void {
   // Nothing to set.
 }
 
-/**
- * Drops the keys a slice published as `undefined`, so spreading it over the code values overrides only what
- * configuration actually carried. A present-but-undefined key would erase the code value instead.
- */
+/** Drops the keys whose value is `undefined`, which would erase the code value when spread over it. */
 function stripUndefined<T extends object>(value: T): Partial<T> {
   return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as Partial<T>
 }
 
-/**
- * Builds the authorization-code flow of an {@link AuthSchemeDescriptor}, or nothing when the endpoints are not
- * both known — a half-described flow is worse than an absent one, because a consumer would render a broken
- * "Authorize" button rather than omit it.
- */
+/** The authorization-code flow of an {@link AuthSchemeDescriptor}, or nothing when either endpoint is unknown. */
 function authorizationCodeFlow(
   authorizationEndpoint: string | undefined,
   tokenEndpoint: string | undefined,

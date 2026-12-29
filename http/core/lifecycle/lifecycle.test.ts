@@ -172,8 +172,8 @@ describe('callbackEntry', () => {
 
 describe('andThen', () => {
   it('hands a value on in the same tick and a thenable once it settles', async () => {
-    expect(andThen({}, 1, v => v + 1)).toBe(2)
-    await expect(andThen({}, Promise.resolve(1), v => v + 1)).resolves.toBe(2)
+    expect(andThen(1, v => v + 1)).toBe(2)
+    await expect(andThen(Promise.resolve(1), v => v + 1)).resolves.toBe(2)
   })
 })
 

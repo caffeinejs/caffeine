@@ -1,6 +1,5 @@
 import type { ParameterPickOptions } from '@caffeinejs/application/framework'
 
-import { adopt, follow } from '../lifecycle/lifecycle.js'
 import { buildPicker, compileArgsWith, compileHandlerWith } from '../routing/parameters.js'
 import type { IRouteCompilers } from '../routing/route.js'
 import type { Context } from './context.js'
@@ -8,13 +7,11 @@ import { configurationError } from './error.js'
 
 type Picker = (ctx: Context) => unknown
 
-/**
- * The parameter compilers of the engine, routes compiled against its Context. `res` is opaque to a route source, so
- * each compiled function is re-typed here.
- */
+/** The parameter compilers of the engine, for routes compiled against its `Context`. */
 export const engineCompilers: IRouteCompilers<Context> = {
   handler: (parameters, fn) => {
     if (!parameters.some(p => p.async === true)) {
+      // `res` is opaque to a route source, so each compiled function is re-typed.
       return compileHandlerWith<Context, unknown>(parameters, fn, basePicker) as (req: Context, res: unknown) => unknown
     }
 
@@ -24,12 +21,12 @@ export const engineCompilers: IRouteCompilers<Context> = {
       // One asynchronous argument settles alone: no list to gather.
       const pick = buildPicker<Context, unknown>(parameters[0], basePicker)
       return (req: Context, res: unknown) =>
-        follow(req, adopt(pick(req, res)), value => (req.expired ? undefined : fn(value)))
+        Promise.resolve(pick(req, res)).then(value => (req.expired ? undefined : fn(value)))
     }
 
     const args = compileArgsWith<Context, unknown>(parameters, basePicker)
     return (req: Context, res: unknown) =>
-      follow(req, adopt(args(req, res)), list => (req.expired ? undefined : fn(...list)))
+      Promise.resolve(args(req, res)).then(list => (req.expired ? undefined : fn(...list)))
   },
   args: parameters => {
     const args = compileArgsWith<Context, unknown>(parameters, basePicker) as (
@@ -42,7 +39,7 @@ export const engineCompilers: IRouteCompilers<Context> = {
 
     // As above, for a dispatch that calls the method itself: it is handed the reason the request ended, not arguments.
     return (req: Context, res: unknown) =>
-      follow(req, adopt(args(req, res)), list => {
+      Promise.resolve(args(req, res)).then(list => {
         if (req.expired) {
           throw req.signal.reason
         }
@@ -52,7 +49,7 @@ export const engineCompilers: IRouteCompilers<Context> = {
   },
 }
 
-/** The port `host` names, or `null` when it names none. Handles `[::1]:8080`. */
+/** The port `host` names, an IPv6 literal such as `[::1]:8080` included, or `null` when it names none. */
 export function portOf(host: string): number | null {
   const colon = host.lastIndexOf(':')
 

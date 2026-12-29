@@ -24,7 +24,7 @@ export interface Exchange {
 
 const sessions = new Set<ClientHttp2Session>()
 
-/** Connects to `served`. The session is destroyed by `closeAll()`. */
+/** Connects to `served`, on a session that `closeAll()` destroys. */
 export function open(served: Served, settings?: Settings): ClientHttp2Session {
   const session = connect(served.origin, { ...served.connectOptions, ...(settings === undefined ? {} : { settings }) })
   // A test that provokes a session error observes it through the stream or `goaway`; an unhandled one would crash the run.
@@ -34,7 +34,7 @@ export function open(served: Served, settings?: Settings): ClientHttp2Session {
   return session
 }
 
-/** Destroys every session `open` returned. Call it in `afterEach`. */
+/** Destroys every session `open` returned: call it in `afterEach`. */
 export function closeAll(): void {
   for (const session of sessions) {
     session.destroy()
@@ -42,12 +42,7 @@ export function closeAll(): void {
   sessions.clear()
 }
 
-/**
- * Sends one request and records the whole answer, and how the stream ended.
- *
- * A `body` that is not an array or an async iterable is written once. `endStream: true` sends no body and ends the
- * request with its HEADERS. `trailers` are sent after the body.
- */
+/** Sends one request and records the whole answer, and how the stream ended. */
 export function exchange(
   session: ClientHttp2Session,
   headers: OutgoingHttpHeaders,

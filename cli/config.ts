@@ -2,14 +2,9 @@ import type { Static } from '@sinclair/typebox'
 
 import type { moduleGraphConfigSchema } from './config_schema.js'
 
-/**
- * Settings of the module graph generator.
- *
- * {@link ModuleGraphConfig.moduleName} has no JSON or YAML equivalent — a config that uses it has
- * to be TypeScript or JavaScript.
- */
+/** Settings of the module graph generator. */
 export type ModuleGraphConfig = Static<typeof moduleGraphConfigSchema> & {
-  /** Maps a folder name to the `name` its generated module carries. */
+  /** Maps a folder name to the `name` of its generated module. Only a TypeScript or JavaScript config can set it. */
   moduleName?: (name: string) => string
 }
 

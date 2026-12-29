@@ -2,13 +2,7 @@ import type { InferConfig, SchemaSatisfies } from '@caffeinejs/application/confi
 import { $t } from '@caffeinejs/application/schema'
 import type { DataSourceOptions } from 'typeorm'
 
-/**
- * The schema of a data source's connection settings, satisfying TypeORM's `DataSourceOptions`. Hand the node to
- * `TypeORM((t, { config }) => t.config(...).dataSource({ type: 'postgres', entities }))`.
- *
- * The driver `type` is not here: it decides which of TypeORM's option shapes applies, so it is named in code
- * with the entities. Every other driver option is still `dataSource(...)`'s.
- */
+/** The schema of a data source's connection settings, for `t.config(...)`. */
 export const TypeORMConfigSchema = $t.Object({
   url: $t.Optional($t.String()),
   host: $t.Optional($t.String()),

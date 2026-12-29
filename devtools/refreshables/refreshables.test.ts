@@ -5,10 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { refreshablesRouter } from './refreshables.route.js'
 import { RefreshablesTool } from './refreshables.tool.js'
 
-/**
- * Refreshing from the devtools re-creates refresh-scoped injectables, and only the ones asked for: a refresh that
- * reached more would drop state an operator meant to keep, and one that reached less would leave stale values.
- */
+/** Refreshing from the devtools reaches the refresh-scoped injectables asked for, and no other. */
 describe('refreshablesRouter', () => {
   const kFlags = Symbol('flags')
 

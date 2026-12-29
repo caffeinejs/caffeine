@@ -769,10 +769,7 @@ describe('a response left out of the store', () => {
   })
 })
 
-/**
- * A store that is down is a cache that is off, not an application that is down: every request used to answer
- * 500, the mutation that had already gone through included.
- */
+/** A store that is down is a cache that is off, not an application that is down. */
 describe('a store that rejects', () => {
   let close: (() => Promise<unknown>) | undefined
 
@@ -902,10 +899,7 @@ describe('a store that rejects', () => {
   })
 })
 
-/**
- * A store that rejects costs the cache. One that never answers — a client queueing commands while its server is
- * gone — would cost every request on a cached route, unless the wait is bounded.
- */
+/** A store that never answers costs each request a bounded wait. */
 describe('a store that never answers', () => {
   let close: (() => Promise<unknown>) | undefined
 
@@ -1008,8 +1002,7 @@ describe('a store that never answers', () => {
 })
 
 /**
- * The hooks are not the only writer a store may have: an application can fill it ahead of traffic. Such an
- * entry carries no `storedAt`, and is served as one that was just stored.
+ * An entry the application put in the store itself carries no `storedAt`, and is served as one that was just stored.
  */
 describe('an entry the application put in the store itself', () => {
   let close: (() => Promise<unknown>) | undefined

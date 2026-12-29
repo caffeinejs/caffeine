@@ -95,10 +95,7 @@ describe('$t', () => {
   })
 })
 
-/**
- * The codecs exist because configuration arrives as text. Everything here is asserted through `Value.Decode`,
- * which is exactly how `validateConfig` reaches them.
- */
+/** The codecs, asserted through `Value.Decode`, as `validateConfig` reaches them. */
 describe('$t.List', () => {
   it('decodes delimited text into a list', () => {
     expect(Value.Decode($t.List($t.String()), 'a,b,c')).toEqual(['a', 'b', 'c'])

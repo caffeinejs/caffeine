@@ -83,10 +83,8 @@ const RESTRICTIVE = /(?:^|,)\s*(?:private|no-store)\b/i
 export type ETagGenerator = (payload: Uint8Array) => string | Promise<string>
 
 /**
- * Convenience DI key for an {@link ETagGenerator}, for an application that provides one and references it by
- * token: a `@Provides(ETagGenerator)` method of a `@Configuration` class, then
- * `.use(HTTPCaching(b => b.etagGenerator(ETagGenerator)))`. `HTTPCaching` never binds this key itself. A
- * per-route `@CacheControl({ etagGenerator })` still takes precedence over it.
+ * A key to bind an {@link ETagGenerator} under, then hand to `HTTPCaching(b => b.etagGenerator(ETagGenerator))`.
+ * `HTTPCaching` never binds it.
  */
 export const ETagGenerator = token<ETagGenerator>(Symbol.for('@caffeinejs/caching:etag_generator'))
 
@@ -100,37 +98,29 @@ export type CacheTags = string[] | ((req: IContext['req']) => readonly string[])
 export interface CacheTagHeader {
   name: string
   /**
-   * The value. It answers for the CDN's separator and limits, and for encoding a tag read from the request. Unset, the
-   * tags are joined with a space under `Surrogate-Key`, as Fastly reads them, and with a comma under any other name, as
-   * Cloudflare, Akamai, Google Cloud CDN and CloudFront do.
+   * Writes the value, within the CDN's limits and with any tag read from the request encoded. Unset, the tags are
+   * joined with a space under `Surrogate-Key` and with a comma under any other name.
    */
   format?: (tags: readonly string[]) => string
 }
 
 export interface CacheControlOptions {
   /**
-   * How long a response stays fresh: the `max-age` sent to the client, and how long the server-side store serves
-   * the entry as fresh; the store keeps it that long plus the longest of `staleWhileRevalidate` and
-   * `staleIfError`. Without it nothing is stored. At least one second.
+   * How long a response stays fresh, in the server-side store and as the `max-age` sent. At least one second; without
+   * it nothing is stored.
    */
   ttl?: Duration
 
   /** `s-maxage`, for shared caches downstream. The server-side store goes by `ttl`. */
   sharedMaxAge?: Duration
   /**
-   * How long past `ttl` an entry may still be served while a fresh response is being produced. Sent as
-   * `stale-while-revalidate`, and honoured by the server-side store too: the first request to find the entry
-   * stale runs the handler, and the requests behind it are served the stale entry (`X-Cache: STALE`) until it
-   * stores. Nothing without the route's lock, and never to a request whose `max-age` or `min-fresh` the entry
-   * does not meet. Off under `mustRevalidate` or `proxyRevalidate`. Under `noCache` the store honours it, and the
-   * header does not announce it.
+   * How long past `ttl` an entry may be served while the handler produces a fresh response. Ignored under
+   * `mustRevalidate` or `proxyRevalidate`.
    */
   staleWhileRevalidate?: Duration
   /**
-   * How long past `ttl` an entry may stand in for a `500`, `502`, `503` or `504` the handler produces. Sent as
-   * `stale-if-error`, and honoured by the server-side store too: the entry goes out in the error's place, with
-   * its own status and headers, marked `X-Cache: STALE`. Off under `mustRevalidate` or `proxyRevalidate`. Under
-   * `noCache` the store honours it, and the header does not announce it.
+   * How long past `ttl` an entry may replace a `500`, `502`, `503` or `504` the handler produces. Ignored under
+   * `mustRevalidate` or `proxyRevalidate`.
    */
   staleIfError?: Duration
   /**
@@ -139,154 +129,87 @@ export interface CacheControlOptions {
    */
   noStore?: boolean
   /**
-   * Sends `no-cache`: a browser or a proxy asks again before each reuse. The server-side store does not go by it, and
-   * still answers from its own entries, past `ttl` too where the route has a stale window.
+   * Sends `no-cache`, so a browser or a proxy asks again before each reuse. The server-side store does not go by it and
+   * still answers from its own entries.
    */
   noCache?: boolean
   mustRevalidate?: boolean
   proxyRevalidate?: boolean
   noTransform?: boolean
   /**
-   * What `Cache-Control` tells the caches downstream. Left unset, a request that carries `Authorization`, or that an
-   * authentication scheme identified some other way, is answered as `private`.
-   *
-   * Unless `storeIdentified` says otherwise, it also decides what the server-side store keeps: nothing under `private`,
-   * the response to any client under `public`, and, left unset, the response to a client that is not identified. A
-   * response that sets a cookie is stored only under `public`, without the cookie.
+   * What `Cache-Control` says. Unless `storeIdentified` is set, `'private'` also stores nothing and `'public'` stores
+   * the response to any client: set that only where the response is the same for everyone.
    */
   privacy?: 'private' | 'public'
   /**
-   * Stores the response to an identified client, and serves it to every client the route lets through. Unset, it is
-   * `true` for a `public` route and `false` for any other.
-   *
-   * Set it only where the whole response is the same for every client, its headers included, those a hook adds too:
-   * anything that depends on who asks would reach someone else. The route's authentication and guards run before a
-   * stored response is served; a check inside the handler does not.
-   *
-   * With `true` and no `privacy`, `Cache-Control` says `private` to every client, so no proxy keeps the response.
-   * `false` does not change the header. A response that sets a cookie is still stored only on a `public` route.
+   * Stores the response to an identified client and serves it to every client, as `'public'` does. Set it only where
+   * the response, headers included, is the same for all, and no check of who asks runs inside the handler.
    */
   storeIdentified?: boolean
   immutable?: boolean
   /**
-   * The request headers the response depends on. Added to the response's `Vary`, and their values become part of
-   * the default store key. `*` means the response is never stored.
-   *
-   * A response that names another header in its own `Vary`, written by the handler or a hook that runs before the
-   * cache's, is not stored, and `observer.onSkip` is told `uncovered-vary`. `Origin` and `Accept-Encoding` do not
-   * count. `*` always does.
-   *
-   * A route selected by a constraint — a version, a host — shares its URL with the routes selected otherwise, so
-   * it must list the constraint's header here, or have its own `key`; it is refused at start-up otherwise.
-   *
-   * A response carrying a `Content-Encoding` other than `identity` is stored only when this lists `Accept-Encoding`,
-   * or the route has its own `key`.
+   * The request headers the response depends on, added to `Vary` and to the default store key; `*` stores nothing. A
+   * cached route selected by a constraint lists the constraint's header here, or has its own `key`.
    */
   vary?: string[]
   /**
-   * The query parameters the response depends on. The others are left out of the store key, so `?utm_source=`
-   * does not fragment the cache. `[]` leaves the whole query out. Unset, the install's `varyByQuery` applies,
-   * and without one the whole query counts.
+   * The query parameters the default store key carries, `[]` for none: list every one the response depends on. Unset,
+   * the install's `varyByQuery` applies, or the whole query.
    */
   varyByQuery?: string[]
   /**
-   * The tags the entry is stored under: what `@CacheInvalidate({ tags })`, and `HTTPCacheStore.evictByTag` from
-   * any service, reach it by. Non-empty strings; a list that holds anything else is refused at start-up.
-   *
-   * A function names them from the request, such as `` req => [`product:${req.param('id')}`] ``. It runs before the
-   * request is validated, so a parameter is the text the client sent: give a value that has
-   * several spellings one, so `042` and `42` are one tag, and do not throw on a malformed one, which validation
-   * answers with a `400`. A function that throws, or returns anything but a list of non-empty strings, fails the
-   * request. An empty list stores the response under no tag.
-   *
-   * A tag is kept in the store, some for good: name them from a bounded set, and never from personal data or a secret.
-   * With the install's `tagHeader`, it also runs for a request the store takes no part in, unless the cache answers it as
-   * private or the route is `noStore`, and the tags go out in that header.
-   *
-   * A response with tags whose versions the store did not answer before the handler ran is not stored: the read failed,
-   * or the request carried `Range`, `If-Match` or `If-Unmodified-Since`.
+   * What the entry is evicted by, from `@CacheInvalidate` or `HTTPCacheStore.evictByTag`: non-empty strings, or a
+   * function that reads them off the request as the client sent it. Never build a tag from personal data or a secret.
    */
   tags?: CacheTags
   /** `false` sends no `ETag`. A handler's own `ETag` header is always kept, and used instead of a hash. */
   etag?: boolean
   /**
-   * `false` lets every concurrent miss run the handler. On by default: the first miss for a key runs the handler
-   * and the others wait, up to the install's `lockTimeout`, for what it stores. For a response that streams they wait
-   * until its whole body was sent to the first client: turn it off where that client may read slowly, or the stream
-   * does not end.
+   * `false` lets every concurrent miss run the handler; by default the others wait for one run. Turn it off for a
+   * stream that does not end, or that a client may read slowly.
    */
   lock?: boolean
   /**
-   * The request methods whose responses are cached, each with its own entries. Defaults to `GET` and `HEAD`.
-   *
-   * The default key is built from the method, the URL with its query and the `vary` headers, never the body: a `POST` listed
-
-   * here is answered with whatever the first `POST` to that URL produced, unless `key` tells them apart.
+   * The request methods whose responses are cached, `GET` and `HEAD` by default. The default key ignores the body: a
+   * route that lists `POST` needs a `key` that tells its requests apart.
    */
   methods?: string[]
-  /**
-   * The status codes whose responses are cached and replayed as they were. Defaults to `200`. A response with any
-   * other status carries nothing of this policy but `noStore`.
-   */
+  /** The status codes whose responses are cached and replayed as they were. Defaults to `200`. */
   statusCodes?: number[]
   /**
-   * Derives the store key instead of the default. Eviction is by tag, so the key is the cache's own concern.
-   *
-   * It answers for every header the response varies on: a response carrying a `Content-Encoding` is stored whatever
-   * the key reads, and served only to a request whose `Accept-Encoding` accepts that coding. A header the response names
-   * in its own `Vary`, other than `Origin` and `Accept-Encoding`, must be in `vary` too, or the response is not stored.
-   * Listing it there does not put it in the key: the function reads it.
-   *
-   * It also answers for the method. A key that does not read `req.method` gives a `GET` and a `HEAD` one entry, and a
-   * route with its own `HEAD` handler then answers a `GET` with it.
+   * Derives the store key instead of the default. It must tell apart every two requests that get different responses,
+   * such as by method, by query and by the `vary` headers, which are not added to it.
    */
   key?: (req: IContext['req']) => string
-  /**
-   * Hashes the payload into the `ETag`, instead of the one given to `HTTPCaching`. The default tag is strong and
-   * computed before any content-coding.
-   */
+  /** Hashes the payload into the `ETag`, instead of the one given to `HTTPCaching`. */
   etagGenerator?: ETagGenerator
 }
 
-/** What the cache hooks need, resolved once at start-up by `HTTPCaching`. */
+/** What `cachePlugin`, `attachCacheHooks` and `attachCacheInvalidateHook` take. */
 export interface CacheDeps {
   store: HTTPCacheStore
   etagGenerator: ETagGenerator | undefined
   statusHeader: string
-  /**
-   * Called as given. `HTTPCaching` hands over one wrapped so a throw never reaches the response; a caller building
-   * these itself for `cachePlugin` or `attachCacheHooks` owns that.
-   */
+  /** Called as given, unlike the one given to `HTTPCaching`: what it throws can fail the request. */
   observer?: CacheObserver
   /**
-   * How long a store call may take before the cache goes on without it, reported like a rejection.
-   * `HTTPCaching` sets two seconds unless told otherwise; left out here, a call is bounded by the request alone.
+   * How long a store call may take before the cache goes on without it. Unset, a read is bounded by the request alone,
+   * and a write or an eviction by nothing.
    */
   storeTimeout?: Duration
-  /** The query parameters a store key carries, for a route that does not list its own. Unset: the whole query. */
+  /**
+   * The query parameters the default store key carries, for a route that does not list its own. Unset: the whole query.
+   */
   varyByQuery?: readonly string[]
-  /**
-   * The largest payload stored. A larger payload is not stored, and `observer.onSkip` is told. Defaults to 24 MiB. A
-   * streamed response is held in memory up to this size while it is sent.
-   */
+  /** The largest payload stored. Defaults to 24 MiB. */
   maxEntrySize?: ByteSize
-  /** The install's flights, one table per install. Absent, with `lockTimeout`, concurrent misses each run the handler. */
+  /** One table per install. Concurrent misses share a handler run only when this and `lockTimeout` are set. */
   flights?: FlightTable
-  /** How long a follower waits on a run, and, with `lock`, the longest a leader waits for it. */
+  /** How long a request waits for another's handler run, and the longest it waits for `lock`. */
   lockTimeout?: Duration
-  /**
-   * Mutual exclusion across the replicas sharing `store`, taken by the first miss on each. Used only with `flights`
-   * and `lockTimeout`.
-   */
+  /** Mutual exclusion across the replicas sharing `store`. Used only with `flights` and `lockTimeout`. */
   lock?: HTTPCacheLock
-  /**
-   * The response header that names each response's tags to a CDN. Unset, none is sent. Written on every response the
-   * route gives to a method it caches, whatever its status, `304`s included, over one the handler wrote, unless the route
-   * or a `Cache-Control` the handler or a hook wrote makes it private or no-store, the client is identified on a route
-   * without `privacy`, or the request named no tag; a hit carries the one its entry holds. An answer a hook gives before
-   * the cache runs carries none. A value that is not a valid field value, or a `format` that throws, leaves it out, told
-   * to `observer.onError` as `tag-header`.
-   */
+  /** The response header that names each response's tags to a CDN. Unset, none is sent. */
   tagHeader?: CacheTagHeader
 }
 
@@ -298,15 +221,9 @@ interface CacheRequestState {
   key: string | null
   /** What the route's `tags` named for this request, asked once. */
   tags: readonly string[] | undefined
-  /**
-   * The version each tag had at the first read of the store that answered: before the handler ran, so an eviction
-   * since then hides what it produced. `null` when none did.
-   */
+  /** The version each tag had before the handler ran, or `null` when no read of the store answered them. */
   versions: HTTPCacheTagVersions | null
-  /**
-   * The flight this request leads, so its store hook settles it — this one, never a newer flight under the same
-   * key.
-   */
+  /** The flight this request leads, never a newer one under the same key. */
   flight: Flight | null
   /** A stale entry the read hook found within `staleIfError`, for the store hook to replay over a 5xx. */
   stale: HTTPCacheEntry | null
@@ -326,54 +243,11 @@ interface CacheRequestState {
 }
 
 /**
- * Attaches the read and store hooks to one route, per its `@CacheControl` options.
+ * Makes one route cache its responses as `opts` says, or send the no-cache headers for `false`. `cachePlugin` does it
+ * for each route that declares `cache`.
  *
- * Serves cacheable responses from and stores them into the {@link HTTPCacheStore} in `deps`, and emits
- * `Cache-Control`/`ETag`/`Vary` headers.
- *
- * A handler that writes its own `Cache-Control` has decided for that response: the header is left as written
- * and the response is not stored. `noStore` and `@CacheControl(false)` are the exceptions, and overwrite it.
- *
- * Not stored either, and reported to `observer.onSkip`: a response larger than `maxEntrySize`, one that sets a cookie
- * unless the route is `public`, one whose own `Vary` names a header the route does not list, `Origin` and
- * `Accept-Encoding` aside, a stream cut before its end or whose length is not its `Content-Length`, a stream that
- * answers a `HEAD` or a request that waited on another's run, one with no body at all unless it answers a `HEAD`, and one
- * on a route with tags whose versions the store did not answer before the handler ran.
- *
- * A stream is copied as it is sent, and its body ends for the client once the entry is written. It gets no generated
- * `ETag`, and the `Last-Modified` the cache stamps goes to the entry alone.
- *
- * A store read is bounded by the request's own signal and by `storeTimeout`; a write is bounded by
- * `storeTimeout` alone, since the entry is for the requests that follow.
- *
- * Concurrent misses for one key run the handler once. The first leads and the rest wait on its flight; when
- * it stored, they are served the entry (`coalesced` on the hit event), otherwise they run the handler themselves
- * (`not-coalesced` on the miss event, or `unacceptable-coding` when it stored a coding the request does not
- * accept). The leader settles the flight from its store hook, or once the body it streams has ended, and a flight settles
- * itself at `lockTimeout` for a leader that has done neither. A follower whose own request ends first stops waiting.
- *
- * With `lock`, the first miss on each replica also takes the lock, under `http-cache:` and a hash of the store key,
- * then reads the store once more: it is served an entry another replica stored meanwhile, or runs the handler and
- * releases the lock once its write settled, or, for a stream, once its flight settled. The lock decides how long it
- * waits; the cache stops waiting at `lockTimeout`, and gives back a lease that comes later. A lock that rejects or does
- * not answer by then is reported to `observer.onError` as `lock`, and the request runs the handler without it. A
- * request `staleWhileRevalidate` lets be answered stale never takes the lock. A leader whose client leaves while it
- * waits stops waiting, and the handler the server still runs for it answers its followers; one whose handler timeout
- * answers it runs no handler. This relies on a store that returns the latest write it acknowledged.
- *
- * A conditional request is answered `304` in two shapes. From the store, the `304` carries only what guides a
- * cache update: `Cache-Control`, `Content-Location`, `ETag`, `Expires`, `Last-Modified`, `Vary`, and the `tagHeader`
- * when the entry holds one. When the
- * handler ran and its response matches, that response goes out as the `304`, with its own headers and without
- * its body or `Content-Length`; a streamed body is closed unread, and so is a streamed `5xx` a stale entry
- * replaces. On a `HEAD` the server drops the body after these hooks run, keeping its length.
- *
- * `@CacheControl(false)` gets the store hook alone — it has nothing to serve, but it still has to emit the
- * no-cache headers.
- *
- * @throws ErrConfiguration When a duration is not one, `ttl` is below one second, a listed tag is not a non-empty
- *   string, or the route is constrained and nothing in its key tells it from the other routes on
- *   its URL.
+ * @throws ErrConfiguration when a duration is out of range, a listed tag is not a non-empty string, or nothing in the
+ *   key of a constrained route tells it from the others on its URL.
  */
 export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptions | false, deps: CacheDeps): void {
   const { store, etagGenerator, statusHeader, observer, storeTimeout, flights, lockTimeout, lock } = deps
@@ -458,11 +332,11 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
   const statusHeaderName = statusHeader.toLowerCase()
 
   // One request's state, from its read hook to its store hook. Created on the first write: a request the read hook
-  // leaves alone allocates nothing. Kept by `ctx.vars`: what answers a timeout is handed another object as its context.
-  const states = new WeakMap<IContext['vars'], CacheRequestState>()
+  // leaves alone allocates nothing.
+  const states = new WeakMap<IContext, CacheRequestState>()
 
   function stateOf(ctx: IContext): CacheRequestState {
-    let state = states.get(ctx.vars)
+    let state = states.get(ctx)
     if (state === undefined) {
       state = {
         cached: false,
@@ -475,7 +349,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
         followed: false,
         copying: false,
       }
-      states.set(ctx.vars, state)
+      states.set(ctx, state)
     }
     return state
   }
@@ -996,7 +870,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
     ctx: IContext,
     payload: SendPayload,
   ): SendPayload | void | Promise<SendPayload | void> {
-    const state = states.get(ctx.vars)
+    const state = states.get(ctx)
     if (state?.cached) {
       return
     }
@@ -1279,7 +1153,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
   // copied stream may outlast a request whose client left: its lease goes back with the flight.
   if (lock !== undefined && lockable) {
     route.onRequestEnd(function cacheControl(ctx) {
-      const state = states.get(ctx.vars)
+      const state = states.get(ctx)
       if (state?.copying !== true) {
         giveBack(ctx, state)
       }

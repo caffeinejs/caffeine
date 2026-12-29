@@ -43,9 +43,8 @@ import {
 
 ## How an injection resolves
 
-An `InjectionDescriptor` names the **resolvers** it goes through. When the container compiles, it folds
-them into a single function and calls that on every resolution. The fold happens once; the resolvers are
-not walked again.
+An `InjectionDescriptor` names the **resolvers** it goes through. When an injection is compiled, the container
+folds them into a single function and calls that on every resolution; the resolvers are not walked again.
 
 The bindings selected for the injection travel down the chain, so a resolver can rearrange them before
 anything is built. Each one acts in one of three ways:
@@ -134,8 +133,8 @@ const upperCase = (key: InjectionToken<string>): InjectionResult<string> =>
 $i.provide(upperCase(kRegion)) // Provider<string>, upper-cased on every get()
 ```
 
-The factory runs once; the function it returns runs on every resolution. Create what the resolver needs
-in the factory.
+The factory runs when the injection is compiled; the function it returns runs on every resolution. Create
+what the resolver needs in the factory.
 
 ### Deciding the value
 

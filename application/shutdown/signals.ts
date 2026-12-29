@@ -1,24 +1,17 @@
-/**
- * The signals a graceful shutdown can be triggered by. A local union rather than `NodeJS.Signals`, so nothing in
- * the shutdown path depends on Node's type definitions being installed.
- */
+/** The signals a graceful shutdown can be triggered by. */
 export const SHUTDOWN_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP', 'SIGQUIT'] as const
 
 export type ShutdownSignal = (typeof SHUTDOWN_SIGNALS)[number]
 
 /**
- * Everything the graceful shutdown needs from the host runtime, behind one interface.
- *
- * Signals are a process concept, and not every runtime has processes: workers and edge runtimes have no `process`
- * global at all, and reaching for one there is a `ReferenceError` at startup rather than a missing feature. The
- * seam lets the shutdown degrade to a no-op where signals do not exist, lets Node, Bun and Deno share one
- * implementation, and lets an adapter supply native handling of its own.
+ * What graceful shutdown needs from the host runtime. Implement it for a runtime with signal handling of its own, or to
+ * observe a shutdown in a test.
  */
 export interface SignalDispatcher {
   on(signal: ShutdownSignal, handler: () => void): void
   off(signal: ShutdownSignal, handler: () => void): void
 
-  /** Terminates immediately. Reserved for the second signal — the clean path uses {@link setExitCode}. */
+  /** Terminates immediately, for a second signal. */
   exit(code: number): void
 
   /** Records the code to exit with once the event loop empties, without truncating buffered output. */
@@ -76,7 +69,7 @@ export function processSignalDispatcher(): SignalDispatcher {
   }
 }
 
-/** A dispatcher for runtimes without signals: every operation is a no-op, so nothing throws on startup. */
+/** A dispatcher for runtimes without signals: every operation does nothing. */
 export const noopSignalDispatcher: SignalDispatcher = {
   on() {
     // No signals to subscribe to.

@@ -3,17 +3,12 @@ import { errMessage } from '@caffeinejs/std/err'
 import type { Claim } from '../../identity.js'
 import { ErrAuthConfiguration } from '../errors.js'
 
-/**
- * A user record resolved by a {@link UserProvider}, carrying just what credential verification needs:
- * a stable id, the stored password hash, and any extra claims (roles, email, …) to place on the
- * resulting principal. Persistence-only — no verification logic lives here.
- */
+/** A user record a {@link UserProvider} finds, with the claims to place on the principal. */
 export interface CredentialUser {
   id: string
   /**
-   * A random, unguessable value the application stores with the user and replaces whenever the user's credentials or
-   * access change: a new password, a disabled account, a removed login. A remembered sign-in or a refresh token issued
-   * under an older stamp is refused.
+   * A random, unguessable value stored with the user. Replace it whenever the user's credentials or access change, such
+   * as a new password or a disabled account: remembered sign-ins and refresh tokens issued before are then refused.
    */
   securityStamp: string
   /** Absent for a user without a password, such as one who only signs in through a provider: password sign-in is refused. */
@@ -22,33 +17,22 @@ export interface CredentialUser {
 }
 
 /**
- * Looks a user up by a login identifier (email, username, …) for the credential flow.
- *
- * Abstract class rather than an interface so it is a runtime value: it doubles as the DI token and the
- * base class. Extend it and bind the concrete type to the `UserProvider` token
- * (`container.bind(DbUserProvider, t => t.toSelf().extends())`). The provider only *finds*; `CredentialsService` runs
- * the password verification.
+ * Finds the application's users for the schemes that sign them in. Extend it, and bind the class under the
+ * `UserProvider` key.
  */
 export abstract class UserProvider {
   abstract findByIdentifier(identifier: string): Promise<CredentialUser | null> | CredentialUser | null
 
-  /**
-   * Look a user up by id (the `sub` claim) rather than a login identifier.
-   *
-   * Only used by durable cookie remember-me, which reloads the user to rebuild a fresh session after
-   * the session cookie expires. Throws by default so credential-only providers need not implement it;
-   * override it when enabling durable remember-me.
-   */
+  /** Finds a user by id, the principal's `sub`. Override it to use durable remember-me: the default throws. */
   findById(_id: string): Promise<CredentialUser | null> | CredentialUser | null {
     throw new Error('UserProvider.findById must be implemented to use durable remember-me')
   }
 
   /**
-   * Looks up the application user linked to a provider's user: `scheme` is the OAuth strategy's name, `subject` the
-   * provider's identifier for the user. `null` when none is linked.
+   * Finds the application user linked to a provider's user, or `null` when none is. Override it to use an OAuth
+   * strategy with `localUsers`.
    *
-   * Used by an OAuth strategy with `localUsers` on. Throws by default; override it to use that option.
-   *
+   * @param scheme - The name of the OAuth strategy.
    * @throws ErrAuthConfiguration when not overridden.
    */
   findByLogin(scheme: string, _subject: string): Promise<CredentialUser | null> | CredentialUser | null {

@@ -3,26 +3,23 @@ import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import { MiB } from '@caffeinejs/std/bytes'
 
 /**
- * Hashes and verifies passwords.
- *
- * Abstract class rather than an interface so it is a runtime value: it doubles as the DI token and the
- * base class. The credential module binds {@link ScryptPasswordHasher} as a fallback, so
- * `PasswordHasher` resolves out of the box; bind your own subclass (e.g. argon2) to override it.
+ * Hashes and verifies passwords. The class is also the key to bind another implementation under, in place of
+ * {@link ScryptPasswordHasher}.
  */
 export abstract class PasswordHasher {
   /** Hash a plaintext password into a self-describing encoded string (salt + params embedded). */
   abstract hash(password: string): Promise<string>
 
   /**
-   * Verify a plaintext password against an encoded hash. Malformed input returns `false`, never throws.
-   *
-   * An implementation should take about as long over a hash it cannot read as over one it can. An account with no
-   * usable password — one that only ever signs in through a provider — is otherwise told apart from the rest by how
-   * quickly it is refused.
+   * Verifies a password against an encoded hash, returning `false` for one it cannot read. Take as long over an
+   * unreadable hash as over a wrong password: the time would tell which accounts have no usable password.
    */
   abstract verify(password: string, encoded: string): Promise<boolean>
 
-  /** Whether an encoded hash was produced with parameters weaker than this hasher's current settings. */
+  /**
+   * Whether a password should be hashed again because its encoded hash was not made with this hasher's current
+   * settings.
+   */
   abstract needsRehash(encoded: string): boolean
 }
 
@@ -52,16 +49,8 @@ const MAX_KEYLEN = 128
 const DECOY_SALT = Buffer.alloc(SALT_BYTES)
 
 /**
- * Default {@link PasswordHasher}, built on Node's `scrypt` — no external dependency.
- *
- * The encoded format is PHC-style and self-describing: `$scrypt$n=<N>,r=<r>,p=<p>$<saltB64>$<hashB64>`.
- * Because the parameters and salt travel with the hash, {@link verify} re-derives with the exact
- * settings the hash was created under, and {@link needsRehash} can detect stale ones. Comparison is
- * constant-time via `timingSafeEqual`.
- *
- * A stored hash that cannot be read — empty, malformed, or carrying parameters out of all proportion or that scrypt
- * does not take — is refused after one derivation with this hasher's own settings, so that it takes about as long as
- * refusing a wrong password.
+ * The default {@link PasswordHasher}, with scrypt. Each hash carries its salt and its parameters, so changing the
+ * parameters leaves the stored hashes valid.
  */
 export class ScryptPasswordHasher extends PasswordHasher {
   readonly #params: ScryptParams

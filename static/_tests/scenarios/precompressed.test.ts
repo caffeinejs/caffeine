@@ -8,14 +8,7 @@ import { staticFiles } from '../../index.js'
 import { readManifest } from '../../manifest/read.js'
 import { clientRouteOf, dist, expectNotFoundJSON, isolated, NAVIGATION, SCRIPT, shellOf } from './_headers.js'
 
-/**
- * A build that wrote `br` and `gzip` variants of every compressible file, served from its manifest.
- *
- * Two halves are easy to get wrong and neither is visible without this scenario. The variants come from the
- * manifest rather than the file system, so they serve the mount's file routes **and** `sendFile` from a compiled
- * route: the shell is compressed without the application asking. And the variants never become routes of their
- * own: a `GET` of one under `.static-variants/` would otherwise answer with raw brotli, which no client asked for.
- */
+/** A site served from its manifest, whose build wrote compressed variants. */
 function site(): WebApplication<never, never, unknown, NodeAdapter> {
   return isolated()
     .use(staticFiles(s => s.serve(dist, { unrouted: ['index.html'], anonymous: true, immutable: ['assets/**'] })))

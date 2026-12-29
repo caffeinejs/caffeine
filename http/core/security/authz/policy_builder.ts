@@ -18,10 +18,8 @@ export class PolicyBuilder {
   }
 
   /**
-   * Requires **any one** of `roles`.
-   *
-   * Call it twice to require both: each call is its own requirement and requirements are ANDed.
-   * `.role('Admin', 'Manager')` is "admin or manager"; `.role('Admin').role('Manager')` is "both".
+   * Requires any one of `roles`, where a second call adds a requirement of its own: `.role('Admin').role('Manager')`
+   * requires both.
    */
   role(...roles: string[]): this {
     this.#requirements.push({ kind: 'role', roles } as RoleRequirement)

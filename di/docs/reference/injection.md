@@ -5,6 +5,7 @@
 - [ResolveInjection and InjectedOf](#resolveinjection-and-injectedof)
 - [Helpers](#helpers)
   - [allOf](#allof)
+  - [ordered](#ordered)
   - [optional](#optional)
   - [provide](#provide)
   - [mapped](#mapped)
@@ -41,7 +42,8 @@ or a full `InjectionDescriptor`. Helpers like `$i.optional()` and `$i.allOf()` r
 `InjectionDescriptor` values that you pass in the same position.
 
 Named keys use `token<T>(string | symbol)`. `T` is the resolved value type;
-omitting it, or passing `any` or `unknown`, is a type error.
+omitting it, or passing `any`, `unknown`, `object` or a class without members, is a
+type error.
 
 Constructor lists on `toClass`, `toSelf`, and `@Injectable` use `InjectionsFor<A>`:
 one token or `$i` helper per parameter, in order. `$i.optional(X)` matches
@@ -59,8 +61,8 @@ class App { ... }
 ```ts
 type InjectionDescriptor<T = unknown> = {
   key?: InjectionToken<any> // lookup token (independent of T when a helper wraps the result)
-  label?: symbol // every binding carrying this label; read only without a key
-  annotation?: symbol | Annotation // every class carrying this annotation; read only without a key or a label
+  label?: symbol // the bindings carrying this label; read only without a key
+  annotation?: symbol | Annotation // the classes carrying this annotation; read only without a key or a label
   optional?: boolean // ok if missing — injects undefined instead of throwing
   resolvers?: readonly InjectionResolverRef[] // what the injection goes through, the first one outermost
 }
@@ -115,14 +117,18 @@ type Bag = InjectedOf<typeof spec>
 
 ## Helpers
 
+A component that asks for a group it belongs to does not receive itself. This holds for `$i.allOf`,
+`$i.ordered`, `$i.mapped`, `$i.labeled` and `$i.annotated`.
+
 ### allOf
 
 ```ts
-$i.allOf<K>(keyOrDescriptor: K): InjectionDescriptor<ResolveInjection<K>[]>
+$i.allOf(keyOrDescriptor)
 ```
 
-Injects all bindings registered for a key as an array. This is the injection
-equivalent of `di.getMany()`.
+Injects the bindings registered for a key as an array. This is the injection equivalent of
+`di.getManyOptional()`: the array is empty when nothing is bound to the key.
+`$i.allOf($i.provide(key))` gives one `Provider` of the array, not an array of providers.
 
 ```ts
 abstract class Validator {
@@ -141,10 +147,34 @@ class Pipeline {
 }
 ```
 
+### ordered
+
+```ts
+$i.ordered(keyOrDescriptor)
+```
+
+Injects what `$i.allOf` does, sorted by `@Order` or `.order()`: the lowest comes first. Bindings without
+an order come last.
+
+```ts
+@Order(1)
+@Injectable()
+class AuthHandler extends Handler { ... }
+
+@Order(2)
+@Injectable()
+class LogHandler extends Handler { ... }
+
+@Injectable([$i.ordered(Handler)])
+class Pipeline {
+  constructor(readonly handlers: Handler[]) {} // [AuthHandler, LogHandler]
+}
+```
+
 ### optional
 
 ```ts
-$i.optional<K>(keyOrDescriptor: K): InjectionDescriptor<ResolveInjection<K> | undefined>
+$i.optional(keyOrDescriptor)
 ```
 
 Marks a dependency as optional. If no binding is registered for the key, the
@@ -196,9 +226,9 @@ class NotificationService {
 $i.mapped<K>(key: K): InjectionDescriptor<Map<string, ResolveInjection<K>>>
 ```
 
-Injects all bindings for `key` as a `Map<string, T>`, where the map key is
-the binding's name. Useful when you need to look up bindings by name at
-runtime.
+Injects the bindings for `key` as a `Map<string, T>`, where the map key is
+the binding's first name. A binding without a name is left out. Useful when you need to
+look up bindings by name at runtime.
 
 ```ts
 const kMovie = token<Movie>('movie')
@@ -224,7 +254,7 @@ class MovieService {
 $i.labeled<T = unknown>(label: symbol): InjectionDescriptor<T[]>
 ```
 
-Injects every binding carrying a label, whatever key it is registered under. The array is sorted by
+Injects the bindings carrying a label, whatever keys they are registered under. The array is sorted by
 `@Order`, then by registration.
 
 ```ts
@@ -245,7 +275,6 @@ class JobRunner {
 ```
 
 - A label carries no type. Name `T` in the call: the compiler cannot check that what carries the label is one.
-- The component asking for them is left out, even when it carries the label.
 - Nothing carrying the label gives an empty array.
 - `init()` checks the members like any other dependency: one with a shorter scope, or one that needs the
   consumer, fails it. `$i.provide($i.labeled<Job>(kJob))` gives a `Provider<Job[]>` and allows both.
@@ -256,8 +285,8 @@ class JobRunner {
 $i.annotated<T = unknown>(annotation: symbol | Annotation): InjectionDescriptor<T[]>
 ```
 
-Injects every component whose class carries an [annotation](../guides/annotations.md), on the class or on
-any of its members. It sorts, leaves out the consumer and is checked as `$i.labeled` is.
+Injects the components whose class carries an [annotation](../guides/annotations.md), on the class or on
+any of its members. It sorts and is checked as `$i.labeled` is.
 
 ```ts
 const Cron = createAnnotation<string>()
@@ -287,6 +316,10 @@ Injects multiple dependencies into a single constructor parameter as an object.
 The `spec` argument maps property names to injection keys or
 descriptors. Use `InjectedOf<typeof spec>` when you want the bag type without
 repeating it by hand.
+
+Each property is resolved when it is read, through its own binding. A descriptor has to
+come from an `$i` helper: an object written by hand, such as `{ key: Database }`, is a
+nested spec and injects `{ key: <the database> }`.
 
 ```ts
 const spec = { db: Database, logger: $i.optional(Logger) }

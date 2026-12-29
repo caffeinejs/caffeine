@@ -11,7 +11,7 @@ type Env = Readonly<Record<string, string | undefined>>
 /** The longest text a value may reach through its placeholders. */
 const MAX_LENGTH = 1_048_576
 
-/** The most values one chain of references may pass through. Deeper, the recursion would outgrow the stack. */
+/** The most values one chain of references may pass through, before the recursion could outgrow the stack. */
 const MAX_DEPTH = 32
 
 const ENV_NAME = /^[A-Za-z_]\w*$/
@@ -31,7 +31,7 @@ interface Malformed {
   readonly at: number
 }
 
-/** A string of an interpolating layer that holds a placeholder. An object, so that the merge moves it whole. */
+/** A string of an interpolating layer that holds a placeholder, as an object so that the merge moves it whole. */
 class Template {
   constructor(
     readonly text: string,
@@ -50,9 +50,7 @@ interface Failure {
 }
 
 /**
- * Merges the layers, then replaces each placeholder that survived the merge with what it names: an environment
- * variable, or a value of the merged configuration, itself interpolated first. Only a layer marked `interpolate` has
- * placeholders; a placeholder that lost the merge is never looked at, and what one brings in is never read again.
+ * Merges the layers, then replaces each placeholder left from a layer marked `interpolate` with what it names.
  *
  * @throws ErrConfigValidation with an `ERR_CONFIG_INTERPOLATION` issue at each value that cannot be interpolated.
  */
@@ -77,8 +75,7 @@ export function mergeInterpolated(layers: readonly ConfigLayer[], env: Env = pro
 }
 
 /**
- * Checks the syntax of every placeholder in a file as it is read, overridden or not, so that a malformed one fails
- * the load that brought it. The error names the file, the path and the character, never the text.
+ * Checks the syntax of every placeholder in a file, overridden or not, with an error that never quotes the text.
  *
  * @throws ErrConfig `ERR_CONFIG_INTERPOLATION` when a placeholder is malformed.
  */
@@ -104,14 +101,10 @@ export function checkInterpolation(data: Readonly<Record<string, unknown>>, file
 }
 
 /**
- * Expands the `${env:NAME}` placeholders in what the dotenv files set, as they load and before any source has. A
- * reference reads another entry the files set, expanded first, or else the variable `env` holds, as it is: the value
- * the process ends up with either way.
+ * Expands the `${env:NAME}` placeholders in `names`, and in what they read, from the other entries or else from `env`.
  *
- * Only `names`, and what they read, are expanded: every entry unless told otherwise.
- *
- * @throws ErrConfig `ERR_CONFIG_INTERPOLATION` when a placeholder is malformed or names a config value, a variable is
- *   unset with no default, or the references loop, run too deep or grow too long. It names the variable, never a value.
+ * @throws ErrConfig `ERR_CONFIG_INTERPOLATION` when a placeholder is malformed or cannot be filled in. It names the
+ *   variable, never a value.
  */
 export function expandDotenv(
   entries: ReadonlyMap<string, string>,
@@ -326,13 +319,11 @@ class Interpolation {
   }
 }
 
-/**
- * Splits a string into literal text and placeholders, or says why it cannot. One pass: every character is looked at
- * a bounded number of times, whatever the text.
- */
+/** Splits a string into literal text and placeholders, or says why it cannot. */
 function parseTemplate(text: string): (string | Placeholder)[] | Malformed {
   const segments: (string | Placeholder)[] = []
   let literal = ''
+  // One pass, so that no text makes it slow: every character is looked at a bounded number of times.
   let i = 0
 
   while (i < text.length) {
@@ -394,7 +385,7 @@ function skipDollars(text: string, from: number): number {
   return end
 }
 
-/** The placeholder `body` describes, or why it describes none. `body` is what lies between `${` and `}`. */
+/** The placeholder that `body`, the text between `${` and `}`, describes, or why it describes none. */
 function parsePlaceholder(body: string): Placeholder | string {
   const colon = body.indexOf(':')
   if (colon === -1) {
@@ -439,7 +430,7 @@ function parsePlaceholder(body: string): Placeholder | string {
   return { prefix, key, parts, fallback }
 }
 
-/** Marks each string of `layer` that holds `${`. The layer comes back as it is when it holds none. */
+/** Marks each string of `layer` that holds `${`, and returns `layer` itself when none does. */
 function mark(layer: ConfigLayer): ConfigLayer {
   const data = mapLeaves(layer.data, [], (value, parts) =>
     typeof value === 'string' && value.includes('${') ? new Template(value, layer.name, parts.join('.')) : value,
@@ -448,7 +439,7 @@ function mark(layer: ConfigLayer): ConfigLayer {
   return data === layer.data ? layer : { ...layer, data: data as ConfigObject }
 }
 
-/** The value at `parts`. Only plain objects and arrays are entered: a template is a value, never a way through. */
+/** The value at `parts`, through plain objects and arrays only: a template is a value, never a way through. */
 function lookup(tree: unknown, parts: readonly string[]): unknown {
   let node = tree
 
@@ -465,10 +456,7 @@ function lookup(tree: unknown, parts: readonly string[]): unknown {
   return node
 }
 
-/**
- * `value` with each leaf replaced by what `leaf` returns. A container none of whose leaves changed comes back as it
- * is, and one whose leaves did comes back as a copy: nothing is mutated.
- */
+/** A copy of `value` with each leaf replaced by what `leaf` returns, or `value` itself when no leaf changed. */
 function mapLeaves(
   value: unknown,
   parts: readonly string[],

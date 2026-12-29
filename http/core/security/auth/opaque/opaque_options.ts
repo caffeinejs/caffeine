@@ -5,8 +5,8 @@ import { OpaqueTokenStore } from './opaque_token_store.js'
 
 export interface OpaqueTokenAuthenticationOptions {
   /**
-   * The store that validates a raw token and resolves it to a `Principal`. A DI key (defaulting to
-   * the `OpaqueTokenStore` token) or an inline instance.
+   * The store that validates a token and resolves its `Principal`, as an instance or a container key. Defaults to the
+   * `OpaqueTokenStore` key.
    */
   store: InjectionToken<OpaqueTokenStore> | OpaqueTokenStore
   /** HTTP authentication scheme keyword expected in the `Authorization` header. Defaults to `Bearer`. */

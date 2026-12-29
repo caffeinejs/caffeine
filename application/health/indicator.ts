@@ -1,21 +1,13 @@
 /** The verdict a single {@link HealthIndicator} returns for one evaluation. */
 export type HealthStatus = 'up' | 'down' | 'degraded'
 
-/**
- * The probe an indicator contributes to. An indicator declaring no group belongs to `readiness` only —
- * dependencies must never reach liveness, or a dependency blip restarts the process.
- */
+/** The probe an indicator contributes to. Keep a dependency out of `liveness`, or its outage restarts the process. */
 export type HealthGroup = 'liveness' | 'readiness' | 'startup'
 
 /** The groups an indicator joins when it declares none. */
 export const DEFAULT_HEALTH_GROUPS: readonly HealthGroup[] = ['readiness']
 
-/**
- * One indicator's outcome.
- *
- * `detail` is what a verbose probe response prints. `data` reaches only in-process callers, through
- * `ProbeResult.outcomes`: what an operator reading the probe needs belongs in `detail`.
- */
+/** One indicator's outcome. A verbose probe response prints `detail`; `data` reaches in-process callers only. */
 export interface HealthReport {
   status: HealthStatus
   detail?: string
@@ -23,20 +15,17 @@ export interface HealthReport {
 }
 
 /**
- * A dependency check contributed to a probe. Extend it and bind the class as a container bean —
- * `@Injectable()` auto-extends the parent, or bind with `.extends(HealthIndicator)` / `@Extends()`. Every
- * application collects such beans into its `ApplicationHealth` — the one place they are discovered.
+ * A dependency check that contributes to a probe: extend it and bind the class. Pass the signal of
+ * {@link HealthIndicator.check} on, so that a slow call ends with the probe.
  *
- * Any lifetime works: the indicators of every group are resolved on each evaluation, so a constructor does no slow work.
- * A request-scoped one resolves only inside a request scope: an evaluation started outside one, such as by a Watt
- * check, fails readiness.
- *
- * `check` receives an {@link AbortSignal} that fires when the probe deadline elapses, so a slow dependency call
- * can be cancelled instead of outliving the response it was meant to produce.
- *
+ * @example
  * ```ts
- * @Injectable()
+ * @Injectable([Database])
  * class DatabaseHealth extends HealthIndicator {
+ *   constructor(private readonly db: Database) {
+ *     super()
+ *   }
+ *
  *   get name(): string {
  *     return 'database'
  *   }
@@ -58,12 +47,8 @@ export abstract class HealthIndicator {
   }
 
   /**
-   * Whether a `down` verdict fails the probe. Defaults to `true`.
-   *
-   * Override it to `false` for a dependency the process can serve without: the indicator then reports `degraded`,
-   * the probe stays 200, and the pod keeps taking traffic. Consider it for any dependency shared across every
-   * replica — a critical indicator on a shared database removes the whole fleet from the Service at once, and no
-   * pod then receives the traffic that would show it recovered.
+   * Whether a `down` verdict fails the probe. Defaults to `true`; return `false` for a dependency the process can serve
+   * without, such as one every replica shares.
    */
   get critical(): boolean {
     return true
@@ -72,7 +57,6 @@ export abstract class HealthIndicator {
   abstract check(signal: AbortSignal): Promise<HealthReport> | HealthReport
 }
 
-/** A healthy report. */
 export function up(data?: Record<string, unknown>): HealthReport {
   return data === undefined ? { status: 'up' } : { status: 'up', data }
 }

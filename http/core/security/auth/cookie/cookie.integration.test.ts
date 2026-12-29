@@ -42,7 +42,7 @@ function alice(): CredentialUser {
   }
 }
 
-/** Whether the account still exists. A remember-me credential outlives its sign-in by weeks, and an account may not. */
+/** Whether the account was deleted while its remember-me credential lives on. */
 let aliceDeleted = false
 
 class TestUserProvider extends UserProvider {
@@ -130,10 +130,7 @@ class MeController {
     return { sub: ctx.user.findFirst('sub')?.value, admin: ctx.user.isInRole('admin') }
   }
 }
-/**
- * Names the scheme it is already protected by, which is what makes a request authenticate twice: the
- * controller-scope hook runs the default scheme, then the per-route hook runs the schemes named here.
- */
+/** Names the scheme that already protects it, so that a request asks for that scheme twice. */
 @Authorize({ schemes: ['Cookie'] })
 @Controller('/scoped-me')
 class SchemeScopedMeController {
@@ -497,11 +494,7 @@ describe('durable remember-me (server-side revocable)', () => {
   })
 })
 
-/**
- * Behind a gateway forwarding `/api/...`, every URL cookie sign-in sends the browser to has to carry the base path
- * the server took off before routing, or the browser leaves the application: the login page, the page it came
- * from, the access-denied page.
- */
+/** Behind a gateway that forwards `/api/...`, every URL a cookie sign-in sends the browser to carries the base path. */
 describe('cookie sign-in under a base path', () => {
   const NAVIGATION = { 'sec-fetch-mode': 'navigate' }
 

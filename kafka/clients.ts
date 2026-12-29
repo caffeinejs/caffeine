@@ -50,10 +50,9 @@ export const defaultSerializers: KafkaSerializers = {
 const PARSE_OPTIONS = { protoAction: 'error', constructorAction: 'ignore' } as const
 
 /**
- * Reads a value as JSON, refusing one that holds a `__proto__` key: copied onto an object, that key would set its
- * prototype, and give the value properties its schema never checked.
+ * Reads a value as JSON, refusing a `__proto__` key, which could set the prototype of an object it is copied onto.
  *
- * @throws SyntaxError for text that is not JSON, or that holds a forbidden key.
+ * @throws SyntaxError for text that is not JSON, or that holds a `__proto__` key.
  */
 function jsonValueDeserializer(data?: Buffer): unknown {
   if (!Buffer.isBuffer(data)) {
@@ -67,10 +66,7 @@ function jsonValueDeserializer(data?: Buffer): unknown {
   return sjson.parse(text, undefined, PARSE_OPTIONS) as unknown
 }
 
-/**
- * Default consumer deserializers: string keys and JSON values (mirrors the serializers). A JSON value holding a
- * `__proto__` key fails to deserialize.
- */
+/** Default consumer deserializers: string keys, and JSON values that hold no `__proto__` key. */
 export const defaultDeserializers: KafkaDeserializers = {
   key: stringDeserializer,
   value: jsonValueDeserializer,
@@ -87,6 +83,7 @@ export function headerValueDeserializer(data?: Buffer): Buffer | undefined {
 }
 
 const TOPIC_ALREADY_EXISTS = 36
+const LOST_MEMBER_ERRORS = ['UNKNOWN_MEMBER_ID', 'FENCED_INSTANCE_ID'] as const
 
 const ISOLATION_LEVELS = {
   read_committed: FetchIsolationLevels.READ_COMMITTED,
@@ -149,13 +146,13 @@ type KafkaPartitioner = NonNullable<
 >
 
 /**
- * A partitioner that puts a keyed record where the Java client puts it, so a key has one partition whichever client
- * writes it. Records without a key take their topic's partitions in turn, as under the library's default
- * partitioner: its `compatibilityPartitioner` alone puts them all on partition 0.
+ * Puts a keyed record where the Java client puts it, and deals the records without a key to their topic's partitions in
+ * turn.
  */
 function javaPartitioner(): KafkaPartitioner {
   const turns = new Map<string, number>()
   return (message, key) => {
+    // The library's `compatibilityPartitioner` alone puts every record without a key on partition 0.
     if (Buffer.isBuffer(key)) {
       return compatibilityPartitioner(message, key)
     }
@@ -165,7 +162,7 @@ function javaPartitioner(): KafkaPartitioner {
   }
 }
 
-/** The library's options of one send. Unset options are left out, so the producer's own apply. */
+/** The library's options of one send, without the unset ones. */
 export function produceOptions(
   options: KafkaProduceOptions,
 ): ProduceOptions<string, unknown, string, KafkaHeaderValue | undefined> {
@@ -179,10 +176,7 @@ export function produceOptions(
   })
 }
 
-/**
- * The library's producer options. `retries` is always set: left unset, the library retries an idempotent producer
- * without end. Durations become whole milliseconds, rounded up.
- */
+/** The library's producer options. */
 export function producerOptions(
   config: ResolvedKafkaConfig,
 ): ProducerOptions<string, unknown, string, KafkaHeaderValue | undefined> {
@@ -200,6 +194,7 @@ export function producerOptions(
       repeatOnStaleMetadata: producer.repeatOnStaleMetadata,
     }),
     partitioner: javaPartitioner(),
+    // Always set: left unset, the library retries an idempotent producer without end.
     retries: producer.retries,
     ...(producer.linger === undefined ? {} : { linger: Math.ceil(producer.linger) }),
     ...(producer.retryDelay === undefined ? {} : { retryDelay: Math.ceil(producer.retryDelay) }),
@@ -212,7 +207,7 @@ export function producerOptions(
   }
 }
 
-/** The library's consumer options for one group. Durations become whole milliseconds, rounded up. */
+/** The library's consumer options for one group. */
 export function consumerOptions(
   config: ResolvedKafkaConfig,
   groupID: string,
@@ -248,6 +243,8 @@ export function consumerOptions(
       keepPositionsOnRebalance: consumer.keepPositionsOnRebalance,
       waitForPendingCommitsOnRebalance: consumer.waitForPendingCommitsOnRebalance,
       isolationLevel: consumer.isolationLevel === undefined ? undefined : ISOLATION_LEVELS[consumer.isolationLevel],
+      groupProtocol: consumer.groupProtocol,
+      groupRemoteAssignor: consumer.groupRemoteAssignor,
       groupInstanceId: consumer.groupInstanceId,
       protocols: consumer.protocols === undefined ? undefined : [...consumer.protocols],
       partitionAssigner: consumer.partitionAssigner,
@@ -259,8 +256,8 @@ export function consumerOptions(
 }
 
 /**
- * The error a start-up failure surfaces as: {@link ErrKafkaAuthentication} when the broker refused the SASL handshake
- * or the credentials, the error itself otherwise.
+ * The error a start-up failure surfaces as: {@link ErrKafkaAuthentication} for the library's authentication error, the
+ * error itself otherwise.
  */
 export function authenticationFailure(error: unknown, config: ResolvedKafkaConfig): unknown {
   const { mechanism } = config.connection
@@ -285,10 +282,7 @@ function reason(error: unknown): string {
   return brokerErrorID(error) ?? String((error as Error | undefined)?.message ?? error).replace(/\.$/, '')
 }
 
-/**
- * Why a send failed, for an error's first line: the broker's error id, or a fixed description. Never the error's
- * message, which may quote a record.
- */
+/** Why a send failed, for an error's first line, without the error's own message, which may quote a record. */
 export function sendFailure(error: unknown): string {
   if (error instanceof ErrKafkaSchemaFetch) {
     return `schema ${error.schemaID} could not be read from the schema registry`
@@ -296,6 +290,9 @@ export function sendFailure(error: unknown): string {
   const id = brokerErrorID(error)
   if (id !== undefined) {
     return id
+  }
+  if (isAuthenticationFailure(error)) {
+    return 'the client could not authenticate'
   }
   if (findErrorBy(error as Error, 'code', 'PLT_KFK_BUFFER_FULL') !== null) {
     return 'the send would exceed the producer buffer limit'
@@ -306,12 +303,9 @@ export function sendFailure(error: unknown): string {
   return 'the producer rejected the records'
 }
 
-/**
- * The production client factory. Builds real `@platformatic/kafka` clients. The narrow casts adapt the
- * vendor's fully-generic `Producer`/`Consumer` to the integration's string-key/JSON-value surface — the one
- * place the vendor generics are pinned.
- */
+/** The factory of the real `@platformatic/kafka` clients. */
 export const defaultKafkaClients: KafkaClients = {
+  // The casts pin the library's generics to string keys and JSON values.
   createProducer(config: ResolvedKafkaConfig): LibraryProducer {
     return new Producer(producerOptions(config) as never) as unknown as LibraryProducer
   },
@@ -321,7 +315,8 @@ export const defaultKafkaClients: KafkaClients = {
     // failure from it. So the group is assigned nothing, and this consumer fails with what was thrown.
     let refused: { readonly error: unknown } | undefined
     let opened: { destroy(error: unknown): void } | undefined
-    const { partitionAssigner } = config.consumer
+    const { partitionAssigner, groupProtocol } = config.consumer
+    const brokerAssigned = groupProtocol === 'consumer'
     const guarded: typeof partitionAssigner =
       partitionAssigner === undefined
         ? undefined
@@ -403,9 +398,37 @@ export const defaultKafkaClients: KafkaClients = {
           // heartbeat started the rejoin. An `error` nobody listens for is thrown.
           consumer.on('consumer:group:lost', ({ error }) => listener({ groupID, error }))
           consumer.on('error', error => listener({ groupID, error }))
+          if (brokerAssigned) {
+            // The broker removed the member, or another one took its instance id. The library repeats the refused
+            // heartbeat.
+            consumer.on('consumer:heartbeat:error', ({ error }) => {
+              if (LOST_MEMBER_ERRORS.some(id => findErrorBy(error, 'apiId', id) !== null)) {
+                listener({ groupID, error })
+              }
+            })
+          }
           return
         }
         if (event === 'assignments') {
+          if (brokerAssigned) {
+            // No event says that the assignments changed. The library starts a heartbeat once it installed them, and
+            // the stream has its offsets before it reads a partition it gained, which that heartbeat may come after.
+            let reported: Consumer['assignments'] = null
+            const report = (): void => {
+              const { assignments, memberEpoch } = consumer
+              // The library stamps its records with it, and leaves it 0 here. A partition that left comes back at a
+              // higher epoch.
+              consumer.generationId = memberEpoch
+              if (assignments === reported) {
+                return
+              }
+              reported = assignments
+              listener({ groupID, detail: { generationId: memberEpoch, assignments } })
+            }
+            consumer.on('consumer:heartbeat:start', report)
+            streamListeners.push(['offsets', report])
+            return
+          }
           consumer.on('consumer:group:rebalance', () => {
             const { generationId, assignments } = consumer
             listener({ groupID, detail: { generationId, assignments } })

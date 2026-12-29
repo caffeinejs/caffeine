@@ -9,10 +9,19 @@ import type { DistLockBackend } from './backend.js'
 import { FaultyBackend, StalledBackend, track } from './backend.testkit.js'
 import { MemoryLockBackend } from './backend/memory/index.js'
 import type { LockClock } from './clock.js'
-import { CaffeineDistLock, IDistLock, type DistLock, type Lock } from './distlock.js'
+import {
+  CaffeineDistLock,
+  IDistLock,
+  type AcquireOptions,
+  type DistLock,
+  type Lock,
+  type OnceOptions,
+  type OnceResult,
+} from './distlock.js'
 import type { Election, LeadOptions } from './election.js'
 import { ErrDistLockConfiguration, ErrLockLost } from './errors.js'
 import { RecordingLogger } from './log.testkit.js'
+import type { LockEvents } from './observability/events.js'
 import { DEFAULT_DIST_LOCK_OPTIONS } from './options.js'
 import { DistributedLock } from './plugin.js'
 import { ManualClock } from './testing/index.js'
@@ -22,11 +31,7 @@ const KEY = 'reports:hourly'
 const TTL = 45 * Second
 const BEAT = 15 * Second
 
-/**
- * One replica's view of a shared {@link ManualClock}: it counts the timers this replica has waiting and those that asked
- * to keep the process alive, and can read a later time than the timers were fired for, as a process whose event loop was
- * blocked does.
- */
+/** One replica's view of a shared {@link ManualClock}, which counts the replica's timers and can read a later time. */
 class TimerClock implements LockClock {
   offset: Duration = 0
   refs = 0
@@ -99,7 +104,7 @@ function newFleet() {
   return { clock, backend, join: () => newReplica(backend, clock) }
 }
 
-/** Whether another holder can take the key now. It gives the key back at once. */
+/** Whether another holder can take the key now, given back at once. */
 async function isFree(backend: DistLockBackend): Promise<boolean> {
   const lease = await backend.tryAcquire(KEY, TTL)
   if (lease === undefined) {
@@ -865,25 +870,48 @@ describe('lead while an application closes', () => {
     const leader = join()
     leader.locks.lead(KEY)
     await clock.advance(0)
-    const wrapped = vi.fn()
-    // What an application writes to count the elections it takes part in: an object of its own over the service.
-    const wrap = (instance: unknown): unknown => {
-      if (!(instance instanceof CaffeineDistLock)) {
-        return instance
+    const elections: string[] = []
+
+    // What an application writes to count the elections it takes part in.
+    class CountedLocks implements DistLock, OnDestroy {
+      constructor(private readonly locks: CaffeineDistLock) {}
+
+      get events(): LockEvents {
+        return this.locks.events
       }
 
-      return {
-        lead: (key: string, options?: LeadOptions) => {
-          wrapped(key)
+      tryAcquire(key: string, options?: AcquireOptions): Promise<Lock | undefined> {
+        return this.locks.tryAcquire(key, options)
+      }
 
-          return instance.lead(key, options)
-        },
-        onDestroy: () => instance.onDestroy(),
+      acquire(key: string, options?: AcquireOptions): Promise<Lock> {
+        return this.locks.acquire(key, options)
+      }
+
+      withLock<T>(key: string, fn: (lock: Lock) => T | Promise<T>, options?: AcquireOptions): Promise<T> {
+        return this.locks.withLock(key, fn, options)
+      }
+
+      once<T>(key: string, fn: (lock: Lock) => T | Promise<T>, options?: OnceOptions): Promise<OnceResult<T>> {
+        return this.locks.once(key, fn, options)
+      }
+
+      lead(key: string, options?: LeadOptions): Election {
+        elections.push(key)
+
+        return this.locks.lead(key, options)
+      }
+
+      onDestroy(): Promise<void> {
+        return this.locks.onDestroy()
       }
     }
+
+    const wrap = (instance: unknown): unknown =>
+      instance instanceof CaffeineDistLock ? new CountedLocks(instance) : instance
     const { app, clock: timers, onAcquired, destroying } = await runApp(backend, clock, 'default', wrap)
     await clock.advance(0)
-    expect(wrapped).toHaveBeenCalledWith(KEY)
+    expect(elections).toEqual([KEY])
     expect(timers.pending).toBe(1)
 
     const closing = app.close()

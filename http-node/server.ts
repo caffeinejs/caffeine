@@ -49,15 +49,12 @@ export class NodeServer implements HostedServer<NodeHTTPServer, ListenOptions> {
     return this.#inProcess.request(input, options)
   }
 
-  /** As {@link request}: the server listens itself, so a request handed to it here has no connection to keep. */
+  /** Answers a request without a connection, as {@link request} does. */
   fetch(request: Request): Promise<Response> {
     return this.request(request)
   }
 
-  /**
-   * Listens on what `run(options)` was given merged over the `listen` settings, the former winning key by key. With
-   * no `host` and no `path`, on `localhost`; with nothing at all, also on a port the OS assigns.
-   */
+  /** Listens on `options` merged over the `listen` settings, key by key. */
   async run(options: ListenOptions | undefined): Promise<void> {
     // A fresh object every call: `listen()` writes into what it is handed.
     const merged: ListenOptions = { ...this.#listen, ...options }
@@ -96,10 +93,7 @@ export class NodeServer implements HostedServer<NodeHTTPServer, ListenOptions> {
     }
   }
 
-  /**
-   * Stops listening, and cuts every connection and every request still in flight. Called only once the shutdown budget
-   * is spent.
-   */
+  /** Stops listening, and cuts every connection and every request still in flight. */
   forceTeardown(): Promise<void> {
     this.#closed = true
     // Listening ends first, for a server whose teardown has not begun: nothing cuts a connection accepted after this.

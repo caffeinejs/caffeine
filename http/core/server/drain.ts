@@ -2,16 +2,15 @@ import { ErrHTTPServiceUnavailable } from '../error/http.js'
 
 /** What a drain cuts: one request in flight. */
 export interface Drainable {
-  /** Cuts the request with `reason`. A request already cut, or whose answer is over, ignores it. */
+  /** Cuts the request with `reason`; one already cut, or whose answer is over, ignores it. */
   cut(reason: Error): void
 }
 
-/**
- * What one server's close waits for: the requests in flight and the background work they registered. A forced close
- * cuts the requests.
- */
+/** What one server's close waits for: the requests in flight and the background work they registered. */
 export class Drain {
-  /** Settles once closing has started and nothing is left to wait for, or once the close is forced. Never rejects. */
+  /**
+   * Settles once closing has started and nothing is left to wait for, or once the close is forced, and never rejects.
+   */
   readonly drained: Promise<void>
   readonly #resolve: () => void
   readonly #closing = new AbortController()
@@ -46,7 +45,7 @@ export class Drain {
     }
   }
 
-  /** Holds {@link drained} until the returned function is first called. `undefined` once the drain is closed. */
+  /** Holds {@link drained} until the returned function is called; `undefined` once the drain is closed. */
   holdWork(): (() => void) | undefined {
     if (this.#closed) {
       return undefined
@@ -62,7 +61,7 @@ export class Drain {
     }
   }
 
-  /** Starts closing. A second call does nothing. */
+  /** Starts closing; a second call does nothing. */
   close(): void {
     if (this.#closing.signal.aborted) {
       return

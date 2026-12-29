@@ -21,11 +21,8 @@ import { healthProbes } from '../../health/index.js'
 import { Router } from '../../routing/programmatic/programmatic.js'
 import { authentication } from '../security.js'
 
-/**
- * The authentication gate in front of routes a plugin mounted rather than the application, and the ways a route stays
- * out of its reach. Routers only: a controller registers globally, and these applications turn on a policy that gates
- * whatever declares nothing.
- */
+// Routers only: a controller registers globally.
+/** The authentication gate in front of routes a plugin mounted, and how a route stays out of its reach. */
 
 class HeaderScheme extends BaseAuthenticationHandler<object> {
   constructor() {

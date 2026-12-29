@@ -30,6 +30,15 @@ const app = createWebApplication({ adapter: bun() }).mount(pets)
 bun add -E @caffeinejs/http @caffeinejs/http-bun
 ```
 
+Documentation:
+
+- [Application](https://github.com/caffeinejs/caffeine/blob/main/http/docs/application.md): running, plugins, the context, answers and decorators.
+- [Routing](https://github.com/caffeinejs/caffeine/blob/main/http/docs/routing.md): paths, constraints, parameters, validation and hooks.
+- [Server](https://github.com/caffeinejs/caffeine/blob/main/http/docs/server.md): settings, proxy trust, body parsers, guards and listeners.
+- [Security](https://github.com/caffeinejs/caffeine/blob/main/http/docs/security.md): authentication, authorization and cross-origin protection.
+- [Sign-in](https://github.com/caffeinejs/caffeine/blob/main/http/docs/sign-in.md): cookie sessions, OAuth 2.0, OpenID Connect and refresh tokens.
+- [Features](https://github.com/caffeinejs/caffeine/blob/main/http/docs/features.md): compression, cookies, CORS, health probes, multipart, server-sent events and errors.
+
 Install every `@caffeinejs/*` package at the same exact version: [Versioning](https://github.com/caffeinejs/caffeine/blob/main/docs/versioning.md).
 
 ## License

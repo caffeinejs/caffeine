@@ -98,12 +98,8 @@ interface Plans {
 }
 
 /**
- * Runs each annotated method through its policies, in one order whatever the order of the decorators: the fallback
- * outermost, then, unless `order` says otherwise, retry, circuit breaker, rate limiter, time limiter and bulkhead.
- *
- * The first argument that is an `AbortSignal` is taken as the caller's signal. Where a time limiter gives the attempt
- * a signal of its own, the method receives that one in its place: it aborts with the caller's too, and stays linked
- * to it after the method returns, so a body it streams still learns that the caller left.
+ * Runs each annotated method through its policies: the fallback outermost, then the others in one order, whatever the
+ * order of the decorators.
  */
 export class ResilienceAspect implements MethodAspect {
   readonly #registry: ResilienceRegistry
@@ -112,8 +108,8 @@ export class ResilienceAspect implements MethodAspect {
   readonly #plans = new WeakMap<AnyClass, Plans>()
 
   /**
-   * `order` lists the policy kinds outermost first, each once. With `storage`, each attempt runs in a frame of it that
-   * extends the caller's, where a `ResilienceContext` reads it.
+   * `order` lists the policy kinds outermost first, each once; with `storage`, each attempt runs in a frame of it,
+   * where a `ResilienceContext` reads it.
    *
    * @throws {@link ErrInvalidOption} when `order` leaves a kind out, names one twice or names anything else.
    */
@@ -124,14 +120,10 @@ export class ResilienceAspect implements MethodAspect {
   }
 
   /**
-   * Builds the plan of every annotated method of `cls`. With the `transport` that claims `cls` as an entrypoint, every
-   * call of its methods tells the policies which errors are the client's own answer, with
-   * {@link ResilienceTransport.isClientError}.
+   * Builds the plan of every annotated method of `cls`.
    *
-   * @throws {@link ErrInvalidOption} when a method names a preset nothing defines or a policy its preset lacks, a
-   * `@Fallback` names a method `cls` lacks, an annotation is on a static or a private method, or a bulkhead or rate
-   * limiter inside a method's time limiter may wait as long as its limit. The decorators refuse a static or a private
-   * method themselves; an annotation written past them, with `reflect.set`, is refused here.
+   * @param transport - The one that claims `cls` as an entrypoint, which tells its client errors apart.
+   * @throws {@link ErrInvalidOption} when an annotation of `cls` cannot be woven.
    */
   prepare(cls: AnyClass, transport?: ResilienceTransport): void {
     const plans = this.#plansOf(cls)
@@ -139,6 +131,8 @@ export class ResilienceAspect implements MethodAspect {
       plans.isClientError = error => transport.isClientError(error)
     }
 
+    // The decorators refuse a static or a private method themselves: these catch an annotation written past them, with
+    // `reflect.set`.
     for (const [annotation, decorator] of ANNOTATIONS) {
       const member = reflect.members(cls, annotation, { static: true }).keys().next().value
       if (member !== undefined) {

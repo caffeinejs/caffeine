@@ -20,37 +20,86 @@
       "type": "string"
     },
     "sasl": {
-      "type": "object",
-      "required": [
-        "mechanism",
-        "username",
-        "password"
-      ],
-      "properties": {
-        "mechanism": {
-          "anyOf": [
-            {
-              "const": "PLAIN",
+      "anyOf": [
+        {
+          "type": "object",
+          "required": [
+            "mechanism",
+            "username",
+            "password"
+          ],
+          "properties": {
+            "mechanism": {
+              "anyOf": [
+                {
+                  "const": "PLAIN",
+                  "type": "string"
+                },
+                {
+                  "const": "SCRAM-SHA-256",
+                  "type": "string"
+                },
+                {
+                  "const": "SCRAM-SHA-512",
+                  "type": "string"
+                }
+              ]
+            },
+            "username": {
               "type": "string"
             },
-            {
-              "const": "SCRAM-SHA-256",
+            "password": {
+              "writeOnly": true,
               "type": "string"
             },
-            {
-              "const": "SCRAM-SHA-512",
+            "reauthFraction": {
+              "type": "number"
+            },
+            "reauthLeadTime": {
+              "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
               "type": "string"
+            },
+            "lazyReauthentication": {
+              "type": "boolean"
             }
-          ]
+          }
         },
-        "username": {
-          "type": "string"
-        },
-        "password": {
-          "writeOnly": true,
-          "type": "string"
+        {
+          "type": "object",
+          "required": [
+            "mechanism",
+            "token"
+          ],
+          "properties": {
+            "mechanism": {
+              "const": "OAUTHBEARER",
+              "type": "string"
+            },
+            "token": {
+              "writeOnly": true,
+              "type": "string"
+            },
+            "oauthBearerExtensions": {
+              "type": "object",
+              "patternProperties": {
+                "^(.*)$": {
+                  "type": "string"
+                }
+              }
+            },
+            "reauthFraction": {
+              "type": "number"
+            },
+            "reauthLeadTime": {
+              "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+              "type": "string"
+            },
+            "lazyReauthentication": {
+              "type": "boolean"
+            }
+          }
         }
-      }
+      ]
     },
     "tls": {
       "anyOf": [
@@ -265,6 +314,21 @@
         },
         "leaveGroupTimeout": {
           "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+          "type": "string"
+        },
+        "groupProtocol": {
+          "anyOf": [
+            {
+              "const": "classic",
+              "type": "string"
+            },
+            {
+              "const": "consumer",
+              "type": "string"
+            }
+          ]
+        },
+        "groupRemoteAssignor": {
           "type": "string"
         },
         "groupInstanceId": {

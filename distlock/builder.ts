@@ -17,14 +17,7 @@ import { DEFAULT_DIST_LOCK_OPTIONS, type DistLockConfig, type DistLockOptions } 
 
 type Listener = (...args: unknown[]) => void
 
-/**
- * Fluent configuration for the distributed lock service.
- *
- * The backend is the one thing with no default: pick it, and the rest of the settings only tune how long a
- * lease lasts and how hard `acquire` tries. Everything set here is final — configuration reaches the feature
- * because the application's callback wired it through {@link config}, and a setter written in code beats
- * whatever the tree carries.
- */
+/** Configures the distributed lock service. A backend is required, and every other setting has a default. */
 export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
   get [kFeatureName](): string {
     return this.#name === DEFAULT_INSTANCE ? 'distlock' : `distlock:${this.#name}`
@@ -50,12 +43,7 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
     this.#name = name
   }
 
-  /**
-   * The backend every lock runs on, as an instance or as a key to resolve it from the container.
-   *
-   * There is no default. A lock service that silently fell back to a single-process backend would hand a
-   * fleet the one answer it must never give.
-   */
+  /** The backend every lock runs on, as an instance or as a key to resolve from the container. Required. */
   backend(backend: DistLockBackend | InjectionToken<DistLockBackend>): this {
     this.#backend = backend
     return this
@@ -73,10 +61,7 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
-  /**
-   * How long to pause before the second attempt, before jitter. The pause doubles after each attempt that finds the key
-   * held, up to 1 second; a longer `retryDelay` is the pause throughout.
-   */
+  /** The delay before the second attempt of `acquire`, before jitter. Later delays can be longer. */
   retryDelay(delay: Duration): this {
     this.#retryDelay = delay
     return this
@@ -88,15 +73,18 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
-  /** The longest one backend call may take before it rejects with `ErrLockBackendTimeout`. Defaults to 5 seconds. */
+  /**
+   * The longest an acquisition attempt, an extension or a release may take before it rejects with
+   * `ErrLockBackendTimeout`. Defaults to 5 seconds.
+   */
   backendTimeout(timeout: Duration): this {
     this.#backendTimeout = timeout
     return this
   }
 
   /**
-   * Where the lock service reads the time and schedules its timers. Defaults to the runtime's. In a test, pass a
-   * `ManualClock` from `@caffeinejs/distlock/testing`, and the same one to `MemoryLockBackend`.
+   * Where the lock service reads the time and schedules its timers. In a test, pass a `ManualClock` from
+   * `@caffeinejs/distlock/testing`, and the same one to `MemoryLockBackend`.
    */
   clock(clock: LockClock): this {
     this.#clock = clock
@@ -104,12 +92,8 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * The logger the lock service writes its own records to, or `false` to write none.
-   *
-   * Left unset, it is the application logger's child named `distlock`. The records are one per lock operation:
-   * routine ones at `debug` (`trace` for an attempt that found the key held), and a `warn` for each timed-out
-   * acquisition, each backend failure, each key granted after its lease ran out, each lost lease, each election callback
-   * that fails and each second election for a key.
+   * The logger the lock service writes to, or `false` for none. Defaults to the application logger's child named
+   * `distlock`.
    */
   logger(logger: Logger | false): this {
     this.#logger = logger
@@ -117,10 +101,8 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Adds a listener to the lock service's {@link CaffeineDistLock.events} as soon as the service exists — before
-   * any lock is taken, including one taken while another binding bootstraps.
-   *
-   * Each call adds one more; nothing is replaced.
+   * Adds a listener to the lock service's {@link CaffeineDistLock.events} before any lock is taken. Each call adds one
+   * more.
    */
   on<E extends keyof LockEventMap>(event: E, listener: (...args: LockEventMap[E]) => void): this {
     this.#listeners.push([event, listener as Listener])
@@ -128,10 +110,8 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Reads the settings from a node of the configuration tree, e.g. `config.app.distlock`.
-   *
-   * The node is read once, when the feature configures. Every other method on this builder wins over what it
-   * carries.
+   * Reads the settings from a node of the configuration tree, such as `config.app.distlock`. A setting made on this
+   * builder wins over it.
    */
   config(config: Partial<DistLockConfig>): this {
     this.#config = config
@@ -237,17 +217,26 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
       return service
     }
 
+    // Asks the service this feature created, as `onStop` does.
+    const check = (): Promise<void> | undefined => this.#service?.backend.checkOnStart?.()
+
     // A class binding lets the container read `onDestroy` off CaffeineDistLock, so disposal releases the locks.
     if (this.#name === DEFAULT_INSTANCE) {
       // Keyed by the class and named by the token, since `DistLock` is an interface.
       kit.container.bind(CaffeineDistLock, t =>
-        t.toClass(CaffeineDistLock, injections).names(DistLock).lifetime(Scopes.SINGLETON).intercept(attach).internal(),
+        t
+          .toClass(CaffeineDistLock, injections)
+          .names(DistLock)
+          .lifetime(Scopes.SINGLETON)
+          .intercept(attach)
+          .bootstrap(check)
+          .internal(),
       )
     } else {
       // Under its key alone: under CaffeineDistLock too, a second instance would collide. Not internal: the key is
       // the public IDistLock(name).
       kit.container.bind(IDistLock(this.#name), t =>
-        t.toClass(CaffeineDistLock, injections).lifetime(Scopes.SINGLETON).intercept(attach),
+        t.toClass(CaffeineDistLock, injections).lifetime(Scopes.SINGLETON).intercept(attach).bootstrap(check),
       )
     }
   }

@@ -21,49 +21,21 @@ import { errMessage } from '@caffeinejs/std/err'
 import type { Job } from 'bullmq'
 
 /**
- * The scope of one job: a component bound in it has one instance per job, shared by the processor and everything the
- * job resolves, and its `onDestroy` runs when the job ends, in reverse creation order. A failing `onDestroy` is logged
- * and the job keeps its outcome.
- *
- * A singleton takes a job-scoped component through `$i.provide(...)`. Resolving one outside a job throws
- * `ErrOutOfScope`. The scope needs a context storage: a binding in it fails start-up without one. Each job starts from
- * an empty frame, so slots set by the code that started the application are not visible in it.
- *
- * A job-scoped instance lives until its job ends: `container.resetInstance()` leaves it as it is.
- *
- * `@JobScoped()` is the decorator form, see {@link JobScoped}. The token is for `@Lifetime(...)` and for
- * `.lifetime(JobScope)` on a binding.
- *
- * @example
- * ```ts
- * @Injectable([IJob()])
- * @Lifetime(JobScope)
- * class Tenant {
- *   constructor(private readonly job: IJob) {}
- * }
- *
- * @QueueProcessor(Emails, [Tenant])
- * @Lifetime(JobScope)
- * class EmailProcessor {
- *   constructor(private readonly tenant: Tenant) {}
- * }
- * ```
+ * The scope of one job: a component in it has one instance per job, shared by everything the job resolves and destroyed
+ * when the job ends. Set it with `@JobScoped()`, or with `.lifetime(JobScope)` on a binding.
  */
 export const JobScope: NamedToken<Scope> = token<Scope>(Symbol('@caffeinejs/bullmq:scope.job'))
 
 const kJob = token<Job>(Symbol('@caffeinejs/bullmq:job'))
 
-/** The key of a container's job scope object. Not part of the package entry. */
+/** The key of a container's job scope object. */
 export const kJobScope = token<BullMQJobScope>(Symbol('@caffeinejs/bullmq:job-scope'))
 
 export type IJob = Job
 
 /**
- * The key of the job being run.
- *
- * A processor and what it injects are built before the job's data is checked against its schema. Read `job.data` in a
- * method the handler calls, not in a constructor: a constructor sees the data as it was stored, and runs for a job
- * the check then refuses.
+ * The key of the job being run. Read `job.data` in a method the handler calls, not in a constructor, where it is not
+ * checked against the job's schema yet.
  *
  * @throws {@link ErrOutOfScope} outside a job.
  */
@@ -102,7 +74,7 @@ class JobBlock {
     }
   }
 
-  /** Runs the destroy hooks in reverse creation order, one at a time. Returns what they threw. */
+  /** Runs the destroy hooks in reverse creation order, one at a time, and returns what they threw. */
   async destroy(): Promise<unknown[]> {
     this.job = undefined
 

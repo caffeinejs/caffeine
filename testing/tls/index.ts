@@ -12,13 +12,8 @@ import fixture from './_testdata/localhost.json' with { type: 'json' }
 const { key, certificate } = fixture
 
 /**
- * Returns the fixed TLS identity for a loopback HTTPS server in tests.
- *
- * The private key and certificate are bundled with this package and cover `localhost`, `127.0.0.1` and `::1`; use
- * them only for local tests. Trust the server in a client with {@link testTLSCertificate}.
- *
- * @example
- * createServer(testTLS(), handler).listen(0, '127.0.0.1') // node:https
+ * Returns the fixed TLS identity for a local HTTPS server in tests, valid for `localhost`, `127.0.0.1` and `::1`. Its
+ * private key is public: never use it for a deployed server.
  */
 export function testTLS(): { key: string; cert: string } {
   return { key, cert: certificate }

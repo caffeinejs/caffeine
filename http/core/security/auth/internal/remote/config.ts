@@ -11,8 +11,8 @@ import { sealingSecrets, type SealingSecrets } from '../sealed_jwt.js'
 import { ErrOAuthConfiguration } from './errors.js'
 
 /**
- * What is wrong with a scheme's `sessionSecret`, or `undefined`. A secret below the floor leaves the derived cookie
- * keys brute-forceable. A failure names a secret of a list by its position, never its value.
+ * What is wrong with a scheme's `sessionSecret`, or `undefined`, naming a secret of a list by its position and never by
+ * its value.
  */
 export function sessionSecretViolation(secret: SealingSecrets): string | undefined {
   const secrets = sealingSecrets(secret)
@@ -31,10 +31,7 @@ export function sessionSecretViolation(secret: SealingSecrets): string | undefin
   return undefined
 }
 
-/**
- * Why a browser would drop a strategy's state cookie, or `undefined`. Checked at start-up, so a name or an attribute
- * that cannot work fails there rather than as a sign-in that never finishes.
- */
+/** Why a browser would drop a strategy's state cookie, or `undefined`. */
 export function remoteCookieViolation(options: {
   stateCookieName: string
   secureCookie: boolean
@@ -55,21 +52,13 @@ export function remoteCookieViolation(options: {
   return violation === undefined ? undefined : `stateCookieName "${options.stateCookieName}": ${violation}`
 }
 
-/**
- * The deadline applied to every outbound provider call.
- *
- * Shared rather than repeated per call site: a request without one is held open for as long
- * as the provider likes, and a sign-in path that hangs holds a connection with it. Presets
- * making their own provider calls must use this too — the option that overrides it is not
- * reachable from every one of them.
- */
+/** The deadline of an outbound provider call when nothing sets another. */
 export const DEFAULT_HTTP_TIMEOUT: Duration = 5 * Second
 
 /**
  * The `httpTimeout` a scheme was given, or {@link DEFAULT_HTTP_TIMEOUT}.
  *
- * @throws `ConfigError` when it is not above 0 or is longer than {@link MAX_TIMER_DELAY}: a timer set longer fires
- * at once.
+ * @throws `ConfigError` when it is not above 0 or is longer than {@link MAX_TIMER_DELAY}.
  */
 export function resolveHTTPTimeout(
   timeout: Duration | undefined,
@@ -94,19 +83,12 @@ export function resolveHTTPTimeout(
 }
 
 /**
- * How an unauthenticated request is challenged by a scheme whose challenge is a redirect.
- *
- * A redirect to a login page or an identity provider is only followable by a browser navigation: `fetch`
- * and `XMLHttpRequest` follow it themselves, land somewhere that sends no CORS headers, and the caller
- * sees an opaque network error instead of "you are not signed in". So the default picks per request.
- *
- * - `auto` — redirect a navigation, answer 401 to anything else.
- * - `redirect` — always redirect, whatever the caller is.
- * - `status` — always 401. For an API with no browser surface at all.
+ * How a scheme whose challenge is a redirect answers an unauthenticated request: `auto` redirects a navigation and
+ * answers 401 to anything else, `redirect` always redirects, and `status` always answers 401.
  */
 export type ChallengeMode = 'auto' | 'redirect' | 'status'
 
-/** The request headers `shouldRedirectChallenge` reads. Keeps it independent of any particular Context. */
+/** The request headers {@link shouldRedirectChallenge} reads. */
 export interface ChallengeRequestHeaders {
   secFetchMode: string | undefined
   secFetchDest: string | undefined
@@ -122,12 +104,7 @@ export function challengeHeaders(ctx: { req: { header(key: string): string | und
   }
 }
 
-/**
- * Whether a challenge should redirect rather than answer a status.
- *
- * The question is {@link isNavigation}'s; a request that says neither way is answered with a status, since a
- * redirect is only followable by a browser.
- */
+/** Whether a challenge should redirect: with `auto`, only for a request that is known to be a navigation. */
 export function shouldRedirectChallenge(mode: ChallengeMode, headers: ChallengeRequestHeaders): boolean {
   if (mode !== 'auto') {
     return mode === 'redirect'
@@ -136,12 +113,7 @@ export function shouldRedirectChallenge(mode: ChallengeMode, headers: ChallengeR
   return isNavigation(headers) ?? false
 }
 
-/**
- * Resolves the default for `secureCookie` from the callback URL.
- *
- * Production is secure by default while local `http://localhost` development still works.
- * Unparseable URLs fail closed.
- */
+/** The default of `secureCookie`: on, unless the callback URL is a valid one that does not use `https:`. */
 export function defaultSecureCookie(callbackURL: string): boolean {
   try {
     return new URL(callbackURL).protocol === 'https:'
@@ -150,31 +122,22 @@ export function defaultSecureCookie(callbackURL: string): boolean {
   }
 }
 
-/**
- * Control characters that the WHATWG URL parser strips before resolving.
- *
- * They must be rejected outright: `"/\t/evil.com"` clears a naive prefix check — its second
- * character is neither `/` nor `\` — but the parser removes the tab and resolves it to
- * `//evil.com`, sending the browser off-origin. Tab, LF and CR are the stripped set; the
- * rest are rejected because a control character has no business in a redirect target.
- */
+// The URL parser strips tab, LF and CR before it resolves, so "/\t/evil.com" would leave the origin. A redirect target
+// has no use for the other control characters either.
 // oxlint-disable-next-line no-control-regex -- matching control characters is the point
 const CONTROL_CHARACTERS = /[\x00-\x1F\x7F]/
 
 /**
- * Rejects a post-login redirect target that could leave the origin.
- *
- * A leading `//` or `/\` is protocol-relative and would send the browser elsewhere, and a
- * control character can smuggle that same prefix past the check.
+ * Whether a post-login redirect target stays on this origin. Check a target that comes from a request before
+ * redirecting to it.
  */
 export function isSafeReturnPath(path: string): boolean {
   return path.startsWith('/') && !path.startsWith('//') && !path.startsWith('/\\') && !CONTROL_CHARACTERS.test(path)
 }
 
 /**
- * Where a challenge sends the browser back to once it has signed in, as the browser will request it: the caller's
- * `redirectURI`, with a `~/` resolved against the base path, or else the URL the challenge interrupted, base path
- * included. Not yet checked — the caller still owes it {@link isSafeReturnPath}.
+ * Where a challenge sends the browser back to after sign-in, base path included, which the caller must still check with
+ * {@link isSafeReturnPath}.
  */
 export function returnTargetOf(ctx: IContext, properties: AuthenticationProperties | undefined): string {
   const requested = properties?.redirectURI
@@ -189,11 +152,7 @@ export function returnTargetOf(ctx: IContext, properties: AuthenticationProperti
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
 
-/**
- * Every protocol endpoint must use TLS (OIDC Core §16.17; the same reasoning applies to plain
- * OAuth 2.0, where the code and access token are just as interceptable). Plain `http:` is
- * tolerated only for loopback development, where there is no network to intercept.
- */
+/** Refuses a protocol endpoint that does not use TLS, except `http:` on a loopback host. */
 export function assertSecureEndpoint(label: string, value: string): void {
   let url: URL
   try {
@@ -223,13 +182,7 @@ export function assertSecureEndpoint(label: string, value: string): void {
   )
 }
 
-/**
- * Reduces a strategy name to a cookie-name-safe token.
- *
- * Cookie names admit a limited character set, and the scheme is caller-supplied. Anything
- * outside `[A-Za-z0-9_-]` collapses to `_`; a name that leaves nothing behind is a
- * configuration error rather than a silently unnamespaced cookie.
- */
+/** Reduces a strategy name to the characters a cookie name can hold, and refuses a name that has none. */
 export function sanitizeSchemeName(scheme: string): string {
   const sanitized = scheme.replace(/[^A-Za-z0-9_-]/g, '_')
   if (sanitized.length === 0 || /^_+$/.test(sanitized)) {
@@ -243,13 +196,7 @@ export function sanitizeSchemeName(scheme: string): string {
 }
 
 /**
- * Builds a cookie name namespaced by strategy.
- *
- * Always namespaced, not only when several strategies are registered: two handlers on default
- * names would otherwise overwrite each other's cookies, and a deployment that adds a second
- * provider later would break the first without touching its configuration. `__Host-` binds the
- * cookie to the exact origin with `Path=/` and no `Domain`, and is only legal on a Secure cookie.
- * A cookie given a domain cannot carry it, and takes `__Secure-` instead.
+ * A cookie name of the strategy's own, prefixed `__Host-`, or `__Secure-` with a domain, when the cookie is `Secure`.
  */
 export function cookieName(kind: 'state', scheme: string, secure: boolean, protocol: string, domain?: string): string {
   return `${cookiePrefix(secure, domain)}${protocol}_${sanitizeSchemeName(scheme)}_${kind}`

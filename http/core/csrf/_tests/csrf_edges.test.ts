@@ -11,8 +11,8 @@ import { cors } from '../../cors/cors.js'
 import { csrf } from '../csrf.js'
 
 /**
- * `csrf()` where a reviewer probes it: header shapes no browser sends, methods outside the safe set, the spellings a
- * router accepts, international names, HTTP/2, proxies, CORS, and several plugins at once.
+ * `csrf()` at its edges: header shapes no browser sends, methods outside the safe set, the spellings a router accepts,
+ * international names, HTTP/2, proxies, CORS, and several plugins at once.
  */
 
 /** A form on another site posting here. */

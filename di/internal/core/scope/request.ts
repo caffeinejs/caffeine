@@ -3,7 +3,6 @@ import { contextKey, ExecutionContext, type ContextStorage } from '../../../cont
 import { ErrIllegalScopeState, ErrOutOfScope } from '../../../errors.js'
 import { Factory } from '../../../factory.js'
 import { keyStr } from '../../../key.js'
-import type { EndRequestScope } from '../../../request_scope_manager.js'
 import { ResolutionContext } from '../../../resolution_context.js'
 import { Scope, ScopedInstance } from '../../../scope.js'
 import { errMessage } from '../../util/errutil/index.js'
@@ -36,7 +35,7 @@ export class RequestScope implements Scope {
     })
   }
 
-  enter<T>(fn: (end: EndRequestScope) => T, context?: ExecutionContext): T {
+  enter<T>(fn: (end: () => void | Promise<void>) => T, context?: ExecutionContext): T {
     const storage = this.#storage
     const current = storage.getStore()
 
@@ -57,10 +56,10 @@ export class RequestScope implements Scope {
 
     // Hooks run in the scope's frame, so one still sees its request; with none, no frame is opened. A second call hands
     // back what the first did.
-    const end: EndRequestScope = each => {
+    const end = (): void | Promise<void> => {
       if (!ended) {
         ended = true
-        ending = scope.hasHooks ? storage.run(frame, () => scope.destroy(each)) : scope.destroy()
+        ending = scope.hasHooks ? storage.run(frame, () => scope.destroy()) : scope.destroy()
       }
 
       return ending

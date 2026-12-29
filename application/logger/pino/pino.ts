@@ -3,15 +3,8 @@ import pino, { type Logger as PinoInstance, type LoggerOptions } from 'pino'
 import type { Bindings, ChildOptions, LevelMapping, LogFn, Logger } from '../logger.js'
 
 /**
- * A {@link Logger} backed by Pino.
- *
- * Takes the options Pino is constructed with, or an instance built elsewhere — a transport, a destination,
- * serializers and redaction are all configured on Pino, not here.
- *
- * ```ts
- * new PinoLogger({ level: 'debug' })
- * new PinoLogger(pino({ level: 'debug' }, pino.destination('./app.log')))
- * ```
+ * A {@link Logger} backed by Pino, from its options or from an instance built elsewhere. Transports, serializers and
+ * redaction are configured on Pino.
  */
 export class PinoLogger implements Logger {
   readonly trace: LogFn

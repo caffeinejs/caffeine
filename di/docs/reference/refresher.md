@@ -46,6 +46,27 @@ await container.refresher.refresh(kFlagsLabel)
 await container.refresher.refresh(container.getBinding(RemoteConfig)!)
 ```
 
+### Refreshing in place
+
+A refresh-scoped component that implements `SelfRefreshable` keeps its instance: a refresh calls its
+`[kSelfRefresh]()` method, which may be async, instead of destroying it.
+
+```ts
+import { Injectable, kSelfRefresh, Lifetime, Scopes, type SelfRefreshable } from '@caffeinejs/di'
+
+@Injectable()
+@Lifetime(Scopes.REFRESH)
+class FeatureFlags implements SelfRefreshable {
+  flags = loadFlags();
+
+  [kSelfRefresh]() {
+    this.flags = loadFlags()
+  }
+}
+```
+
+`container.resetInstances()` and `container.resetInstance(key)` destroy it like any other instance.
+
 ### Use case
 
 `REFRESH` scope is designed for configuration or feature-flag objects that need

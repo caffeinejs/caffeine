@@ -12,10 +12,8 @@ import { isTimeout, MAX_TIMEOUT } from '../server/settings.js'
 /** One server-sent event. A member left out is not written. */
 export interface SSEEvent {
   /**
-   * A string goes out as it is, one `data` line per line of it; any other value as its JSON.
-   *
-   * It is not written through the route's response schema, which leaves out what a JSON answer would not show: give it
-   * only the fields its client may see.
+   * Text, or a value to send as JSON; not bytes. The route's response schema does not filter it: give it only the
+   * fields its client may see.
    */
   readonly data?: unknown
   /** The event's type: what a client listens for. Without one, a client dispatches `message`. */
@@ -30,9 +28,8 @@ export interface SSEEvent {
 
 export interface SSEOptions {
   /**
-   * How long the stream may stay silent before a comment line is sent, so no proxy cuts it as idle. While the client
-   * reads, the comment leaves once the stream was silent this long, and no later than twice that. 15 seconds by
-   * default.
+   * How often a silent stream sends a comment, so no proxy cuts it as idle: keep it under half the proxy's idle
+   * timeout. Defaults to 15 seconds.
    */
   readonly keepAlive?: Duration
 }
@@ -45,20 +42,10 @@ const PREAMBLE = ':\n\n'
 const DONE: IteratorReturnResult<undefined> = { done: true, value: undefined }
 
 /**
- * Sends the events `events` yields as server-sent events under `text/event-stream`, one event per chunk the connection
- * can take.
+ * Sends what `events` yields as server-sent events, a string as an event's data. Throw an HTTP error before returning
+ * it, and pass `signal` to what the source waits on: it aborts when the stream should end.
  *
- * The stream opens when the handler returns, before the first event: a failure that must answer as an HTTP error
- * belongs in the handler before `return SSE(...)`, and a failure in the source cuts the stream. A string is an event's
- * data. `events` is called when the first event is read, never when the client left before it, with a signal that
- * aborts when the stream should end: the client left, the source ended, or the server began closing. Pass it to what
- * the source waits on. While the server closes, what the source still yields is sent, and a source that never ends
- * holds the close until its budget.
- *
- * The type stands over the route's, and a `Content-Length` is dropped. `Cache-Control` and `X-Accel-Buffering` are set
- * unless the handler set them.
- *
- * @throws ErrConfiguration for a `keepAlive` that is not a duration above 0 and at most 2,147,483,647 milliseconds.
+ * @throws ErrConfiguration for a `keepAlive` that is not above 0, or is longer than a timer can wait.
  *
  * @example
  * ```ts
@@ -104,7 +91,7 @@ class SSEResult extends Responder {
       ctx.header('x-accel-buffering', 'no')
     }
     const context = ctx as unknown as Context
-    return new SSEBody(this.events, this.keepAlive, kit.closing, context)
+    return new SSEBody(this.events, this.keepAlive, kit.closing, listener => context[kOnClientLeave](listener))
   }
 }
 
@@ -114,7 +101,7 @@ class SSEBody implements AsyncIterableIterator<string> {
   readonly #events: SSESourceOf
   readonly #keepAlive: Duration
   readonly #closing: AbortSignal
-  readonly #ctx: Context
+  readonly #onClientLeave: (listener: () => void) => () => void
   #unwatchClient: (() => void) | undefined
   readonly #stream = new AbortController()
   #iterator: AsyncIterator<SSEEvent | string> | undefined
@@ -126,7 +113,7 @@ class SSEBody implements AsyncIterableIterator<string> {
   #released = false
   #wrote = false
   // The server began closing: the source is told, and the stream goes on until the source ends.
-  readonly #onClosing = (): void => this.#ctx.runAnyway(() => this.#stream.abort())
+  readonly #onClosing = (): void => this.#stream.abort()
   #left = false
   // The client left, whether or not its body is cancelled: the source is told, no comment is sent to nobody, and a
   // waiting pull wakes to let go of the source.
@@ -137,11 +124,16 @@ class SSEBody implements AsyncIterableIterator<string> {
     this.#wake?.()
   }
 
-  constructor(events: SSESourceOf, keepAlive: Duration, closing: AbortSignal, ctx: Context) {
+  constructor(
+    events: SSESourceOf,
+    keepAlive: Duration,
+    closing: AbortSignal,
+    onClientLeave: (listener: () => void) => () => void,
+  ) {
     this.#events = events
     this.#keepAlive = keepAlive
     this.#closing = closing
-    this.#ctx = ctx
+    this.#onClientLeave = onClientLeave
   }
 
   [Symbol.asyncIterator](): this {
@@ -169,7 +161,7 @@ class SSEBody implements AsyncIterableIterator<string> {
     }
 
     try {
-      // Opened and read before any await, so both run in the request this call was made in. Called unbound: the
+      // Opened and read before any await, so both run in the request frame this call was made in. Called unbound: the
       // function's `this` is never this body.
       const events = this.#events
       this.#iterator ??= events(this.#stream.signal)[Symbol.asyncIterator]()
@@ -187,16 +179,11 @@ class SSEBody implements AsyncIterableIterator<string> {
       })
       this.#wake = undefined
     }
-    // Back in the request, which the wait left.
-    return this.#ctx.run(() => this.#take())
-  }
-
-  // What the source settled with, as a chunk.
-  #take(): IteratorResult<string> {
     if (this.#released) {
       return DONE
     }
     if (this.#left) {
+      // Released here, in the frame of the request this pull serves.
       this.#release()
       return DONE
     }
@@ -235,7 +222,7 @@ class SSEBody implements AsyncIterableIterator<string> {
   #start(): void {
     this.#listen(this.#closing, this.#onClosing)
     // Called at once for a client already gone.
-    this.#unwatchClient = this.#ctx[kOnClientLeave](this.#onClientLeft)
+    this.#unwatchClient = this.#onClientLeave(this.#onClientLeft)
     if (!this.#left) {
       this.#arm()
     }
@@ -276,7 +263,7 @@ class SSEBody implements AsyncIterableIterator<string> {
     }, Math.ceil(this.#keepAlive))
   }
 
-  // Ends the stream and lets go of the source. Called from `next()` and `return()` only: inside the request.
+  // Ends the stream and lets go of the source. Called from `next()` and `return()` only: in the request frame.
   #release(reason?: unknown): void {
     if (this.#released) {
       return

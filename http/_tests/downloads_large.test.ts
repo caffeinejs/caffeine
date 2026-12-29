@@ -15,13 +15,7 @@ import { on } from '../platform/runtime.testkit.js'
 import { expectPatternedBody, expectRangeAnswer } from './bodies.js'
 import { fillPatterned, firstMismatch, patterned } from './patterned.js'
 
-/**
- * Downloads at the sizes real ones come in, over a real socket, where streaming, aborting and resuming meet a
- * network's buffers and disconnects.
- *
- * Every body is the offset pattern, so each byte received is checked against where it claims to sit, and a whole
- * body against the SHA-256 of what was served.
- */
+/** Downloads at the sizes real ones come in, over a real socket, each byte checked against where it claims to sit. */
 
 const KiB = 1024
 const MiB = 1024 * KiB

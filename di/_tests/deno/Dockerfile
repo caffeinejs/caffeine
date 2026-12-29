@@ -1,6 +1,6 @@
 # Consume the library as a real Deno (npm-compat) user would.
 # Requires dist/ in the build context: CI downloads the ci job artifact; local runs need npm run build first.
-FROM denoland/deno:2.9.9@sha256:e67caa938875cd44bfa65eb1eca61b5a3f8468da63180d0bdbec293523af3458
+FROM denoland/deno:2.9.10@sha256:1a0ab94dea00a082299e85063c19ffb821ab797f3c5f7539212a866bb1ebe34c
 WORKDIR /app
 RUN mkdir -p vendor
 COPY package.json vendor/

@@ -1,8 +1,8 @@
 # Reference
 
 Defaults, configuration, error codes, event and metric names, the Redis key layout, the PostgreSQL table and the backend contract. A
-signature is one line here, and its contract is in the TSDoc that shows on hover. The [guide](./distributed-locks.md)
-explains how the pieces fit, and the [production checklist](./production-checklist.md) lists what to set.
+signature is one line here, with its contract beside it. The [guide](./distributed-locks.md) explains how the pieces fit,
+and the [production checklist](./production-checklist.md) lists what to set.
 
 ## Lock service
 
@@ -25,7 +25,8 @@ Details that the table does not carry:
 
 1. `tryAcquire` resolves `undefined` also when the backend granted the key only after its lease had run out, in which
    case the service hands the key back, and once the service is disposed. It reads `ttl`, `renew` and `signal` from its
-   options and ignores `wait` and `retryDelay`.
+   options and ignores `wait` and `retryDelay`. It takes at most one `backendTimeout`, and one more when the service
+   hands a key back.
 2. Taking the key, in `acquire` and in `withLock`, takes at most `wait` plus one `backendTimeout`, and one more when the
    backend grants a key the service hands back: one whose lease had run out, with an invalid fencing token, or granted while the service was
    being disposed. The function `withLock` runs, and the release after it, take time beyond that bound. An attempt
@@ -40,10 +41,10 @@ Details that the table does not carry:
 
 `Election` is one replica's part in a leader election:
 
-| Member                    | Meaning                                                                                                                                                                                |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `lock: Lock \| undefined` | The lock this replica leads under, or `undefined` while it does not lead.                                                                                                              |
-| `stop(): Promise<void>`   | Leaves the election, and releases the key when this replica leads. Waits for the attempt or the release the election has under way, for at most twice `backendTimeout`. Never rejects. |
+| Member                    | Meaning                                                                                                                                                                                                                                           |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lock: Lock \| undefined` | The lock this replica leads under, or `undefined` while it does not lead.                                                                                                                                                                         |
+| `stop(): Promise<void>`   | Leaves the election, and releases the key when this replica leads. Waits for the attempt or the release the election has under way, for at most twice `backendTimeout`, but not for a release the holder of `lock` started itself. Never rejects. |
 
 `Lock` is a lease this process currently holds:
 
@@ -83,7 +84,9 @@ It does not wait for work still running under one. A `once` window stays standin
 function still running under it is told when its lease runs out. It waits for the releases it sends, for the extensions
 on the wire that have not timed out, and for the hand-backs on the wire, for at most twice `backendTimeout`. It does not
 wait for a release a holder had already sent, nor for an extension of a `once` window that does not renew. A release
-that fails is logged, and its key is left to its lease.
+that fails is logged, and its key is left to its lease. Once it resolves, the service writes to the store only to hand
+back a key granted to an attempt still on the wire, and for a `once` function still running, whose own `extend()` and
+`release()` go out, and so does the release that follows when it throws.
 
 ## Options
 
@@ -113,7 +116,7 @@ was configured with.
 | ------------ | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ttl`        | The configured `ttl`, 30 seconds | How long the lease is good without a renewal: how soon another replica can lead after this one stops renewing. A replica that does not lead tries about every third of it. |
 | `onAcquired` | None                             | Called with the lock when this replica becomes the leader. Not awaited. A failure is logged and releases the lock.                                                         |
-| `onLost`     | None                             | Called with the lock when this replica stops leading. Not awaited. A failure is logged.                                                                                    |
+| `onLost`     | None                             | Called with the lock when this replica stops leading. Not awaited, so a slow one can still run when `onAcquired` is called again. A failure is logged.                     |
 
 ## Configuration
 
@@ -124,22 +127,23 @@ backend, throws `ErrDistLockConfiguration`.
 
 A named lock service is bound under `IDistLock(name)` alone, and the errors installing it name it. The name `'default'` is the unnamed lock service, so installing both throws `ErrFeatureAlreadyInstalled`. A backend given as a key that nothing binds fails `bootstrap()` with `ErrUnresolvableDependencies` from `@caffeinejs/di`.
 
-| Method                                                                 | Default                                    | Allowed                                                     |
-| ---------------------------------------------------------------------- | ------------------------------------------ | ----------------------------------------------------------- |
-| `backend(backend: DistLockBackend \| InjectionToken<DistLockBackend>)` | None: a backend is required                | An instance, or a key to resolve it from the container      |
-| `ttl(ttl: Duration)`                                                   | 30 seconds                                 | Above `0`, and finite                                       |
-| `wait(wait: Duration)`                                                 | 5 seconds                                  | `0` or more, and finite                                     |
-| `retryDelay(delay: Duration)`                                          | 100 milliseconds                           | From `0` to `MAX_TIMER_DELAY`, 2,147,483,647 milliseconds   |
-| `retryJitter(fraction: number)`                                        | `0.5`                                      | From `0` to `1`                                             |
-| `backendTimeout(timeout: Duration)`                                    | 5 seconds                                  | Above `0` and at most `MAX_TIMER_DELAY`                     |
-| `clock(clock: LockClock)`                                              | The runtime's `Date.now()` and timers      | Any `LockClock`. In a test, a `ManualClock`                 |
-| `logger(logger: Logger \| false)`                                      | The application logger's child, `distlock` | A logger, or `false` for none                               |
-| `on(event, listener)`                                                  | None                                       | Any key of `LockEventMap`. Each call adds one more listener |
-| `config(config: Partial<DistLockConfig>)`                              | None                                       | A node of the configuration tree, read once                 |
+| Method                                                                 | Default                                    | Allowed                                                                               |
+| ---------------------------------------------------------------------- | ------------------------------------------ | ------------------------------------------------------------------------------------- |
+| `backend(backend: DistLockBackend \| InjectionToken<DistLockBackend>)` | None: a backend is required                | An instance, or a key to resolve it from the container                                |
+| `ttl(ttl: Duration)`                                                   | 30 seconds                                 | Above `0`, and finite                                                                 |
+| `wait(wait: Duration)`                                                 | 5 seconds                                  | `0` or more, and finite                                                               |
+| `retryDelay(delay: Duration)`                                          | 100 milliseconds                           | From `0` to `MAX_TIMER_DELAY`, 2,147,483,647 milliseconds                             |
+| `retryJitter(fraction: number)`                                        | `0.5`                                      | From `0` to `1`                                                                       |
+| `backendTimeout(timeout: Duration)`                                    | 5 seconds                                  | Above `0` and at most `MAX_TIMER_DELAY`                                               |
+| `clock(clock: LockClock)`                                              | The runtime's `Date.now()` and timers      | Any `LockClock`. In a test, a `ManualClock`                                           |
+| `logger(logger: Logger \| false)`                                      | The application logger's child, `distlock` | A logger, or `false` for none                                                         |
+| `on(event, listener)`                                                  | None                                       | Any key of `LockEventMap`. Each call adds one more listener, before any lock is taken |
+| `config(config: Partial<DistLockConfig>)`                              | None                                       | A node of the configuration tree, read once                                           |
 
 `DEFAULT_DIST_LOCK_OPTIONS` holds the defaults, and `DistLockOptions` is the resolved shape. `retryJitter` is the
 fraction of each pause added to it at random. `clock` defaults to the runtime's, and in a test the same clock goes to
-`MemoryLockBackend`.
+`MemoryLockBackend`. A `LockClock` of your own returns a handle other than `undefined` from `setTimeout`, and lets that
+timer keep the process alive only when `options.ref` is `true`.
 
 `backendTimeout` is the longest the service waits on one backend call: an attempt, an extension or a release. A
 background renewal is given the shorter of `backendTimeout` and a third of the lease. One that takes longer is logged as
@@ -193,9 +197,7 @@ const app = createApplication({ config: conf.config }).install(
 )
 ```
 
-`DistLockBackend` is provided as in the guide's [Install](./distributed-locks.md#install). With an `EnvConfigSource` that
-has no prefix, `DISTLOCK__TTL=30s` sets the lease, and an underscore inside a segment folds to camelCase, so
-`DISTLOCK__RETRY_JITTER=0.2` sets `retryJitter`.
+`DistLockBackend` is provided as in the guide's [Install](./distributed-locks.md#install).
 
 ## Backends
 
@@ -237,10 +239,15 @@ Backends with different prefixes share neither locks nor fencing tokens, unless 
 `Pool` and a PGlite instance satisfy it. The client is the caller's, never connected or closed by the backend. Provide it
 with a `destroy` callback, and it closes after the lock service.
 
-`PostgresLockBackendOptions` has two members, `table` and [`holderName`](#holder-id). `table` is an identifier of at most
-63 characters, optionally schema-qualified, and defaults to `'distlock_locks'`.
+`PostgresLockBackendOptions` has three members, `table`, `checkOnStart` and [`holderName`](#holder-id). `table` is an
+identifier of at most 63 characters, optionally schema-qualified, and defaults to `'distlock_locks'`.
 `PostgresLockBackend.schema(table?: string): readonly string[]` returns the statements that create the table, each of
 which can run again. The constructor and `schema` throw `ErrDistLockConfiguration` for a name that is not an identifier.
+
+`checkOnStart` is `true` by default: an application that installs `DistributedLock` reads the table once as it starts,
+before the components that inject the lock service bootstrap, and start-up fails with `ErrDistLockConfiguration` when the
+read fails. The read takes as long as the client lets it, and `backendTimeout` does not bound it. With `false` the
+application starts, and each lock call fails until the table can be used.
 
 | Column          | Type          | Holds                                                              |
 | --------------- | ------------- | ------------------------------------------------------------------ |
@@ -297,6 +304,7 @@ retrying, backoff and jitter live in the lock service, so a backend is only ever
 | `tryAcquire(key: string, ttl: Duration, signal?: AbortSignal): Promise<LockLease \| undefined>` | One attempt, no waiting: the lease, or `undefined` when the key is held. It draws the fencing token in the same atomic step that takes the key. `signal` aborts when the caller gives up or `backendTimeout` passes. Two keys that differ in any character, such as case, a space or Unicode form, are two keys, for keys of up to 500 characters. A `ttl` can be weeks, more milliseconds than a signed 32-bit number holds.                                                                                                                                                         |
 | `extend(lease: LockLease, ttl: Duration): Promise<number \| undefined>`                         | Sets the key's validity to at least `ttl` from now, only while the stored holder ID matches, and never shortens it. Resolves the new deadline, in the terms of `LockLease.expiresAt` and never earlier than the one passed in. `undefined` means the lease was lost. It is compare-and-expire, never a write that could put a lapsed or released key back. A call can arrive while an earlier one for the same lease is unanswered, and they can land in any order. `lease.expiresAt` can then be older than what is stored: the stored validity is what an extension never shortens. |
 | `release(lease: LockLease): Promise<boolean>`                                                   | Releases the key only while the lease's holder ID still matches. Resolves `true` when this call freed the key, and `false` when the lease had run out, the key was gone or another holder has it. The lock service reports a holder that is told `false` as a lost lease.                                                                                                                                                                                                                                                                                                             |
+| `checkOnStart?(): Promise<void>`                                                                | Optional. Checks that the store can be used. It is called once as an application starts, before the components that inject the lock service bootstrap, and start-up fails with what it rejects with. `backendTimeout` does not bound it.                                                                                                                                                                                                                                                                                                                                              |
 
 `LockLease` is what a backend hands out:
 
@@ -335,6 +343,7 @@ const app = createApplication().install(DistributedLock(d => d.backend(DistLockB
 `{ name, run }` cases for the test runner to register. It takes a harness: a function returning the backend and
 `elapse(d)`, which lets `d` pass on the clock the backend's leases run out by, such as a `ManualClock`'s `advance` or a
 real wait. A harness that opens a connection shares it across cases and closes it in the test's own `afterAll`.
+Each case uses keys no other case uses, so a shared store needs no clean-up between cases.
 `concurrency` is how many callers each race case starts at once, 16 by default. `ttl` is the short lease the cases let
 run out, 100 milliseconds by default: a backend whose store keeps a lease for at least a second passes that.
 
@@ -359,13 +368,13 @@ describe('MyBackend', () => {
 
 Every class extends `ErrDistLock`, which carries `code: string`.
 
-| Class                      | `code`                        | Fields                                                            | Thrown when                                                                                                                                                                                                                                                                                   |
-| -------------------------- | ----------------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ErrDistLockConfiguration` | `ERR_DIST_LOCK_CONFIGURATION` | None                                                              | The feature is installed without a backend or with a setting out of range; a call passes an empty key or a `ttl`, `wait` or `retryDelay` out of range; `PostgresLockBackend` is given a table name that is not an identifier.                                                                 |
-| `ErrLockNotAcquired`       | `ERR_LOCK_NOT_ACQUIRED`       | `key`, `wait`, `reason: 'taken' \| 'shutdown'`                    | `taken`: `acquire` or `withLock` spent its whole `wait` budget without taking the key. `shutdown`: the lock service is disposed and grants no more locks. `wait` is the budget the call had, not the time it spent, and `0` from `once`.                                                      |
-| `ErrLockFencingToken`      | `ERR_LOCK_FENCING_TOKEN`      | `cause`                                                           | A backend grants a key with a fencing token that is not a positive safe integer. `cause` is the failure of handing the key back, when there was one.                                                                                                                                          |
-| `ErrLockLost`              | `ERR_LOCK_LOST`               | `key`, `fencingToken`, `reason: 'taken' \| 'lapsed'`              | Not thrown by the service's own calls: it is what `Lock.signal` aborts with when the lease is lost, and reaches a caller when the work rethrows the signal's reason. `taken`: the backend refused to extend it. `lapsed`: it ran out with no renewal confirmed.                               |
-| `ErrLockBackendTimeout`    | `ERR_LOCK_BACKEND_TIMEOUT`    | `key`, `operation: 'acquire' \| 'extend' \| 'release'`, `timeout` | A backend call takes longer than `backendTimeout`, or a background renewal longer than a third of the lease when that is shorter; `timeout` is the limit that passed. For an extension that includes the wait for the one before it, so it may have been sent only as it timed out, or never. |
+| Class                      | `code`                        | Fields                                                            | Thrown when                                                                                                                                                                                                                                                                                             |
+| -------------------------- | ----------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ErrDistLockConfiguration` | `ERR_DIST_LOCK_CONFIGURATION` | `cause`                                                           | The feature is installed without a backend or with a setting out of range; a call passes an empty key or a `ttl`, `wait` or `retryDelay` out of range; `PostgresLockBackend` is given a table name that is not an identifier, or cannot read its table at start-up; `cause` is then the client's error. |
+| `ErrLockNotAcquired`       | `ERR_LOCK_NOT_ACQUIRED`       | `key`, `wait`, `reason: 'taken' \| 'shutdown'`                    | `taken`: `acquire` or `withLock` spent its whole `wait` budget without taking the key. `shutdown`: the lock service is disposed and grants no more locks. `wait` is the budget the call had, not the time it spent, and `0` from `once`.                                                                |
+| `ErrLockFencingToken`      | `ERR_LOCK_FENCING_TOKEN`      | `cause`                                                           | A backend grants a key with a fencing token that is not a positive safe integer. `cause` is the failure of handing the key back, when there was one.                                                                                                                                                    |
+| `ErrLockLost`              | `ERR_LOCK_LOST`               | `key`, `fencingToken`, `reason: 'taken' \| 'lapsed'`              | Not thrown by the service's own calls: it is what `Lock.signal` aborts with when the lease is lost, and reaches a caller when the work rethrows the signal's reason. `taken`: the backend refused to extend it. `lapsed`: it ran out with no renewal confirmed.                                         |
+| `ErrLockBackendTimeout`    | `ERR_LOCK_BACKEND_TIMEOUT`    | `key`, `operation: 'acquire' \| 'extend' \| 'release'`, `timeout` | A backend call takes longer than `backendTimeout`, or a background renewal longer than a third of the lease when that is shorter; `timeout` is the limit that passed. For an extension that includes the wait for the one before it, so it may have been sent only as it timed out, or never.           |
 
 A call that timed out may still take effect: a key granted after the timeout is handed back, or left to its lease once
 the service is disposed, and an extension that answers late is applied. `LockBackendOperation` is the type of
@@ -377,8 +386,9 @@ the service is disposed, and an extension that answers late is applied. `LockBac
 `node:diagnostics_channel` channels, keeping only that service's own events. An event subscribes to its channel when
 its first listener arrives and unsubscribes when its last one leaves, so an event nobody listens to costs the lock
 nothing. Listeners run synchronously, and the event for a call reaches them before the caller's `await` resumes. A
-listener that throws or rejects is logged once per event on the service's logger and never reaches the lock. There is no
-`error` event. Every payload is shared with the service's other subscribers, so read it and never write to it.
+listener that throws or rejects is logged once per event on the service's logger and never reaches the lock. One that
+throws stops the listeners after it for that one event. There is no `error` event. Every payload is shared with the
+service's other subscribers, so read it and never write to it.
 
 | Event                | Payload                     | Channel                                   | Emitted                                                             |
 | -------------------- | --------------------------- | ----------------------------------------- | ------------------------------------------------------------------- |
@@ -400,7 +410,8 @@ then, so the key may not be free yet, and a loss the release finds is reported a
 `DIST_LOCK_CHANNELS`, `LockEventMap` and the payload types are exported from `@caffeinejs/distlock/observability`. A
 tracing channel publishes `start`, `end`, `asyncStart` and `asyncEnd` around one context object, and `error` before
 `asyncEnd` when the call rejects. Subscribe with `tracingChannel(name)`. The event is emitted at `asyncEnd`, the one
-sub-event every call reaches, and by then the context carries its outcome.
+sub-event every call reaches, and by then the context carries its outcome. `held` on a `WithLockContext` runs from the key
+being taken to the function returning or throwing, also when the lock was released before that.
 
 | Union            | Values                                                      | Meaning                                                                                                                                                                 |
 | ---------------- | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -435,6 +446,8 @@ const stop = instrumentDistLock({ keyLabel: key => key.split(':')[0] })
 Metrics never carry the key itself, because it is chosen per call and may be unbounded. Spans carry it as
 `distlock.key`. The instrumentation scope is `@caffeinejs/distlock`.
 
+A failure to record is reported to OpenTelemetry's diagnostics logger and never reaches the lock.
+
 | Span                                   | Notes                                                                                                                                        |
 | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `distlock.withLock`, `distlock.once`   | Children of whatever span was active when the call was made.                                                                                 |
@@ -454,6 +467,9 @@ aborted acquisition does not.
 | `distlock.backend.errors`   | Counter         | `{error}`    | `distlock.operation`                  |
 | `distlock.once`             | Counter         | `{call}`     | `distlock.outcome`, `distlock.lapsed` |
 | `distlock.leading`          | Up-down counter | `{election}` | None                                  |
+
+`distlock.hold.duration` runs from the key being taken to its release. `distlock.lapsed` says whether the lease was lost
+by then: a lock released in time did not lapse.
 
 Every metric also carries `distlock.key.label` when `keyLabel` returns one. `distlock.acquire.attempts` and
 `distlock.contended` count attempts. For `acquire` and `withLock` their pause grows the longer a key stays held, so fewer

@@ -1,9 +1,6 @@
 /**
- * Base error for every OAuth 2.0 and OpenID Connect strategy.
- *
- * `message` carries the diagnostic detail and is meant for server-side logs only.
- * `publicMessage` is what may safely be returned to the client — it must never disclose
- * token validation internals, issuer/audience values, or provider responses.
+ * Base error of every OAuth 2.0 and OpenID Connect strategy: `message` is for the server's log, and only
+ * `publicMessage` may go to the client.
  */
 export class RemoteAuthenticationError extends Error {
   readonly code: string
@@ -18,12 +15,7 @@ export class RemoteAuthenticationError extends Error {
   }
 }
 
-/**
- * ErrOAuthConfiguration is thrown when a strategy is misconfigured.
- *
- * Raised by the checks that are protocol-generic — cookie naming, TLS on endpoints, session
- * secret strength — so both the OIDC and the plain OAuth 2.0 handler share them.
- */
+/** Thrown when an OAuth-family strategy is misconfigured. */
 export class ErrOAuthConfiguration extends RemoteAuthenticationError {
   constructor(message: string) {
     super(message, 'ERR_OAUTH_CONFIGURATION', 500, 'Authentication is not configured correctly')
@@ -31,12 +23,7 @@ export class ErrOAuthConfiguration extends RemoteAuthenticationError {
   }
 }
 
-/**
- * ErrOAuthCallback is thrown when the authorization callback cannot be completed.
- *
- * Every failure mode collapses to the same client-facing message so that state, signature and
- * token-exchange failures are indistinguishable to an attacker probing the callback endpoint.
- */
+/** Thrown when an authorization callback cannot be completed, with the same `publicMessage` whatever failed. */
 export class ErrOAuthCallback extends RemoteAuthenticationError {
   constructor(message: string) {
     super(message, 'ERR_OAUTH_CALLBACK', 400, 'Authentication failed')

@@ -1,7 +1,7 @@
 import { event, job, queue } from './contract.js'
 import { flow } from './flow.js'
 
-/** Each node takes its own job's data. Only the types check it, so `npm run test:typecheck` is the test. */
+/** Each node takes its own job's data, which only `npm run test:typecheck` checks. */
 
 const Media = queue(
   'media',

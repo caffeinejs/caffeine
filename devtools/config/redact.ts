@@ -5,23 +5,16 @@ import { ErrDevToolsConfiguration } from '../errors.js'
 /** What a redacted value is shown as. */
 export const REDACTED = '******'
 
-/**
- * A key segment that names a secret wherever it sits in a path: `db.password`, `stripe.apiKey`,
- * `oauth.credentials.id`. Matched loosely on purpose: a value shown masked by mistake costs a look in the source, and
- * one shown in the clear by mistake is a leak.
- */
+// Matched loosely on purpose: a value masked by mistake costs a look in the source, one shown by mistake is a leak.
 const SENSITIVE_SEGMENT = /pass(word|wd|phrase)?|pwd|secret|token|credential|key|signature|salt|cookie|auth|private/i
 
-/**
- * Decides which configuration values are masked: a `$t.Secret` field, a path whose segments name a secret, a path an
- * application named with `redact(...)`; and, in any value shown, the password of a URL.
- */
+/** Decides which configuration values are masked. */
 export class Redactor {
   readonly #patterns: readonly RegExp[]
 
   /**
    * @param secret - The paths the schema marks with `$t.Secret`, `*` standing for an array item or a record entry.
-   * @param patterns - Dotted paths, where `*` stands for one segment and `**` for any number of them.
+   * @param patterns - Dotted paths, where `*` stands for one segment and `**` for one or more.
    */
   constructor(secret: readonly string[], patterns: readonly string[]) {
     this.#patterns = [...secret.map(path => compile(path)), ...patterns.map(assertPattern).map(path => compile(path))]
@@ -32,7 +25,7 @@ export class Redactor {
     return path.split('.').some(segment => SENSITIVE_SEGMENT.test(segment)) || this.#patterns.some(p => p.test(path))
   }
 
-  /** The value at `path` as it may be shown: every secret in it masked, however deep. */
+  /** The value at `path` as it may be shown. */
   redact(path: string, value: unknown): unknown {
     if (this.isSecret(path)) {
       return REDACTED
@@ -54,16 +47,9 @@ export class Redactor {
   }
 }
 
-/**
- * `text` with the password of every URL in it masked: what an error naming a connection string is shown as.
- *
- * A password runs from the `:` after the user to the `@` before the host: the last `@` before a query or a fragment,
- * or the first one after when there is none before. It ends short of the next URL, unless it holds no `@` there, in
- * which case it runs on to the next space, so a raw `@`, `/`, `?`, `#` or `://` in a password is masked with it.
- * Masking too much is the safe failure. Read in one pass: a regular expression for it backtracks on a crafted value,
- * and a value comes from wherever the configuration was loaded.
- */
+/** `text` with the password of every URL in it masked, for an error that may name a connection string. */
 export function maskCredentials(text: string): string {
+  // Read in one pass: a regular expression for it backtracks on a crafted value.
   let masked = ''
   let copied = 0
   let at = text.indexOf('://')
@@ -77,6 +63,7 @@ export function maskCredentials(text: string): string {
       continue
     }
 
+    // A raw `@`, `/`, `?`, `#` or `://` in a password is masked with it: masking too much is the safe failure.
     const { sign, resume } = passwordOf(text, colon, next)
 
     if (sign !== -1) {
@@ -102,13 +89,7 @@ function colonOf(text: string, at: number): number {
   return text[colon] === ':' ? colon : -1
 }
 
-/**
- * Where the password after `colon` ends, `-1` when it has no `@`, and where the search for the next `://` resumes.
- *
- * The password ends short of the next URL, at `next`, when an `@` comes before it. Otherwise it runs on to the next
- * space: a URL it holds is part of it, and with no `@` up to the space, no URL before the space has a password
- * either, so the search resumes past what was read and the text is read once.
- */
+/** Where the password after `colon` ends, `-1` when it has no `@`, and where the search for the next `://` resumes. */
 function passwordOf(text: string, colon: number, next: number): { sign: number; resume: number } {
   const near = signOf(text, colon + 1, next === -1 ? text.length : next)
 
@@ -116,9 +97,11 @@ function passwordOf(text: string, colon: number, next: number): { sign: number; 
     return { sign: near, resume: next }
   }
 
+  // No `@` before the next URL: that URL is part of the password, which runs on to the next space.
   const end = scan(text, colon + 1, SPACE)
   const sign = signOf(text, colon + 1, end)
 
+  // With no `@` up to the space, no URL before it has a password either: resuming past it reads the text once.
   return { sign, resume: text.indexOf('://', sign === -1 ? end : sign) }
 }
 

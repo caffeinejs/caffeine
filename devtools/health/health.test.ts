@@ -14,7 +14,7 @@ import { describe, expect, it } from 'vitest'
 import { healthRouter } from './health.route.js'
 import { HealthTool } from './health.tool.js'
 
-/** The probes answer a status; an operator chasing why needs each indicator's details, which only this shows. */
+/** The health tool shows each indicator's details. */
 describe('healthRouter', () => {
   class Database extends HealthIndicator {
     get name(): string {

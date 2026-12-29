@@ -12,9 +12,7 @@ const ProvidedBindings: Array<[InjectionToken, DecoratedBindingConfig]> = []
 const MetadataWeakMap = new WeakMap<TypeID, MemberMetadata>()
 const Injectables = new Set<InjectionToken>()
 
-/**
- * Marks a class as an injectable and optionally configure its binding.
- */
+/** Registers `key` as injectable and configures its binding. */
 export function defineInjectable<T>(
   id: TypeID,
   key: InjectionToken<T>,
@@ -36,10 +34,7 @@ export function defineInjectable<T>(
   return binding
 }
 
-/**
- * Extends the binding configuration for an injectable class.
- * Configuration is cumulative for collection fields.
- */
+/** Configures the binding of a decorated class, which {@link defineInjectable} has to register too. */
 export function extendInjectableAttributes<T>(
   id: TypeID,
   key: InjectionToken<T>,
@@ -77,10 +72,7 @@ export function defineMemberInjection<T = unknown>(
   }
 }
 
-/**
- * Extends the binding configuration for an injectable member.
- * Configuration is cumulative for collection fields.
- */
+/** Configures the binding of a class member, such as a `@Provides` method. */
 export function extendMemberInjectableAttributes(
   metaID: TypeID,
   name: string | symbol,
@@ -101,16 +93,12 @@ export function extendMemberInjectableAttributes(
   }
 }
 
-/**
- * Checks if a binding is registered for the given key.
- */
+/** Whether {@link defineInjectable} registered `key`. */
 export function hasInjectable(key: InjectionToken): boolean {
   return Injectables.has(key)
 }
 
-/**
- * Gets the injection metadata for the given object.
- */
+/** What the member decorators of a class have recorded. */
 export function getInjectionMetadata(id: TypeID): MemberMetadata {
   let meta = MetadataWeakMap.get(id)
   if (meta) {
@@ -124,9 +112,6 @@ export function getInjectionMetadata(id: TypeID): MemberMetadata {
   return meta
 }
 
-/**
- * Gets the binding configuration for the given key.
- */
 export function getBindingConfiguration(key: InjectionToken): DecoratedBindingConfig | undefined {
   return Bindings.get(notNil(key))
 }
@@ -141,24 +126,17 @@ function getOrCreateBindingConfiguration(key: InjectionToken): DecoratedBindingC
   return binding
 }
 
-/**
- * Gets all decorated binding configurations.
- * The container uses this function to retrieve decorated bindings; profile matching happens later.
- */
+/** The binding configuration of every decorated class. */
 export function getBindingConfigurations(): IterableIterator<[InjectionToken, DecoratedBindingConfig]> {
   return Bindings.entries()
 }
 
-/**
- * Gets the provided bindings from configuration classes.
- */
+/** The binding configurations of what `@Configuration` classes provide. */
 export function providedBindingConfigurations(): Array<[InjectionToken, DecoratedBindingConfig]> {
   return ProvidedBindings
 }
 
-/**
- * Configures a provided binding from a configuration class.
- */
+/** Registers the binding of a component a `@Configuration` class provides. */
 export function addProvidedBindings<T>(key: InjectionToken<T>, config: DecoratedBindingConfig): void {
   notNil(key)
   notNil(config)
@@ -168,9 +146,6 @@ export function addProvidedBindings<T>(key: InjectionToken<T>, config: Decorated
 
 // Testing Utilities
 
-/**
- * Represents a snapshot of the registry.
- */
 export interface DecoratorRegistrySnapshot {
   readonly bindings: Map<InjectionToken, DecoratedBindingConfig>
   readonly byProfile: Map<string, Set<InjectionToken>>
@@ -178,9 +153,7 @@ export interface DecoratorRegistrySnapshot {
   readonly injectables: Set<InjectionToken>
 }
 
-/**
- * Creates a snapshot of the registry.
- */
+/** Captures the registry, for {@link restoreDecoratorRegistry} to put back after a test. */
 export function snapshotDecoratorRegistry(): DecoratorRegistrySnapshot {
   return {
     bindings: new Map(Bindings),
@@ -190,9 +163,6 @@ export function snapshotDecoratorRegistry(): DecoratorRegistrySnapshot {
   }
 }
 
-/**
- * Restores the registry from a snapshot.
- */
 export function restoreDecoratorRegistry(snapshot: DecoratorRegistrySnapshot): void {
   Bindings.clear()
   for (const [k, v] of snapshot.bindings) {

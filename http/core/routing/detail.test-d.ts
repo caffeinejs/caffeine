@@ -2,10 +2,7 @@ import { expectTypeOf } from 'vitest'
 
 import { Router, type RouteDetail, type RouteGroupDetail } from '../../index.js'
 
-/**
- * A misspelled field would leave a route described, or shown, as nobody asked for: `npm run test:typecheck` is the
- * test.
- */
+// Nothing here is checked at run time: `npm run test:typecheck` is the test.
 
 interface AppConfig {
   store: { name: string }

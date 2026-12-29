@@ -22,10 +22,7 @@ const DECODER = new TextDecoder()
 // A `__proto__` key, or a `constructor` holding `prototype`, refuses the body.
 const PARSE_OPTIONS = { protoAction: 'error', constructorAction: 'error' } as const
 
-/**
- * A body something already read or decoded: neither the route nor a read through `ctx.req.raw` can read it again.
- * Answers 500.
- */
+/** Thrown when the request body cannot be read because something already read it or decoded it. */
 export class ErrRequestBodyConsumed extends ErrCaffeineWebApplication {
   /**
    * @param route - The route that could not read it, e.g. `POST /pets`.
@@ -47,9 +44,7 @@ export class ErrRequestBodyConsumed extends ErrCaffeineWebApplication {
 }
 
 /**
- * The read of a route that answered before reading its body, failed once the answer has gone. Under `node()`
- * over HTTP/1.1, the server then reads what is left of the body and drops it, so the connection can serve the next
- * request. Nothing answers it: the route has answered already.
+ * Fails a read of the request body still going once the route has answered. Read the body to its end before answering.
  */
 export class ErrRequestBodyDiscarded extends ErrCaffeineWebApplication {
   /**
@@ -123,11 +118,7 @@ export function declaredOver(contentLength: string | undefined, limit: ByteSize)
   return contentLength !== undefined && Number(contentLength) > limit
 }
 
-/**
- * Reads `stream` whole, at most `limit` bytes: past them, it cancels the stream and rejects with a 413. Once `signal`
- * aborts, it cancels the stream with its reason, releases it and rejects with a 400, as for a body cut short. Neither
- * waits for the stream to settle its cancel.
- */
+/** Reads `stream` whole, rejecting with a 413 past `limit` bytes and with a 400 once `signal` aborts. */
 export function readLimited(
   stream: ReadableStream<Uint8Array> | null,
   limit: ByteSize,
@@ -187,7 +178,7 @@ export function readLimited(
   })
 }
 
-/** `stream`, failing with a 413 once more than `limit` bytes have passed. `null` is an empty stream. */
+/** `stream`, failing with a 413 once more than `limit` bytes have passed; `null` is an empty stream. */
 export function limitStream(stream: ReadableStream<Uint8Array> | null, limit: ByteSize): ReadableStream<Uint8Array> {
   if (stream === null) {
     return new ReadableStream<Uint8Array>({ start: controller => controller.close() })
@@ -209,9 +200,8 @@ export function limitStream(stream: ReadableStream<Uint8Array> | null, limit: By
 }
 
 /**
- * `source`, a runtime's own request body, as a route reads it: a reader that cancels it, or a read that fails with a
- * Caffeine error, as past a limit or on a malformed coding, refuses the body first; a read that fails once the request is answered fails with
- * {@link ErrRequestBodyDiscarded}, unless it already failed with a Caffeine error, which it keeps.
+ * `source`, a runtime's own request body, as a route reads it, calling `refuse` when the read is cancelled or refused,
+ * as past a limit.
  */
 export function refusableBody(
   source: ReadableStream<Uint8Array>,

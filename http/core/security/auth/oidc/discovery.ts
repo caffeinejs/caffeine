@@ -11,17 +11,12 @@ export interface OIDCDiscoveryDocument {
   token_endpoint: string
   jwks_uri: string
   userinfo_endpoint?: string
-  /** OpenID Connect RP-Initiated Logout §2: where to send the user to end the IdP session. */
+  /** Where to send the user to end the provider's session. */
   end_session_endpoint?: string
   code_challenge_methods_supported?: string[]
   /** OIDC Discovery §3: when absent, the default is `client_secret_basic`. */
   token_endpoint_auth_methods_supported?: string[]
-  /**
-   * RFC 9207 §3: the provider returns `iss` on the authorization response.
-   *
-   * When `true`, the callback requires it — a provider that advertises the parameter and then
-   * omits it is either misbehaving or being impersonated.
-   */
+  /** When `true`, the callback refuses a response without `iss` (RFC 9207). */
   authorization_response_iss_parameter_supported?: boolean
 }
 

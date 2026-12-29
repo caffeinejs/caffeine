@@ -1,9 +1,6 @@
 import { connect } from 'node:net'
 
-/**
- * Whether something listens at `origin`: `true` when a TCP connection to its host and port is accepted, `false`
- * when it is refused. Rejects on any other error.
- */
+/** Whether a TCP connection to the host and port of `origin` is accepted; rejects on any error but a refusal. */
 export function accepts(origin: string): Promise<boolean> {
   const { hostname, port } = new URL(origin)
 

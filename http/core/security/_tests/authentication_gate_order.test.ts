@@ -14,19 +14,8 @@ import { adapter } from '../../../platform/adapter.testkit.js'
 import { type HTTPPlugin } from '../../../plugin.js'
 import { authentication } from '../security.js'
 
-/**
- * Where the authentication gate sits among the plugins, which is wherever `.use(authentication())` was
- * written.
- *
- * There is no band putting it behind everything any more, and that is the point: the two constraints pull
- * opposite ways and only the application knows which it wants. CORS must precede the gate, because a rejected
- * cross-origin request still needs the headers on its way out. A hook that reads `req.user`, or one that
- * should not run for a caller who will be refused, must follow it. Writing the calls in order is how an
- * application says which is which.
- *
- * Its own file: the `@Authorize` controller registers into the process-global registry, and a guarded
- * controller trips every "this application starts" assertion built afterwards in the same module.
- */
+// Kept in its own file: a controller registers globally.
+/** The authentication gate runs where `.use(authentication())` was written among the plugins. */
 
 class NeverAuthenticates extends BaseAuthenticationHandler<object> {
   constructor() {

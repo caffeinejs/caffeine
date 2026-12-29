@@ -1,16 +1,8 @@
 /**
- * Registered JWT/OIDC claims excluded from the default identity mapping.
- *
- * They describe the token rather than the user, and leaking them into the principal risks colliding with
- * the application claim types that policies and roles are written against — a token whose `aud` happens
- * to match a claim a policy checks should not satisfy it.
- *
- * Shared by the JWT and OpenID Connect handlers, so one token makes the same principal whichever scheme read it.
- *
- * `sub` is deliberately absent — it identifies the user, every policy that asks "who is this" reads it,
- * and both handlers depend on it reaching the principal.
+ * Registered JWT and OIDC claims that describe the token, not the user, and so stay out of the principal by default.
  */
 export const REGISTERED_CLAIMS: ReadonlySet<string> = new Set([
+  // `sub` is left out of this list on purpose: it identifies the user.
   'iss',
   'aud',
   'exp',

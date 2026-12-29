@@ -63,14 +63,8 @@ function toGlobalFormData(form: FormData): FormData {
 }
 
 /**
- * The `RequestInit` a {@link FetchTransport} applies to every request: `redirect`, `credentials`, `mode`, `cache`,
- * `keepalive`, `referrer`, `referrerPolicy`. The request owns its method, headers, body and signal.
- *
- * `redirect: 'manual'` hands back a redirect response instead of following it: in a browser, an opaque one, with status
- * 0 and no `Location`. `redirect: 'error'` fails the call on a redirect, with an `ErrFetchyNetwork` where `fetch` gives
- * the failure no code, which `RetryInterceptor` retries as it does any network error; to stop at a redirect without a
- * retry, use `'manual'`. A cross-origin redirect drops `authorization` and `cookie` but keeps any other header, such as
- * `x-api-key`.
+ * The `RequestInit` fields a {@link FetchTransport} applies to every request. A redirect to another origin keeps a
+ * header such as `x-api-key`: set `redirect: 'manual'` when a request carries one.
  */
 export type FetchInit = Omit<
   RequestInit,
@@ -79,22 +73,14 @@ export type FetchInit = Omit<
 
 export interface FetchTransportOptions {
   /**
-   * Sends each request, called as the global `fetch` is: with the request's URL and its `RequestInit`. Defaults to the
-   * global `fetch`, looked up on each send. It must reject with a `TypeError` only for a network error, as `fetch`
-   * does: one without a code fails the call as an `ErrFetchyNetwork`, which `RetryInterceptor` retries for a method in
-   * `methods`. Pass options `RequestInit` cannot carry here, such as
-   * `(url, init) => fetch(url, { ...init, dispatcher })`. Hand the init on whole: without its signal, the call's
-   * timeout and a `Signal()` argument no longer end the call.
+   * Sends each request, in place of the global `fetch`. Hand the init on whole: without its signal, neither the call's
+   * timeout nor a `Signal()` argument ends the call.
    */
   fetch?: (url: string, init: RequestInit) => Promise<Response>
   init?: FetchInit
   /**
-   * The largest response body, counted in the bytes read after any content coding is decoded. A body past it fails with
-   * `ErrFetchyResponseTooLarge`: a successful response whose `content-length` already says so fails before its body is
-   * read, and an error status is handed back, its body failing when read. Each response counts on its own: a body
-   * `RetryInterceptor` resumes with range requests can be larger as a whole. A response with a body and a status
-   * outside 200 to 599 fails with `ErrFetchyInvalidResponse`. Unset, there is no limit. Set, a response with a body
-   * comes back as a new `Response`: its `url` is empty, and its `redirected` and `type` are a new one's.
+   * The largest response body, once decoded, past which the read fails with `ErrFetchyResponseTooLarge`. Unset, there
+   * is no limit.
    */
   maxResponseSize?: ByteSize
 }
@@ -117,20 +103,7 @@ export class ErrFetchyInvalidTransportOptions extends ErrFetchy {
   }
 }
 
-/**
- * Default `fetch()`-based {@link Transport}. Resolves with the {@link Response} `fetch` returns, or with a new one that
- * counts its body when `maxResponseSize` is set.
- *
- * On Node, a `FormData` body of any implementation is encoded by the transport rather than by
- * `fetch`: each part is read as the connection takes it, a file part that cannot be read fails the
- * call, and a 307 or a 308 sends every part again. A body holding a part that makes its own bytes,
- * by overriding `size` or `stream()`, is left to `fetch`, as every `FormData` is elsewhere. A part
- * that is a `Blob` or `File` of another implementation fails the call with
- * `ErrFetchyInvalidMultipartBody`.
- *
- * A `ReadableStream` body is sent as it is read. Browsers send one only over HTTP/2 or later, and
- * Firefox and Safari not at all.
- */
+/** Sends requests with `fetch`. It is the {@link Transport} of a client that names none. */
 export class FetchTransport implements Transport {
   readonly #fetch: FetchTransportOptions['fetch']
   readonly #init: FetchInit | undefined

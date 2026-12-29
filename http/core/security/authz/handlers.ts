@@ -1,5 +1,4 @@
 import { IContext } from '../../../context.js'
-import { callInside } from '../../lifecycle/lifecycle.js'
 import { Principal } from '../identity.js'
 import { AuthzPolicyResult, AuthzRequirementHandler } from './policy.js'
 import type {
@@ -24,15 +23,7 @@ export class AuthenticatedUserHandler extends AuthzRequirementHandler<Authentica
   }
 }
 
-/**
- * Satisfied when the user holds **any** of the listed roles.
- *
- * `role("Admin", "Manager")` reads as "an admin or a manager", which is the natural reading — it
- * returns on the first match. Requiring all of them is still expressible, and more legibly: separate
- * `role()` calls become separate requirements, and a policy's requirements are ANDed. That is also how a
- * controller-level `@Authorize` combines with a method-level one, so the two levels keep tightening
- * rather than widening each other.
- */
+/** Satisfied when the user holds any of the listed roles. */
 export class RoleHandler extends AuthzRequirementHandler<RoleRequirement> {
   get kind(): string {
     return 'role'
@@ -71,7 +62,7 @@ export class AssertionHandler extends AuthzRequirementHandler<AssertionRequireme
   }
 
   async handle(ctx: IContext, user: Principal, requirement: AssertionRequirement): Promise<AuthzPolicyResult> {
-    const passed = await callInside(ctx, () => requirement.assertion(ctx))
+    const passed = await requirement.assertion(ctx)
     if (passed) {
       return { ok: true }
     }
@@ -90,7 +81,7 @@ export class ResourceHandler extends AuthzRequirementHandler<ResourceRequirement
     requirement: ResourceRequirement,
     resource?: unknown,
   ): Promise<AuthzPolicyResult> {
-    const passed = await callInside(ctx, () => requirement.authorize(user, resource, ctx))
+    const passed = await requirement.authorize(user, resource, ctx)
     if (passed) {
       return { ok: true }
     }

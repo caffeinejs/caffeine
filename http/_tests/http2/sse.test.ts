@@ -8,10 +8,7 @@ import { closeAll, open } from './client.js'
 import { serveHTTP2, TRANSPORTS, type Served, type Transport } from './serve.js'
 
 /**
- * Server-sent events over HTTP/2 (RFC 9113): the stream carries none of the connection-specific fields HTTP/1.1
- * frames a stream with, an event reaches the client before the producer releases the next, and a stream ends cleanly, or
- * is released when the client resets it. Each describe runs over TLS with ALPN (`h2`) and over cleartext with prior
- * knowledge (`h2c`).
+ * Server-sent events over HTTP/2, over TLS (`h2`) and over cleartext (`h2c`): how they are framed, delivered and ended.
  */
 
 // A producer waits on `wait()` before it writes what follows what the client has read, and the client calls `open()`

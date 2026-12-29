@@ -26,11 +26,11 @@ export interface VerifyOptions {
   readonly signal?: AbortSignal
 }
 
-/** Counts each manifest entry and its stored variants, even when entries share a variant file. */
+/** What {@link verifyStatic} checked. */
 export interface VerifyReport {
   readonly files: number
   readonly variants: number
-  /** Stored bytes checked: every identity and every variant it lists. */
+  /** Stored bytes checked, variants included. */
   readonly bytes: ByteSize
 }
 
@@ -38,8 +38,8 @@ const PASS_ROOT = 'Pass the directory containing the release'
 const CHECK_FILE = 'Check the file in the staged release'
 
 /**
- * Verifies the manifest and all listed bytes of a staged directory without writing to it.
- * It also decodes each stored variant and checks the length and SHA-256 of its identity.
+ * Checks the length and SHA-256 of every file and variant the manifest of a staged directory lists, without writing to
+ * it.
  *
  * @throws {@link ErrStaticManifest} when the release fails verification.
  */
@@ -94,10 +94,7 @@ async function realRoot(root: string): Promise<string> {
   throw new ErrStaticManifest(root, 'the root is not a directory', PASS_ROOT)
 }
 
-/**
- * Opens `key` as a regular file whose directory resolves inside the root, and closes it once `use` settles. The final
- * component is never followed.
- */
+/** Opens `key` as a regular file whose directory resolves inside the root, and closes it once `use` settles. */
 async function withStored<T>(
   root: string,
   real: string,

@@ -520,10 +520,7 @@ describe('writing outside a decorator', function () {
   })
 })
 
-/**
- * Compile-time contract of writes outside a decorator. Never called: the assertions are the
- * `@ts-expect-error` comments, which fail the build if the error they mark stops happening.
- */
+/** Compile-time contract of writes outside a decorator, held by its `@ts-expect-error` comments. */
 function setTypeChecks(): void {
   const Route = createAnnotation.on('method')<string>()
   const Entity = createAnnotation.on('class')<{ table: string }>()

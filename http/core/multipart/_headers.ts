@@ -65,7 +65,7 @@ export function boundaryOf(contentType: string): string {
 }
 
 /**
- * What one part's headers say of it. Only `Content-Disposition` and `Content-Type` are read.
+ * What one part's `Content-Disposition` and `Content-Type` say of it.
  *
  * @param block - One part's header lines joined by CRLF, with no CRLF after the last.
  * @throws ErrMultipartMalformed for a line that is not a header, a repeated header, and a `Content-Disposition` or
@@ -137,10 +137,8 @@ export function parsePartHead(block: Uint8Array): PartHead {
 }
 
 /**
- * Reads `header` as a value and its parameters, `undefined` when they do not parse: an unterminated quoted string, a
- * missing `=` or a space beside it, an empty name, a name seen twice, or text after a closing quote. With `quotedPairs`,
- * a quoted string reads RFC 9110 quoted-pairs, as a `Content-Type` writes them; without, it runs to the next `"`, as a
- * browser writes a `Content-Disposition`, and a backslash is an ordinary character.
+ * Reads `header` as a value and its parameters, `undefined` when they do not parse; `quotedPairs` says whether a
+ * backslash escapes in a quoted string.
  */
 function parameterList(header: string, quotedPairs: boolean): ParameterList | undefined {
   const length = header.length

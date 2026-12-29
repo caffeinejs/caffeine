@@ -8,20 +8,13 @@ import { ErrConfiguration } from './common.js'
 
 export const kErrorHandler = Symbol('caffeine:http:error_handler')
 
-/**
- * The value attached to a handler class binding under the {@link kErrorHandler} tag by `@Catch`.
- * Read by the enrolled-handler map the error handling feature builds and by the `@CatchWith` resolution in
- * `buildRouting`.
- */
+/** The error types a handler class declares with `@Catch`. */
 export interface CatchMetadata {
   errors: Ctor<Error>[]
 }
 
 /**
- * Resolves the value mapped to an error by walking its prototype chain: the error's own class first,
- * then each base class, up to and including `Error` (the catch-all key).
- * Returns `undefined` when nothing matches.
- * Shared by the global handler provider and the per-controller handler lookup.
+ * The value mapped to the error's class, or else to the nearest base class that has one; `undefined` when none does.
  */
 export function resolveByErrorChain<T>(map: Map<Ctor<Error>, T>, error: Error): T | undefined {
   let ctor: Function | undefined = error.constructor
@@ -38,21 +31,8 @@ export function resolveByErrorChain<T>(map: Map<Ctor<Error>, T>, error: Error): 
 }
 
 /**
- * Renders a response for a thrown error. Decorate the class with `@Catch(ErrType)` to declare the errors it
- * handles, then enrol it — `.errorHandling(e => e.globalHandlers(Handler))` to render that error anywhere in the
- * application, or `@CatchWith(Handler)` to render it for one controller or route.
- *
- * Like a controller handler, it may either send the response via `ctx` (e.g. `ctx.status(404)` then
- * `ctx.body(...)`, or `ctx.notFound(...)`) and return nothing, or
- * **return** a value the framework finalizes — a plain object serialized as JSON, or a `View(...)` result
- * rendered as HTML.
- *
- * The headers that described the body of the failed answer, its `Content-Type` included, are gone when it runs, and
- * the other headers stay. A status already set stays too, unless it would hide the error: the error's own replaces a
- * 204, a 205 or a redirect.
- *
- * A handler registered for a base error type also serves its subclasses; register `@Catch(Error)`
- * for a catch-all.
+ * Renders a response for the errors its `@Catch(...)` declares, subclasses included. Answer through `ctx` or return a
+ * value, as a route handler does; enrol it with `globalHandlers(...)` or `@CatchWith(...)`.
  */
 export interface ErrorHandler<E extends Error> {
   // A method rather than a property of function type: a method's parameter is compared bivariantly, which is what
@@ -60,12 +40,7 @@ export interface ErrorHandler<E extends Error> {
   handle(ctx: IContext, error: E): Promise<ActionResult> | ActionResult
 }
 
-/**
- * A reference to an error handler class, as accepted by `@CatchWith` and
- * `.errorHandling(e => e.globalHandlers(...))`: either the class itself or a name assigned to it with `@Named`.
- * Both are resolved through the container, so `@Primary`, `@Conditional` and `@Profile` apply as they do
- * anywhere else.
- */
+/** An error handler class, or the name `@Named` gave it. */
 export type ErrorHandlerRef = InjectionToken<ErrorHandler<Error>>
 
 // ErrorHandlerProvider holds the mapping of error types to their handlers.
@@ -73,10 +48,7 @@ export type ErrorHandlerRef = InjectionToken<ErrorHandler<Error>>
 export class ErrorHandlerProvider {
   constructor(private readonly handlers: Map<Ctor<Error>, Provider<ErrorHandler<Error>>>) {}
 
-  /**
-   * Resolves the most specific handler for an error by walking its prototype chain: the error's own
-   * class first, then each base class, up to and including `Error` (a `@Catch(Error)` catch-all).
-   */
+  /** The handler for the error's class, or else for the nearest base class that has one. */
   provide(error: Error): Provider<ErrorHandler<Error>> | undefined {
     return resolveByErrorChain(this.handlers, error)
   }
@@ -93,13 +65,8 @@ export interface CatchByOwner {
 /**
  * Resolves error handler references into a map of error type to handler provider.
  *
- * Resolution goes through the container, so a reference by class or by `@Named` identifier honours `@Primary`,
- * `@Conditional` and `@Profile` like any other injection point. A handler whose binding is absent is refused
- * rather than skipped: a reference that resolves to nothing is a handler the application asked for and did not
- * get.
- *
- * @throws ErrConfiguration when a reference has no binding, is not decorated with `@Catch`, or handles an error
- * type another reference in the same list already handles.
+ * @throws ErrConfiguration when a reference has no binding, is not decorated with `@Catch`, or handles an error type
+ *   another reference in the same list already handles.
  */
 export function buildCatchByMap(
   // Only what resolving a reference needs, so both callers fit: the error handling feature as it bootstraps, and route

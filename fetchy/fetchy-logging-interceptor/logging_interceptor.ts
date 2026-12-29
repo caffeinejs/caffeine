@@ -69,14 +69,8 @@ function errorBodyText(body: unknown): string | undefined {
 }
 
 /**
- * OkHttp-style request/response logging interceptor for `@caffeinejs/fetchy`.
- *
- * At `Level.BODY`, a request body is logged when it is a string, and a response body when its content-type names text,
- * other than an event stream. Any other body is left out, and never read.
- *
- * A call that fails with {@link ErrFetchyHTTP} is logged as its response would be: the status line, the headers,
- * redacted as set, and at `Level.BODY` the body. The logger is not handed that error, which it would write whole. Any
- * other error is handed over, so its type, code, stack and cause reach the log.
+ * Logs each request and its response, as much of them as `level` says: nothing, the request and status lines, the
+ * headers, or the bodies too. Only text bodies are logged.
  */
 export class LoggingInterceptor implements Interceptor {
   static readonly DEFAULT: LoggingInterceptor = new LoggingInterceptor()

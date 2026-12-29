@@ -6,11 +6,7 @@ import type { HTTPSetupContext } from '../../plugin.js'
 import { RouteBuilder, RouteGroupBuilder } from './builder.js'
 import { buildRouting, type DeclaredRouteGroup, type RouteSource } from './routing.js'
 
-/**
- * Which server serves a group is decided by selecting on the group's labels, once, before anything compiles: a
- * source only declares, so no source can serve a group twice, or resolve what a group needs for a server that never
- * selects it.
- */
+/** Which server serves a group is decided by selecting on the group's labels, once, before anything compiles. */
 
 const kTier = Symbol('tier')
 
@@ -38,7 +34,7 @@ function source(...groups: DeclaredRouteGroup<unknown>[]): RouteSource<unknown> 
   return { name: 'test', collect: () => groups }
 }
 
-/** Initialized, as the compiler's lookups need, and without the process-wide decorated bindings. */
+// Initialized, as the compiler looks services up, and `decorators: false` leaves out the process-wide bindings.
 async function context(): Promise<HTTPSetupContext> {
   const ioc = new CaffeineIoC({ decorators: false })
   await ioc.init()

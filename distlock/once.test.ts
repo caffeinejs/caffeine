@@ -11,10 +11,7 @@ import { ErrDistLockConfiguration } from './errors.js'
 import { DEFAULT_DIST_LOCK_OPTIONS } from './options.js'
 import { DistributedLock } from './plugin.js'
 
-/**
- * Counts renewals and takes 50ms answering them, so an action that ends while one is on the wire — the
- * case a cleared timer cannot reach — is reproducible.
- */
+/** Counts renewals and takes 50ms answering them, so an action can end while one is on the wire. */
 class SlowRenewalBackend implements DistLockBackend {
   extensions = 0
   settled = 0

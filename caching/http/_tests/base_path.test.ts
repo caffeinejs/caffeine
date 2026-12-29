@@ -7,9 +7,7 @@ import { MemoryHTTPCacheStore } from '../../store/memory/index.js'
 import { CacheControl, HTTPCaching } from '../index.js'
 
 /**
- * A cached page in an application served under a base path. It answers `/api/page` through the gateway and `/page`
- * straight to the application, and renders links from the base it was reached under: replaying one to the other
- * would send the browser somewhere the gateway does not route.
+ * A cached page in an application served under a base path, which renders its links from the base it was reached under.
  */
 
 @Controller('/based')

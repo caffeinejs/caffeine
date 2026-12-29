@@ -49,10 +49,8 @@ export interface AddedJobScheduler {
 }
 
 /**
- * A queue that keeps the jobs and job schedulers it is given and adds them nowhere.
- *
- * Of the methods of BullMQ's `Queue` that reach the store it has `add`, `addBulk` and `upsertJobScheduler`. What they
- * resolve with is a record of the job, not a BullMQ `Job`.
+ * A queue that keeps the jobs and job schedulers it is given and adds them nowhere. Of the methods of BullMQ's `Queue`
+ * that write to the store it has `add`, `addBulk` and `upsertJobScheduler`.
  */
 export class FakeQueue extends FakeObject {
   /** Every job `add` and `addBulk` were given, in order. */
@@ -152,11 +150,8 @@ export class FakeWorker extends FakeRunner {
   }
 
   /**
-   * Runs a job on the worker's processor, as BullMQ does: with a signal only for a processor that declares it. Resolves
-   * with the job's result and rejects with its error. It emits no worker event.
-   *
-   * A processor given to the constructor by hand must return a promise of its own for each job, a failed one included,
-   * as an `async` function does.
+   * Runs a job on the worker's processor: resolves with the job's result, rejects with its error, and emits no worker
+   * event.
    */
   deliver(job: Partial<Job>): Promise<unknown> {
     const processor = this.processor as JobProcessor
@@ -190,11 +185,8 @@ export interface FakeBullMQ {
 }
 
 /**
- * BullMQ's classes with no server behind them, for a test: `b.backend(fakeBullMQ().classes)`.
- *
- * A queue is listed once something injects it, and a worker once the application starts it or something injects it.
- * Nothing moves a job from a queue to a worker: hand one to {@link FakeWorker.deliver}. Retries, delays, a
- * scheduler's runs and flows happen in the store, so they need a real one.
+ * BullMQ's classes with no server behind them, for a test: `b.backend(fakeBullMQ().classes)`. Nothing moves a job from
+ * a queue to a worker: hand it one with {@link FakeWorker.deliver}.
  */
 export function fakeBullMQ(): FakeBullMQ {
   const queues: FakeQueue[] = []

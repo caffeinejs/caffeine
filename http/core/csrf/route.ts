@@ -7,21 +7,16 @@ export interface CSRFRouteConfig {
 declare module '../routing/options.js' {
   interface RouteOptions {
     /**
-     * Read by `csrf()`: whether this route is left out of the cross-origin check. `{ exempt: false }` puts one route of
-     * an exempt group back under it, and keeps a route protected whose path is under `exclude(...)`: a route's own mark
-     * wins over a path.
+     * Whether `csrf()` leaves this route out of the cross-origin check. A route's own mark wins over its group's and
+     * over `exclude(...)`.
      */
     csrf?: CSRFRouteConfig
   }
 }
 
 /**
- * Leaves a route, or every route of a controller, out of cross-origin protection: a webhook receiver, a form a
- * partner's site posts here.
- *
- * On a controller it exempts every method, one added later included; on a method it decides for that method whatever
- * the controller declared. `@CSRFExempt(false)` keeps a method protected in an exempt controller, and under a path
- * `exclude(...)` leaves alone. It is the decorator form of `.config({ csrf: { exempt: true } })`.
+ * Leaves a route, or every route of a controller, out of cross-origin protection, such as a webhook receiver.
+ * `@CSRFExempt(false)` on a method keeps it protected in an exempt controller or under an excluded path.
  */
 export function CSRFExempt(exempt = true) {
   return RouteOptions({ csrf: { exempt } })

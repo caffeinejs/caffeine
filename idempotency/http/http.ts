@@ -21,37 +21,31 @@ import { attachIdempotencyHooks, stateOf } from './_hooks.js'
  */
 export type HTTPIdempotencyScope = (ctx: IContext) => string | number | bigint | undefined
 
-/** What `@HTTPIdempotent` takes. Every member left out takes the plugin's setting. */
+/** What `@HTTPIdempotent` takes. */
 export interface HTTPIdempotentOptions {
-  /** Refuse a request without a key. Default: the plugin's, which is `true`. */
+  /** Refuses a request without a key. Defaults to the plugin's setting. */
   required?: boolean
-  /** Reads the key in place of the header. `undefined` means the request carries none. Synchronous: a promise is refused. */
+  /**
+   * Reads the key in place of the header; `undefined` means the request carries none. Synchronous: a promise is
+   * refused.
+   */
   key?: (ctx: IContext) => string | undefined
   scope?: HTTPIdempotencyScope | false
   /**
-   * Replaces the request body in the fingerprint; `false` leaves only the listener, method, route, its
-   * constraints, path parameters and query. A route that takes `multipart/form-data` needs one, or `false`.
-   *
-   * May be async: it is awaited before the key is claimed, and a request whose fingerprint rejects fails with that error
-   * and runs nothing. A `FormData`, a `Blob` or a promise inside its value is refused: return the fields that tell two
-   * requests apart.
+   * Replaces the request body in the fingerprint; `false` leaves the body out. A route that takes `multipart/form-data`
+   * needs one or `false`: return the fields that tell two requests apart, never a `FormData`, a `Blob` or a promise
+   * inside the value.
    */
   fingerprint?: ((ctx: IContext) => unknown) | false
   /**
-   * Whether the response is stored, asked once it is known. `false` releases the key, so a retry runs the handler
-   * again: answer it only for a response given before any effect, as `ctx => ctx.statusCode !== 429` does on a route
-   * whose 429 is answered before it charges. A request its handler timeout, a forced close or a client that left cut
-   * off is never released, since its handler may still be running. Default: every response.
-   *
-   * Synchronous: do a lookup in the handler, and read its result here.
-   *
-   * One that throws completes the record without the response: a retry is refused with 409, never run again.
+   * Whether to store the response, in place of the plugin's `storeIf`. Return `false` only for a response given before
+   * any effect: a retry may then run the handler again.
    */
   storeIf?: (ctx: IContext) => boolean
   ttl?: Duration
   /**
-   * The instance whose service claims the key, as named in `Idempotency(name, ...)`. Default: the plugin's. A method's own
-   * options replace its controller's whole, so repeat it there.
+   * The instance whose service claims the key, as named in `Idempotency(name, ...)`. Defaults to the plugin's; a
+   * method's own options replace its controller's whole, so repeat it there.
    */
   instance?: string
 }
@@ -66,11 +60,9 @@ declare module '@caffeinejs/http' {
 }
 
 /**
- * Protects a route with the `idempotency()` plugin: the first request with an `Idempotency-Key` claims it, and a retry
- * with the same key receives the stored response with `Idempotent-Replayed: true`. Only methods that are not safe are
- * protected: a `GET` under a protected controller is not.
- *
- * On a controller it covers every route; a method's own replaces it whole, and `false` turns it off.
+ * Protects a route with the `idempotency()` plugin: a retry with the same `Idempotency-Key` receives the stored
+ * response. Only methods that are not safe are protected; on a controller it covers every route, and `false` on a
+ * method leaves it open.
  */
 export function HTTPIdempotent(options: HTTPIdempotentOptions | false = {}) {
   return RouteOptions({ idempotency: options })
@@ -82,40 +74,18 @@ export interface HTTPIdempotentExecution {
   /** Aborted when the lease is found taken over, or when `maxLockHold` passes. Advice: nothing is cancelled for you. */
   readonly signal: AbortSignal
   /**
-   * Stores, now, the response a retry will receive. With `transaction`, the record commits or rolls back with it: pass
-   * the client that ran `BEGIN`, never the pool, and roll back when the call rejects, whatever the error.
+   * Stores, now, the JSON response a retry will receive. With `transaction`, the record commits or rolls back with it:
+   * pass the client that ran `BEGIN`, never the pool, and roll back when the call rejects, whatever the error.
    *
-   * The body is JSON, written by the route's response serializer for `status`, so a field its schema leaves out is
-   * never stored, or by `JSON.stringify` when the schema declares none. A string, bytes, a `Blob`, a stream, a
-   * `Response`, a promise, `undefined` and a body JSON writes nothing for are refused; `null` is not. Headers come
-   * from the response: set them on `ctx` before this call. A content type that is not JSON is refused; left out, it
-   * is `application/json; charset=utf-8`. Its charset is the one the server sends. `status` defaults to the route's
-   * declared status, else 200, and one outside 200 to 599 is refused. Every refusal is a rejection.
-   *
-   * A response that goes out under the same status sends what was stored, so the first response and every retry carry
-   * the same bytes. Once a write inside `transaction` succeeds, the transaction decides: the response that goes out is
-   * not stored over it, and a rollback lets the lease lapse so a retry runs the handler again.
-   *
-   * @throws `ErrIdempotencyLeaseLost` once the handler timeout answered the request, or when the lease was taken over:
-   * roll the transaction back.
+   * @throws `ErrIdempotencyLeaseLost` once the handler timeout answered the request, or when the lease was taken over.
    */
   complete(body: unknown, options?: { transaction?: unknown; status?: number }): Promise<void>
 }
 
 /**
- * The execution of the request being served, from the container. Request-scoped: a class that is not injects it with
- * `$i.provide(HTTPIdempotencyContext)` and calls `get()` while the request runs.
- *
- * Read the execution before the handler's first `await`, and keep it. From the moment the handler timeout fires, a
- * kept execution's `complete` rejects with `ErrIdempotencyLeaseLost`; once the request's end hooks have run,
- * resolving this class throws `ErrOutOfScope`.
- *
- * Registered by its decorator in a container that binds {@link IContext}, as an HTTP application does. A container
- * built with `decorators: false` binds it with
- * `container.bind(HTTPIdempotencyContext, t => t.toSelf([IContext]).lifetime(Scopes.REQUEST))`.
- *
- * With no context storage, a container has no request scope and does not bind this: build it from the request's own
- * context, `new HTTPIdempotencyContext(ctx).execution`.
+ * The execution of the request being served; a class that is not request-scoped injects
+ * `$i.provide(HTTPIdempotencyContext)`. Read the execution before the handler's first `await` and keep it: after the
+ * request, resolving this class throws `ErrOutOfScope`.
  */
 @Conditional(c => c.present(IContext))
 @Injectable([IContext])
@@ -127,16 +97,13 @@ export class HTTPIdempotencyContext {
     this.#ctx = ctx
   }
 
-  /**
-   * `undefined` when this request claimed no key: its route is not protected, it carried no key where none is
-   * required, it is a replay, or the request scope serves no HTTP request.
-   */
+  /** `undefined` when this request claimed no key, such as on an unprotected route or for a replay. */
   get execution(): HTTPIdempotentExecution | undefined {
     return this.#ctx === undefined ? undefined : stateOf(this.#ctx)?.http
   }
 }
 
-/** What the plugin was configured with, validated. Read by the plugin, not exported from the barrel. */
+/** What the plugin was configured with, validated. */
 export interface PluginSettings {
   readonly header: string
   readonly required: boolean
@@ -145,7 +112,7 @@ export interface PluginSettings {
   readonly storeIf: HTTPIdempotentOptions['storeIf']
 }
 
-/** Symbol-keyed, so the settings are read by the plugin and never by application code. */
+/** The key the plugin reads the validated settings by. */
 export const kSettings: unique symbol = Symbol('@caffeinejs/idempotency:settings')
 
 // Headers a replay must never carry: each belongs to one response or one connection.
@@ -171,9 +138,8 @@ export class IdempotencyHTTPBuilder {
   #storeIf: HTTPIdempotentOptions['storeIf']
 
   /**
-   * Tells callers apart, so one caller never receives another's stored response. `false` shares one key namespace
-   * across every caller, on purpose. There is no default. Synchronous: a promise fails the request, as any value but a
-   * string, a finite number or a bigint does.
+   * Tells callers apart, so that one caller never receives another's stored response. Required: `false` shares one key
+   * namespace across every caller, on purpose.
    */
   scope(scope: HTTPIdempotencyScope | false): this {
     this.#scope = scope
@@ -202,14 +168,8 @@ export class IdempotencyHTTPBuilder {
   }
 
   /**
-   * Whether a response is stored, asked once it is known. `false` releases the key, so a retry runs the handler again:
-   * answer it only for a response given before any effect, as `ctx => ctx.statusCode !== 429` does on a route
-   * whose 429 is answered before it charges. A request the handler
-   * timeout cut is never released. Default: every response.
-   *
-   * Synchronous: do a lookup in the handler, and read its result here.
-   *
-   * One that throws completes the record without the response: a retry is refused with 409, never run again.
+   * Whether to store a response; unset, every one that can be stored is. Return `false` only for a response given
+   * before any effect, such as a 429 answered before the charge: a retry may then run the handler again.
    */
   storeIf(storeIf: (ctx: IContext) => boolean): this {
     this.#storeIf = storeIf
@@ -255,48 +215,17 @@ export class IdempotencyHTTPBuilder {
 }
 
 /**
- * The HTTP side of idempotency: claims the key of every route that declares `@HTTPIdempotent` before its handler
- * runs, and stores the response as it goes out. It runs on the `IdempotencyService` that `Idempotency()` binds for the
- * instance a route names, else for the plugin's own.
+ * Protects the routes that declare `@HTTPIdempotent`: the first request with a key claims it, and a retry receives the
+ * stored response. Scope the key by the authenticated caller, never by a header the client sends.
  *
- * It claims after every other `onBeforeHandler` hook of the route, so the access checks plugins add run before a replay
- * answers, and a request one refuses claims nothing. An access check added at position `'last'` by a plugin registered
- * after this one runs after it.
- *
- * It captures the response before every other `onSend` hook and stores it after all of them: a replay runs each
- * transform once, compression codes it for each request, and a hook that fails keeps a response the client never
- * received from being stored. An `onSend` hook added at position `'last'` by a plugin registered after this one runs
- * after the record is written. Limits, each a consequence of running as hooks around the handler:
- *
- * - A response the handler streamed or coded itself cannot be stored: the record is completed without it, and a retry
- *   is refused with 409 rather than run again.
- * - An `onSend` hook that throws keeps the response from being stored: the record is completed without it, and a retry
- *   is refused with 409 rather than run again, unless `storeIf` answers `false`.
- * - A handler that outlives the server's handler timeout has the 503 stored: a retry replays it and the handler does
- *   not run again, and the late handler's `execution.complete(...)` is refused from the moment the timeout fires;
- *   once the request's end hooks have run, resolving `HTTPIdempotencyContext` throws `ErrOutOfScope`, so the handler
- *   reads the execution before its first `await`.
- *   A transactional `complete` that resolved just before it can still commit behind the 503: a retry then receives the
- *   committed response.
- * - A `multipart/form-data` body `multipart()` leaves unread cannot be fingerprinted: it is answered 415 unless the route
- *   has a `fingerprint` of its own or `fingerprint: false`.
- *
- * Scope the key by the authenticated caller, never by a header the client sends:
- *
+ * @example
  * ```ts
- * app.install(Idempotency(i => i.store(new PostgresIdempotencyStore(pool))))
  * app.use(idempotency(i => i.scope(ctx => ctx.user.findFirst('sub')?.value as string | undefined)))
  * ```
- *
- * Every route that declares idempotency must be covered by exactly one: with `Idempotency()` installed, an uncovered
- * route fails start-up with `ErrRouteRequirementUnmet`, and a route two plugins cover fails it with
- * {@link ErrIdempotencyConfiguration}.
- *
- * @param instance - The instance of every covered route that names none. Default: the unnamed one.
+ * @param instance - The instance of every covered route that names none. Defaults to the unnamed one.
  * @throws `ErrFeatureNotInstalled` at start-up when the plugin's own instance, or one a route names, is not installed.
- * The plugin's own must be, also when every route names another.
- * @throws {@link ErrIdempotencyConfiguration} at start-up without a scope decision, for a refused replay header, a
- * streamed body with no fingerprint of its own, or a bad per-route `ttl`.
+ * @throws {@link ErrIdempotencyConfiguration} at start-up without a scope decision, or for a setting or a route that
+ *   cannot work.
  */
 export function idempotency<C = unknown>(configure: HTTPPluginConfigurer<IdempotencyHTTPBuilder, C>): HTTPPlugin<C>
 export function idempotency<C = unknown>(

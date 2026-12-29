@@ -33,14 +33,13 @@ import { authorizationNote, buildSecuritySchemes, deriveSecurity } from './secur
 
 const DEFAULT_PROBLEM_MEDIA_TYPES = [...defaultProblemFormats().values()].map(format => format.mediaType)
 
-/** The eight methods a 3.1 PathItem can hold. Anything else needs 3.2's `additionalOperations`. */
+/** The methods a 3.1 path item can hold: any other needs the `additionalOperations` of 3.2. */
 const FIXED_METHODS = new Set<string>(['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'])
 
 export interface GenerateInput {
   /**
-   * The routes to describe, in registration order, as `onRoute` hands them: `methods` as declared. A `RouteRegistry`
-   * entry also lists the HEAD the server adds for a GET, which the document would then describe as declared. The
-   * routes of one group hold the same `group` object: they are grouped by comparing it.
+   * The routes to describe, as `onRoute` hands them. Do not take them from a `RouteRegistry`, which also lists the HEAD
+   * the server adds for a GET.
    */
   routes: readonly Route[]
   options: OpenAPIOptions
@@ -55,16 +54,7 @@ export interface GenerateInput {
   onWarning?: (message: string) => void
 }
 
-/**
- * Builds the OpenAPI document from the routes the application already declared.
- *
- * Pure: no server, no container, no I/O. That keeps it testable against hand-built `Route[]` fixtures and
- * leaves the door open for a CLI that emits the document without starting a server.
- *
- * A group whose detail says `internal` is skipped, as this package's own document-serving routes and a single-page
- * application's shell are. So is a route whose detail says it, whose `openapi` option is `false`, whose schema says
- * `hide: true`, or that `options.include` leaves out.
- */
+/** Builds the OpenAPI document of the given routes, without the hidden ones. */
 export function generateDocument(input: GenerateInput): OpenAPIDocument {
   const { options } = input
   const warn = input.onWarning ?? (() => undefined)
@@ -177,14 +167,12 @@ interface PendingHead {
   readonly site: string
 }
 
-/**
- * The templates an explicit HEAD route answers on, from every group before any is hidden or filtered out. A HEAD
- * constrained to a host or a version displaces the GET's twin only for that host or version, so it does not count.
- */
+/** The templates an explicit HEAD route answers on, whether or not the document describes it. */
 function explicitHeadTemplates(routes: readonly Route[]): Set<string> {
   const templates = new Set<string>()
 
   for (const route of routes) {
+    // A HEAD constrained to a host or a version replaces the GET's twin only there, so it does not count.
     if (!route.methods.includes('HEAD') || (route.options.constraints?.size ?? 0) > 0) {
       continue
     }
@@ -362,11 +350,9 @@ function extensionsOf(detail: object | undefined): Record<string, unknown> {
 }
 
 /**
- * Rejects a configuration that cannot produce a valid document, before the server starts listening.
+ * Checks that a document defines every security scheme it requires, and a parameter for every placeholder of a path.
  *
- * Only checks that survive to the finished document belong here — a template placeholder with no Parameter
- * Object makes the document invalid, and finding that out from a consumer's validator later is strictly worse
- * than finding it out at boot.
+ * @throws {@link ErrOpenAPIConfiguration} when it does not.
  */
 export function validateDocument(document: OpenAPIDocument): void {
   const definedSchemes = new Set(Object.keys(document.components?.securitySchemes ?? {}))
@@ -429,7 +415,7 @@ export function validateDocument(document: OpenAPIDocument): void {
   }
 }
 
-/** Combines the generated components with any the application supplied. Supplied entries win. */
+/** Combines the generated components with those the application supplied, which win. */
 function mergeComponents(
   schemas: Record<string, SchemaObject> | undefined,
   securitySchemes: Record<string, SecuritySchemeObject> | undefined,

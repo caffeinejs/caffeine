@@ -5,10 +5,7 @@ import { createWebApplication } from '../../application.js'
 import { Router, RouteRegistry, version, type Route, type ServerRoutes, type WebApplication } from '../../index.js'
 import { adapter } from '../../platform/adapter.testkit.js'
 
-/**
- * A reader of the registry sees every server's routes or none: a plugin that read it while servers were still being
- * built would report the application's routes as the few registered so far.
- */
+/** A reader of the registry sees every server's routes or none. */
 describe('RouteRegistry', () => {
   let app: WebApplication | undefined
 

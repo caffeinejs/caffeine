@@ -23,10 +23,7 @@ import { Second } from '@caffeinejs/std/duration'
 import type { BunHeaders, BunServeOptions, BunServer } from './runtime.js'
 import { bunListenOptions, type BunListen, type ResolvedBunSettings } from './settings.js'
 
-/**
- * One server the Bun adapter built: what the engine answers without a socket, as under no adapter, and Bun's server
- * from `run()` on, since Bun builds and listens in one call.
- */
+/** One server the Bun adapter built, whose `instance` is `undefined` until `run()`. */
 export class BunHostedServer implements HostedServer<BunServer | undefined, BunListen> {
   readonly #engine: HTTPServer
   /** Answers `request()`, and closes the engine. */
@@ -71,16 +68,12 @@ export class BunHostedServer implements HostedServer<BunServer | undefined, BunL
     return this.#inProcess.request(input, options)
   }
 
-  /** As {@link request}: the server listens itself, so a request handed to it here has no connection to keep. */
+  /** Answers a request without a connection, as {@link request} does. */
   fetch(request: Request): Promise<Response> {
     return this.request(request)
   }
 
-  /**
-   * Listens on what `run(options)` was given merged over the `listen` settings, the former winning key by key. A
-   * connection idle for 72 seconds is cut; one whose request is being answered never is, while a streamed answer that
-   * stays silent for as long after its first chunk is.
-   */
+  /** Listens on `options` merged over the `listen` settings, key by key. */
   async run(options: BunListen | undefined): Promise<void> {
     const listen = bunListenOptions(this.#settings.listen, options)
     const { http2, http1 } = this.#settings
@@ -177,7 +170,7 @@ export class BunHostedServer implements HostedServer<BunServer | undefined, BunL
     }
   }
 
-  /** Cuts every connection and every request still in flight. Called only once the shutdown budget is spent. */
+  /** Cuts every connection and every request still in flight. */
   async forceTeardown(): Promise<void> {
     this.#stopped = true
     // Bun's connections go first: Bun answers a handler that fails while its connection is open with its own 500.

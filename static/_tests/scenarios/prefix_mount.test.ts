@@ -5,12 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { staticFiles } from '../../index.js'
 import { clientRouteOf, dist, expectNotFoundJSON, fixtures, isolated, NAVIGATION, SCRIPT, shellOf } from './_headers.js'
 
-/**
- * Server-rendered pages at the root, a plain file mount at `/static`, and the application under `/app`.
- *
- * The client routes are written on a prefixed router: `new Router('/app')` with a route at `/` composes to
- * `/app`. `/app/` is `/app`: a trailing slash never makes another route. See `http/_tests/group_root_path.test.ts`.
- */
+/** Server-rendered pages at the root, a plain file mount at `/static`, and the application under `/app`. */
 function site(): WebApplication<never, never, unknown, NodeAdapter> {
   return isolated()
     .use(

@@ -1,5 +1,4 @@
 import { IContext } from '../../../context.js'
-import { follow } from '../../lifecycle/lifecycle.js'
 import { Principal } from '../identity.js'
 import { AuthzResult, PolicyEvaluator } from './policy.js'
 
@@ -10,7 +9,7 @@ export class AuthzRouteService {
     this.#evaluators = evaluators
   }
 
-  /** Every evaluator has to allow. A promise only when one of them had to wait for its answer. */
+  /** Allows the user only when every policy of the route does. */
   authorize(ctx: IContext, user: Principal, resource?: unknown): AuthzResult | Promise<AuthzResult> {
     return this.#authorize(ctx, user, resource, 0)
   }
@@ -20,7 +19,7 @@ export class AuthzRouteService {
       const result = this.#evaluators[i](ctx, user, resource)
 
       if (result instanceof Promise) {
-        return follow(ctx, result, settled => (settled.ok ? this.#authorize(ctx, user, resource, i + 1) : settled))
+        return result.then(settled => (settled.ok ? this.#authorize(ctx, user, resource, i + 1) : settled))
       }
 
       if (!result.ok) {

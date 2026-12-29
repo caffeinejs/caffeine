@@ -4,13 +4,8 @@ import type { HolderNameOptions } from '../../holder.js'
 
 export interface RedisLockBackendOptions extends HolderNameOptions {
   /**
-   * Put in front of every key this backend writes, as given: no separator is added. Defaults to `locks:`; `''` puts
-   * nothing in front.
-   *
-   * A lock is kept at `<prefix>k:<key>` and the fencing counter at `<prefix>f`. Backends with different prefixes
-   * share neither locks nor fencing tokens, unless one prefix begins with the other as `locks:` and `locks:k:` do,
-   * and a new prefix starts its counter at 1. On a Redis Cluster the prefix needs a hash tag, such as `{locks}:`:
-   * the counter and every lock are then in one slot, which one shard serves.
+   * Put in front of every key as given, with no separator added. Defaults to `locks:`; on a Redis Cluster it needs a
+   * hash tag, such as `{locks}:`.
    */
   prefix?: string
 }

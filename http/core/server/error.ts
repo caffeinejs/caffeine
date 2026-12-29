@@ -13,18 +13,15 @@ import {
   standardIssue,
   validationMessage,
 } from '../error/validation.js'
-import { andThen, asError, follow, isThenable } from '../lifecycle/lifecycle.js'
+import { andThen, asError, isThenable } from '../lifecycle/lifecycle.js'
 import { kErrorUnhandled, type CatchByMap } from '../routing/route.js'
 import { answer } from './answer.js'
 import type { Context, ServerShared } from './context.js'
 import type { RouteStore } from './server.js'
 
 /**
- * Answers `err` on `ctx` in the order the handlers resolve it: the route's `@CatchWith`, the group's
- * `@CatchWith`, the group's own handler, the global handlers, then the default problem. A throw from a scoped stage
- * goes on to the global handlers; a throw from those is logged and answered with the default problem for it.
- *
- * `true` when the route's or the group's own handling answered: the global handlers were not asked.
+ * Answers `err` on `ctx` with the application's handlers or the default problem: `true` when the route's or the group's
+ * own handling answered.
  */
 export function answerError(
   shared: ServerShared,
@@ -46,9 +43,7 @@ export function answerError(
   }
 
   if (isThenable(handled)) {
-    return follow(
-      ctx,
-      handled,
+    return Promise.resolve(handled).then(
       done => (done ? true : globalStage(shared, ctx, err)),
       (failure: unknown) => scopedFailed(shared, ctx, failure),
     )
@@ -62,7 +57,7 @@ function scoped(ctx: Context, store: RouteStore, err: Error): boolean | PromiseL
   const handler = catchBy(store.route?.catchBy, err) ?? catchBy(store.group?.catchBy, err)
 
   if (handler !== undefined) {
-    return andThen(ctx, answer(ctx, handler.get().handle(ctx, err)), () => true)
+    return andThen(answer(ctx, handler.get().handle(ctx, err)), () => true)
   }
 
   const groupHandler = store.group?.handleError
@@ -71,12 +66,12 @@ function scoped(ctx: Context, store: RouteStore, err: Error): boolean | PromiseL
     return false
   }
 
-  return andThen(ctx, groupHandler(ctx, ctx, err), result =>
-    result === kErrorUnhandled ? false : andThen(ctx, answer(ctx, result), () => true),
+  return andThen(groupHandler(ctx, ctx, err), result =>
+    result === kErrorUnhandled ? false : andThen(answer(ctx, result), () => true),
   )
 }
 
-/** The application-wide handlers, then the default problem. */
+/** Answers `err` with the application-wide handlers, or with the default problem when none takes it. */
 function global(shared: ServerShared, ctx: Context, err: Error): void | Promise<void> {
   const handler = shared.errors.provide(err)
 
@@ -87,10 +82,7 @@ function global(shared: ServerShared, ctx: Context, err: Error): void | Promise<
   defaultProblem(shared, ctx, err)
 }
 
-/**
- * The problem nothing else answered `err` with: an `ErrHTTP`'s own, a public message, the message of a 4xx that exposes
- * it, or a 500 that says nothing of its cause.
- */
+/** Answers `err` with a problem that shows only what was written for the client. */
 export function defaultProblem(shared: ServerShared, ctx: Context, err: Error): void {
   const log = shared.logger
 
@@ -168,7 +160,7 @@ export function defaultProblem(shared: ServerShared, ctx: Context, err: Error): 
   sendProblem(shared, ctx, newProblem({ status: 500, code: 'ERR_INTERNAL' }), err)
 }
 
-/** Answers with `problem`, in the format the request asks for, so the response varies on Accept. */
+/** Answers with `problem`, in the format the request asks for. */
 export function sendProblem(shared: ServerShared, ctx: Context, problem: Problem, err?: Error): void {
   const { contentType, body } = shared.encodeProblem(ctx.req.header('accept'), ctx, problem, shared.logger, err)
 
@@ -204,7 +196,7 @@ export function globalStage(shared: ServerShared, ctx: Context, err: Error): voi
 
   try {
     const result = global(shared, ctx, err)
-    return isThenable(result) ? follow(ctx, result, () => undefined, fallBack) : result
+    return isThenable(result) ? Promise.resolve(result).then(undefined, fallBack) : result
   } catch (failure) {
     fallBack(failure)
   }

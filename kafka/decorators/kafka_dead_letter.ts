@@ -5,10 +5,8 @@ import type { DeadLetterOptions } from '../retry/error_handling.js'
 import { configureListener } from './registrar.js'
 
 /**
- * Writes a listener's dead-letter options from the application configuration.
- *
- * It runs once per application, at start-up. `config` is the start-up snapshot: a later reload does not change
- * the listener. It must be synchronous. What it throws fails start-up with `ErrKafkaListenerConfiguration`.
+ * Writes a listener's dead-letter options from the application's start-up configuration. It must be synchronous, and
+ * what it throws fails start-up with `ErrKafkaListenerConfiguration`.
  */
 export type KafkaDeadLetterConfigurer<C = unknown> = (
   options: DeadLetterOptions,
@@ -16,26 +14,14 @@ export type KafkaDeadLetterConfigurer<C = unknown> = (
 ) => void | undefined
 
 /**
- * Enables dead-letter recovery for this listener, overriding the instance default. With no options the failed
- * record is republished to `${topic}-${groupID}.DLT`.
+ * Publishes this listener's failed records to a dead-letter topic, over the instance's setting. The topic is
+ * `${topic}-${groupID}.DLT` by default; create it yourself unless `retryTopics` declares it.
  *
- * The builder's `deadLetter(...)` says when the topic must exist.
- *
+ * @example
  * ```ts
- * @KafkaListener({ topics: 'orders' })
- * @KafkaDeadLetter()
- * onOrder(order: Order) { ... }
- * ```
- *
- * Pass a function to take the options from the application configuration. The decorator does not know which
- * application it runs in, so name the configuration's type.
- *
- * ```ts
- * @KafkaListener({ topics: 'orders' })
- * @KafkaDeadLetter<AppConfig>((o, { config }) => {
- *   o.topic = () => config.topics.dead
+ * @KafkaDeadLetter<AppConfig>((options, { config }) => {
+ *   options.topic = () => config.topics.dead
  * })
- * onOrder(message: KafkaMessage<Order>) { ... }
  * ```
  */
 export function KafkaDeadLetter<C = unknown>(options: DeadLetterOptions | KafkaDeadLetterConfigurer<C> = {}) {

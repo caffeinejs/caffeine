@@ -9,18 +9,8 @@ const FORCED_EXIT_CODES: Readonly<Record<ShutdownSignal, number>> = {
 }
 
 /**
- * Installs the signal handlers that start a graceful shutdown, and owns what happens when someone runs out of
- * patience and sends a second one.
- *
- * On by default, because the alternative is the single most common orchestration bug in Node services: a process
- * that ignores `SIGTERM` drops every in-flight request on every rolling deploy, and nothing about it looks broken
- * until a user reports it.
- *
- * The happy path records an exit code and lets the event loop empty on its own rather than terminating, which
- * would truncate whatever the runtime had buffered — including the logs explaining the shutdown.
- *
- * Every host interaction goes through a {@link SignalDispatcher}, so this works unchanged on Node, Bun and Deno,
- * degrades to nothing where there are no signals, and is testable without touching the real process.
+ * Closes the application on a signal, and exits at once on a second one. A finished close sets the exit code and does
+ * not end the process.
  */
 export class GracefulShutdown {
   readonly #close: () => Promise<void>

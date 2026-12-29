@@ -1,10 +1,7 @@
 import type { Transport, TransportFactory } from '../transport.js'
 import { FetchTransport, type FetchTransportOptions } from './fetch_transport.js'
 
-/**
- * Default {@link TransportFactory}, used automatically by `FetchyBuilder.build()` when no explicit
- * `.transportFactory()` was configured. Every transport it provides takes the same options.
- */
+/** The {@link TransportFactory} of a client that names none. */
 export class FetchTransportFactory implements TransportFactory {
   // A FetchTransport holds nothing but its options: every client shares the one built here, where they are checked.
   readonly #transport: FetchTransport

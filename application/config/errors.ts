@@ -3,14 +3,7 @@ import { errMessage } from '@caffeinejs/std/err'
 import { ErrCaffeine } from '../error.js'
 import type { SchemaIssue } from '../schema/schema.js'
 
-/**
- * Every failure in `application/config`.
- *
- * One class rather than one per situation: the two things a caller actually does with a configuration error are
- * telling it apart from an unrelated throw (`instanceof ErrConfig`) and branching on which situation it was
- * (`error.code`), and a class hierarchy buys neither of those. The subclasses below exist only where a caller
- * needs to read structured data off the error; everything else is an `ErrConfig` with its own code.
- */
+/** Thrown when a configuration cannot be declared, loaded or validated. Its `code` says which of these failed. */
 export class ErrConfig extends ErrCaffeine {}
 
 export class ErrConfigValidation extends ErrConfig {

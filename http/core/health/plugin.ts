@@ -14,7 +14,7 @@ const PROBE: unique symbol = Symbol('caffeine.http.health-probe')
 
 declare module '../routing/options.js' {
   interface RouteOptions {
-    /** Marks the probes' own routes, so the collision check passes over them. */
+    /** Set by `healthProbes()` on its own routes, so a guard can tell a probe by it. */
     healthProbe?: typeof PROBE
   }
 }
@@ -25,17 +25,8 @@ interface ProbeRequestQuery {
 }
 
 /**
- * The Kubernetes probes (`/livez`, `/readyz`, `/startupz`), answering from the application's `ApplicationHealth`:
- * `.use(healthProbes())`.
- *
- * Registering it is the opt-in for the routes — on by default from there, unless `.k8s()` gates that default on
- * `KUBERNETES_SERVICE_HOST`, or `.enabled(false)` / a configured `enabled` turns them off outright. The budgets the
- * probes answer under are the health feature's — `.install(Health(...))` — or the defaults when it was never installed.
- *
- * The probes are routes of their own, open to anonymous callers: no authorization and no fallback policy reach them,
- * so the kubelet, which sends no credential, never sees a 401. The application's global guards run on them as on any
- * route: one that refuses an anonymous caller answers a probe 403. Root hooks run for them. They are kept out of a
- * generated API document.
+ * Mounts the liveness, readiness and startup probes, open to anonymous callers: `.use(healthProbes())`. The
+ * application's global guards run on them, so a guard that refuses an anonymous caller refuses the probes.
  *
  * @throws ErrHealthConfiguration at start-up when another route is registered at a probe path.
  */

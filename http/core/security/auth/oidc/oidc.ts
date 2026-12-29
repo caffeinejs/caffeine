@@ -4,7 +4,6 @@ import { createRemoteJWKSet, jwtVerify } from 'jose'
 import type { JWTVerifyGetKey } from 'jose'
 
 import type { IContext } from '../../../../context.js'
-import { callInside, inside } from '../../../lifecycle/lifecycle.js'
 import { Claim } from '../../identity.js'
 import { ErrAuthSessionStoreUnavailable } from '../errors.js'
 import { basicAuthHeader, type TokenEndpointAuthMethod } from '../internal/remote/client_auth.js'
@@ -22,22 +21,17 @@ import { ErrOIDCCallback, ErrOIDCConfiguration, ErrOIDCDiscovery } from './error
 import { resolveOIDCOptions } from './options.js'
 import type { OIDCAuthenticationOptions, OIDCTokens, ResolvedOIDCAuthenticationOptions } from './options.js'
 
-/** Marks the OIDC routes the engine serves, so their conflict check passes over them. Kept out of the barrel. */
+/** Marks the sign-in and callback routes, which their own conflict check skips. */
 export const OIDC_ROUTE: unique symbol = Symbol('caffeine.http.oidc-route')
 
 declare module '../../../routing/options.js' {
   interface RouteOptions {
-    /** Marks the OIDC routes the engine serves, so the conflict check passes over them. */
+    /** Set by the framework on its own sign-in and callback routes. */
     oidcRoute?: typeof OIDC_ROUTE
   }
 }
 
-/**
- * The callback surface the server needs, satisfied by every OAuth-family handler.
- *
- * Structural rather than a concrete class so the OpenID Connect and plain OAuth 2.0 handlers
- * register their callback routes and pass startup uniqueness checks through one path.
- */
+/** What the server needs of a strategy that signs users in through a callback. */
 export interface OAuthCallbackHandler {
   readonly callbackPath: string
   readonly loginPath: string
@@ -56,12 +50,10 @@ export interface OIDCMeta {
   handlers: OIDCHandlerEntry[]
 }
 
-/**
- * id_tokens are signed with the provider's asymmetric key — never accept a symmetric alg.
- */
 /** How long a refresh of the discovery document that failed is left alone before it is tried again. */
 const DISCOVERY_RETRY_MS = 30_000
 
+// An id_token is signed with the provider's asymmetric key: never accept a symmetric algorithm.
 const ID_TOKEN_ALGORITHMS = ['RS256', 'RS384', 'RS512', 'ES256', 'ES384', 'ES512', 'PS256', 'PS384', 'PS512']
 
 export class OIDCAuthenticationHandler extends RemoteAuthenticationHandler<ResolvedOIDCAuthenticationOptions> {
@@ -93,25 +85,16 @@ export class OIDCAuthenticationHandler extends RemoteAuthenticationHandler<Resol
     return (await this.#resolveDiscovery()).authorization_endpoint
   }
 
-  /**
-   * Never `none`: OpenID Connect flows here always carry PKCE, and `selectPKCEMethod` throws
-   * rather than degrade when a provider advertises neither method.
-   */
   protected override async resolvePKCEMethod(): Promise<'S256' | 'plain'> {
     await this.#resolveDiscovery()
     return this.#pkceMethod!
   }
 
-  /**
-   * The nonce is guarded as well: it binds the id_token to this authorization request, and the
-   * callback rejects a token whose nonce does not match the state cookie. A hook that changed
-   * it would break every sign-in; one that removed it would remove the replay defence.
-   */
+  /** Adds the nonce, which ties the id_token to this sign-in, to what a hook cannot change. */
   protected override guardedAuthorizationParams(): string[] {
     return [...super.guardedAuthorizationParams(), 'nonce']
   }
 
-  /** OIDC Core §3.1.2.1: the nonce binds the id_token to this authorization request. */
   protected override authorizationParams(args: { nonce: string }): Record<string, string> {
     const params: Record<string, string> = {
       // Spread first so the nonce below wins outright; the base drops any remaining entry
@@ -166,9 +149,8 @@ export class OIDCAuthenticationHandler extends RemoteAuthenticationHandler<Resol
     let payload: Record<string, unknown>
     let alg: string
     try {
-      const jwks = inside(ctx, () => this.#resolveJwks(discovery.jwks_uri))
-      const keyOf: JWTVerifyGetKey = (header, token) => callInside(ctx, () => jwks(header, token))
-      const { payload: p, protectedHeader } = await jwtVerify(tokens.idToken, keyOf, {
+      const jwks = this.#resolveJwks(discovery.jwks_uri)
+      const { payload: p, protectedHeader } = await jwtVerify(tokens.idToken, jwks, {
         issuer: discovery.issuer,
         audience: this.options.clientID,
         algorithms: ID_TOKEN_ALGORITHMS,
@@ -238,7 +220,7 @@ export class OIDCAuthenticationHandler extends RemoteAuthenticationHandler<Resol
 
     // Fires with the id_token payload alone, before any UserInfo merge — the parameter is
     // documented as the id_token's claims and must not quietly become something broader.
-    await callInside(ctx, () => this.options.onTokenValidated?.(ctx, payload, tokens))
+    await this.options.onTokenValidated?.(ctx, payload, tokens)
 
     const merged = this.options.getClaimsFromUserInfoEndpoint
       ? await this.#mergeUserInfo(payload, tokens, discovery, ctx.signal)
@@ -249,7 +231,7 @@ export class OIDCAuthenticationHandler extends RemoteAuthenticationHandler<Resol
     // Registered claims are left alone here — `claimMapper` is documented as the full
     // override, so a mapper that deliberately emits `sid` or `azp` gets to keep it.
     const claims = removeClaims(
-      inside(ctx, () => (this.options.claimMapper ? this.options.claimMapper(merged) : mapClaims(merged))),
+      this.options.claimMapper ? this.options.claimMapper(merged) : mapClaims(merged),
       this.options.claimActions?.remove,
     )
 
@@ -258,27 +240,11 @@ export class OIDCAuthenticationHandler extends RemoteAuthenticationHandler<Resol
   }
 
   /**
-   * Ends the session at the provider as well as here (OpenID Connect RP-Initiated Logout §2).
+   * Ends this strategy's session here, then sends the browser to the provider to end its session there too. A session
+   * another scheme signed in is left alone.
    *
-   * `revoke()` alone only ends the session on this side. The provider's own session survives,
-   * so the next sign-in silently re-authenticates without a prompt and the user is left
-   * believing they signed out — on a shared machine, the next person is one click from their
-   * account.
-   *
-   * The local session — the one this strategy signed in to its sign-in scheme — is dropped first: if the redirect
-   * fails or the user abandons it midway, the outcome is a signed-out user, not a live session and a false sense of
-   * security.
-   *
-   * Only this strategy's own session is ended here. A session another scheme signed in, or one that cannot be read,
-   * is left alone, and nobody is sent to the provider. A request with no session at all is still sent there, so a
-   * user signed out here can end the provider's session too.
-   *
-   * Reached through `AuthenticationService.signOut(ctx, scheme)`.
-   *
-   * @throws ErrOIDCConfiguration when no end-session endpoint is configured and the provider advertises none. The
-   * session here is gone by then.
-   * @throws ErrAuthSessionStoreUnavailable when the sign-in scheme's session store cannot be read: nothing is ended,
-   * and nobody is sent to the provider.
+   * @throws ErrOIDCConfiguration when the provider has no end-session endpoint; the session here has ended by then.
+   * @throws ErrAuthSessionStoreUnavailable when the session store cannot be read; nothing has ended.
    */
   override async signOut(ctx: IContext): Promise<void> {
     const { result, ours } = await this.issuedHere(ctx)
@@ -323,14 +289,7 @@ export class OIDCAuthenticationHandler extends RemoteAuthenticationHandler<Resol
     ctx.redirect(url.toString(), 302)
   }
 
-  /**
-   * Supplements the id_token with the UserInfo endpoint (OIDC Core §5.3).
-   *
-   * The id_token wins every collision. It arrived signed by the provider and verified against
-   * the JWKS; the UserInfo body is an ordinary JSON response authenticated only by the bearer
-   * token, so letting it overwrite `sub`, `aud` or `exp` would trade a cryptographic assertion
-   * for a weaker one.
-   */
+  /** Adds the user info to the claims of the id_token. */
   async #mergeUserInfo(
     payload: Record<string, unknown>,
     tokens: OIDCTokens,
@@ -370,6 +329,7 @@ export class OIDCAuthenticationHandler extends RemoteAuthenticationHandler<Resol
       )
     }
 
+    // The id_token wins every collision: it is signed, and the user info is not.
     return { ...userInfo, ...payload }
   }
 
@@ -504,42 +464,24 @@ export class OIDCAuthenticationHandler extends RemoteAuthenticationHandler<Resol
     )
   }
 
-  /**
-   * The discovery document, fetched at most once per staleness window.
-   *
-   * Single-flight rather than a plain memo. `challenge()` resolves the issuer, the
-   * authorization endpoint and the PKCE method concurrently, and every request that arrives
-   * after the TTL expires enters here too — without the in-flight promise each of those
-   * becomes its own HTTP fetch, so a busy handler stampedes the provider on every refresh.
-   *
-   * It also removes a race rather than merely an inefficiency: the block below clears
-   * `#pkceMethod`, `#tokenAuthMethod` and `#jwks` and repopulates them across an `await`, so
-   * two concurrent entries could have one read a field the other had just cleared.
-   */
+  /** The discovery document, fetched again once it is stale. */
   #resolveDiscovery(): Promise<OIDCDiscoveryDocument> {
     if (this.#discovery && (!this.#discoveryIsStale() || Date.now() < this.#discoveryRetryAt)) {
       return Promise.resolve(this.#discovery)
     }
 
+    // One fetch at a time: two at once would each clear and refill the fields derived from the document.
     return (this.#inflight ??= this.#refreshDiscovery().finally(() => {
       this.#inflight = undefined
     }))
   }
 
-  /**
-   * Fetches the document again, and goes on with the one in hand when the provider cannot be asked.
-   *
-   * A document that was good an hour ago is a far better guide than none: endpoints move rarely, and a provider
-   * whose discovery endpoint is briefly down is otherwise a sign-in outage here. The next attempt waits a little,
-   * so a provider that is struggling is not asked again by every request.
-   *
-   * Only an outage is ridden out. A document that was fetched and then refused — another issuer, no usable PKCE
-   * method, a plain-http endpoint — fails the request: that is a provider saying something new, not saying nothing.
-   */
+  /** Fetches the document again, and keeps the one in hand when the provider cannot be reached. */
   async #refreshDiscovery(): Promise<OIDCDiscoveryDocument> {
     try {
       return await this.#fetchDiscovery()
     } catch (e) {
+      // Only an outage is ridden out: a document that was fetched and then refused fails the request.
       if (this.#discovery === undefined || !(e instanceof ErrOIDCDiscovery && e.unreachable)) {
         throw e
       }
@@ -599,10 +541,7 @@ export class OIDCAuthenticationHandler extends RemoteAuthenticationHandler<Resol
     return doc
   }
 
-  /**
-   * Manually configured endpoints never go stale — there is nothing to refetch. A TTL of `0`
-   * means always refetch, which is why the comparison is not `<=`.
-   */
+  /** Whether the document is to be fetched again, which endpoints set by hand never are. */
   #discoveryIsStale(): boolean {
     if (!this.options.discoveryURL) {
       return false

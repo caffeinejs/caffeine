@@ -28,19 +28,8 @@ function isLockEvent(event: string | symbol): event is LockEventName {
 }
 
 /**
- * What one lock service did, as a typed `EventEmitter`. Read it from `DistLock.events`.
- *
- * It re-emits what the service published on its `node:diagnostics_channel` channels, keeping only that
- * service's own events. An event subscribes to its channel when its first listener arrives and unsubscribes
- * when its last one leaves, so an event nobody listens to costs the lock nothing.
- *
- * Listeners run synchronously, and the event for a call reaches them before the caller's `await` resumes. A
- * listener that throws stops the listeners after it for that one emit, as with any `EventEmitter`; the throw
- * and any rejection a listener returns are logged once per event on the lock service's logger and never reach
- * the lock or the process. There is no `error` event.
- *
- * Every payload is shared with the service's other subscribers, OpenTelemetry included: read it, never write to
- * it.
+ * What one lock service did, as a typed `EventEmitter`, read from `DistLock.events`. Other subscribers share its
+ * payloads: never write to them.
  */
 export class LockEvents extends EventEmitter<LockEventMap> {
   readonly #service: DistLock

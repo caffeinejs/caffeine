@@ -27,6 +27,7 @@ export type {
 export type {
   KafkaSASLConfig,
   KafkaSASLMechanism,
+  KafkaSASLOptions,
   KafkaTLSConfig,
   KafkaTLSFiles,
   KafkaTLSOptions,

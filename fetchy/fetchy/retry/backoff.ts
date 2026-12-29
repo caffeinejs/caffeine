@@ -14,9 +14,8 @@ export interface ExponentialOptions {
   /** Upper bound of every delay. Defaults to 30 seconds; at most about 24.8 days, the longest a timer holds. */
   maxDelay?: Duration
   /**
-   * Randomization factor in `[0, 1)`: a delay `d` becomes a value in `[d·(1−jitter), d·(1+jitter)]`, cut at
-   * `maxDelay`. A delay that reached the cap is spread over `[maxDelay·(1−jitter), maxDelay]`. Defaults to 0.5;
-   * `0` waits exactly.
+   * How far a delay varies, as a fraction of it: `0.2` waits from 80% to 120% of it, up to `maxDelay`. At least 0 and
+   * less than 1, `0.5` by default; `0` waits exactly.
    */
   jitter?: number
 }
@@ -26,8 +25,8 @@ function invalid(reason: string, solution: string): ErrFetchyInvalidRetryOptions
 }
 
 /**
- * A delay of `initialDelay · multiplier^(attempt−1)`, capped at `maxDelay`, then randomized by `jitter` without
- * passing the cap. Spread delays keep clients that failed together from retrying together.
+ * A delay that starts at `initialDelay` and grows by `multiplier` after each attempt, up to `maxDelay`, spread by
+ * `jitter`.
  *
  * @example
  * ```ts
@@ -35,6 +34,7 @@ function invalid(reason: string, solution: string): ErrFetchyInvalidRetryOptions
  * // A constant delay of 1 second, spread by a quarter either way
  * @Retry({ backoff: exponential({ initialDelay: 1 * Second, multiplier: 1, jitter: 0.25 }) })
  * ```
+ *
  * @throws {@link ErrFetchyInvalidRetryOptions} when an option is out of range.
  */
 export function exponential(options: ExponentialOptions = {}): Backoff {

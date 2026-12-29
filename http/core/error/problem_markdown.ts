@@ -18,11 +18,8 @@ const ESCAPED_SEPARATORS: Readonly<Record<string, string>> = {
 const YAML_KEYWORD = /^(?:y|n|yes|no|true|false|on|off|null)$/i
 
 /**
- * Renders a {@link Problem} as Markdown: YAML frontmatter with the members a client branches on, then the title,
- * `What happened`, `What you should do`, `Errors` and `Stack trace` sections, each only when its member is there.
- *
- * Every frontmatter value is JSON, which YAML reads as is, and text from the problem is escaped so that it cannot
- * open a heading, a fence or a frontmatter block of its own.
+ * Renders a {@link Problem} as Markdown: YAML frontmatter with the members a client branches on, then sections of
+ * prose.
  */
 export function problemMarkdown(_ctx: IContext, problem: Problem): string {
   const fields = [
@@ -35,6 +32,7 @@ export function problemMarkdown(_ctx: IContext, problem: Problem): string {
     return value === undefined ? [] : [`${yamlKey(name)}: ${escapeSeparators(value)}`]
   })
 
+  // Text from the problem is escaped, so it cannot open a heading, a fence or a frontmatter block of its own.
   const lines = [
     '---',
     ...front,

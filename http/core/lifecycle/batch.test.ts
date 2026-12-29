@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 
 import type { HTTPSetupContext } from '../../plugin.js'
 import { HookBatch } from './batch.js'
-import type { HookFn } from './lifecycle.js'
 
 const kit = {} as HTTPSetupContext
 
@@ -20,13 +19,13 @@ describe('HookBatch', () => {
     expect(batch.onReady).toEqual([first])
   })
 
-  it('keeps wrap hooks apart from the request hooks', () => {
+  it('keeps onContext hooks apart from the request hooks', () => {
     const batch = new HookBatch(kit)
-    const hook: HookFn<'wrap'> = () => next => next()
+    const hook = (): void => undefined
 
-    batch.add('wrap', hook)
+    batch.add('onContext', hook)
 
-    expect(batch.wrap).toEqual([hook])
+    expect(batch.onContext).toEqual([hook])
     expect(batch.request.onRequest).toEqual([])
   })
 })

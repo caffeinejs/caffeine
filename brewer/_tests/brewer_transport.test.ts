@@ -6,13 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { brewer } from '../index.js'
 import { fromAnotherRealm } from './_realm.js'
 
-/**
- * What a call hands the transport beyond its route: the RequestInit fields that steer redirects, aborts and caching,
- * and the failures that happen before any response exists.
- *
- * Redirects and aborts run over a socket: an application's own `request` never follows a redirect and does not watch a
- * signal, so only a real transport shows what the client asked of it.
- */
+/** What a call hands the transport beyond its route, and the failures that happen before any response exists. */
 
 // Holds a request in its handler until the test lets it go, so an abort lands while the server is still working.
 let latch: { started: () => void; held: Promise<void> } | undefined

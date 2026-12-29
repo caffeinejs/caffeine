@@ -3,7 +3,7 @@ import type { Job } from 'bullmq'
 import { event, job, queue, type JobOf } from '../contract.js'
 import { JobHandler } from './index.js'
 
-/** A handler takes its job's data and returns its result. Only the types check it: `npm run test:typecheck`. */
+/** A handler takes its job's data and returns its result, which only `npm run test:typecheck` checks. */
 
 const Emails = queue(
   'emails',

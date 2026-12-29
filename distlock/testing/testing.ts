@@ -9,12 +9,8 @@ import type { LockClock } from '../clock.js'
 const turn = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
 
 /**
- * A clock that moves only when the test calls {@link ManualClock.advance}. Hand the same one to `DistLockBuilder.clock()`
- * and to `new MemoryLockBackend({ clock })`, so that a lease runs out, renews or times out when the test says: a lease
- * stamped on one clock and judged on another runs out at the wrong time, and nothing reports it.
- *
- * It drives only work that settles without I/O, such as `MemoryLockBackend`'s: a backend that talks to a server keeps
- * its own clock.
+ * A clock that moves only when the test calls {@link ManualClock.advance}. Give the same one to
+ * `DistLockBuilder.clock()` and to `MemoryLockBackend`, or leases run out at the wrong time.
  */
 export class ManualClock implements LockClock {
   #now: number
@@ -41,11 +37,7 @@ export class ManualClock implements LockClock {
     this.#timers.delete(handle as number)
   }
 
-  /**
-   * Moves the clock forward by `d`, firing each timer that falls due on the way, in order, at its own time, including
-   * those set meanwhile. It waits one turn of the event loop before the first timer, after each, and at the end, so the
-   * promises already started settle. Await it before the next call.
-   */
+  /** Moves the clock forward by `d`, firing each timer that falls due on the way. Await it before the next call. */
   async advance(d: Duration): Promise<void> {
     const target = this.#now + d
     await turn()
@@ -84,13 +76,12 @@ export interface DistLockBackendContractOptions {
   /** How many callers each race case starts at once. Defaults to 16. */
   concurrency?: number
   /**
-   * The lease the cases let run out. Defaults to 100 milliseconds; a backend whose store keeps a lease for at least
-   * a second passes that.
+   * The lease the cases let run out, 100 milliseconds by default. Raise it for a store that keeps a lease for at least
+   * a second.
    */
   ttl?: Duration
 }
 
-/** One check of the backend contract. */
 export interface DistLockBackendContractCase {
   readonly name: string
   run(): Promise<void>
@@ -103,9 +94,8 @@ function granted<T>(value: T | undefined): T {
 }
 
 /**
- * Returns the checks every `DistLockBackend` must pass, for the test runner to register. Each case calls `harness` for
- * a backend and uses keys no other case uses. A harness that opens a connection shares it across cases, and the test
- * closes it after them.
+ * Returns the checks every `DistLockBackend` must pass, for the test runner to register. A harness that opens a
+ * connection shares it across cases, and the test closes it after them.
  *
  * @example
  * ```ts

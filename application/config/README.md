@@ -78,8 +78,9 @@ default is 30 seconds. Every `build()` mints new tokens, so two configurations i
 other's.
 
 The schema is the `$t` dialect (TypeBox), or any [Standard Schema](https://standardschema.dev) such as zod v4,
-valibot or arktype, validated by its own library. An application that declares nothing still loads: no source, and
-a schema that keeps every key.
+valibot or arktype, validated by its own library. Validation is synchronous: a schema whose validator returns a promise
+is refused with `ErrConfigValidation`. An application that declares nothing still loads: no source, and a schema that
+keeps every key.
 
 ---
 
@@ -167,12 +168,23 @@ Each source is its own entry point, named after its folder in `sources/`:
 `import { EnvConfigSource } from '@caffeinejs/application/config/env'`, and likewise `argv`, `file`, `inline`, `json`,
 `spring` and `yaml`. `@caffeinejs/application/config` itself exports none of them.
 
-`SHUTDOWN__DRAIN_DELAY` reaches `shutdown.drainDelay`: `__` splits segments and `_` within a segment folds to camelCase.
+`DATABASE__POOL_SIZE` reaches `database.poolSize`: `__` splits segments and `_` within a segment folds to camelCase.
 Without a prefix every variable of the process is read; a name that maps to no path, such as `_`, is skipped, and
 so is a variable whose path another one uses as a parent, with a warning. On the command line that is an error.
 
 An acronym does not survive the folding: `CACHE_TTL` reaches `cacheTtl`, never `cacheTTL`. A config file reaches
 such a key by reading the variable, `TTL: '${env:CACHE_TTL}'`, and so does the command line, `--cache.TTL=5s`.
+
+The command line is read up to `--`, and a later argument wins over an earlier one for the same key:
+
+| Argument                                   | Result                                                        |
+| ------------------------------------------ | ------------------------------------------------------------- |
+| `--server.port=8080`, `--server.port 8080` | `server.port` is `'8080'`                                     |
+| `--server:port=8080`                       | `server.port` is `'8080'`                                     |
+| `--worker.offset -1`                       | `worker.offset` is `'-1'`                                     |
+| `--server.verbose`                         | `server.verbose` is `'true'`                                  |
+| `--no-server.verbose`                      | `server.verbose` is `'false'`                                 |
+| `-p 8080`                                  | `server.port`, with `switchMappings: { '-p': 'server.port' }` |
 
 `TAGS__0` and `TAGS__1` make a list: keys that are the indices 0 to n - 1 become an array, from any flat source.
 Any other numeric keys stay keys, so `MESSAGES__404` beside `MESSAGES__500` makes a record.
@@ -181,6 +193,9 @@ Any other numeric keys stay keys, so `MESSAGES__404` beside `MESSAGES__500` make
 is `8080` for a number field and `'8080'` for a string field, and `VERSION=1` stays `'1'`. A Standard Schema
 converts for itself, as `z.coerce.number()` does. `$t.List` reads `TAGS=a,b` as a list and `$t.JSON` reads a whole
 object from one variable.
+
+A file that is not there contributes nothing, unless `optional: false` makes a missing base file fail the load. A
+profile's file is always optional. A file that is there and cannot be read or parsed fails the load.
 
 A source's tree is taken literally. A format with no nesting of its own expands dotted keys in its parser:
 
@@ -191,7 +206,8 @@ new FileConfigSource('./config/app.ini', text => expandKeys(ini.parse(text)))
 
 `YAMLConfigSource` reads every document of a file, split by `---`, as a layer of its own, in order: a later document
 wins over an earlier one, as a later source does, and `explain()` names it, `file:./config/app.yaml#2` for the
-second. An empty document adds nothing, and merge keys (`<<: *defaults`) are read.
+second. An empty document adds nothing, and merge keys (`<<: *defaults`) are read. A YAML warning, such as a tag nothing
+resolves, fails the load as an error does.
 
 Layers merge per key, later winning. An array is replaced whole, so a later source can shorten or clear a list. A
 key named `__proto__`, `constructor` or `prototype` is dropped and logged, never merged.
@@ -357,8 +373,10 @@ follows it; the environment is read then, and a change to it alone reloads nothi
 
 A reload is all or nothing. When the new tree fails validation the reload is rejected: the snapshot and every
 source's layers stay as they were, and nobody is notified. A source that fails to load keeps its last good layers.
-Either way the reason is logged, and `reload()` resolves with an outcome rather than rejecting. A reload whose tree
-equals the current snapshot, including one where only keys the schema drops changed, builds nothing and keeps the
+Either way the reason is logged, and `reload()` resolves with an outcome rather than rejecting. A refresh by
+`CONFIG_REFRESH_LABEL` rejects instead, when the reload is rejected or a source that is not `optional` fails.
+
+A reload whose tree equals the current snapshot, including one where only keys the schema drops changed, builds nothing and keeps the
 revision. One that changes something swaps in a snapshot that is new only along the paths that changed: every other
 subtree is the old one's, so `next.db === previous.db` says the `db` block did not change.
 
@@ -389,7 +407,11 @@ text: a config file that does not parse, where the parser says what it stopped a
 Schema, which its library writes; and what a dotenv loader throws, which the failed load carries.
 
 It also publishes on `node:diagnostics_channel`, costing nothing while nobody subscribes. `load` and `reload` are
-tracing channels; `change` is a plain one. The names are in `CONFIG_CHANNELS`.
+tracing channels; `change` is a plain one. The names are in `CONFIG_CHANNELS`. The channels are process-wide, so every
+message names the `store` that published it. By `asyncEnd`, the message of a load carries its `result` or its `error`, and
+that of a reload its `result`.
+
+An application logs the first load for you. After a `loadConfig()` of your own, call `logConfigLoaded(logger, store)`.
 
 ---
 

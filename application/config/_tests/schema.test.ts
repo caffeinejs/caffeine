@@ -93,10 +93,7 @@ describe('validateConfig', () => {
   })
 })
 
-/**
- * Configuration is where codecs run, because configuration is where values arrive as text. The same call serves
- * the root schema and every feature slice, so a feature gets them without asking for anything.
- */
+/** Configuration runs the codecs of its schema, because its values arrive as text. */
 describe('validateConfig codecs', () => {
   it('decodes a delimited list', () => {
     const schema = $t.Object({ tags: $t.List($t.String()) })

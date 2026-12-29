@@ -4,6 +4,7 @@ import { connect, createServer, type Socket } from 'node:net'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
+import { type Duration, Minute, Second } from '@caffeinejs/std/duration'
 import {
   Admin,
   Consumer,
@@ -39,6 +40,18 @@ export const SASL_USERS = {
   scram: { username: 'caffeinescram', password: 'caffeinescram-test-only' },
   restricted: { username: 'caffeinerestricted', password: 'caffeinerestricted-test-only' },
 } as const
+
+/** An unsigned token (`alg: none`) for the user `caffeineoauth`, issued a minute ago, expiring after `expiresIn`. */
+export function oauthToken(expiresIn: Duration): string {
+  const encode = (part: object): string => Buffer.from(JSON.stringify(part)).toString('base64url')
+  const now = Date.now()
+  const claims = {
+    sub: 'caffeineoauth',
+    iat: Math.floor((now - Minute) / Second),
+    exp: Math.floor((now + expiresIn) / Second),
+  }
+  return `${encode({ alg: 'none' })}.${encode(claims)}.`
+}
 
 /** True when a TCP connection to the broker opens within 2 s. */
 export function reachable(broker: string): Promise<boolean> {

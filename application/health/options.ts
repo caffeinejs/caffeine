@@ -4,8 +4,8 @@ import { Second } from '@caffeinejs/std/duration'
 import type { HealthRegistryOptions } from './registry.js'
 
 /**
- * Where `health()` from `@caffeinejs/http` publishes the budgets the application's `ApplicationHealth` evaluates
- * with. Nothing bound here, the service runs on {@link defaultHealthRegistryOptions}.
+ * The injection key of the budgets `ApplicationHealth` evaluates with. With nothing bound,
+ * {@link defaultHealthRegistryOptions} applies.
  */
 export const kHealthRegistryOptions = token<HealthRegistryOptions>(Symbol('caffeine.health.registry.options'))
 

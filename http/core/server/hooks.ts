@@ -3,10 +3,7 @@ import { runGuards, type CompiledGuard } from '@caffeinejs/application/framework
 import { httpGuardDenial, type Guard, type GuardTarget } from '../guards/guard.js'
 import type { HookBatch } from '../lifecycle/batch.js'
 import {
-  adopt,
   callbackEntry,
-  inside,
-  isThenable,
   REQUEST_HOOK_NAMES,
   type ErrorEntry,
   type HookEntry,
@@ -33,10 +30,7 @@ export interface StoreHooks {
   readonly onRequestEnd: readonly HookEntry<Context>[]
 }
 
-/**
- * Compiles one level once, the server's root or one scope at one path: per point, each batch's hooks in the order
- * written.
- */
+/** The hooks of one level, the server's root or one scope at one path, by request point. */
 export function compileLevel(batches: readonly HookBatch[]): StoreHooks {
   const hooks = empty()
 
@@ -50,11 +44,7 @@ export function compileLevel(batches: readonly HookBatch[]): StoreHooks {
 }
 
 /**
- * A route's hooks in the program's fixed order: the server's root level, each scope outermost first, the group's own
- * `onRequest`, the group's hooks, its controller's hook methods, the route's own, then what `onRoute` added, then what it
- * added at position `'last'`. What fills `ctx.vars`, then the guards, sit at `onBeforeValidation`, between the scopes and
- * the group's hooks. What `onRoute` added at `'first'` runs ahead of every other `onSend` entry. `trace` wraps each hook
- * and guard where it stands.
+ * A route's hooks in the program's fixed order, one array per point; `trace` wraps each hook and guard where it stands.
  */
 export function composeRouteHooks(input: {
   readonly root: StoreHooks
@@ -97,7 +87,7 @@ export function composeRouteHooks(input: {
   const guards = input.guards
   if (guards !== undefined && guards.length > 0) {
     const target = input.target
-    const chain = guards.map(guard => boundGuard(guard, target, trace))
+    const chain = trace === undefined ? guards : guards.map(guard => tracedGuard(guard, target, trace))
 
     hooks.onBeforeValidation.push(
       callbackEntry<Context>((ctx, done) =>
@@ -125,27 +115,19 @@ export function composeRouteHooks(input: {
   return hooks
 }
 
-// `guard`, called inside the request, and in `trace` when there is one: the chain, which knows no request, goes on after an
-// asynchronous one outside of it. Resolved as it runs, as the chain does: a guard of the request's scope has no instance
-// before.
-function boundGuard(
+// Resolved as it runs, as the chain does: a guard of the request's scope has no instance before.
+function tracedGuard(
   guard: CompiledGuard<Guard>,
   target: GuardTarget,
-  trace: RouteDefinition['trace'],
+  trace: NonNullable<RouteDefinition['trace']>,
 ): CompiledGuard<Guard> {
-  const call: HookRun = ctx =>
-    (guard.kind === 'instance' ? guard.instance : guard.provider.get()).guard({ kind: 'http', context: ctx, target })
-  const run = trace === undefined ? call : trace('guard', guard.name || ANONYMOUS, call)
+  const run = trace('guard', guard.name || ANONYMOUS, ctx =>
+    (guard.kind === 'instance' ? guard.instance : guard.provider.get()).guard({ kind: 'http', context: ctx, target }),
+  )
   return {
     kind: 'instance',
     name: guard.name,
-    instance: {
-      guard: input =>
-        inside(input.context, () => {
-          const result = run(input.context, undefined) as ReturnType<Guard['guard']>
-          return isThenable(result) ? adopt(result) : result
-        }),
-    },
+    instance: { guard: input => run(input.context) as ReturnType<Guard['guard']> },
   }
 }
 

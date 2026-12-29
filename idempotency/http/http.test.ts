@@ -224,7 +224,7 @@ function form(amount: string): FormData {
   return body
 }
 
-/** The reasons of the rejections nothing handled while `work` ran. Node ends the process on one by default. */
+/** The reasons of the rejections nothing handled while `work` ran. */
 async function unhandledDuring(work: () => unknown): Promise<unknown[]> {
   const unhandled: unknown[] = []
   const track = (reason: unknown) => void unhandled.push(reason)

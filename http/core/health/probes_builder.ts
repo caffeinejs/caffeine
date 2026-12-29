@@ -4,12 +4,8 @@ import type { RouteOptions } from '../routing/options.js'
 import { mergeHealthConfig, type HealthConfig, type HealthOptions, type HealthPaths } from './options.js'
 
 /**
- * Fluently builds what `healthProbes()` mounts: whether, where, and how the probes answer.
- *
- * What a fluent method sets is final. To let the environment redirect a setting, declare a block of
- * {@link HealthConfig} in the application's schema and hand its node to {@link config}.
- * The budgets the probes answer under are not configured here — they are the health feature's,
- * `.install(Health(...))`.
+ * Sets up what `healthProbes()` mounts: whether, where and how the probes answer. A fluent method wins over the same
+ * setting of {@link HealthProbesBuilder.config}.
  */
 export class HealthProbesBuilder {
   #k8s = false
@@ -18,26 +14,21 @@ export class HealthProbesBuilder {
   readonly #routeOptions: Partial<RouteOptions>[] = []
 
   /**
-   * Reads the probe settings from a node of the configuration tree, e.g. `config.app.health` — the same node
-   * `Health(h => h.config(...))` reads its budgets from. The node is read once, when the plugin is built. A
-   * fluent method called alongside this one wins over what the node carries.
+   * Reads the probe settings from a node of the configuration tree, e.g. `config.app.health`. `Health(...)` takes the
+   * same node.
    */
   config(config: Partial<HealthConfig>): this {
     this.#config = config
     return this
   }
 
-  /** Forces the probes on or off, overriding the Kubernetes auto-detection. */
+  /** Turns the probes on or off, whatever {@link HealthProbesBuilder.k8s} finds. */
   enabled(enabled: boolean = true): this {
     this.#values.enabled = enabled
     return this
   }
 
-  /**
-   * Opts into the Kubernetes auto-detection for the `enabled` default: on inside a pod
-   * (`KUBERNETES_SERVICE_HOST` present), off elsewhere. Registering the plugin at all already enables the
-   * probes by default — call this only to gate that default on the environment instead.
-   */
+  /** Mounts the probes only inside a Kubernetes pod, unless `enabled` is set. */
   k8s(): this {
     this.#k8s = true
     return this
@@ -61,16 +52,13 @@ export class HealthProbesBuilder {
     return this
   }
 
-  /**
-   * Sets route options on every probe, such as `{ telemetry: false }`, which `o11y()` of `@caffeinejs/o11y/http` reads.
-   * Calls merge as the inputs of a router's `config(...)` do.
-   */
+  /** Sets route options on every probe, such as `{ telemetry: false }`. Calls merge. */
   routeOptions(options: Partial<RouteOptions>): this {
     this.#routeOptions.push(options)
     return this
   }
 
-  /** Folds the fluent values and the configured block into {@link HealthOptions}. */
+  /** The settings, with the defaults filled in. */
   resolve(): HealthOptions {
     // Registering the plugin at all is the opt-in; `.k8s()` is what gates that default on the environment
     // instead. An explicit `enabled` — fluent or configured — always wins over both.
@@ -79,7 +67,7 @@ export class HealthProbesBuilder {
     return { ...mergeHealthConfig(this.#inputs(), { enabledDefault }), routeOptions: [...this.#routeOptions] }
   }
 
-  /** What a fluent method set, else what the configuration node carries. The budget keys are the feature's. */
+  /** The probe settings alone: what a fluent method set, else what the configuration node carries. */
   #inputs(): HealthConfig {
     return {
       enabled: this.#values.enabled ?? this.#config?.enabled,

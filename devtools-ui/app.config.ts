@@ -3,11 +3,7 @@ import type { InferConfig } from '@caffeinejs/application/config'
 import { EnvConfigSource } from '@caffeinejs/application/config/env'
 import { $t } from '@caffeinejs/application/schema'
 
-/**
- * Everything the UI reads from its environment, under `CAFFEINE_DEVTOOLS_`: `CAFFEINE_DEVTOOLS_TARGET__URL` is
- * `target.url`. With nothing set, it listens on `127.0.0.1:9091` and reads the devtools `DevTools()` serves by
- * default.
- */
+/** The settings of the UI, read from the `CAFFEINE_DEVTOOLS_` variables. */
 export const ConfigSchema = $t.Object({
   server: $t.Object({
     host: $t.String({ default: '127.0.0.1' }),
@@ -41,7 +37,7 @@ const conf = newConfiguration(ConfigSchema)
   .source(new EnvConfigSource({ prefix: 'CAFFEINE_DEVTOOLS_' }))
   .build()
 
-/** The configuration the application resolves at `bootstrap()`. Importing this module reads no environment. */
+/** The configuration the application resolves at `bootstrap()`. */
 export const configuration = conf.config
 
 /** The key the configuration the application started with is bound under. */

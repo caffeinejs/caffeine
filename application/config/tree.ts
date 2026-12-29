@@ -3,7 +3,7 @@ export function isForbiddenKey(key: string): boolean {
   return key === '__proto__' || key === 'constructor' || key === 'prototype'
 }
 
-/** Whether `value` is a plain object: an object literal, or an object with no prototype. Arrays are not. */
+/** Whether `value` is an object literal, or an object with no prototype. */
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== 'object') {
     return false
@@ -14,10 +14,7 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
   return prototype === Object.prototype || prototype === null
 }
 
-/**
- * Freezes `value` and everything beneath it. A subtree that is already frozen is taken to be frozen all the way
- * down and is not walked again.
- */
+/** Freezes `value` and everything beneath it, except beneath an object that is already frozen. */
 export function freezeDeep<T>(value: T): T {
   if (value === null || typeof value !== 'object' || Object.isFrozen(value)) {
     return value
@@ -30,10 +27,7 @@ export function freezeDeep<T>(value: T): T {
   return Object.freeze(value)
 }
 
-/**
- * Returns `value` frozen all the way down, with each plain object and array a frozen copy. One that is frozen already
- * is copied too: being frozen says nothing about what is beneath it. Any other object is frozen in place.
- */
+/** Returns `value` frozen all the way down, with each plain object and array a copy, frozen already or not. */
 export function freezeCopy<T>(value: T): T {
   if (value === null || typeof value !== 'object') {
     return value
@@ -54,10 +48,7 @@ export function freezeCopy<T>(value: T): T {
   return Object.freeze(copy) as T
 }
 
-/**
- * A path given dotted or already split. A dotted path is split as a flat source's key is, by {@link splitKey}, and
- * has no escape, so a key holding a dot needs the array form.
- */
+/** A path given dotted or already split; a key that holds a dot needs the array form. */
 export function toParts(path: string | readonly string[]): readonly string[] {
   if (typeof path !== 'string') {
     return path
@@ -98,7 +89,7 @@ export function isIndex(segment: string): boolean {
 
 const INDEX = /^(0|[1-9]\d*)$/
 
-/** The value at `parts` in `tree`, or `undefined`. Only own properties are read, so no path reaches a prototype. */
+/** The value at `parts` in `tree`, or `undefined`, through own properties only, so that no path reaches a prototype. */
 export function readPath(tree: unknown, parts: readonly string[]): unknown {
   let node = tree
 

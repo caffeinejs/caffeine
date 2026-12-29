@@ -44,11 +44,7 @@ class RecordingBackend implements DistLockBackend {
   }
 }
 
-/**
- * Holds every extension until the test answers it alone or opens the gate for all. Behind the open gate it answers as
- * the memory backend does, or, when `grant` is set, with a deadline `ttl` after the moment the call was made, whatever
- * the key's state.
- */
+/** Holds every extension until the test answers it alone or opens the gate for all. */
 class GatedBackend implements DistLockBackend {
   /** Extensions sent. */
   extensions = 0
@@ -61,10 +57,7 @@ class GatedBackend implements DistLockBackend {
   readonly #answers: Array<(granted: boolean) => void> = []
   readonly #inner = new MemoryLockBackend()
 
-  /**
-   * Answers the extension sent `nth`, from 1, and no other: with a deadline `ttl` after the moment the call was made, or
-   * as refused.
-   */
+  /** Answers the extension sent `nth`, from 1, and no other. */
   answer(nth: number, granted: boolean): void {
     this.#answers[nth - 1](granted)
   }
@@ -196,7 +189,7 @@ afterEach(async () => {
   close = undefined
 })
 
-/** Fakes the clock. `to(ms)` drives it to `ms` after `start`, then lets the promises that woke up run. */
+/** Fakes the clock: `to(ms)` drives it to `ms` after `start`, then lets the promises that woke up run. */
 function fakeClock(): { start: number; to: (ms: number) => Promise<void> } {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
   const start = Date.now()

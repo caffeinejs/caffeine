@@ -20,11 +20,8 @@ export interface ContentSecurityPolicyConfig {
   /** Starts from the default directives, which {@link directives} adds to and overrides. Defaults to `true`. */
   useDefaults?: boolean
   /**
-   * Each directive's value, its name written as on the wire (`script-src`) or in camelCase (`scriptSrc`, the spelling
-   * an environment variable folds to). A keyword is quoted, as on the wire: `"'self'"`. `[]` writes the directive
-   * alone, such as `upgrade-insecure-requests`; `null` drops a default one. `directives: null` on a route that
-   * overlays the plugin's policy keeps the plugin's directives. A nonce is never written here: name the directive in
-   * {@link nonceDirectives}, and each request gets its own.
+   * The sources of each directive, named `script-src` or `scriptSrc`, with keywords quoted: `"'self'"`. `[]` writes the
+   * directive alone, and `null` drops a default one.
    */
   directives?: Readonly<Record<string, readonly string[] | null>> | null
   /** Writes `Content-Security-Policy-Report-Only` instead: the browser reports what the policy refuses, and allows it. */
@@ -245,20 +242,12 @@ export function resolveContentSecurityPolicy(
   }
 }
 
-/**
- * helmet's default directives, dash-case, in its order: a fresh copy each call, to build a policy from with
- * `useDefaults: false`.
- */
+/** The default directives of `helmet()`, to build a policy from with `useDefaults: false`. */
 export function defaultCSPDirectives(): Record<string, string[]> {
   return Object.fromEntries(DEFAULT_DIRECTIVES.map(([name, sources]) => [name, [...sources]]))
 }
 
-/**
- * A route's policy over the plugin's: `over`'s members that are set win, and its directives overlay `base`'s directive
- * by directive, a key that names one of `base`'s replacing it under that name. A policy that sets `useDefaults: false`
- * starts from nothing, so it is taken as it is. Two keys of `over` naming one directive, or directives that are not an
- * object, are left as written for {@link resolveContentSecurityPolicy} to refuse.
- */
+/** A route's policy over the plugin's, directive by directive, unless it sets `useDefaults: false`. */
 export function mergeContentSecurityPolicy(
   base: ContentSecurityPolicyConfig,
   over: ContentSecurityPolicyConfig,

@@ -4,7 +4,7 @@ import { expectTypeOf } from 'vitest'
 import type { User } from './_testdata/entities.testkit.js'
 import { IDataSource, IRepository } from './index.js'
 
-/** What the package entry publishes. Only the types check it, so `npm run test:typecheck` is the test. */
+/** What the package entry publishes, checked by `npm run test:typecheck`. */
 
 // Each name is both the key and the type of its parameter.
 expectTypeOf(IRepository).toBeFunction()

@@ -24,14 +24,8 @@ export class FetchyBuilder {
   #timeout: Duration | undefined
 
   /**
-   * The URL every operation's path is appended to. A path of its own, as in `https://api.test/v1`, prefixes every
-   * operation, and an operation that adds no path, on a class that adds none, calls the URL as written: `/v1`, not
-   * `/v1/`. A trailing slash on `url`, or one right before its query or fragment, is dropped. One an operation writes is
-   * sent as written: `@GET('/users/')` calls `/v1/users/`, and `@GET('/')` under `@API('/users')` calls `/v1/users/`.
-   * So does a class path when its operation adds none: `@API('/users/')` with `@GET()` calls `/v1/users/`.
-   *
-   * Only the scheme, host, port and path of `url` are used. A query, a fragment and credentials in it are never sent: add
-   * a query parameter or an `authorization` header that every call needs with an interceptor.
+   * The URL every operation's path is appended to, after any path of its own. A query, a fragment or credentials in it
+   * are never sent.
    */
   baseURL(url: string): this {
     // The slash that ends the path, else one that ends the text: a slash inside the query stays.
@@ -55,8 +49,8 @@ export class FetchyBuilder {
   }
 
   /**
-   * Sets the converter every operation uses unless it or its class names its own. It replaces the default JSON
-   * converter, and with it a reviver set with `.reviver()`.
+   * Sets the converter of every operation that, with its class, names none. It replaces the default JSON converter, and
+   * with it a reviver set with `.reviver()`.
    */
   responseConverter(converter: ResponseConverter): this {
     this.#responseConverter = converter
@@ -65,46 +59,29 @@ export class FetchyBuilder {
 
   /**
    * Sets the reviver the default JSON converter hands to `JSON.parse`, such as one that turns ISO 8601 strings into
-   * `Date`s. Error bodies read into `ErrFetchyHTTP.body` go through it too, unless the operation or its class names its
-   * own response handler.
-   *
-   * It runs only where the default converter does: a converter set with `.responseConverter()` replaces it for every
-   * operation, in whichever order the two are called; `@UseResponseConverter()` on a class or an operation replaces
-   * it for the operations it covers, and `@RawResponse()` for its own. To combine a converter with a reviver, pass
-   * `new JSONResponseConverter({ reviver })`.
+   * `Date`s. An operation with another converter does not use it.
    */
   reviver(reviver: JSONReviver): this {
     this.#reviver = reviver
     return this
   }
 
-  /**
-   * Sets the {@link Authenticator} that answers 401 responses. It runs between the interceptors and the transport,
-   * wherever this call sits among the `addInterceptor()` calls.
-   */
+  /** Sets the {@link Authenticator} that answers 401 responses. */
   authenticator(authenticator: Authenticator): this {
     this.#authenticator = authenticator
     return this
   }
 
   /**
-   * Sets how long each call of every API client the built client creates may take, retries and their waits included.
-   *
-   * Unset, a call gets 10 seconds, so set one that suits the API, here or with `@Timeout()`, which beats it.
-   *
-   * At the deadline the call's signal aborts with a `DOMException` named `TimeoutError`, and the call rejects with it.
-   * A `Signal()` argument still applies, and whichever aborts first ends the call.
+   * Sets the timeout of each call that no `@Timeout()` covers, retries and their waits included, 10 seconds by default.
+   * A call it ends rejects with a `DOMException` named `TimeoutError`.
    */
   timeout(timeout: Duration): this {
     this.#timeout = timeout
     return this
   }
 
-  /**
-   * Builds the client.
-   *
-   * @throws {@link ErrFetchyInvalidTimeout} when the timeout is 0 or less, or more than about 24.8 days.
-   */
+  /** @throws {@link ErrFetchyInvalidTimeout} when the timeout is 0 or less, or more than about 24.8 days. */
   build(): Fetchy {
     return new Fetchy({
       baseURL: this.#baseURL,
