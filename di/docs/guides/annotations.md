@@ -335,6 +335,9 @@ A supplied instance is not advised when:
 - it is frozen, unless a `@Provides` method declares its class;
 - the call comes during start-up, before an async binding the aspect needs has resolved.
 
+Give each container its own object. One that two containers resolve can run the aspects of the other container, or
+none once that one is disposed.
+
 A pointcut you write with `$aop.pointcut` tests such an instance only when it lists the annotations it reads:
 `{ ...$aop.pointcut(isAudited), annotations: [Audited] }`.
 
