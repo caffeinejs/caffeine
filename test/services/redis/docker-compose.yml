@@ -10,7 +10,7 @@ services:
       timeout: 3s
       retries: 5
   valkey:
-    image: valkey/valkey:9.2.2-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
+    image: valkey/valkey:9.2.2-alpine@sha256:63acba13b60aa26caba528dd1db935fc635607daf043cd49f76162187059784c
     ports:
       - '127.0.0.1:${CAFFEINE_E2E_VALKEY_PORT:-${CAFFEINE_E2E_PORT_PREFIX:-}6380}:6379'
     healthcheck:
@@ -38,7 +38,7 @@ services:
       timeout: 3s
       retries: 10
   valkey-cluster:
-    image: valkey/valkey:9.2.2-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
+    image: valkey/valkey:9.2.2-alpine@sha256:63acba13b60aa26caba528dd1db935fc635607daf043cd49f76162187059784c
     command: >
       sh -c "valkey-server --port 6382 --cluster-enabled yes --cluster-announce-ip 127.0.0.1
       --cluster-announce-port ${CAFFEINE_E2E_VALKEY_CLUSTER_PORT:-${CAFFEINE_E2E_PORT_PREFIX:-}6382} --save '' --appendonly no &
