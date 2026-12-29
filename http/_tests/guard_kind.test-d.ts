@@ -4,9 +4,8 @@ import type { InjectionToken } from '@caffeinejs/di'
 import { UseGuards, type Guard, type GuardInput } from '../index.js'
 
 /**
- * One guard class serves several transports by implementing each one's guard interface, and the literal `kind`
- * on each transport's input is what keeps that honest. Nothing at run time checks a guard against the transport
- * it is attached to, so this file is what holds it: `npm run test:typecheck` is the test.
+ * One guard class serves several transports, told apart by the literal `kind` of each input; `npm run test:typecheck`
+ * is the test.
  */
 
 // Stands in for a second transport's guard types, declared the way a gRPC package would declare them.

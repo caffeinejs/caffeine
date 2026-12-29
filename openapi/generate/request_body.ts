@@ -26,14 +26,8 @@ const MULTIPART_PICKERS = new Set([
 const NAMED_FILE_PICKERS = new Set(['multipart:file', 'multipart:stream'])
 
 /**
- * Derives an operation's request body, or `undefined` when it has none.
- *
- * Two sources, in order: the authored `@Schema({ body })`, and — when there is no body schema but the handler
- * takes file pickers — a synthesized `multipart/form-data` schema built from the field names those pickers
- * ask for. The synthesis is the point: an upload route is fully described by `@Args([$multipart.file('file')])`.
- *
- * A body schema declaring `$t.File()` is the other way to write an upload, and the only one available to a
- * handler that takes no pickers: it is documented as `multipart/form-data` from the schema alone.
+ * Derives an operation's request body from the body schema and the pickers of its route, or `undefined` when it has
+ * none.
  */
 export function deriveRequestBody(
   route: Route,
@@ -76,11 +70,8 @@ export function deriveRequestBody(
 }
 
 /**
- * The media types a request body may arrive as: everything `@Consumes` declared, else multipart when file
- * pickers or a file body schema say so, else JSON.
- *
- * All of them, not just the first — `@Consumes('application/json', 'application/xml')` means the route really
- * does accept both, and documenting one silently narrows the published contract.
+ * The media types a request body may arrive as: those `@Consumes` declares, else multipart for a file upload, else
+ * JSON.
  */
 function requestMediaTypes(route: Route, multipart: boolean): string[] {
   const declared = route.accept.filter(value => value !== '')
@@ -91,14 +82,7 @@ function requestMediaTypes(route: Route, multipart: boolean): string[] {
   return [multipart ? 'multipart/form-data' : 'application/json']
 }
 
-/**
- * Builds the `multipart/form-data` schema from the file pickers a handler declares.
- *
- * `format: 'binary'` on a string is how OpenAPI spells a file upload, and it is what makes a consumer render
- * a file picker rather than a text box. An unnamed picker (`$multipart.files()`, `$multipart.formData()`) contributes
- * an open-ended object instead, because the handler reads whatever was sent and no field name is knowable. No file is
- * required: a picker yields `undefined` for one the client left out.
- */
+/** The `multipart/form-data` schema of the files a handler's pickers read, none of them required. */
 function multipartSchema(route: Route): SchemaObject {
   const properties: Record<string, SchemaObject> = {}
   let open = false

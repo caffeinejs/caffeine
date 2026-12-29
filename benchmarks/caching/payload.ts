@@ -1,4 +1,4 @@
-/** One fixed list of products, the same in every fixture: about 16 KB once serialized. */
+/** One product of the list every fixture serves. */
 export interface Product {
   id: number
   sku: string

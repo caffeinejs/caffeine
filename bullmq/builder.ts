@@ -51,9 +51,6 @@ const DEFAULT_DRAIN_TIMEOUT: Duration = 20 * Second
 /**
  * Configures one BullMQ instance: its connection, the queues it serves and how their jobs run. Options of BullMQ's own
  * keep BullMQ's names and units.
- *
- * A fluent method is the last word: the block {@link config} is handed fills in only what the fluent methods leave
- * unset.
  */
 export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
   readonly #name: string
@@ -96,12 +93,8 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * What every object of this instance without a connection of its own connects with. Required, from here or from
-   * {@link config}, also when every object has its own: BullMQ would otherwise connect to `127.0.0.1`.
-   *
-   * Pass BullMQ's connection options, a client, or the container key of one. A client stays yours to close, and BullMQ
-   * takes an ioredis one for a worker only with `maxRetriesPerRequest: null`. Write a connection string as `{ url }`,
-   * or as `{ connectionString }` for Postgres.
+   * What every object of this instance without a connection of its own connects with: BullMQ's connection options, a
+   * client, or the container key of one. A client stays yours to close.
    */
   connection(options: BullMQConnection, flags?: ConnectionFlags): this
   connection<T extends BullMQConnection>(key: InjectionToken<T>, flags?: ConnectionFlags): this
@@ -111,19 +104,15 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
-  /**
-   * BullMQ's key prefix, `bull` by default: one per environment keeps the queues of environments that share a Redis
-   * server apart. The Postgres backend ignores it: give each environment its own `schema` there.
-   */
+  /** BullMQ's key prefix, `bull` by default. Give each environment that shares a Redis server a prefix of its own. */
   prefix(prefix: string): this {
     this.#prefix = prefix
     return this
   }
 
   /**
-   * Traces and measures every queue, worker and flow producer of this instance: `otel()` from
-   * `@caffeinejs/bullmq/otel`, another BullMQ `Telemetry`, or the container key of one. A key is resolved when the
-   * container initializes, and the instance keeps what it resolves until it closes.
+   * Traces and measures every queue, worker and flow producer of this instance, with `otel()` from
+   * `@caffeinejs/bullmq/otel`, another BullMQ `Telemetry`, or the container key of one.
    */
   telemetry(telemetry: Telemetry): this
   telemetry<T extends Telemetry>(key: InjectionToken<T>): this
@@ -138,18 +127,15 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
-  /**
-   * Job options of every queue of this instance. A queue's own `defaultJobOptions` win key by key. BullMQ runs a job
-   * once unless `attempts` says otherwise.
-   */
+  /** Job options of every queue of this instance. A queue's own `defaultJobOptions` win key by key. */
   defaultJobOptions(options: DefaultJobOptions): this {
     this.#defaultJobOptions = options
     return this
   }
 
   /**
-   * Worker options of every worker of this instance. A worker's own options win key by key. A queue's own connection
-   * wins over the `connection` given here, so a worker stays on the server of its queue.
+   * Worker options of every worker of this instance. A worker's own options win key by key, and its queue's
+   * `connection` wins over the one given here.
    */
   defaultWorkerOptions(options: WorkerSettings): this {
     this.#defaultWorkerOptions = options
@@ -158,7 +144,7 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
 
   /**
    * The connection of this instance's `FlowProducer`, the instance's own when left out. It never uses a queue's: when a
-   * queue has a connection to another server, give the producer that one too, or its flows never reach the queue's worker.
+   * queue is on another server, give the producer that connection too.
    */
   flowProducer(options: ConnectionSettings): this {
     this.#flowProducer = options
@@ -166,12 +152,8 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Serves a contract's queue on this instance: `IQueue(...)`, `IQueueEvents(...)` and `IQueueEventsProducer(...)`
-   * become injectable, and the queue's processor and event classes run here. `settings.settings` reaches the queue's
-   * worker too, which schedules every run of a job scheduler but the first.
-   *
-   * The queue's `connection` is also that of its worker, its events and its events producer unless they name one, and
-   * never that of a flow producer.
+   * Serves a contract's queue on this instance: the queue becomes injectable with `IQueue(...)`, and its processor and
+   * event classes run here.
    */
   queue(queue: QueueRef, settings: QueueSettings = {}): this {
     const same = [...this.#queues.keys()].some(({ name }) => name === queue.name)
@@ -187,11 +169,8 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Processes a queue without a class: with one function per job, or with a file BullMQ runs in a process or a thread
-   * of its own.
-   *
-   * BullMQ runs a file by itself, so a file gets no schema check, no {@link around}, no {@link notRetryable} and no
-   * abort when the application stops.
+   * Processes a queue without a class: with one function per job, or with a file that BullMQ runs by itself. A file
+   * gets no schema check, no {@link around} and no {@link notRetryable}.
    */
   worker<S extends JobDefinitions>(queue: QueueRef<S>, handlers: JobHandlers<S>, options?: WorkerSettings): this
   worker(queue: QueueRef, file: string | URL, options?: WorkerSettings): this
@@ -208,8 +187,8 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Wraps every job of this instance, its schema check and error methods included: for logging, metrics or a context.
-   * Each call adds one, and the first is the outermost. A wrapper runs inside the job's scope.
+   * Adds a wrapper around every job that a class or a function runs, for logging, metrics or a context. The first one
+   * added is the outermost.
    *
    * @example
    * ```ts
@@ -228,8 +207,8 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * `false` starts no worker in this process, such as an API that only adds jobs. `@QueueEventsHandler` classes still
-   * listen. Default `true`.
+   * `false` starts no worker in this process, such as an API that only adds jobs; the default is `true`.
+   * `@QueueEventsHandler` classes still listen.
    */
   workers(enabled: boolean): this {
     this.#workers = enabled
@@ -237,9 +216,8 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * How long stopping waits for running jobs before it aborts them, which puts them back in their queue. Default
-   * `20 * Second`. Jobs are aborted sooner when the application's `shutdownTimeout` leaves less, keeping 2 seconds to
-   * put them back.
+   * How long stopping waits for running jobs before it aborts them, `20 * Second` by default. The application's
+   * `shutdownTimeout` can make the wait shorter.
    */
   drainTimeout(timeout: Duration): this {
     this.#drainTimeout = timeout
@@ -247,13 +225,8 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Adds this instance to the application's readiness check: its workers, and the queues, flow producer and queue events
-   * producers it has opened. Off by default. Queue events are not checked: a blocking read holds their connection.
-   *
-   * Readiness only, never liveness: restarting the process does not bring the store back.
-   *
-   * The flow producer's check reads `<prefix>::meta`, a key outside every queue. Pass `{ flowProducer: false }` when
-   * the store's access rules deny it.
+   * Adds this instance to the application's readiness check. Pass `{ flowProducer: false }` when the store's access
+   * rules deny `<prefix>::meta`, the key the flow producer's check reads.
    */
   health(check: boolean | { flowProducer?: boolean } = true): this {
     this.#health = check === false ? false : { flowProducer: check === true || check.flowProducer !== false }
@@ -261,9 +234,8 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * The logger this instance writes its own records to, or `false` to write none. A given logger is used as it is.
-   *
-   * Left unset, it is the application logger's child named `bullmq`, or `bullmq:<name>` for a named instance.
+   * The logger this instance writes to, or `false` to write nothing. Left unset, it is the application logger's child
+   * named `bullmq`, or `bullmq:<name>` for a named instance.
    */
   logger(logger: Logger | false): this {
     this.#logger = logger

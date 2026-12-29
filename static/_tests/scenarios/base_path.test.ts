@@ -8,13 +8,6 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { staticFiles } from '../../index.js'
 import { expectNotFoundJSON, fixtures, isolated, NAVIGATION } from './_headers.js'
 
-/**
- * File mounts in an application served under a base path.
- *
- * The server takes the base off a request's URL before routing, so a mount registers its files without the base
- * and every route answers under it and without it.
- */
-
 describe('a file mount under a base path', () => {
   let app: WebApplication<never, never, unknown, NodeAdapter>
 

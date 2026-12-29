@@ -45,12 +45,7 @@ function warnTo(logged: Array<Record<string, unknown>>): Logger {
 // What the framework adds to every problem it sends. The values are pinned where they are what a test is about.
 const STAMPED = { correlation_id: expect.any(String), timestamp: expect.any(String) }
 
-/**
- * The `csrf()` plugin on a server: what it refuses, what it lets through, and what leaves a route out of it.
- *
- * The header sets are what a browser sends, so a vector that fails here would fail for a real page. `app.request`
- * arrives at `localhost`, which is what a same-origin `Origin` names.
- */
+/** The `csrf()` plugin on a server: what it refuses, what it lets through, and what leaves a route out of it. */
 
 /** `fetch()` from a page this application served: what every browser since 2023 sends. */
 const SAME_ORIGIN: Record<string, string> = {

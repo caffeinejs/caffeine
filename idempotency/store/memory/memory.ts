@@ -19,10 +19,8 @@ interface Entry {
 }
 
 /**
- * An {@link IdempotencyStore} that keeps records in the memory of one process.
- *
- * Use it for development and tests: records are not shared between processes and are lost on restart. It never
- * shrinks on its own: an entry is only replaced by a later `acquire` of its key or removed by `release`, never swept.
+ * Keeps records in the memory of one process, for development and tests. They are lost on restart, and an expired one
+ * stays until its key is claimed again.
  */
 export class MemoryIdempotencyStore implements IdempotencyStore {
   readonly #entries = new Map<string, Entry>()

@@ -4,23 +4,9 @@ import { createWebApplication } from '../application.js'
 import { Controller, Get, type HTTPPlugin, type ActionResult, type WebApplication, Router } from '../index.js'
 import { adapter } from '../platform/adapter.testkit.js'
 
-/**
- * What a group's prefix and a route at `/` compose to.
- *
- * Load-bearing for every prefixed application, and it was asserted only in prose until this file: the
- * documentation claimed `new Router('/app')` with a route at `/` produced `/app/` and therefore did not answer
- * `GET /app`. It produces `/app`, the group's own path, and the server answers it at `/app/` too: a trailing slash
- * never makes another route.
- *
- * A wildcard answers what follows its parent, never the parent itself: `/dash/*` does not answer `/dash`.
- */
+/** What a group's prefix and a route at `/` compose to. */
 
-/**
- * Collects every URL the application registers, from a plugin's `onRoute` hook.
- *
- * A plugin rather than `app.instance`: the instance is not reachable until `bootstrap()` — by which point the
- * routes have already gone past.
- */
+/** Collects every URL the application registers, from a plugin's `onRoute` hook. */
 function collectURLs(urls: string[]): HTTPPlugin {
   return ({ server }) => {
     server.onRoute(r => void urls.push(r.url))

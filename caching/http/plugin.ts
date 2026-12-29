@@ -18,31 +18,10 @@ import type { HTTPCacheStore } from './store.js'
 export type HTTPCachingConfigurer<C = unknown> = HTTPPluginConfigurer<HTTPCachingOptionsBuilder, C>
 
 /**
- * HTTP response caching, as a plugin: `.use(HTTPCaching())`.
+ * Caches the responses of the routes that declare `@CacheControl`, and evicts by tag after those that declare
+ * `@CacheInvalidate`. Install it once over each route, on the application or on a route group.
  *
- * Takes an options object or a builder callback. Neither binds anything into the container — `store`,
- * `etagGenerator`, `observer` and `lock` are resolved once as the plugin registers, from the option given. An omitted
- * `etagGenerator` is an internal SHA-1 hash. `store` has no default: installing without one throws
- * {@link ErrConfiguration}, and so does any of the four given as a token that resolves to nothing.
- *
- * An `observer` that throws is caught; its first throw from each method is logged on the application logger. A
- * store that rejects never fails a request: the cache goes on without it, tells `observer.onError`, and logs the
- * failure itself when the observer does not listen for it. A store that never answers is given up on after
- * `storeTimeout`, two seconds unless set.
- *
- * Concurrent misses for one key run the handler once: the first request leads, the others wait, up to
- * `lockTimeout`, for what it stores. The wait is in this process alone, unless `lock` is given: then the misses that
- * overlap one run on any replica sharing the store are answered by it.
- *
- * Being a plain plugin rather than a feature, it installs per scope — a server, or one route group with
- * `router.use(...)` / `@Use(...)` — each with its own settings. Register it once where it covers the routes that
- * declare caching: two over one route both run, each with its own store.
- *
- * Per-route behavior is the `@CacheControl` / `@CacheInvalidate` decorators or the `cache` /
- * `cacheInvalidate` route options, set with `.config(...)`. Wherever it is installed, its hooks run after every
- * hook of the server, its routers and the route's guards, so a request the authentication gate or a guard refuses is
- * never served from the store. The store is read once the request's body is, before the request is validated. A payload an earlier `onSend` hook turned into a stream is stored too, and gets no
- * generated `ETag`.
+ * @throws ErrConfiguration at start-up without a `store`, for a token bound to nothing, or for a setting out of range.
  */
 export function HTTPCaching<C = unknown>(options?: HTTPCachingOptions | HTTPCachingConfigurer<C>): HTTPPlugin<C> {
   return context => {
@@ -215,16 +194,8 @@ function resolveETagGenerator(
 }
 
 /**
- * Attaches the cache read/store and eviction hooks to the routes that declared `@CacheControl` /
- * `@CacheInvalidate`.
- *
- * Per-route work happens in the server's `onRoute` hook. A route that declared neither gets no hook of the cache and
- * pays nothing.
- *
- * The hooks land behind the ones the server already runs, `@UseGuards` included, so a guard runs on a cache hit as
- * well as on a miss.
- *
- * Register it once where it covers the routes that declare caching: two over one route both run.
+ * The plugin `HTTPCaching` installs, with its dependencies given. Register it once over each route that declares
+ * caching: two over one route both run.
  */
 export function cachePlugin(deps: CacheDeps): HTTPPlugin {
   return context => {

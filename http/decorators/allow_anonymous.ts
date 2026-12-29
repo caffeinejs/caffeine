@@ -2,11 +2,8 @@ import { defineClassOrMemberDecorator } from './_decorator_util.js'
 import { configureRoute, configureRouteGroup } from './registrar/registrar.js'
 
 /**
- * Declares a route, or every route of a controller, public.
- *
- * On a controller it opens the methods that declare nothing themselves. A method carrying `@Authorize` or `@Roles`
- * of its own stays protected, by that declaration and by whatever a level above the controller required. On a
- * method it opens that method whatever the controller declared.
+ * Opens a route to anyone, whatever its controller requires. On a controller, it opens the methods that carry no
+ * `@Authorize` or `@Roles` of their own.
  */
 export function AllowAnonymous() {
   return defineClassOrMemberDecorator(

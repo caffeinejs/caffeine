@@ -3,17 +3,15 @@ import type { MethodBuilder, SpecBuilder } from './registrar/builders.js'
 import { configureClass, configureMethod } from './registrar/registrar.js'
 
 /**
- * Builds a decorator usable at class, method, or field level, which applies `configure` to the class or
- * the operation it sits on. Shared by fetchy's decorators and optional modules.
- *
- * The first parameter is `unknown` because the three positions disagree about it: a class decorator is
- * handed the constructor, a method decorator the function, and a field decorator `undefined`. Naming it
- * `Function` is what made every decorator built on this one fail `TS1240` on a field-declared operation.
+ * Builds a decorator for a class, an instance method or an instance field, which applies `configure` to what it sits
+ * on.
  */
 export function classOrMember(
   decoratorName: string,
   configure: (spec: SpecBuilder) => void,
 ): (
+  // `unknown`: a class decorator gets the constructor, a method decorator the function and a field decorator
+  // `undefined`, which `Function` would refuse.
   target: unknown,
   context: ClassDecoratorContext | ClassMethodDecoratorContext | ClassFieldDecoratorContext,
 ) => void {

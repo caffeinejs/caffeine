@@ -3,9 +3,8 @@ import type { Logger } from '@caffeinejs/application/logger'
 import type { KafkaClients, ResolvedKafkaConfig } from './config.js'
 
 /**
- * Internal runtime seam bound per instance. It carries everything the DI-managed
- * beans (`KafkaProducer`, `KafkaListenerContainer`) need: the instance name (to correlate handlers), the resolved
- * config, and the client factory (real platformatic clients in production, fakes in tests).
+ * What the producer and the container of one instance need: its name, its resolved settings, its clients and its
+ * logger.
  */
 export interface KafkaRuntime {
   name: string

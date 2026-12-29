@@ -18,11 +18,6 @@ const list = events
   })
   .handler((ctx, { tool }) => tool.list(ctx.req.query().after, ctx.req.query().limit))
 
-/**
- * What the container did since the tool attached to its hooks.
- *
- * - `GET /events`: the events, oldest first; `?after=<seq>` those after one, `?limit=<n>` the last `n`
- */
 export function eventsRouter(tool: EventsTool) {
   return toolRoutes(tool, list)
 }

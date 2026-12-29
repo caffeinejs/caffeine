@@ -3,14 +3,8 @@ import { errMessage } from '@caffeinejs/std/err'
 import { ErrCaffeineWebApplication } from '../../error/common.js'
 
 /**
- * ErrAuthSchemeNotFound is thrown when a scheme name does not resolve to a registered handler.
- *
- * Raised at start-up where the reference is known ahead of time — a route's `schemes`, a configured
- * default — and at request time for the ones that are not, such as the scheme a Forward selector picks.
- *
- * Never silent. A scheme name that resolves to nothing authenticates nobody, so treating it as "no
- * credential presented" turns a typo into a route that rejects every caller with no indication of why,
- * or — where the route's policy does not require an identity — into one that admits them unauthenticated.
+ * Thrown when a scheme name does not resolve to a registered handler: at start-up for a name a route or a default uses,
+ * and on the request for one chosen there.
  */
 export class ErrAuthSchemeNotFound extends ErrCaffeineWebApplication {
   // `registered` is tolerated as absent rather than required: this constructor runs while reporting
@@ -35,10 +29,7 @@ export class ErrAuthSchemeNotFound extends ErrCaffeineWebApplication {
 }
 
 /**
- * ErrAuthSessionStoreUnavailable is reported when a cookie scheme cannot read a session from its session store.
- *
- * Whether the session still stands is unknown, so the request is neither let in nor signed out: its authentication
- * fails, and an OAuth strategy's `revoke` or `signOut` throws it rather than reporting a sign-out that did not happen.
+ * Reported when a cookie scheme cannot read a session from its session store, so the request is not authenticated.
  * `cause` is the store's own error.
  */
 export class ErrAuthSessionStoreUnavailable extends ErrCaffeineWebApplication {
@@ -54,12 +45,7 @@ export class ErrAuthSessionStoreUnavailable extends ErrCaffeineWebApplication {
   }
 }
 
-/**
- * ErrAuthConfiguration is thrown when the authentication builder cannot produce a usable configuration.
- *
- * Start-up only: missing defaults, contradictory registrations, a feature whose prerequisite was never
- * registered. Distinct from {@link ErrAuthSchemeNotFound}, which is specifically an unresolvable name.
- */
+/** Thrown when the authentication settings, or what the application supplies to a scheme, cannot work. */
 export class ErrAuthConfiguration extends ErrCaffeineWebApplication {
   constructor(message: string) {
     super(message, 'ERR_AUTH_CONFIGURATION')
@@ -67,14 +53,7 @@ export class ErrAuthConfiguration extends ErrCaffeineWebApplication {
   }
 }
 
-/**
- * ErrAuthenticationRequired is thrown at start-up when routes are protected but authentication is not
- * configured.
- *
- * Authorization is folded into the authentication hook, and configuring authentication is what binds the
- * scheme provider the hook runs. Without it a protected route would reject every caller with no scheme to
- * fault, so the application does not start.
- */
+/** Thrown at start-up when a route is protected and `Authentication(...)` is not installed. */
 export class ErrAuthenticationRequired extends ErrCaffeineWebApplication {
   constructor() {
     super(
@@ -91,8 +70,8 @@ export class ErrAuthenticationRequired extends ErrCaffeineWebApplication {
 }
 
 /**
- * ErrAuthenticationCookies is thrown at start-up when a gate installs on a server whose cookies are off while a scheme
- * keeps its session in a cookie: every request carrying one would fail on reading it.
+ * Thrown at start-up when a gate registers on a server whose cookies are off while a scheme keeps its session in a
+ * cookie.
  */
 export class ErrAuthenticationCookies extends ErrCaffeineWebApplication {
   constructor(scheme: string) {
@@ -111,14 +90,8 @@ export class ErrAuthenticationCookies extends ErrCaffeineWebApplication {
 }
 
 /**
- * ErrAuthenticationGateRequired is thrown at start-up when a route requires authentication and no authentication
- * gate covers it.
- *
- * Installing `Authentication(...)` binds what a gate runs on, but only a gate authenticates a request: one
- * registered with `.use(authentication())` covers every route of the application's own server, one registered on
- * a listener with `l.use(authentication())` covers every route of that listener, and one registered on a router
- * covers that router's routes. Served with none, a protected route would answer anyone, so the application does not
- * start.
+ * Thrown at start-up when a route requires authentication and no gate covers it. Installing `Authentication(...)` is
+ * not enough: register a gate with `.use(authentication())`.
  */
 export class ErrAuthenticationGateRequired extends ErrCaffeineWebApplication {
   constructor(routes: readonly string[], ...solutions: string[]) {

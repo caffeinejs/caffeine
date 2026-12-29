@@ -22,31 +22,10 @@ import {
 } from '../redis/entry.js'
 
 /**
- * An {@link HTTPCacheStore} on one Redis or Valkey server, through Bun's own client.
+ * Keeps the HTTP cache on one Redis or Valkey server through Bun's client, connected and closed by the caller. Build it
+ * with `{ enableOfflineQueue: false, maxRetries: 2 ** 31 - 1 }`, or calls can keep failing after an outage.
  *
- * The client is the caller's, a `RedisClient` from `bun`, which reaches one server and not a cluster. It is expected
- * connected, and this store never connects, closes, or reconnects it. It takes no signal: a call that is aborted sends
- * no further command, and one already handed to the client runs to completion.
- *
- * Construct the client with `{ enableOfflineQueue: false, maxRetries: 2 ** 31 - 1 }`. By default it queues commands
- * while the server is away, so a call waits instead of rejecting, and it stops reconnecting after 20 attempts, about
- * half a minute: from then on every call rejects, even once the server is back, until something calls the client's
- * `connect()`.
- *
- * An entry is one string, its payload stored as the bytes it was given. A tag is a marker: an entry records the one
- * each of its tags had when its versions were read, and reads as absent once one of them has changed.
- * `evictByTag` is one `SET` per tag, whatever the tags cover; the entry itself goes when it is next overwritten
- * or expires. No command names more than one key, and nothing walks the keyspace.
- *
- * One marker stays on the server for each tag, for good unless `tagTtl` is set. A marker that is gone — lapsed past
- * `tagTtl`, or dropped under an `allkeys-*` eviction policy — counts as changed, and hides every entry under its tag.
- * A `put` writes one for a tag that had none when its version was read. When another `put` wrote one first it records
- * that one; when an eviction did, it stores nothing. An eviction in between is missed only when its marker is gone again
- * by then.
- *
- * It reads and evicts what a `RedisHTTPCacheStore` with the same `prefix` wrote, and the other way around.
- *
- * @throws ErrRedisCache When `prefix` holds a brace, or `tagTtl` is not a non-negative duration.
+ * @throws ErrRedisCache when `prefix` holds a brace, or `tagTtl` is not a non-negative duration.
  */
 export class BunRedisHTTPCacheStore implements HTTPCacheStore {
   readonly #client: RedisClient

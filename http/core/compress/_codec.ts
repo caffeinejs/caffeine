@@ -51,10 +51,7 @@ type Callback = (err: Error | null, result: Buffer) => void
 /** A zlib coder: a Node transform that also flushes. */
 type Coder = Transform & Zlib
 
-/**
- * `bytes` in `coding`: on the calling thread up to 16 KiB at a level fast enough for it, which takes tens of
- * microseconds; on the libuv threadpool above it, or at a slower level, where Brotli's 11 takes milliseconds.
- */
+/** `bytes` in `coding`, coded on the calling thread when they are few and the level is a fast one. */
 export function compressBytes(
   coding: ContentCoding,
   bytes: Uint8Array,
@@ -81,11 +78,7 @@ export function compressBytes(
   }
 }
 
-/**
- * `body` compressed in `coding` as it is read. With `feed`, each chunk is flushed once written, so what the
- * application sent reaches the client without waiting for the coder's window to fill: a feed of records stays a feed.
- * Without it the coder flushes when it chooses, which codes a body of known length smaller and sooner.
- */
+/** `body` compressed in `coding` as it is read; `feed` flushes every chunk, so a feed of records stays a feed. */
 export function compressStream(
   coding: ContentCoding,
   body: ReadableStream<Uint8Array>,
@@ -108,12 +101,7 @@ export function compressStream(
   }
 }
 
-/**
- * `bytes` decoded from `coding`, at most `limit` of them: on the calling thread up to 16 KiB of coded bytes, on the
- * libuv threadpool above it.
- *
- * Rejects with a 413 past `limit`, and with a 400 for bytes that are not `coding`'s.
- */
+/** `bytes` decoded from `coding`: a 413 past `limit`, and a 400 for bytes that are not `coding`'s. */
 export function decompressBytes(coding: ContentCoding, bytes: Uint8Array, limit: ByteSize): Promise<Uint8Array> {
   // An empty body is empty in any coding: a client that codes every request codes an empty one too.
   if (bytes.byteLength === 0) {
@@ -176,11 +164,7 @@ function decompressSync(coding: ContentCoding, bytes: Uint8Array, limit: ByteSiz
   }
 }
 
-/**
- * Whether the coder used all of the input that is content. gunzip stops at a zero byte after a member, the padding
- * some writers add, and leaves the rest unread: that is padding only when every byte of it is zero. `lastNonZero`
- * gives the offset of the input's last byte that is not zero, `-1` when there is none.
- */
+/** Whether the coder used all of the input that is content: zero bytes after a gzip member are padding. */
 function consumed(coding: ContentCoding, used: number, received: number, lastNonZero: () => number): boolean {
   return used === received || (coding === 'gzip' && lastNonZero() < used)
 }
@@ -215,13 +199,7 @@ function decodeFailure(err: unknown, coding: ContentCoding, limit: ByteSize): Er
   return (err as { code?: unknown }).code === 'ERR_BUFFER_TOO_LARGE' ? contentTooLarge(limit) : invalid(coding)
 }
 
-/**
- * `body` decoded from `coding` as it is read. The coder runs only as far as the reader pulls, so a few bytes that
- * inflate to gigabytes are never inflated past what the reader's limit lets through.
- *
- * Errors with a 400 for bytes that are not `coding`'s; what `body` fails with, such as the limit's 413 or a client
- * gone, stands. An empty body is empty.
- */
+/** `body` decoded from `coding` only as far as it is read, failing with a 400 for bytes that are not `coding`'s. */
 export function decompressStream(coding: ContentCoding, body: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
   const decoder = (() => {
     switch (coding) {

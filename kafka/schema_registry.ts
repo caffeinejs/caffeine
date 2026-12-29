@@ -16,7 +16,7 @@ const PREFIX_LENGTH = 5
 // The registry's own code for a schema id it does not hold.
 const SCHEMA_NOT_FOUND = 40403
 
-/** How an instance reads and writes values through a schema registry. Keys and headers never go through it. */
+/** How an instance reads and writes values through a schema registry, which keys and headers never go through. */
 export interface RegistrySerde {
   readonly serializer: NonNullable<KafkaSerializers['value']>
   readonly deserializer: NonNullable<KafkaDeserializers['value']>

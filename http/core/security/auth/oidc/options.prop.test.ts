@@ -14,13 +14,7 @@ const SCHEME = 'OIDC'
 
 const BASE = 'https://app.example.com'
 
-/**
- * Path-shaped strings drawn from the characters that actually decide the outcome —
- * separators, control characters the URL parser strips, and ordinary path bytes.
- *
- * An unconstrained `fc.string()` is useless here: almost nothing it generates starts with
- * `/`, so the precondition rejects it and the interesting region is never reached.
- */
+/** Strings of separators, control characters and path bytes. */
 const pathish = fc
   .array(
     fc.constantFrom('/', '\\', '\t', '\n', '\r', ' ', '.', ':', '?', '#', '%', '@', 'a', 'e', 'v', 'i', 'l', '1'),

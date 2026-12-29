@@ -25,11 +25,10 @@ declare module '@caffeinejs/http' {
 }
 
 /**
- * The front end `vite()` serves, for a page a handler renders: call it on each request.
+ * The front end `vite()` serves, for the page a handler renders: call it on each request. `S`, the type of the module
+ * `caffeine({ server })` names, is not checked.
  *
- * `S` is the type of the module `caffeine({ server })` names, such as `typeof ServerEntry`. It is not checked.
- *
- * @throws ErrConfiguration when `vite()` is not installed on the server
+ * @throws ErrConfiguration when `vite()` is not installed on the server.
  */
 export async function frontEnd<S = unknown>(
   ctx: IContext<object, object, object, object, object, unknown>,

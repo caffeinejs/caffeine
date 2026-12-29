@@ -21,12 +21,9 @@ function drop(): void {
   // Nothing to do: see detached.
 }
 
-/**
- * Calls a callback the application gave to release a value nobody holds, such as `discard`. What it throws, or a
- * promise it returns rejects with, is dropped: no caller is left to report to, and rethrown as uncaught it would stop
- * the process over a cleanup.
- */
+/** Calls a callback that releases a value nobody holds, such as `discard`, and drops what it throws or rejects with. */
 export function detached<V>(callback: (value: V) => unknown, value: V): void {
+  // Never rethrown as uncaught, as a listener's error is: that would stop the process over a cleanup.
   try {
     const returned = callback(value)
     if (isThenable(returned)) {
@@ -37,15 +34,13 @@ export function detached<V>(callback: (value: V) => unknown, value: V): void {
   }
 }
 
-/**
- * Synchronous, typed events. Listener arrays are replaced on every `on` and removal, never mutated, so `emit`
- * iterates a stable array without copying it.
- */
+/** Synchronous, typed events. */
 export class Emitter<Events extends object> {
   #listeners: { [K in keyof Events]?: readonly Listener<Events[K]>[] } = {}
   #size = 0
 
   on<K extends keyof Events>(type: K, listener: Listener<Events[K]>): () => void {
+    // Replaced, never mutated, so `emit` iterates a stable array without copying it.
     this.#listeners[type] = [...(this.#listeners[type] ?? []), listener]
     this.#size++
 

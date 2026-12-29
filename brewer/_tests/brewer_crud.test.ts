@@ -5,10 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { brewer } from '../index.js'
 
-/**
- * One resource driven through its whole life, a verb at each step, over a socket and in process alike: what a
- * test runs in process has to be what production sends over the wire.
- */
+/** One resource driven through its whole life, a verb at each step, over a socket and in process alike. */
 
 const itemSchema = $t.Object({ id: $t.Integer(), name: $t.String(), tags: $t.Array($t.String()) })
 const problemSchema = $t.Object({ detail: $t.String() })

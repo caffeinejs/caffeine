@@ -6,11 +6,7 @@ import { createWebApplication } from '../application.js'
 import { type IContext } from '../index.js'
 import { adapter } from '../platform/adapter.testkit.js'
 
-/**
- * What `.basePath(...)` accepts, and what a handler reads back. Nothing at run time fails when a callback stops
- * seeing the application's configuration type, or starts accepting what is not a path, so
- * `npm run test:typecheck` is the test.
- */
+/** What `.basePath(...)` accepts and what a handler reads back; `npm run test:typecheck` is the test. */
 
 const schema = $t.Object({
   app: $t.Object({ basePath: $t.String({ default: '/api' }), port: $t.Number({ default: 0 }) }, { default: {} }),

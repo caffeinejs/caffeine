@@ -13,7 +13,7 @@ import type { OpenAPIOptions } from '../options.js'
 import type { HeaderObject, MediaTypeObject, ResponseObject, SchemaObject } from '../spec/spec.js'
 import type { ComponentRegistry } from './components.js'
 
-/** What a range is called, used when nobody wrote a description. A numeric status takes its reason phrase. */
+/** What a range of statuses is called, for one nobody described. */
 const RANGES: Record<string, string> = {
   '1XX': 'Informational',
   '2XX': 'Success',
@@ -22,22 +22,7 @@ const RANGES: Record<string, string> = {
   '5XX': 'Server Error',
 }
 
-/**
- * Derives an operation's responses.
- *
- * `@Schema({ response })` is the source of truth for which statuses a route answers and what each returns.
- * That is deliberate and it is the whole rule: error *classes* are never consulted. `@CatchWith` says which
- * handler renders a failure, not which statuses the route emits, and a route that answers 404 says so in its
- * schema — where the declaration also drives the response's serialization, so it earns its keep twice.
- *
- * Two additions come from route metadata that is unambiguous rather than from a schema, and both are opt-out:
- * the validation failure the error handler answers whenever a request slot has a schema, one status for the body
- * and another for the parameters, and the 401/403 pair on a route
- * the authorization pipeline protects. Anything declared explicitly always wins over an inferred entry.
- *
- * A route whose entries are all response objects is assumed no success response; an error status listing every format
- * the error handler serves, without schemas, is documented as the problem it sends.
- */
+/** Derives an operation's responses from what its route declares, and adds those `options.infer` asks for. */
 export function deriveResponses(
   route: Route,
   options: OpenAPIOptions,
@@ -246,13 +231,7 @@ function applyDetail(
   }
 }
 
-/**
- * The media types a response body is served as.
- *
- * An error response does not inherit the success types: a route producing `text/csv` still reports failures
- * as JSON — the error handler renders a body, not the resource — so carrying the success type onto a 4xx
- * would describe a CSV error document that never exists.
- */
+/** The media types of a response body: the route's own for a success, and JSON for any other status. */
 function contentTypesFor(status: string, successStatus: string, successTypes: string[]): string[] {
   if (status === successStatus || status.startsWith('2')) {
     return successTypes
@@ -261,12 +240,7 @@ function contentTypesFor(status: string, successStatus: string, successTypes: st
   return ['application/json']
 }
 
-/**
- * The media types a route produces: everything `@Produces` declared, else JSON.
- *
- * `Route.contentType` is a single value today, so this is a list of one until the router carries more — but
- * the response shape is built from a list so that adding it later is not a rewrite.
- */
+/** The media types a route produces: the one `@Produces` declares, else JSON. */
 function responseMediaTypes(route: Route): string[] {
   return route.contentType !== '' ? [route.contentType] : ['application/json']
 }
@@ -275,13 +249,7 @@ function emptyContent(types: string[]): Record<string, Record<string, never>> {
   return Object.fromEntries(types.map(type => [type, {}]))
 }
 
-/**
- * Response headers the route already declares through `@Header`.
- *
- * The router has carried these all along and the document dropped them, so a route that promises a
- * `cache-control` or an `x-request-id` documented nothing about it. The value is not published — a header's
- * value is a runtime detail — only that the response carries it.
- */
+/** The response headers a route declares with `@Header`, without their values. */
 function deriveHeaders(route: Route): Record<string, HeaderObject> | undefined {
   if (route.header === undefined || route.header.size === 0) {
     return undefined

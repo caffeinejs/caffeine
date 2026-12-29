@@ -20,13 +20,6 @@ const security = routes
   .schema({ response: { 200: SecuritySchema } })
   .handler((_, { tool }) => tool.security())
 
-/**
- * Every route of every server, the routes plugins registered included, and what each one declares: its schemes, its
- * roles and policies, its guards and its cross-origin exemption.
- *
- * - `GET /routes`: every server's routes; `?server=<name>` one server's, `?server=` the application's own
- * - `GET /routes/security`: the schemes, and the fallback and default policies
- */
 export function routesRouter(tool: RoutesTool) {
   return toolRoutes(tool, list, security)
 }

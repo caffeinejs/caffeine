@@ -4,16 +4,10 @@ import type { BootstrapKit } from './feature.js'
 import { isTestEnvironment } from './shutdown/shutdown_options.js'
 
 /**
- * What `.banner(...)` takes: `false` for none, the text itself, or a function building it from the application's
- * {@link BootstrapKit}. Left unset, the banner is the default one, which names the Caffeine and Node.js versions. It is
- * printed only when stdout is a terminal and no test runner is running (`NODE_ENV=test` or `VITEST`), so a pipe, a
- * file or a protocol spoken over stdout never reads it. A string or a function given to `.banner(...)` is printed
- * wherever stdout goes.
+ * What `.banner(...)` takes: `false` for none, the text, or a function that builds it. Unset, `run()` prints the
+ * default banner, only to a terminal and outside a test runner.
  *
- * `run()` prints it to stdout with `console.log` once the application is readied, before it starts: `bootstrap()`
- * alone prints none, and disabling the logger does not silence it. It never stops the application from starting: a
- * function that throws or returns anything but a string, and a stdout that throws, are logged as a warning.
- *
+ * @example
  * ```ts
  * .banner(({ config }) => `orders on port ${config.app.server.port}`)
  * ```
@@ -34,10 +28,7 @@ const ART = [
 const WIDTH = 69
 const LABEL = '  :: CaffeineJS ::'
 
-/**
- * Prints `banner`, `undefined` being the default one. Nothing here can fail the start: what goes wrong is logged on
- * the kit's logger, and a logger that throws on that warning is ignored too.
- */
+/** Prints `banner`, `undefined` being the default one, and logs what goes wrong rather than failing the start. */
 export function printBanner<C>(banner: Banner<C> | undefined, kit: BootstrapKit<C>): void {
   try {
     if (banner === false || (banner === undefined && (isTestEnvironment() || process.stdout.isTTY !== true))) {

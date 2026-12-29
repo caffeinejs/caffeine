@@ -7,13 +7,11 @@ import { configurationError } from './error.js'
 
 type Picker = (ctx: Context) => unknown
 
-/**
- * The parameter compilers of the engine, routes compiled against its Context. `res` is opaque to a route source, so
- * each compiled function is re-typed here.
- */
+/** The parameter compilers of the engine, for routes compiled against its `Context`. */
 export const engineCompilers: IRouteCompilers<Context> = {
   handler: (parameters, fn) => {
     if (!parameters.some(p => p.async === true)) {
+      // `res` is opaque to a route source, so each compiled function is re-typed.
       return compileHandlerWith<Context, unknown>(parameters, fn, basePicker) as (req: Context, res: unknown) => unknown
     }
 
@@ -51,7 +49,7 @@ export const engineCompilers: IRouteCompilers<Context> = {
   },
 }
 
-/** The port `host` names, or `null` when it names none. Handles `[::1]:8080`. */
+/** The port `host` names, an IPv6 literal such as `[::1]:8080` included, or `null` when it names none. */
 export function portOf(host: string): number | null {
   const colon = host.lastIndexOf(':')
 

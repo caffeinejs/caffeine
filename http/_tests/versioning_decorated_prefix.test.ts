@@ -5,12 +5,7 @@ import { createWebApplication } from '../application.js'
 import { Controller, Get, Prefix } from '../index.js'
 import { adapter } from '../platform/adapter.testkit.js'
 
-/**
- * Kept in its own file: `@Controller` registers into a module-global registry that every later
- * `new CaffeineIoC()` snapshots, so sharing a file with `@Version`-constrained controllers
- * (`versioning_decorated.test.ts`) would trip the constraints-plugin startup check for a route
- * group that carries no constraint of its own.
- */
+// In a file of its own: beside the controllers of `versioning_decorated.test.ts`, its application would serve them too.
 describe('API versioning — decorated controllers', () => {
   it('@Prefix is URI versioning and stays unconstrained — /v1/pets answers with no Accept-Version', async () => {
     @Prefix('/v1')

@@ -7,34 +7,16 @@ import { Ctor } from '../types.js'
 import { defineInjectable } from './registrar/index.js'
 
 /**
- * Marks a class as an AOP aspect and registers it as a container-managed singleton.
+ * Registers a class that implements {@link MethodAspect} as a singleton, without `@Injectable`. Of several aspects on
+ * one method, the one with the lowest `@Order` is the outermost.
  *
- * The aspect class must implement {@link MethodAspect} and will be resolved by the container.
- * Constructor dependencies are declared as the first argument — no separate `@Injectable` needed.
- *
- * Use `@Order(n)` on the aspect class to control weaving order when multiple aspects target the
- * same method. Lower value = outermost wrapper (executed first in onion model).
- *
- * @param pointcuts - Either an array of pointcut descriptors built via `$aop.forClass` or
- * `$aop.pointcut`, or a builder function that receives the builtin pointcut builders so no
- * `$aop` import is needed.
- * @param deps - Constructor injections for this aspect class. Pass `[]` for no dependencies.
+ * @param deps - One injection per constructor parameter, in order.
  *
  * @example
  * ```ts
- * @Aspect([$aop.forClass(UserService, 'findUser')])
- * class LoggingAspect implements MethodAspect<UserService> { ... }
- *
- * @Aspect(p => [p.forClass(UserService, 'findUser')])
- * class LoggingAspect2 implements MethodAspect<UserService> { ... }
- *
- * @Order(1)
- * @Aspect(
- *   [$aop.forClass(OrderService), $aop.pointcut($aop.matchLabel(kService), $aop.matchMethod('save'))],
- *   [Logger],
- * )
- * class TimingAspect implements MethodAspect {
- *   constructor(private log: Logger) {}
+ * @Aspect(p => [p.forClass(UserService, 'findUser')], [Logger])
+ * class LoggingAspect implements MethodAspect<UserService> {
+ *   constructor(private readonly logger: Logger) {}
  * }
  * ```
  */

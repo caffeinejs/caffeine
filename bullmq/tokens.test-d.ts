@@ -5,10 +5,7 @@ import { expectTypeOf } from 'vitest'
 import { event, job, queue } from './contract.js'
 import { IFlowProducer, IQueue, IQueueEvents, IQueueEventsProducer, IWorker } from './tokens.js'
 
-/**
- * Each key injects into a parameter of its own type and into no other. Only the types check it, so
- * `npm run test:typecheck` is the test.
- */
+/** Each key injects into a parameter of its own type and into no other, which only `npm run test:typecheck` checks. */
 
 const Emails = queue('emails', { welcome: job<{ userID: string }>() }, { events: { sent: event<{ to: string }>() } })
 const Media = queue('media', { resize: job<{ url: string }>() }, { events: { published: event<{ url: string }>() } })

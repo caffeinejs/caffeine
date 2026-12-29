@@ -10,7 +10,7 @@ import type { ViteOptions } from './builder.js'
 import { FRONT_END_PLUGIN, type FrontEndEntries } from './contract.js'
 import type { LoadFrontEnd } from './front_end.js'
 
-/** The front end from the application's own Vite, which starts once the application listens or a page first asks. */
+/** The front end from the application's own Vite, for development. */
 export async function devFrontEnd(options: ViteOptions, context: HTTPSetupContext): Promise<LoadFrontEnd> {
   const { createServer, resolveConfig } = await loadVite(options.root)
   // Checked at start-up without starting Vite: an application that only boots, as a test or a script does, needs none.
@@ -54,6 +54,7 @@ export async function devFrontEnd(options: ViteOptions, context: HTTPSetupContex
       throw new ErrHTTPServiceUnavailable('Vite is restarting: reload the page')
     }
 
+    // Read on each load: Vite rebuilds its config when `vite.config.ts` changes.
     const entries = entriesOf(server.config, options)
     const at = server.config.server.origin! + server.config.base
 
@@ -86,7 +87,7 @@ async function loadVite(root: string): Promise<typeof Vite> {
   return (await import(/* @vite-ignore */ pathToFileURL(resolved).href)) as typeof Vite
 }
 
-/** What `caffeine()` was given. Read again on each load: Vite rebuilds its config when `vite.config.ts` changes. */
+/** What `caffeine()` was given. */
 function entriesOf(config: Vite.ResolvedConfig, options: ViteOptions): FrontEndEntries {
   const entries = config.plugins.find(plugin => plugin.name === FRONT_END_PLUGIN)?.api as FrontEndEntries | undefined
   if (entries === undefined) {

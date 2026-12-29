@@ -11,9 +11,8 @@ export type FormPart = string | number | boolean | Blob
 export type FormFields = Record<string, FormPart | readonly FormPart[] | null | undefined>
 
 /**
- * A `FormData` that remembers the fields it was built from, so a call can check them against its route.
- *
- * Nothing of it exists at run time: it is a `FormData` like any other, and a plain one is assignable to it.
+ * A `FormData` typed with the fields it was built from, so a call can check them against its route. A plain `FormData`
+ * is assignable to it.
  */
 export type FormDataOf<T> = FormData & {
   readonly [fields]?: T

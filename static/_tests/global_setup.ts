@@ -29,10 +29,7 @@ declare module 'vitest' {
 
 const NAMES = ['spa', 'admin', 'fixtures', 'fixtures2', 'blog'] as const
 
-/**
- * Copies the committed fixtures into a temporary directory and builds each there, so variants and manifests are never
- * committed and every scenario serves what the build writes.
- */
+/** Copies the committed fixtures into a temporary directory and builds each there. */
 export default async function setup(project: TestProject): Promise<() => Promise<void>> {
   const dir = await mkdtemp(join(tmpdir(), 'caffeine-static-'))
   const built: Record<string, string> = {}

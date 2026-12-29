@@ -17,10 +17,8 @@ export type CookieUnsignResult =
 export const MIN_COOKIE_SECRET_LENGTH = 32
 
 /**
- * Signs cookie values and verifies them back. What a custom signer implements.
- *
- * A `secret` handed to either method replaces the signer's own for that call. The first entry signs and any entry
- * verifies, as the configured secrets do.
+ * Signs cookie values and verifies them back: implement it for a signer of your own. A `secret` handed to either method
+ * replaces the signer's own for that call.
  */
 export interface CookieSigner {
   sign(value: string, secret?: CookieSecret): Promise<string>
@@ -30,16 +28,8 @@ export interface CookieSigner {
 }
 
 /**
- * A key to bind a signer under, then hand to `.cookie(k => k.signer(CookieSigner))`. Nothing binds it by default, and a
- * key with no binding fails at start-up.
- *
- * ```ts
- * @Injectable(CookieSigner, [KeyVault])
- * class VaultCookieSigner implements CookieSigner {
- *   constructor(private readonly vault: KeyVault) {}
- *   // sign and unsign
- * }
- * ```
+ * A key to bind a signer of your own under, then hand to `.cookie(k => k.signer(CookieSigner))`. Nothing binds it by
+ * default.
  */
 export const CookieSigner = token<CookieSigner>(Symbol.for('@caffeinejs/http:cookie-signer'))
 
@@ -67,18 +57,15 @@ const encoder = new TextEncoder()
 
 /**
  * What the cookie plugin reads off the built-in signer: whether it has secrets of its own, and how long its signatures
- * are, so a signed cookie is checked where it is set. Kept out of the barrel.
+ * are.
  */
 export const kSigning = Symbol('caffeine.http.cookies.signing')
 
 /**
- * Signs with HMAC through Web Crypto, in the format `cookie-signature` writes: the value, a dot, and the signature in
- * base64 without padding. A cookie it signed verifies here, and the reverse.
+ * Signs with HMAC, in the format of the `cookie-signature` package.
  *
- * A secret handed to a call is imported on its first use, and the keys of the 64 used most recently are kept.
- *
- * @throws ErrCookieConfiguration when a secret is shorter than {@link MIN_COOKIE_SECRET_LENGTH} characters, the list
- * is empty, or the algorithm is not one of `SHA-256`, `SHA-384` and `SHA-512`.
+ * @throws ErrCookieConfiguration when a secret is shorter than {@link MIN_COOKIE_SECRET_LENGTH} characters, the list is
+ *   empty, or the algorithm is not one of `SHA-256`, `SHA-384` and `SHA-512`.
  */
 export class HMACCookieSigner implements CookieSigner {
   readonly #algorithm: CookieSigningAlgorithm
@@ -193,7 +180,7 @@ export class HMACCookieSigner implements CookieSigner {
 }
 
 /**
- * Every secret of `secret`, checked against the floor. A failure names a secret by its position, never its value.
+ * Every secret of `secret`, checked for its length; a failure names a secret by its position, never its value.
  *
  * @throws ErrCookieConfiguration when the list is empty or a secret is too short.
  */

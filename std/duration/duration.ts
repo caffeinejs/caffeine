@@ -1,15 +1,8 @@
 import { ErrInvalidDuration } from './errors.js'
 
 /**
- * A span of time, in milliseconds: the unit timers take.
- *
- * Write one with the unit constants, `5 * Second` or `90 * Minute`, read one from text with {@link parseDuration} or
- * {@link duration}, and print one with {@link formatDuration}. A span shorter than a millisecond is a fraction:
- * {@link Microsecond} is `0.001`.
- *
- * Every whole millisecond up to about 292 years is exact. Nanoseconds stay apart only up to about 99 days, 2^33
- * milliseconds: past that, a double cannot tell neighbouring nanoseconds apart, so `365 * Day + Nanosecond` is
- * `365 * Day`.
+ * A span of time, in milliseconds. Write one with the unit constants, such as `5 * Second`, or read one from text with
+ * {@link parseDuration}.
  */
 export type Duration = number
 
@@ -23,18 +16,12 @@ export const Hour: Duration = 3_600_000
 export const Day: Duration = 86_400_000
 
 /**
- * The longest delay a timer waits: 2,147,483,647 ms, about 24.8 days.
- *
- * A timer set longer does not wait at all. Node.js fires it after 1 ms, with a `TimeoutOverflowWarning`. Check a
- * configurable delay against this bound before you arm a timer with it.
+ * The longest delay a timer waits, about 24.8 days. A timer set longer fires almost at once: check a configurable delay
+ * against this bound.
  */
 export const MAX_TIMER_DELAY: Duration = 2_147_483_647 * Millisecond
 
-/**
- * JSON Schema `pattern` for duration text in configuration.
- *
- * Anchored: the grammar {@link parseDuration} reads, without a sign, so it admits no negative span.
- */
+/** JSON Schema `pattern` for duration text in configuration. It admits no sign, so no negative span. */
 export const DURATION_PATTERN = String.raw`^(?:0|(?:(?:\d+(?:\.\d*)?|\.\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$`
 
 // Each unit in nanoseconds, the parser's working unit. Whole numbers, summed exactly.
@@ -62,17 +49,11 @@ const READS_AS_ZERO = 'reads as 0, each number cut to whole nanoseconds: write 0
 const EXACT_NANOSECONDS = 1n << 53n
 
 /**
- * Reads duration text as a {@link Duration}: `'300ms'`, `'1.5h'`, `'-2h45m'` or `'7d'`, a `d` being exactly 24
- * hours.
+ * Reads duration text, such as `'300ms'`, `'1.5h'` or `'-2h45m'`, as a {@link Duration}. The units are `ns`, `us` or
+ * `µs`, `ms`, `s`, `m`, `h` and `d`, which is exactly 24 hours.
  *
- * A possibly signed sequence of decimal numbers, each with an optional fraction and a unit: `ns`, `us` (or `µs`),
- * `ms`, `s`, `m`, `h` or `d`. `'0'` alone needs no unit. No spaces.
- *
- * Each number is cut to whole nanoseconds: `'1.5ns'` is one nanosecond. Text that is not zero but reads as 0 that
- * way, such as `'0.1ns'` or `'0.6ns0.6ns'`, is refused rather than read as no span.
- *
- * @throws {@link ErrInvalidDuration} if the text is outside the grammar, spans more than about 292 years, or is not
- * zero but reads as 0.
+ * @throws {@link ErrInvalidDuration} when the text is not a duration, spans more than about 292 years, or is not zero
+ *   but reads as 0.
  */
 export function parseDuration(text: string): Duration {
   const negative = text.startsWith('-')
@@ -117,17 +98,9 @@ export function parseDuration(text: string): Duration {
 }
 
 /**
- * Reads a span written either way, as text or as a {@link Duration}.
+ * Reads a span written as text or as a number of milliseconds.
  *
- * Text goes through {@link parseDuration}; a number is already milliseconds and passes through.
- *
- * @example
- * // A third-party option in milliseconds
- * new LRUCache({ max: 500, ttl: duration('7d') })
- * // One in seconds
- * { clockTolerance: seconds(duration('30s')) }
- *
- * @throws {@link ErrInvalidDuration} if the text is outside the grammar, or the number is not finite.
+ * @throws {@link ErrInvalidDuration} when {@link parseDuration} refuses the text, or the number is not finite.
  */
 export function duration(value: Duration | string): Duration {
   if (typeof value === 'string') {
@@ -141,13 +114,7 @@ export function duration(value: Duration | string): Duration {
   return value
 }
 
-/**
- * Writes a {@link Duration} as text, from days down to seconds: `'3d0h3m0.5s'`, `'1h30m0s'`.
- *
- * Leading zero units are left out. A span under a second takes the unit that keeps its leading digit non-zero,
- * `'1.5µs'` or `'300ms'`, and zero is `'0s'`. The output is rounded to the nanosecond and reads back with
- * {@link parseDuration}. A value that is not finite is written as JavaScript writes it, so this never throws.
- */
+/** Writes a {@link Duration} as text, rounded to the nanosecond, such as `'1h30m0s'` or `'300ms'`. */
 export function formatDuration(d: Duration): string {
   if (!Number.isFinite(d)) {
     return String(d)
@@ -197,17 +164,12 @@ export function microseconds(d: Duration): number {
   return wholeOf(nanoseconds(d) / 1e3)
 }
 
-/** `d` in nanoseconds, rounded to the nearest: the finest unit a {@link Duration} carries. */
+/** `d` in nanoseconds, rounded to the nearest whole one. */
 export function nanoseconds(d: Duration): number {
   return zeroUnsigned(Math.round(d * 1e6))
 }
 
-/**
- * `d` rounded toward zero to a multiple of `m`. A multiple that is not positive returns `d` unchanged.
- *
- * @example
- * truncate(1_550, Second) // 1_000
- */
+/** `d` rounded toward zero to a multiple of `m`: `truncate(1_550, Second)` is `1_000`. */
 export function truncate(d: Duration, m: Duration): Duration {
   const step = nanoseconds(m)
   if (Number.isNaN(step) || step <= 0) {
@@ -218,13 +180,7 @@ export function truncate(d: Duration, m: Duration): Duration {
   return zeroUnsigned((span - (span % step)) / 1e6)
 }
 
-/**
- * `d` rounded to the nearest multiple of `m`, a halfway value away from zero. A multiple that is not positive
- * returns `d` unchanged.
- *
- * @example
- * round(1_500, Second) // 2_000
- */
+/** `d` rounded to the nearest multiple of `m`, a halfway value away from zero: `round(1_500, Second)` is `2_000`. */
 export function round(d: Duration, m: Duration): Duration {
   const step = nanoseconds(m)
   if (Number.isNaN(step) || step <= 0) {

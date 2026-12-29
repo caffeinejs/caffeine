@@ -6,7 +6,7 @@ import { readManifest } from '@caffeinejs/static'
 import { buildStatic } from '@caffeinejs/static/build'
 import { KiB } from '@caffeinejs/std/bytes'
 
-/** The built site every server serves, shared by path: each server is a process of its own. */
+/** The directory of the built site every server serves. */
 export const FIXTURE = join(tmpdir(), 'caffeine-bench-static')
 
 /** A 2 KiB stylesheet, which the build compresses. */
@@ -25,10 +25,7 @@ function source(size: number, line: (i: number) => string): string {
   return text.slice(0, size)
 }
 
-/**
- * Writes the site and runs `buildStatic` over it, then copies each variant beside its file, where the reference
- * server's `preCompressed` looks for it, so both servers read the same files and variants.
- */
+/** Builds the site, with each compressed variant also beside its file, where the reference server looks for it. */
 export async function buildFixture(): Promise<void> {
   await rm(FIXTURE, { recursive: true, force: true })
   await mkdir(join(FIXTURE, 'assets'), { recursive: true })

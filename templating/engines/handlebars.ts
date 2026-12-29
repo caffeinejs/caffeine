@@ -1,6 +1,5 @@
 import type { TemplateEngine } from '../templates.js'
 
-/** A compiled Handlebars template. */
 export interface HandlebarsTemplate {
   (context: unknown, options?: { partials?: Record<string, HandlebarsTemplate | string> }): string
 }
@@ -11,7 +10,7 @@ export interface HandlebarsInstance {
 }
 
 export interface HandlebarsEngineOptions {
-  /** Partial name → template name, loaded through the engine's loader each time a page compiles. */
+  /** The template each partial name stands for, such as `{ header: 'partials/header' }`. */
   partials?: Readonly<Record<string, string>>
   /** Handed to `compile`, such as `{ strict: true }`. */
   compile?: object

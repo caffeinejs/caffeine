@@ -12,10 +12,7 @@ export function mark<T, I>(op: Operation<T, I>): Operation<T, I> {
   return op
 }
 
-/**
- * The operation as one that always returns a promise: a plain value resolves it and a synchronous throw rejects it.
- * An operation already {@link mark}ed is returned as it is.
- */
+/** The operation as one that always returns a promise: a plain value resolves it and a synchronous throw rejects it. */
 export function lift<T, I>(op: Operation<T, I>): Operation<T, I> {
   if ((op as { [kLifted]?: true })[kLifted] === true) {
     return op
@@ -50,14 +47,8 @@ function toPolicy(layer: unknown, where: string): Policy {
 }
 
 /**
- * One policy made of several, listed from the outermost to the innermost: `compose(a, b, c)(op)` is `a(b(c(op)))`.
- * Each layer is a policy function or an instance with a `wrap()` method, such as a circuit breaker.
- *
- * Instances are asked to wrap once per operation the policy is applied to, so apply it once and keep the result:
- * {@link decorate} does that for a function.
- *
- * A layer that is not a built-in is lifted: a synchronous throw from what it returns rejects the call instead, so the
- * layers outside it always settle what they started.
+ * One policy made of several, from the outermost to the innermost: `compose(a, b, c)(op)` is `a(b(c(op)))`. Apply it
+ * once and keep the guarded operation, or use {@link decorate}.
  *
  * @throws {@link ErrInvalidOption} when a layer is neither a function nor an object with a `wrap()` method.
  */
@@ -77,11 +68,8 @@ export function compose(...layers: unknown[]): Policy {
 }
 
 /**
- * Runs an operation once, with the caller's signal. To guard many calls, apply the policy once and keep the result,
- * or {@link decorate} the function: `run(compose(retries, breaker)(op), signal)` builds the chain on every call.
- *
- * The result is always a promise: a synchronous throw rejects it. An already aborted signal rejects with its reason
- * and runs nothing.
+ * Runs an operation once, with the caller's signal; an already aborted one rejects with its reason and runs nothing. To
+ * guard many calls, use {@link decorate}.
  */
 export function run<T>(op: Operation<T>, signal?: AbortSignal): Promise<T> {
   if (signal !== undefined && signal.aborted) {
@@ -98,25 +86,17 @@ export function run<T>(op: Operation<T>, signal?: AbortSignal): Promise<T> {
 
 export interface DecorateOptions {
   /**
-   * The position of the function's signal parameter, counted from 0.
-   *
-   * Without it, the caller's signal is the first argument that is an `AbortSignal`, and a call that passes none
-   * hands the function none. With it, the argument there is the caller's signal, and the function always receives the
-   * attempt's signal there, even when the caller passed none, so a time limit reaches it. A call that passes anything
-   * there but an `AbortSignal` or `undefined` rejects with {@link ErrInvalidOption}.
+   * The position of the function's signal parameter, from 0: the function receives the attempt's signal there, even
+   * when the caller passed none. Without it, only the first `AbortSignal` a caller passes is replaced.
    */
   readonly signalAt?: number
 }
 
 /**
- * Guards a function with a policy and keeps its signature: the chain is built once, here, and serves every call.
+ * Guards a function with a policy and keeps its signature. `this` is not kept: pass a bound method, such as
+ * `decorate(policy, client.get.bind(client))`.
  *
- * The caller's signal starts the call: an aborted one rejects with its reason. Where a policy hands the attempt
- * another signal, such as a time limiter, the function receives that signal in place of the caller's. `this` is not
- * kept: pass a bound method, `decorate(policy, client.get.bind(client))`.
- *
- * @throws {@link ErrInvalidOption} when the policy is neither a function nor an object with a `wrap()` method, `fn`
- * is not a function, or `signalAt` is not an integer of at least 0.
+ * @throws {@link ErrInvalidOption} when `policy`, `fn` or `signalAt` is invalid.
  */
 export function decorate<A extends unknown[], T>(
   policy: PolicyLike,
@@ -205,10 +185,7 @@ export function signalIndex(args: readonly unknown[]): number {
   return -1
 }
 
-/**
- * The arguments with `signal` in the signal's place: at `at`, or where the first `AbortSignal` is. The same array
- * when it already holds that signal there, or when there is no place for one.
- */
+/** The arguments with `signal` in the signal's place: at `at`, or where the first `AbortSignal` is. */
 export function withSignal(args: unknown[], signal: AbortSignal | undefined, at: number | undefined): unknown[] {
   const i = at ?? signalIndex(args)
   if (i === -1 || args[i] === signal) {

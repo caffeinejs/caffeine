@@ -7,7 +7,7 @@ import { ErrKafkaInvalidDuration } from '../errors.js'
 import type { KafkaProducer } from '../producer.js'
 import { kSend, kSendBytes } from '../symbols.js'
 
-/** Backoff strategy between retry attempts. */
+/** The wait between retry attempts. `multiplier` defaults to 2. */
 export type BackOff =
   | { type: 'fixed'; delay: Duration }
   | { type: 'exponential'; delay: Duration; multiplier?: number; max?: Duration }
@@ -23,7 +23,7 @@ const isTimerDuration = (value: Duration): boolean => Number.isFinite(value) && 
 const TIMER_RANGE = 'is not a duration from 0ms to 2147483647ms'
 
 /**
- * Checks the durations of a backoff. `option` is the path the reader set it under, such as `retry.backoff`.
+ * Checks the durations of a backoff that was set under the path `option`.
  *
  * @throws ErrKafkaInvalidDuration when `delay` or `max` is not a duration from 0ms to 2147483647ms.
  */
@@ -49,10 +49,7 @@ export function assertBackOff(backoff: BackOff | undefined, option: string): voi
   }
 }
 
-/**
- * The delay to wait before the attempt following `attempt` (1-based). An exponential delay never exceeds `max`, nor
- * 2147483647ms when `max` is unset.
- */
+/** The delay to wait before the attempt that follows `attempt` (1-based). */
 export function delayFor(backoff: BackOff | undefined, attempt: number): Duration {
   if (backoff === undefined) {
     return 0
@@ -68,10 +65,7 @@ export function delayFor(backoff: BackOff | undefined, attempt: number): Duratio
   return Math.min(raw, backoff.max ?? MAX_TIMER_DELAY)
 }
 
-/**
- * Resolves after `delay` (immediately for non-positive values). Rejects with `signal.reason` once `signal` aborts, at
- * once when it already has.
- */
+/** Resolves after `delay`, or rejects with `signal.reason` once `signal` aborts. */
 export function sleep(delay: Duration, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) {
     return Promise.reject(signal.reason)
@@ -123,10 +117,7 @@ export function buildClassifier(config: ClassifierConfig): ErrorClassifier {
 
 /** Context handed to a recoverer when retries are exhausted (or the error is not retryable). */
 export interface RecoverContext {
-  /**
-   * The 1-based attempt that failed; 0 when the listener never ran: an invalid attempt header, a key or value that
-   * could not be deserialized, or a value its schema refused.
-   */
+  /** The 1-based attempt that failed; 0 when the record was refused before the listener ran. */
   attempt: number
   /** The topic the record was first consumed from: the source on a retry topic. */
   sourceTopic: string
@@ -135,19 +126,13 @@ export interface RecoverContext {
 }
 
 /**
- * Terminal handler invoked after all retries fail. Publishes to a dead-letter topic, logs, stores, etc.
- *
- * For `ErrKafkaDeserialization`, `record.value` holds bytes and the key may be `undefined`: see that error. After a
- * schema that changes its input, as a `$t` schema does, `record.value` is as the schema left it.
+ * Takes a record that ran out of retries, or was refused before the listener ran. With an `ErrKafkaDeserialization`,
+ * `record.value` holds bytes and the key may be `undefined`.
  */
 export type KafkaRecoverer = (record: KafkaMessage, error: unknown, ctx: RecoverContext) => void | Promise<void>
 
-/** Options for the built-in dead-letter recoverer. */
 export interface DeadLetterOptions {
-  /**
-   * Target topic; defaults to `${sourceTopic}-${groupID}.DLT`. Naming a topic here does not have it created at
-   * start-up.
-   */
+  /** Target topic; defaults to `${sourceTopic}-${groupID}.DLT`. A topic named here is not created at start-up. */
   topic?: (record: KafkaMessage) => string
   /** Extra headers to add, merged over the default exception headers. */
   headers?: (record: KafkaMessage, error: unknown) => Record<string, KafkaHeaderValue>
@@ -159,8 +144,8 @@ export interface DeadLetterOptions {
 }
 
 /**
- * A recoverer that republishes the failed record to a dead-letter topic (default `${sourceTopic}-${groupID}.DLT`) via the
- * instance's {@link KafkaProducer}, stamping exception + provenance headers.
+ * A recoverer that publishes the failed record to a dead-letter topic, with headers for the error and for where the
+ * record came from.
  */
 export function deadLetterRecoverer(producer: KafkaProducer, options: DeadLetterOptions = {}): KafkaRecoverer {
   return async (record, error, ctx) => {

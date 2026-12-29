@@ -24,8 +24,9 @@ afterEach(async () => {
   app = undefined
 })
 
-/** The fetch application serving `controller` alone, whatever else this file decorated. */
+/** The fetch application serving `controller` alone. */
 function application(controller: Ctor): App {
+  // `decorators: false` leaves out what the rest of this file decorated.
   const container = new CaffeineIoC({ decorators: false })
   container.bind(controller, t => t.toSelf().labels(Keys.CONTROLLER))
   app = createWebApplication({ adapter: adapter(), container })

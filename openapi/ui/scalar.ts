@@ -6,24 +6,11 @@ import { errMessage } from '@caffeinejs/std/err'
 
 import { ErrOpenAPIConfiguration } from '../errors.js'
 
-/**
- * Where the standalone browser build sits, relative to the directory holding the package's main entry.
- *
- * Located this way because the package's `exports` map publishes no subpath for it — not `./dist/browser/...`
- * and not even `./package.json` — so `require.resolve` cannot address the file directly. Resolving the main
- * entry is allowed, and the bundle's location relative to it is stable.
- */
+/** Where the standalone browser build can sit, relative to the directory of the package's main entry. */
 const BUNDLE_CANDIDATES = ['browser/standalone.js', '../dist/browser/standalone.js', 'standalone.js']
 
 /**
- * Reads Scalar's standalone browser bundle off disk.
- *
- * Served from the application's own origin rather than a CDN, which is the difference between documentation
- * that works on an air-gapped network under a strict CSP and documentation that silently renders a blank page
- * there. The bundle carries no dynamic imports, so the single file is the whole UI.
- *
- * The package is an optional peer dependency: an application that never calls `.docs(...)` does not pay for
- * it, and this is never called in that case.
+ * Reads Scalar's standalone browser bundle from the installed `@scalar/api-reference`.
  *
  * @throws ErrOpenAPIConfiguration when the peer dependency is not installed or its layout has moved.
  */
@@ -32,6 +19,7 @@ export function readScalarBundle(): string {
 
   let entryDir: string
   try {
+    // The package exports no path to the bundle, so it is found from the main entry.
     entryDir = dirname(require.resolve('@scalar/api-reference'))
   } catch {
     throw notInstalled('"@scalar/api-reference" is not installed')
@@ -63,22 +51,11 @@ function notInstalled(reason: string): ErrOpenAPIConfiguration {
 }
 
 /**
- * Configuration the page hands Scalar before anything the application sets.
- *
- * `proxyUrl` is the one that matters. Scalar otherwise resolves its own default, which routes the requests
- * "Try it" sends — URLs, headers and credentials included — through a third-party host. That is the opposite
- * of why the bundle is served from this origin in the first place, and it also breaks the common case for a
- * cookie-authenticated API: a request relayed by someone else's server carries none of the caller's cookies.
- * Empty means "send it straight from the browser".
+ * What the page hands Scalar first: an empty `proxyUrl`, so that no "Try it" request goes through a third-party host.
  */
 const DEFAULT_CONFIGURATION: Record<string, unknown> = { proxyUrl: '' }
 
-/**
- * The page that mounts Scalar against the document.
- *
- * The bundle is referenced rather than inlined so the browser caches it across reloads under the immutable
- * cache header its route sets; the page itself stays a few hundred bytes.
- */
+/** The HTML page that shows the document at `specURL` with Scalar. */
 export function scalarPage(options: {
   title: string
   specURL: string

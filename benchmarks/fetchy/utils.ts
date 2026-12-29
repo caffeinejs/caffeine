@@ -6,9 +6,7 @@ import { bench } from 'mitata'
 import type { BenchClient } from './clients/bench_client.js'
 import { benchBody, callTimeout } from './config.js'
 
-/**
- * Runs `call` with a signal that aborts after `callTimeout`, and clears the timer once the call settles.
- */
+/** Runs `call` with a signal that aborts after `callTimeout`. */
 export async function callWithTimeout<T>(call: (signal: AbortSignal) => Promise<T>): Promise<T> {
   // Not `AbortSignal.timeout()`: its timer cannot be cleared, so one per call would stay pending for the whole timeout,
   // about a million at once at this benchmark's rate, and their memory and GC would weigh on every row.
@@ -29,17 +27,12 @@ export async function callWithTimeout<T>(call: (signal: AbortSignal) => Promise<
   }
 }
 
-/**
- * The benchmark call through `client`, with its signal: what `preflight` checks and the benchmark measures.
- */
+/** The benchmark call through `client`, with its timeout signal. */
 export function timedRequest(client: BenchClient): () => Promise<unknown> {
   return () => callWithTimeout(signal => client.request(signal))
 }
 
-/**
- * Sends one call through `client` and throws unless it returned the body the server answers an accepted call with.
- * The server prints why it refused a call on its stderr.
- */
+/** Sends one call through `client` and throws unless it returned the expected body. */
 export async function preflight(client: BenchClient): Promise<void> {
   let result: unknown
 
@@ -66,16 +59,13 @@ export async function warmUp(concurrency: number, rounds: number, fn: () => Prom
   }
 }
 
-/**
- * Benchmarks rounds of `concurrency` concurrent calls, one round per sample.
- *
- * The bench times its own rounds, as mitata's `manual` mode asks, because mitata never batches a manual bench. Left to
- * itself, mitata averages 4096 rounds into each sample whenever one unmeasured call happens to finish within 65µs: on
- * Bun that decides row by row, so rows would differ in spread for no reason of their own and take 40 times as long.
- */
+/** Benchmarks rounds of `concurrency` concurrent calls, one round per sample. */
 export function concurrentBench(name: string, concurrency: number, fn: () => Promise<unknown>): void {
   bench(name, function* () {
     yield {
+      // Timed here because mitata never batches a manual bench. Left to itself, it averages 4096 rounds into each
+      // sample whenever one unmeasured call finishes within 65µs, so on Bun rows would differ in spread and take 40
+      // times as long.
       // Returns the round's duration in nanoseconds, mitata's unit.
       async manual() {
         const start = performance.now()

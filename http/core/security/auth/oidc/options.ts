@@ -21,36 +21,26 @@ import type { RemoteChallengeMode } from '../internal/remote/remote.js'
 import type { AuthenticationTicket, RemoteAuthenticationTokens } from '../ticket.js'
 import { ErrOIDCConfiguration } from './errors.js'
 
-/** The `openid` scope is REQUIRED by OpenID Connect Core — without it no id_token is issued. */
+/** A provider issues no id_token without this scope. */
 const REQUIRED_SCOPE = 'openid'
 
-/**
- * Data minimisation by default: `openid` alone yields essentially `sub`, and `mapClaims`
- * strips registered claims, so nothing personal reaches the session unless it was asked for.
- * Opt back in explicitly, e.g. `opts.scopes('openid', 'email')`.
- */
+/** The smallest set: an application asks for personal data with `scopes(...)`. */
 const DEFAULT_SCOPES = [REQUIRED_SCOPE]
 
 type PartialBy<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>
 
 /** Raw tokens from the token endpoint, handed to `onTokenValidated`. */
 export interface OIDCTokens {
-  /** The raw id_token JWT — required as `id_token_hint` for RP-initiated logout. */
   idToken: string
   accessToken?: string
   refreshToken?: string
   tokenType?: string
-  /** How long the access token lasts: the token response's `expires_in`, which counts seconds, as a `Duration`. */
+  /** How long the access token lasts. */
   expiresIn?: Duration
   scope?: string
 }
 
-/**
- * Fields `resolveOIDCOptions()` fills in when the caller omits them.
- *
- * Doubles as the checklist the resolver must satisfy: because it returns
- * `ResolvedOIDCAuthenticationOptions`, forgetting one of these is a compile error.
- */
+/** The fields `resolveOIDCOptions()` fills in when they are left out. */
 type DefaultedKey =
   | 'defaultRedirectPath'
   | 'scopes'
@@ -68,12 +58,7 @@ type DefaultedKey =
   | 'saveTokens'
   | 'localUsers'
 
-/**
- * The canonical option shape, as consumed by the handler.
- *
- * Every defaulted field is required here so the handler never needs a `!` or a `??`
- * fallback — each such fallback is an opportunity to silently fail open.
- */
+/** The options of an OpenID Connect strategy, with every default filled in. */
 export interface ResolvedOIDCAuthenticationOptions {
   clientID: string
   clientSecret: string
@@ -88,176 +73,90 @@ export interface ResolvedOIDCAuthenticationOptions {
   defaultRedirectPath: string
   scopes: string[]
 
-  /** Seals the state cookie. An array rotates secrets: the first seals, and any of them opens. */
+  /** Seals the state cookie; with an array, the first seals and any of them opens. */
   sessionSecret: CookieSecret
   stateCookieName: string
   secureCookie: boolean
-  /** The cookies' `Domain`. A derived cookie name takes `__Secure-` rather than `__Host-` with one. */
   cookieDomain?: string
-  /** Keeps the cookies apart per top-level site (CHIPS). Requires {@link secureCookie}. */
+  /** Keeps the cookies apart per top-level site (CHIPS); requires {@link secureCookie}. */
   cookiePartitioned?: boolean
   cookiePriority?: CookiePriority
 
   roleClaimType: string
-  /** Permits the `plain` PKCE method against providers that do not advertise S256. */
+  /**
+   * Accepts a provider that offers only the `plain` PKCE method, off by default: `plain` does not protect an
+   * intercepted code.
+   */
   allowPlainPKCE: boolean
-  /** Leeway for provider clock drift when validating id_token time claims, in whole seconds. */
+  /** Leeway for clock drift when the times in an id_token are checked, one minute by default. */
   clockTolerance: Duration
-  /** Ceiling on discovery and token-exchange requests, so a hung provider cannot pin a request. */
+  /** Limit on each request to the provider, 5 seconds by default. */
   httpTimeout: Duration
   /**
-   * How long a fetched discovery document stays authoritative. `0` refetches every time.
-   *
-   * Providers rotate endpoints and change advertised capabilities; caching for the process
-   * lifetime means a handler can keep using an endpoint the issuer has retired.
-   *
-   * When the provider cannot be reached for a refresh, the document in hand keeps being used and the fetch is
-   * tried again half a minute later. A document that was fetched and refused fails the request instead.
+   * How long a discovery document is used before it is fetched again, one hour by default; `0` fetches it on every use.
    */
   discoveryCacheTTL: Duration
-  /** `auto` negotiates from discovery, preferring `client_secret_basic`. */
+  /** How the client authenticates to the token endpoint; `auto`, the default, picks a method the provider supports. */
   tokenEndpointAuthMethod: TokenEndpointAuthMethod | 'auto'
-  /**
-   * Reveals personally identifiable information in server-side diagnostics.
-   *
-   * Scoped to this strategy rather than a process-wide static. Off by
-   * default: error messages carry a redaction notice instead of claim values. Turning it on
-   * affects only the logged `message` — `RemoteAuthenticationError.publicMessage`, all the client can see,
-   * never carries user data either way.
-   */
+  /** Puts personal data in logged error messages, off by default; never turn it on in production. */
   showPii: boolean
   challengeMode: RemoteChallengeMode
-  /**
-   * The path of the route that starts a sign-in, on the origin of `callbackURL`. `<callback path>/login` unless set.
-   *
-   * A challenge that cannot redirect answers `401` with this URL as `loginURL`. Nothing is started until a browser
-   * goes there.
-   *
-   * Like `callbackURL`, it is the path the browser sees, so it includes the application's base path. The route is
-   * registered without it. A missing leading `/` is added.
-   */
+  /** The path that starts a sign-in, base path included; `<callback path>/login` by default. */
   loginPath?: string
 
-  /**
-   * Post-mapping claim surgery.
-   *
-   * Applied after registered claims are stripped. Use it to keep specific fields out of the
-   * session when a broader scope was requested — `claimMapper` remains the full override.
-   */
+  /** `remove` drops claim types after mapping, those of a `claimMapper` included. */
   claimActions?: { remove?: string[] }
 
-  /**
-   * Supplements the id_token with a call to the UserInfo endpoint (OIDC Core §5.3).
-   *
-   * Off by default: it costs a request per
-   * sign-in, and many providers already return everything in the id_token. It earns its keep
-   * where a provider keeps the id_token minimal — Okta and Auth0 both omit `email` and `name`
-   * from the id_token unless asked.
-   *
-   * The id_token stays authoritative: UserInfo fields are merged *underneath* it, so a
-   * response cannot overwrite a claim that arrived cryptographically signed.
-   */
+  /** Adds claims from the UserInfo endpoint, off by default; the claims of the id_token win on a conflict. */
   getClaimsFromUserInfoEndpoint: boolean
 
-  /**
-   * The UserInfo endpoint, when discovery does not advertise one.
-   *
-   * Normally taken from the discovery document's `userinfo_endpoint`. Set this only for a
-   * manually configured provider, or to pin the endpoint against a document that advertises
-   * one this deployment does not trust.
-   */
+  /** The UserInfo endpoint, in place of the one discovery advertises. */
   userInfoEndpoint?: string
 
   /**
-   * Puts the provider's tokens on the signed-in ticket, as `properties.tokens`.
-   *
-   * `signOut()` sends the saved id_token as `id_token_hint`. The sign-in scheme must keep the tokens server-side: a
-   * cookie scheme needs a session store, and start-up fails without one, since a refresh token is a long-lived
-   * credential that does not belong in something the client holds.
+   * Keeps the provider's tokens on the signed-in ticket, as `properties.tokens`; a cookie sign-in scheme then needs a
+   * session store.
    */
   saveTokens: boolean
   /**
-   * Signs in the application's user linked to the provider's user, found with
-   * `UserProvider.findByLogin(<strategy name>, <provider subject>)`, instead of the provider's user. A provider user
-   * with no linked user signs in as the provider's user.
+   * Signs in the application's user that `UserProvider.findByLogin` links to the provider's user; one without a link
+   * signs in as the provider's user.
    */
   localUsers: boolean
 
-  /**
-   * Where the provider returns the user after ending its session.
-   *
-   * Must be registered with the provider — an unregistered value is rejected outright by most
-   * IdPs, which is the intended behaviour: it stops the logout redirect being turned into an
-   * open redirect.
-   */
+  /** Where the provider sends the user after sign-out; it must be registered with the provider. */
   postLogoutRedirectURI?: string
 
-  /**
-   * The logout endpoint, when discovery does not advertise one.
-   *
-   * Normally taken from the document's `end_session_endpoint`.
-   */
+  /** The provider's logout endpoint, in place of the one discovery advertises. */
   endSessionEndpoint?: string
 
-  /**
-   * OIDC Core §3.1.2.1 `prompt`. `login` forces re-authentication, `none` requires that no UI
-   * be shown, `consent` and `select_account` request those screens.
-   */
+  /** What the provider asks of the user: `login` makes them sign in again, and `none` shows no screen. */
   prompt?: 'none' | 'login' | 'consent' | 'select_account'
 
-  /** A hint at the account to use — usually the email typed on a preceding screen. */
+  /** The account to suggest at the provider, such as an email typed on an earlier screen. */
   loginHint?: string
 
   /** Requested authentication context class references, most preferred first. */
   acrValues?: string[]
 
   /**
-   * The maximum age of the user's authentication at the provider. Sent as `max_age` in whole seconds, a part of a
-   * second dropped: `5 * Minute` is `max_age=300`.
-   *
-   * OIDC Core §2 makes `auth_time` REQUIRED in the id_token once this is sent, and the handler
-   * enforces it: an id_token with no `auth_time`, or one older than this, is rejected.
-   * Requesting a fresh authentication and then not checking that one happened is weaker than
-   * never asking, because it looks like a control while enforcing nothing.
+   * How long ago the user may have signed in at the provider; an older sign-in, or an id_token that does not tell, is
+   * refused.
    */
   maxAge?: Duration
 
-  /**
-   * Extra authorization parameters, for provider-specific extensions.
-   *
-   * Cannot replace a protocol parameter: an entry named `client_id`, `redirect_uri`, `state`,
-   * `nonce` or `code_challenge` is dropped rather than honoured. An extras bag able to change
-   * where the authorization code is delivered would be a way to misconfigure the flow into
-   * handing codes to someone else.
-   */
+  /** Extra parameters of the authorization URL, such as `ui_locales`. */
   extraAuthorizationParams?: Record<string, string>
 
-  /**
-   * Inspects and adjusts the authorization URL before the redirect.
-   *
-   * Receives a throwaway copy of the URL. Only its changes to non-guarded query parameters are
-   * adopted: add `ui_locales`, adjust `prompt`. Two things it cannot change, because it never
-   * holds the real URL — the endpoint (`origin`/`pathname`; a per-request endpoint belongs in
-   * configuration, not here) and the guarded protocol parameters (`client_id`, `redirect_uri`,
-   * `state`, `nonce`, `code_challenge` and the rest), which are always taken from the handler.
-   */
+  /** Adjusts the query of the authorization URL before the redirect, such as its `prompt`. */
   onRedirectToProvider?: (ctx: IContext, url: URL) => Promise<void> | void
 
-  /** The scheme the callback signs the user in to. The default authenticate scheme unless set. */
+  /** The scheme the callback signs the user in to, the default authenticate scheme unless set. */
   signInScheme?: string
 
   /**
-   * Runs last on a successful callback, with the ticket about to be signed in and the provider's tokens. Return a
-   * ticket to sign in instead, such as one for the application's own user. Whichever ticket is signed in records this
-   * strategy as its issuing scheme, and carries the tokens only with `saveTokens`.
-   *
-   * With `localUsers` on, `user` is the application user linked to the provider's user, and `ticket` signs that user
-   * in; `null` when none is linked, and `ticket` then signs the provider's user in. `undefined` with `localUsers` off.
-   * A ticket marked `isPersistent` on a cookie scheme with durable remember-me must hold a principal built with
-   * `buildCredentialPrincipal(...)` from the user's current record; any other is refused and the callback fails.
-   *
-   * `ctx.signal` aborts when the client leaves or the request times out: pass it to every call the hook makes. A
-   * callback whose client left before its ticket is signed in signs nobody in.
+   * Runs before the user is signed in, and may return another ticket to sign in; `user` is the linked application user,
+   * `null` when there is none and `undefined` with `localUsers` off.
    */
   onTicketReceived?: (
     ctx: IContext,
@@ -266,32 +165,20 @@ export interface ResolvedOIDCAuthenticationOptions {
     user: CredentialUser | null | undefined,
   ) => Promise<AuthenticationTicket | void> | AuthenticationTicket | void
 
-  /**
-   * Fires after the id_token is fully validated, with the raw tokens from the exchange.
-   *
-   * The tokens reach the session only with `saveTokens`. Store them server-side here if the application keeps them
-   * elsewhere.
-   */
+  /** Runs once the id_token is validated, with the provider's tokens for an application that stores them itself. */
   onTokenValidated?: (
     ctx: IContext,
     idTokenPayload: Record<string, unknown>,
     tokens: OIDCTokens,
   ) => Promise<void> | void
   /**
-   * Called when a callback fails, with the diagnostic error.
-   *
-   * On a failed callback it may answer the request — `ctx.redirect('~/sign-in?failed=1')` — and what it answered is
-   * what goes out. Left unanswered, the callback responds `400` with a generic body.
+   * Called with the diagnostic error when a callback fails; it may answer the request, which otherwise gets a generic
+   * error.
    */
   onFail?: (ctx: IContext, error: Error) => Promise<void> | void
   /**
-   * Shapes the challenge response, and receives where the browser should go next.
-   *
-   * A navigation receives the authorization URL, with state, nonce, PKCE and the state cookie already in
-   * place, so the flow stays correct no matter what the hook does. Anything else receives this origin's
-   * {@link loginPath} and starts no authorization round trip: a script cannot follow a redirect to the
-   * provider, and the flow begins when a browser goes to the login path. Use it to answer `401` with that
-   * URL in a shape of your own.
+   * Answers a challenge instead of the default: `redirectTo` is the provider's URL when the challenge would redirect,
+   * and this origin's sign-in URL when it would answer 401.
    */
   onChallenge?: (ctx: IContext, redirectTo: string) => Promise<void> | void
   onForbid?: (ctx: IContext) => Promise<void> | void
@@ -300,7 +187,7 @@ export interface ResolvedOIDCAuthenticationOptions {
   jwksResolver?: (jwksURI: string) => JWTVerifyGetKey
 }
 
-/** What the caller supplies — the defaulted fields are optional. */
+/** The options of an OpenID Connect strategy. */
 export type OIDCAuthenticationOptions = PartialBy<ResolvedOIDCAuthenticationOptions, DefaultedKey>
 
 function withRequiredScope(scopes: string[]): string[] {
@@ -506,9 +393,8 @@ export class OIDCAuthenticationOptionsBuilder {
   }
 
   /**
-   * Where the browser lands after signing in when it asked for nowhere safe. `/` unless set.
-   *
-   * Written as the application sees it: the request's `ctx.req.basePath` is put in front.
+   * Where the browser goes after sign-in when it asked for no path on this origin. Defaults to `/`; written without the
+   * base path.
    */
   defaultRedirectPath(path: string): this {
     this.#options.defaultRedirectPath = path
@@ -520,7 +406,7 @@ export class OIDCAuthenticationOptionsBuilder {
     return this
   }
 
-  /** An array rotates secrets: the first seals, and any of them opens. See the option docs. */
+  /** With an array, the first secret seals and any of them opens. */
   sessionSecret(secret: CookieSecret): this {
     this.#options.sessionSecret = secret
     return this
@@ -531,19 +417,12 @@ export class OIDCAuthenticationOptionsBuilder {
     return this
   }
 
-  /**
-   * Sends the state cookie only over HTTPS.
-   *
-   * Defaults to whether `callbackURL` is an `https:` URL, so production is secure by
-   * default while local `http://localhost` development still works. Set explicitly to
-   * override.
-   */
+  /** Sends the state cookie only over HTTPS. Defaults to whether `callbackURL` is an `https:` URL. */
   secureCookie(secure: boolean): this {
     this.#options.secureCookie = secure
     return this
   }
 
-  /** The cookies' `Domain`. A derived cookie name takes `__Secure-` rather than `__Host-` with one. */
   cookieDomain(domain: string): this {
     this.#options.cookieDomain = domain
     return this
@@ -560,16 +439,13 @@ export class OIDCAuthenticationOptionsBuilder {
     return this
   }
 
-  /** Claim type carrying the user's roles. Providers differ: `groups` on Okta and Keycloak. */
+  /** The claim type that carries the user's roles, such as `groups`. Defaults to `'roles'`. */
   roleClaimType(type: string): this {
     this.#options.roleClaimType = type
     return this
   }
 
-  /**
-   * Permits the `plain` PKCE method. Off by default: RFC 7636 §4.4.2 and the OAuth 2.0
-   * Security BCP require S256, and `plain` offers no protection against code interception.
-   */
+  /** Accepts a provider that offers only the `plain` PKCE method, which does not protect an intercepted code. */
   allowPlainPKCE(allow: boolean): this {
     this.#options.allowPlainPKCE = allow
     return this
@@ -585,21 +461,12 @@ export class OIDCAuthenticationOptionsBuilder {
     return this
   }
 
-  /**
-   * How long a fetched discovery document stays authoritative. `0` refetches on every use. Defaults to one
-   * hour.
-   */
+  /** How long a discovery document is used before it is fetched again. */
   discoveryCacheTTL(ttl: Duration): this {
     this.#options.discoveryCacheTTL = ttl
     return this
   }
 
-  /**
-   * How to authenticate to the token endpoint.
-   *
-   * Defaults to `auto`, which negotiates from the discovery document and prefers
-   * `client_secret_basic` per RFC 6749 §2.3.1.
-   */
   tokenEndpointAuthMethod(method: TokenEndpointAuthMethod | 'auto'): this {
     this.#options.tokenEndpointAuthMethod = method
     return this
@@ -630,12 +497,7 @@ export class OIDCAuthenticationOptionsBuilder {
     return this
   }
 
-  /**
-   * Drops the named claim types after mapping.
-   *
-   * Useful when a broader scope is needed at login but the fields should not be persisted,
-   * e.g. requesting `profile` for a display name while dropping `picture` and `birthdate`.
-   */
+  /** Drops claim types after mapping. */
   removeClaims(...types: string[]): this {
     this.#options.claimActions = {
       ...this.#options.claimActions,
@@ -644,76 +506,69 @@ export class OIDCAuthenticationOptionsBuilder {
     return this
   }
 
-  /**
-   * Reveals PII in server-side diagnostics, scoped to this strategy. Never enable in production.
-   */
+  /** Puts personal data in logged error messages. Never turn it on in production. */
   showPii(show: boolean): this {
     this.#options.showPii = show
     return this
   }
 
-  /** How an unauthenticated request is challenged. See {@link RemoteChallengeMode}. */
+  /** Whether a challenge redirects or answers 401. Defaults to `'auto'`, which redirects only a browser navigation. */
   challengeMode(mode: RemoteChallengeMode): this {
     this.#options.challengeMode = mode
     return this
   }
 
   /**
-   * The path of the route that starts a sign-in. `<callback path>/login` unless set; a missing leading `/` is added.
-   *
-   * On `callbackURL`'s origin and as the browser sees it, base path included — unlike the cookie scheme's
-   * `loginPath`, which is written as the application sees it.
+   * The path that starts a sign-in, written as the browser sees it: base path included, unlike the cookie scheme's
+   * `loginPath`.
    */
   loginPath(path: string): this {
     this.#options.loginPath = path
     return this
   }
 
-  /**
-   * Supplements the id_token with a UserInfo call. The id_token stays authoritative on any overlap.
-   */
+  /** Adds claims from the UserInfo endpoint. The claims of the id_token win on a conflict. */
   getClaimsFromUserInfoEndpoint(get = true): this {
     this.#options.getClaimsFromUserInfoEndpoint = get
     return this
   }
 
-  /** Overrides the endpoint discovery advertises. Rarely needed. */
+  /** Replaces the endpoint discovery advertises. */
   userInfoEndpoint(url: string): this {
     this.#options.userInfoEndpoint = url
     return this
   }
 
-  /** Signs in the application's user linked to the provider's user. See the option docs. */
+  /** Signs in the application's user linked to the provider's user, when there is one. */
   localUsers(on = true): this {
     this.#options.localUsers = on
     return this
   }
 
-  /** Puts the provider's tokens on the signed-in ticket. See the option docs. */
+  /** Keeps the provider's tokens on the signed-in ticket. A cookie sign-in scheme then needs a session store. */
   saveTokens(save = true): this {
     this.#options.saveTokens = save
     return this
   }
 
-  /** Where the provider returns the user after ending its session. Must be registered there. */
+  /** Where the provider sends the user after sign-out. It must be registered with the provider. */
   postLogoutRedirectURI(url: string): this {
     this.#options.postLogoutRedirectURI = url
     return this
   }
 
-  /** Overrides the `end_session_endpoint` discovery advertises. */
+  /** Replaces the endpoint discovery advertises. */
   endSessionEndpoint(url: string): this {
     this.#options.endSessionEndpoint = url
     return this
   }
 
-  /** OIDC Core §3.1.2.1 `prompt`. */
   prompt(prompt: NonNullable<OIDCAuthenticationOptions['prompt']>): this {
     this.#options.prompt = prompt
     return this
   }
 
-  /** A hint at the account to use — usually an email from a preceding screen. */
+  /** The account to suggest at the provider, such as an email typed on an earlier screen. */
   loginHint(hint: string): this {
     this.#options.loginHint = hint
     return this
@@ -725,18 +580,13 @@ export class OIDCAuthenticationOptionsBuilder {
     return this
   }
 
-  /**
-   * Caps how old the provider-side authentication may be.
-   *
-   * The handler then requires `auth_time` in the id_token and rejects a stale one — asking
-   * for freshness without checking it would be a control in name only.
-   */
+  /** How long ago the user may have signed in at the provider. An older sign-in is refused. */
   maxAge(maxAge: Duration): this {
     this.#options.maxAge = maxAge
     return this
   }
 
-  /** Provider-specific extras. Cannot override the protocol parameters. */
+  /** Extra parameters of the authorization URL, such as `ui_locales`. */
   extraAuthorizationParams(params: Record<string, string>): this {
     this.#options.extraAuthorizationParams = {
       ...this.#options.extraAuthorizationParams,
@@ -745,19 +595,19 @@ export class OIDCAuthenticationOptionsBuilder {
     return this
   }
 
-  /** Adjusts the authorization URL before the redirect. Protocol parameters are re-asserted after. */
+  /** Adjusts the query of the authorization URL before the redirect, such as its `prompt`. */
   onRedirectToProvider(cb: OIDCAuthenticationOptions['onRedirectToProvider']): this {
     this.#options.onRedirectToProvider = cb
     return this
   }
 
-  /** The scheme the callback signs the user in to. The default authenticate scheme unless set. */
+  /** The scheme the callback signs the user in to. */
   signInScheme(name: string): this {
     this.#options.signInScheme = name
     return this
   }
 
-  /** Runs last on a successful callback, and may return the ticket to sign in instead. See the option docs. */
+  /** Runs before the user is signed in, and may return another ticket to sign in. */
   onTicketReceived(cb: NonNullable<OIDCAuthenticationOptions['onTicketReceived']>): this {
     this.#options.onTicketReceived = cb
     return this
@@ -768,10 +618,7 @@ export class OIDCAuthenticationOptionsBuilder {
     return this
   }
 
-  /**
-   * @param scheme - The strategy name, which namespaces the default cookie names and the
-   * per-purpose key derivation. Required: without it two strategies share both.
-   */
+  /** @param scheme - The strategy name. Give each strategy its own, or they share cookie names and keys. */
   build(scheme: string): ResolvedOIDCAuthenticationOptions {
     return resolveOIDCOptions(this.#options as OIDCAuthenticationOptions, scheme)
   }

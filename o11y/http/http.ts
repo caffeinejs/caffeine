@@ -62,11 +62,11 @@ declare module '@caffeinejs/http' {
 
 /** What `o11y()` records, and what a route's `telemetry` option overrides, member by member. */
 export interface TelemetryRouteConfig {
-  /** One server span per request; under an SDK instrumentation's valid server span, an `INTERNAL` child of it. */
+  /** One span per request. */
   tracing?: boolean
-  /** One `http.server.request.duration` measurement per request, unless an SDK instrumentation records it. */
+  /** One `http.server.request.duration` measurement per request. */
   metrics?: boolean
-  /** One span per hook and guard of a traced request, under its span. The handler has one whatever this says. */
+  /** One span per hook and guard of a traced request. The handler has one whatever this says. */
   hooks?: boolean
 }
 
@@ -76,7 +76,7 @@ const kBuild: unique symbol = Symbol('caffeine.o11y.http.build')
 const kRequestContext: unique symbol = Symbol('caffeine.o11y.http.context')
 /** In the OpenTelemetry context of a request, and so in each one derived from it: what tells that request from others. */
 const kRequestMark = createContextKey('caffeine.o11y.http.request')
-/** In each frame of a request: the context it runs in. The server empties the request from its frames, not this. */
+// In each frame of a request: the context it runs in. The server empties the request from its frames, not this.
 const kFrameContext = contextKey<Context>('@caffeinejs/o11y:context')
 const kUnwrap: unique symbol = Symbol('caffeine.o11y.http.unwrap')
 /** On each hook an `o11y()` adds to do its work, which gets no span from any of them. */
@@ -135,18 +135,15 @@ export class O11yHTTPBuilder {
   #hooks = true
   #durationBuckets: readonly Duration[] = DURATION_BUCKETS
 
-  /**
-   * One server span per request; under an SDK instrumentation's valid server span, an `INTERNAL` child of it. On
-   * unless a route says otherwise.
-   */
+  /** Whether each request has a span. Defaults to `true`, and a route's own `telemetry` setting wins. */
   tracing(enabled = true): this {
     this.#tracing = enabled
     return this
   }
 
   /**
-   * One `http.server.request.duration` measurement per request, unless an SDK instrumentation records it. On unless a
-   * route says otherwise.
+   * Whether each request has an `http.server.request.duration` measurement. Defaults to `true`, and a route's own
+   * `telemetry` setting wins.
    */
   metrics(enabled = true): this {
     this.#metrics = enabled
@@ -154,8 +151,8 @@ export class O11yHTTPBuilder {
   }
 
   /**
-   * One span per hook and guard of a traced request, under its span: `onRequest cors`, `guard TenantGuard`. On unless a
-   * route says otherwise. The handler has a span whatever this says.
+   * Whether each hook and guard of a traced request has a span of its own; the handler has one either way. Defaults to
+   * `true`, and a route's own `telemetry` setting wins.
    */
   hooks(enabled = true): this {
     this.#hooks = enabled
@@ -163,14 +160,11 @@ export class O11yHTTPBuilder {
   }
 
   /**
-   * Sets the bucket boundaries of `http.server.request.duration`, in ascending order, such as
-   * `[10 * Millisecond, 1 * Second]`; unset, those of the HTTP semantic conventions, 5 ms to 10 s.
+   * Sets the bucket boundaries of `http.server.request.duration`, in ascending order; unset, those of the HTTP semantic
+   * conventions, 5 ms to 10 s. Give every `o11y()` on one meter provider the same boundaries.
    *
-   * Give every `o11y()` on one meter provider the same boundaries: they share one histogram, and only one set is used. A
-   * View that sets an aggregation, or a metric reader's own when no View matches, wins over them.
-   *
-   * @throws ErrConfiguration at start-up when a boundary is negative or not finite, or the boundaries are not in ascending
-   * order.
+   * @throws ErrConfiguration at start-up when a boundary is negative or not finite, or the boundaries are not in
+   *   ascending order.
    */
   durationBuckets(boundaries: readonly Duration[]): this {
     if (!ascendingBoundaries(boundaries)) {
@@ -696,46 +690,12 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
 }
 
 /**
- * Records HTTP telemetry for the scope it is used in: one `SERVER` span and one `http.server.request.duration`
- * measurement, in seconds, per request, both on by default. Under the span of the request, the handler has a span, and
- * so have each hook and guard unless `hooks(false)` leaves them out.
- *
- * Beside an SDK instrumentation of incoming HTTP requests (`@opentelemetry/instrumentation-http`), the SDK's span takes
- * the route. Under it, this span is an `INTERNAL` child, or a `SERVER` span when the SDK hands an invalid or remote one
- * (`requireParentforIncomingSpans`). The SDK records the duration through the meter provider its instrumentation is
- * given, so `durationBuckets(...)` and the `aborted` error type do not apply there. A request the SDK ignores is traced
- * by neither, and measured here when the route's metrics are on. Cooperation assumes the HTTP RPC metadata active on a
- * native request is that request's: a native server started inside an instrumented request is not supported.
- *
- * The span is named `METHOD /route/template`, or the method alone for a request no route matched, and carries
- * `http.request.method`, `http.route`, `url.path`, `url.scheme` and `http.response.status_code`; a method outside the
- * known set is recorded as `_OTHER`, with `http.request.method_original`, and names the span `HTTP`. The span and the
- * measurement cover the same interval when both are this plugin's. The measurement carries the method, the
- * route, the scheme and the status. The query string, headers and bodies are never recorded.
- *
- * The spans under it are named `handler`, and `onRequest cors` or `guard TenantGuard` after the function, the
- * controller method, or the class or token of the guard, `anonymous` for a function with no name. Each is the active
- * one while its hook, guard or handler runs: an attribute set on the active span there goes on it, and a span started
- * there is its child, in work left running after the answer has gone too. The span of the request is the active one
- * everywhere else, from `onRequest` on, such as in a generator the handler returned; which one is active in the `pull`
- * of a `ReadableStream` is not fixed. What a hook, a guard or the handler throws puts `error.type` on its span and
- * sets status `ERROR`, but for an `ErrHTTP` below 500.
- *
- * An incoming trace context is continued through the propagator the SDK registered. A context active where the server
- * was called, such as around `app.request()` or where it started listening, is not: only an SDK instrumentation's
- * server span is. A route that is not traced runs in whatever context was active there. A 5xx sets status `ERROR`,
- * records `error.type` and the error thrown; a 4xx does not.
- * A traced answer carries a `traceresponse` header.
- *
- * A request aborted before its answer left whole is recorded with `error.type` `aborted`, and with the status only when
- * it had been answered; its span status stays unset.
- *
- * On a server it also covers requests no route matched. Each listener needs its own `.use(o11y())`. Of two over one
- * route, or two on one server for a request no route matched, the first registered records it.
+ * Records a span and an `http.server.request.duration` measurement for each request of the scope it is used in. The
+ * query string, headers and bodies are never recorded, and each listener needs its own `.use(o11y())`.
  *
  * @throws ErrFeatureNotInstalled at start-up without the `O11y` feature.
- * @throws ErrConfiguration at start-up when tracing is on and a tracer provider records while no OpenTelemetry context
- * manager is registered, for a route whose `telemetry` setting is not one, and for `durationBuckets(...)` it refuses.
+ * @throws ErrConfiguration at start-up when a setting is invalid, or tracing records with no OpenTelemetry context
+ *   manager registered.
  */
 export function o11y<C = unknown>(configure?: HTTPPluginConfigurer<O11yHTTPBuilder, C>): HTTPPlugin<C> {
   return context => {
@@ -746,23 +706,16 @@ export function o11y<C = unknown>(configure?: HTTPPluginConfigurer<O11yHTTPBuild
 }
 
 /**
- * Sets what `o11y()` records for a route, or for every route of a controller, over the plugin's settings, member by
- * member; `false` records nothing, `true` everything.
- *
- * On a controller it sets every method; a method's own replaces the controller's whole. Outside every `o11y()` it does
- * nothing. It is the decorator form of `.config({ telemetry: ... })`.
+ * Sets what `o11y()` records for a route, or for every route of a controller; `false` records nothing, `true`
+ * everything. A method's own replaces its controller's whole.
  */
 export function RouteTelemetry(options: TelemetryRouteConfig | boolean) {
   return RouteOptions({ telemetry: options })
 }
 
 /**
- * The trace id of a traced request as its correlation ID: `.correlationID(traceCorrelationID)`. Its problems and the
- * framework's log lines about it then carry the trace id. A server's `requestIDHeader` wins when the request carries a
- * non-empty one. A request with no trace when its ID is first read gets a random UUID.
- *
- * The ID is kept from the first read of `ctx.req.id`: a hook that reads it before `o11y()` has seen the request,
- * such as an `onContext` hook added ahead of `.use(o11y())`, gets it before the trace exists.
+ * Makes the trace id of a traced request its correlation ID: `.correlationID(traceCorrelationID)`. A request with no
+ * trace when its ID is first read gets a random UUID.
  */
 export const traceCorrelationID: CorrelationIDFunction = ctx =>
   activeTraceID(ctx.vars[kRequestContext]) ?? activeTraceID() ?? crypto.randomUUID()

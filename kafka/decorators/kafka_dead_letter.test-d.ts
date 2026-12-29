@@ -2,10 +2,7 @@ import { expectTypeOf } from 'vitest'
 
 import { KafkaDeadLetter } from '../index.js'
 
-/**
- * What `@KafkaDeadLetter` takes when it reads the application configuration. Nothing at run time checks it, so
- * `npx tsc --build kafka/tsconfig.json` is the test.
- */
+/** The configuration `@KafkaDeadLetter` reads in these tests, which only the type checker runs. */
 
 interface AppConfig {
   topics: { dead: string }

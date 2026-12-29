@@ -16,13 +16,7 @@ import {
   type HTTPCacheStore,
 } from '../index.js'
 
-/**
- * What the cache does to a route that does not use it: nothing. The cache attaches per route, from the server's
- * `onRoute` hook, so a route in the same application that declared nothing is never handled by it: no store call, no
- * event, no status header. This is the guard against a later change making a cache hook unconditional.
- *
- * The plugin is installed with an observer, and none of that changes: observing adds no hook of its own.
- */
+/** A route that declares no caching is left alone: no store call, no event, no status header. */
 
 @Controller('/hooks')
 class HookController {

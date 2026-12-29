@@ -17,11 +17,8 @@ import { adapter } from '../../../platform/adapter.testkit.js'
 import { authentication } from '../security.js'
 
 /**
- * How the gate registers: once at the root, per route group, or both — and how it fails when the feature it
- * runs on was never installed.
- *
- * Programmatic routers only: a `@Controller` registers into the process-global registry and would leak into
- * every application this file builds after it.
+ * How the gate registers, at the root, for a route group or both, and how it fails when the authentication feature is
+ * not installed.
  */
 
 /** Authenticates any request carrying `header`, and counts what the gate asked of it. */

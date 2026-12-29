@@ -24,10 +24,7 @@ export interface LayoutProps {
   readonly children?: Children
 }
 
-/**
- * The page chrome every page shares: the navigation built from the tools the devtools list, the target they are
- * read from, the switches for the theme and the sidebar, and the link to the CaffeineJS repository.
- */
+/** The page every tool is shown in: the header, the navigation and the content. */
 export function Layout(props: LayoutProps): JSX.Element {
   const tools = props.tools ?? []
 
@@ -124,7 +121,6 @@ export function Layout(props: LayoutProps): JSX.Element {
   )
 }
 
-/** An entry of the navigation: its icon, and its label, which stands in as a tooltip when the sidebar is collapsed. */
 function NavLink(
   props: Readonly<{ href: string; label: string; hint?: string; icon: IconName; active: string }>,
 ): JSX.Element {

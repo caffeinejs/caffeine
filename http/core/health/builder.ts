@@ -8,17 +8,8 @@ import { ErrHealthConfiguration } from './errors.js'
 import { mergeHealthConfig, type HealthConfig, type HealthOptions } from './options.js'
 
 /**
- * Fluently builds the budgets `Health()` binds once, when it configures.
- *
- * What a fluent method sets is final. To let the environment redirect a budget, declare a block of
- * {@link HealthConfig} in the application's schema and hand its node over:
- *
- * ```ts
- * .install(Health((h, { config }) => h.config(config.app.health)))
- * ```
- *
- * Health indicators are not configured here — they are container-managed beans discovered through
- * `HealthIndicator`. Neither are the probe routes: those are `healthProbes()`, a server plugin.
+ * Sets the budgets of the application's `ApplicationHealth`. A fluent method wins over the same setting of
+ * {@link HealthBuilder.config}.
  */
 export class HealthBuilder<C = unknown> extends FeatureBuilder<C> {
   readonly [kFeatureName] = 'health'
@@ -27,28 +18,30 @@ export class HealthBuilder<C = unknown> extends FeatureBuilder<C> {
   readonly #values: HealthConfig = {}
 
   /**
-   * Reads the budgets from a node of the configuration tree, e.g. `config.app.health` — the same node
-   * `healthProbes(p => p.config(...))` reads its probe settings from. The node is read once, when the feature
-   * configures. A fluent method called alongside this one wins over what the node carries.
+   * Reads the budgets from a node of the configuration tree, e.g. `config.app.health`. `healthProbes(...)` takes the
+   * same node.
    */
   config(config: Partial<HealthConfig>): this {
     this.#config = config
     return this
   }
 
-  /** Per-indicator budget. An indicator exceeding it is aborted and reported down. */
+  /** How long one indicator may take before it is aborted and reported down. Defaults to 2 seconds. */
   indicatorTimeout(timeout: Duration): this {
     this.#values.indicatorTimeout = timeout
     return this
   }
 
-  /** Whole-probe budget, regardless of indicator count. */
+  /** How long a whole probe may take, however many indicators there are. Defaults to 3 seconds. */
   probeDeadline(deadline: Duration): this {
     this.#values.probeDeadline = deadline
     return this
   }
 
-  /** How long an evaluation is reused. Bounds the load the probes place on the dependencies they check. */
+  /**
+   * How long an evaluation is reused, which bounds the load probes place on the dependencies they check. Defaults to 1
+   * second.
+   */
   cacheTTL(ttl: Duration): this {
     this.#values.cacheTtl = ttl
     return this
@@ -72,7 +65,7 @@ export class HealthBuilder<C = unknown> extends FeatureBuilder<C> {
     )
   }
 
-  /** What a fluent method set, else what the configuration node carries. Only the budgets: the rest is the probes'. */
+  /** The budgets alone: what a fluent method set, else what the configuration node carries. */
   #inputs(): HealthConfig {
     return {
       indicatorTimeout: this.#values.indicatorTimeout ?? this.#config?.indicatorTimeout,

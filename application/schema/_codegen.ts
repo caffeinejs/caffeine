@@ -9,31 +9,20 @@ type Node = TSchema & Record<string, unknown>
 type Pass = (value: unknown) => unknown
 
 /**
- * The source of one generated function, built node by node from a schema, and the values it reads.
- *
- * Each schema node gets one function, `f0`, `f1`, ..., whose value is `v`. The only schema text written into the
- * source is a property name, through {@link Program.key}; every other value reaches the code through
- * {@link Program.ext}, so no schema can change what the code does. A `Program` belongs to one compile call and is
- * dropped with it.
+ * The source of one generated function, which a schema's text enters only through {@link Program.key} and
+ * {@link Program.ext}.
  */
 export interface Program {
-  /**
-   * An expression that reads `value` at run time, such as `e[3]`. The value is handed to the code, never written into
-   * it: a default, a constant, a check or a fallback function.
-   */
+  /** An expression that reads `value` at run time, such as `e[3]`: the value is never written into the code. */
   ext(value: unknown): string
   /**
-   * The name of the function generated for `node`, built the first time by `body` from statements over `v`, and the
-   * same name for that node after. `undefined` when `body` answers `undefined`: a node whose function would do
-   * nothing, which its caller then leaves out.
+   * The name of the function generated for `node`, built once by `body`, or `undefined` when `body` answers
+   * `undefined`.
    */
   fn(node: object, body: () => string | undefined): string | undefined
   /** `name` as a string literal, quoted and escaped, to write as a property name or a `case` label. */
   key(name: string): string
-  /**
-   * Builds the program and returns the function named `root`. The code runs in strict mode and reads no global: what
-   * it calls reaches it as a parameter or through {@link Program.ext}.
-   */
+  /** Builds the program and returns the function named `root`. */
   build<F>(root: string): F
 }
 

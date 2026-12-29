@@ -3,12 +3,8 @@ import { resolveParams } from './_params.js'
 import { configureRoute } from './registrar/registrar.js'
 
 /**
- * Declares how a route handler's arguments are picked from the request.
- *
- * Two signatures:
- * - an array of pickers built with the exported `$p` — `@Args([$p.query(), $p.header()])`;
- * - a builder function that receives the builtin pickers, so no `$p` import is needed —
- *   `@Args(p => [p.query(), p.header()])`.
+ * Declares how a route handler's arguments are picked from the request: a list of `$p` pickers, or a function that is
+ * handed them and returns the list.
  */
 export function Args(params: Picks): (target: Function, ctx: ClassMethodDecoratorContext) => void
 export function Args(build: (p: HTTPPickers) => Picks): (target: Function, ctx: ClassMethodDecoratorContext) => void

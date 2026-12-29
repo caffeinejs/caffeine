@@ -22,10 +22,8 @@ import {
 import { adapter } from '../../../platform/adapter.testkit.js'
 
 /**
- * The authentication gate — authentication and the authorization that is folded into it.
- *
- * The cases here are the ones it documents at length: the order against body validation, the per-scheme
- * challenge against the single forbid, and the principal a route that is not gated still sees.
+ * The authentication gate: its order against body validation, the challenge of each scheme against the single forbid,
+ * and the user a route that is not gated sees.
  */
 
 /** Authenticates any request carrying `x-user`, and counts what the gate asked of it. */
@@ -64,14 +62,8 @@ class HeaderSchemeHandler extends BaseAuthenticationHandler<object> {
   }
 }
 
-/**
- * Every application in this file registers the same three schemes.
- *
- * Not a convenience: `@Controller` registers into a global registry and each container snapshots it, so a
- * controller declared in one test is present in every application built afterwards — including the ones that
- * name `First`/`Second`. The extension reads every route at start-up, so every application has to know every
- * scheme some route names.
- */
+// Every application registers the same three schemes: a controller registers globally, and start-up checks every scheme
+// a route names.
 function newApp() {
   const byDefault = new HeaderSchemeHandler('Default', 'x-default')
   const first = new HeaderSchemeHandler('First', 'x-first')

@@ -178,7 +178,7 @@ class UserService {
 
 ### allOf
 
-Injects every binding registered for a key as an array. Use this with abstract
+Injects the bindings registered for a key as an array. Use this with abstract
 classes or named keys where multiple implementations are expected.
 
 ```ts
@@ -252,7 +252,7 @@ class UserService {
 
 ### mapped
 
-Injects all bindings for a key as a `Map<string, T>`, where each map key is the
+Injects the bindings for a key as a `Map<string, T>`, where each map key is the
 binding's name. Useful when you need to look up an implementation by name at
 runtime.
 

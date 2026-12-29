@@ -1,16 +1,10 @@
 import { ErrSchemaConversion, ErrSchemaNotRepresentable } from './errors.js'
 import { type AnySchema, isStandardJSONSchema, isTypeBoxSchema, schemaVendor } from './schema.js'
 
-/** A plain JSON Schema object, the only shape a JSON Schema validator such as Ajv can consume. */
+/** A plain JSON Schema object. */
 export type JSONSchema = Record<string, unknown>
 
-/**
- * Which side of the schema to project.
- *
- * `input` describes what arrives on the wire, so it is what request validation needs: an optional property with a
- * default stays optional, because the client is not required to send it. `output` describes the validated result,
- * where that same property is always present — the right projection for a response.
- */
+/** Which side of a schema to convert: `input` is what arrives, `output` what validation produced. */
 export type SchemaIO = 'input' | 'output'
 
 /**
@@ -19,7 +13,7 @@ export type SchemaIO = 'input' | 'output'
  */
 const JSON_SCHEMA_TARGET = 'draft-07'
 
-/** Every type JSON Schema defines. Anything else is a TypeBox-only (or converter-only) invention. */
+/** Every type JSON Schema defines. */
 const JSON_SCHEMA_TYPES = new Set(['null', 'boolean', 'object', 'array', 'number', 'string', 'integer'])
 
 /** Keywords whose value is a single subschema. */
@@ -36,27 +30,15 @@ const SCHEMA_KEYWORDS = [
   'unevaluatedProperties',
 ] as const
 
-/** Keywords whose value is an array of subschemas. `items` is either, and is handled on its own. */
+/** Keywords whose value is an array of subschemas, but for `items`, which can also be a single one. */
 const SCHEMA_LIST_KEYWORDS = ['allOf', 'anyOf', 'oneOf', 'prefixItems'] as const
 
 /** Keywords whose value maps names to subschemas. */
 const SCHEMA_RECORD_KEYWORDS = ['$defs', 'definitions', 'dependentSchemas', 'patternProperties', 'properties'] as const
 
 /**
- * Converts a schema to a plain JSON Schema object.
- *
- * A TypeBox schema is returned as-is: it already *is* JSON Schema, and its `Kind` markers are symbols that no JSON
- * Schema consumer can see. A Standard Schema is converted through the spec's own `jsonSchema` converter, so any
- * library implementing it (zod v4 today) works without Caffeine knowing that library.
- *
- * Conversion is lossy by nature — see {@link ErrSchemaConversion} and `docs/internal/schema-dialect.md`. Anything a
- * JSON Schema cannot express is either rejected here or absent from the result; it is never executed at request
- * time, because Ajv, not the originating library, does the validating.
- *
- * Whichever branch runs, the result is checked for types JSON Schema does not define. TypeBox will happily build
- * `{ type: 'undefined' }` — its own `Value` understands it — and Ajv then rejects the entire route with a message
- * that names neither the builder nor the fix. Catching it here keeps the contract simple: what comes back compiles,
- * or nothing comes back.
+ * Converts a schema to a plain JSON Schema object. What JSON Schema cannot express, such as a custom refinement, can be
+ * missing from the result.
  *
  * @param context - Where the schema is attached (`POST /pets body`), used to make a failure locatable.
  * @throws ErrSchemaConversion when the schema cannot be represented as JSON Schema.
@@ -92,10 +74,7 @@ export function toJSONSchema(schema: AnySchema, io: SchemaIO, context: string): 
   return stripped
 }
 
-/**
- * Drops the `$schema` declaration. Converters emit it, and Ajv then refuses to build the validator because it has
- * no meta-schema registered under that URI — a failure at `listen` time for an otherwise valid schema.
- */
+/** Drops the `$schema` declaration, since Ajv refuses a schema that names a draft it does not know. */
 function stripDialect(schema: JSONSchema): JSONSchema {
   if (!('$schema' in schema)) {
     return schema
@@ -105,12 +84,7 @@ function stripDialect(schema: JSONSchema): JSONSchema {
   return rest
 }
 
-/**
- * Walks the schema and throws if any `type` is not one of the seven JSON Schema types.
- *
- * `$t.Undefined` remains valid in a configuration schema: TypeBox's `Value` understands `{ type: 'undefined' }`.
- * It is only this conversion — the HTTP path — that rejects it, because Ajv will not compile it.
- */
+/** Throws when a `type` in the schema is not one JSON Schema defines, which Ajv would not compile. */
 function assertRepresentable(schema: JSONSchema, context: string, path: string): void {
   const type = schema.type
   if (typeof type === 'string') {

@@ -6,19 +6,8 @@ import { HealthBuilder } from './builder.js'
 export type HealthConfigurer<C = unknown> = FeatureConfigurer<HealthBuilder<C>, C>
 
 /**
- * The health feature: the budgets of the application's `ApplicationHealth` — per-indicator timeout,
- * whole-probe deadline, cache TTL — bound while the container is open.
- *
- * The budgets govern every caller: `ApplicationHealth` exists in every application, and one that never
- * installs this runs it on its defaults. The Kubernetes probe routes are separate — `.use(healthProbes())`
- * mounts them, with or without this feature installed — so an application polled by something other than
- * HTTP, Watt say, installs only this.
- *
- * A feature rather than a plugin because it binds those budgets, which only `configure` can — before
- * the container initializes, and so before anything can hold the service.
- *
- * Graceful shutdown — the drain sequence and the signal handlers — is a separate concern, configured with
- * `app.shutdown(...)`.
+ * Sets the budgets of the application's `ApplicationHealth`: `.install(Health(h => h.indicatorTimeout(1 * Second)))`.
+ * It mounts no route: `healthProbes()` does.
  */
 export function Health<C = unknown>(configure?: HealthConfigurer<C>): Feature<C> {
   return new HealthBuilder<C>(configure as never)

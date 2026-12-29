@@ -14,11 +14,7 @@ import { brewer } from '../index.js'
 import { formOf } from './_forms.js'
 
 /**
- * Uploads as the server receives them: a form built by `$formData`, files of every size and name, and a body streamed
- * while it is counted, or stopped part-way.
- *
- * Every route answers with what reached it, a file by its SHA-256, so each test asserts on what the server read
- * rather than on what the client meant to send.
+ * Uploads as the server receives them: forms built by `$formData`, files of every size and name, and streamed bodies.
  */
 
 type Part =

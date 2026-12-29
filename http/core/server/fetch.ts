@@ -3,10 +3,7 @@ import { whenAborted } from './answer.js'
 import { readLimited } from './body.js'
 import type { ResponseHead, SendHooks, ServerPlatform } from './platform.js'
 
-/**
- * What `ctx.platform` is for every other request: under `bun()`, under no adapter, and from `request()` under any
- * adapter.
- */
+/** What `ctx.platform` is under `bun()` or no adapter, and for `app.request(...)` under any adapter. */
 export interface FetchContextPlatform {
   readonly name: 'fetch'
   /** What the runtime handed `fetch` after the request: Bun's server, a worker's `env` and execution context. */
@@ -181,9 +178,8 @@ function pairsOf(fields: ResponseHead['headers']): [string, string][] {
 }
 
 /**
- * `source` as a stream whose end is known: `ended` settles once it has been read to the end, or failed or been cancelled
- * by its reader. `abort` errors it, so a pending read on a locked stream fails too, which
- * `cancel()` on the stream could not do.
+ * `source` as a stream whose end is known: `ended` settles once it was read to the end, failed or was cancelled, and
+ * `abort` fails it.
  */
 function trackEnd(source: ReadableStream<Uint8Array>): { stream: ReadableStream<Uint8Array> } & Tracked {
   const reader = source.getReader()
@@ -223,6 +219,7 @@ function trackEnd(source: ReadableStream<Uint8Array>): { stream: ReadableStream<
     ended,
     abort(reason) {
       try {
+        // Errored, not cancelled: a read pending on a locked stream fails too.
         controller.error(reason)
       } catch {
         // Already closed or errored: nothing is being sent.

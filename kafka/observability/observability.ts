@@ -2,8 +2,8 @@ import type { KafkaMessage } from '../config.js'
 import { ErrKafkaNackExhausted, ErrKafkaSend, ErrKafkaStreamEnded } from '../errors.js'
 
 /**
- * What each `@platformatic/kafka` consumer of an instance carries as its `context` option. The library hands it back on
- * its `plt:kafka` diagnostics events, as `client.context`.
+ * What each `@platformatic/kafka` consumer of an instance carries as its `context`, which the library's diagnostics
+ * events hand back.
  */
 export class KafkaClientOwner {
   readonly instance: string
@@ -26,22 +26,16 @@ export interface KafkaRecordEvent {
   /** Not enumerable, so a logger that prints the payload leaves the key and value out. */
   readonly record: KafkaMessage
   /**
-   * The records the event is about: `[record]`, unless it is for a batch listener, whose batch it holds in offset order.
-   * `record`, `topic`, `partition` and `offset` are then the first one's. Frozen, and not enumerable, as `record` is.
+   * The records the event is about, in offset order: the whole batch for a batch listener. The other fields are then
+   * those of its first record.
    */
   readonly records: readonly KafkaMessage[]
 }
 
 /**
- * Where in the pipeline a failure happened.
- *
- * - `retry`: the listener threw and the record is tried again, in place or through a retry topic.
- * - `recover`: the listener threw or nacked its last attempt, or the record was refused before the listener ran: its
- *   attempt header was invalid, its key or value could not be deserialized, or its value did not match the listener's
- *   schema; the record goes to recovery.
- * - `forward`: the retry-topic publish rejected.
- * - `dead-letter`: the built-in dead-letter publish rejected.
- * - `recoverer`: a custom recoverer rejected.
+ * What failed: `retry`, an attempt that is tried again; `recover`, the last attempt, or a record refused before the
+ * listener ran; `forward`, the publish to a retry topic; `dead-letter`, the publish to the dead-letter topic;
+ * `recoverer`, the application's recoverer.
  */
 export type KafkaFailureStage = 'retry' | 'recover' | 'forward' | 'dead-letter' | 'recoverer'
 
@@ -50,14 +44,13 @@ export interface KafkaFailure extends KafkaRecordEvent {
   /** The strategy's 1-based attempt; 0 for a record refused before the listener ran. */
   readonly attempt: number
   readonly error: unknown
-  /** True when `maxRecoveryFailures` was reached: the engine commits the record as recovered. */
+  /** Whether `maxRecoveryFailures` was reached, so that the record is skipped. */
   readonly capped: boolean
 }
 
 /**
- * How much of a failure's error the instance's log lines keep. `minimal`: its type and code only (and the message of
- * the few errors this package writes from topics and counts), so no record data. `message` (default): the message too,
- * which may quote a record. `debug`: the stack and the cause chain too.
+ * How much of a failure's error the instance's log lines keep: `minimal`, little more than its name and code;
+ * `message`, its message too, which can quote a record; `debug`, its stack and causes too.
  */
 export type KafkaErrorDetail = 'minimal' | 'message' | 'debug'
 
@@ -139,10 +132,7 @@ function viewOf(error: unknown, detail: KafkaErrorDetail, depth: number): Record
   return view
 }
 
-/**
- * What a log line keeps of an error, as a plain object whatever serializers the application logger has:
- * `type` is the error's non-empty string `name`, else `_OTHER`; `code` is there only when it is a string.
- */
+/** What a log line keeps of an error, as a plain object. */
 export function errorView(error: unknown, detail: KafkaErrorDetail): unknown {
   return viewOf(error, detail, 0)
 }

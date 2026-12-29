@@ -14,9 +14,8 @@ import { closeAllRaw, FrameType, RawSession, requestFields } from './frames.js'
 import { CERT, serveHTTP2, TRANSPORTS, type Served } from './serve.js'
 
 /**
- * What RFC 9113 (HTTP/2) and RFC 9110 (HTTP semantics) ask of a server that speaks HTTP/2, one `describe` per
- * section, each `it` naming the requirement it checks. Each describe runs over TLS with ALPN (`h2`) and over cleartext
- * with prior knowledge (`h2c`), and opens with a control request that proves the helpers before a malformed one is read.
+ * What RFC 9113 and RFC 9110 ask of a server that speaks HTTP/2, one `describe` per section, over TLS (`h2`) and over
+ * cleartext (`h2c`).
  */
 
 afterEach(() => {

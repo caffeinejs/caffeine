@@ -4,13 +4,7 @@ import { DataSource, type DataSourceOptions } from 'typeorm'
 import { ErrMissingDataSourceOptions } from './errors.js'
 import { DEFAULT_INSTANCE, IDataSource } from './keys.js'
 
-/**
- * Builds one TypeORM DataSource and hands its lifecycle to the container.
- *
- * It restates none of TypeORM's configuration: {@link dataSource} takes `DataSourceOptions` in full, so every
- * driver option is available and entities travel in those options. {@link config} fills in what
- * {@link dataSource} left out, from the configuration tree.
- */
+/** Configures the DataSource `TypeORM()` installs. */
 export class TypeORMBuilder<C = unknown> extends FeatureBuilder<C> {
   get [kFeatureName](): string {
     return this.#name === DEFAULT_INSTANCE ? 'typeorm' : `typeorm:${this.#name}`
@@ -27,10 +21,8 @@ export class TypeORMBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Reads connection settings from a node of the configuration tree, e.g. `config.app.db`.
-   *
-   * {@link dataSource} wins over what the node carries. The driver `type` and the entities are code: name them
-   * with {@link dataSource}.
+   * Takes connection settings from the configuration, such as `config.app.db`. What {@link dataSource} sets wins over
+   * them.
    */
   config(config: Partial<DataSourceOptions>): this {
     this.#config = config
@@ -38,11 +30,7 @@ export class TypeORMBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
-  /**
-   * The options the DataSource is built from.
-   *
-   * @param options - TypeORM's own `DataSourceOptions`, entities included.
-   */
+  /** TypeORM's own options for the DataSource, entities included. */
   dataSource(options: DataSourceOptions): this {
     this.#options = options
 

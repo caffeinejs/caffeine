@@ -1,8 +1,8 @@
 import { ErrCaffeineWebApplication } from '../error/common.js'
 
 /**
- * A cookie setting that cannot work, refused at start-up: a secret too short, a signer and a secret both given, a
- * signer key nothing is bound to. Also a signature asked for when the server has nothing to sign with.
+ * A cookie setting that cannot work, such as a secret too short, or a signed cookie on a server with nothing to sign
+ * with.
  */
 export class ErrCookieConfiguration extends ErrCaffeineWebApplication {
   constructor(message: string) {
@@ -11,7 +11,7 @@ export class ErrCookieConfiguration extends ErrCaffeineWebApplication {
   }
 }
 
-/** Cookies read or set where no cookie plugin serves them: on a server whose cookies are off, or on a route built before the plugin. */
+/** Cookies read or set on a server whose cookies are off. */
 export class ErrCookiesDisabled extends ErrCaffeineWebApplication {
   constructor(message: string) {
     super(message, 'ERR_COOKIES_DISABLED')

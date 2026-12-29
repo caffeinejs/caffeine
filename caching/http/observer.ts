@@ -2,7 +2,7 @@ import type { TokenBrand } from '@caffeinejs/di'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { Duration } from '@caffeinejs/std/duration'
 
-/** A route's cache identity, built once when the route registers and shared, frozen, by every event it emits. */
+/** The route an event comes from. */
 export interface CacheRoute {
   /** The methods the route registered under, joined with `|`: `GET`, `HEAD`, `GET|POST`. */
   readonly method: string
@@ -29,12 +29,9 @@ export type CacheBypassReason =
   | 'authenticated'
   /** The route varies on `*`, which no stored response can match. */
   | 'vary-any'
-  /** The request carried `Range`: a stored whole response does not answer a request for part of one. */
+  /** The request carried `Range`. */
   | 'range'
-  /**
-   * The request carried `If-Match` or `If-Unmodified-Since`, which the handler evaluates: a stored response would
-   * answer a precondition that no longer holds with `200` instead of `412`.
-   */
+  /** The request carried `If-Match` or `If-Unmodified-Since`, which only the handler evaluates. */
   | 'precondition'
   | 'no-cache'
   | 'no-store'
@@ -62,20 +59,15 @@ export type CacheSkipReason =
   /** The response set a cookie and the route did not declare itself public. */
   | 'set-cookie'
   /**
-   * The response's own `Vary` names a header, other than `Origin` and `Accept-Encoding`, that the route's `vary` does not
-   * list. Or, on a route without its own `key`, the response carries a content coding and the route's `vary` does not
-   * list `Accept-Encoding`.
+   * The response's `Vary` names a header, other than `Origin` and `Accept-Encoding`, that the route's `vary` does not
+   * list, or the default key does not tell its content coding apart.
    */
   | 'uncovered-vary'
   /** The payload is larger than `maxEntrySize`. */
   | 'entry-too-large'
-  /**
-   * The payload is a stream the cache has no whole copy of: the client left, the source failed, its length is not its
-   * `Content-Length`, it answered a `HEAD` or a `304` and was never read, or the request had waited on another's handler
-   * run.
-   */
+  /** The payload is a stream the cache has no whole copy of, such as one the client left before its end. */
   | 'stream'
-  /** The response has no body: nothing to hash, nothing to replay. Not reported for a `HEAD`. */
+  /** The response has no body. Not reported for a `HEAD`. */
   | 'empty'
   /** The route has tags, and the store did not answer their versions before the handler ran. */
   | 'unknown-tag-versions'
@@ -88,8 +80,8 @@ export interface CacheBypassEvent {
 export interface CacheMissEvent {
   readonly route: CacheRoute
   /**
-   * The store key. Unbounded, and carries the request's query string and every `Vary` header value verbatim —
-   * credentials included when a route varies on one. Never a metric attribute.
+   * The store key, which can hold the request's query string and `Vary` header values, credentials included when a
+   * route varies on one. Never use it as a metric attribute.
    */
   readonly key: string
   readonly reason: CacheMissReason
@@ -108,7 +100,7 @@ export interface CacheHitEvent {
   readonly age: Duration
   /** `true` when the request waited on another's handler run and was served what it stored. */
   readonly coalesced: boolean
-  /** `true` when the entry was past the route's `ttl` and served under `staleWhileRevalidate` or `staleIfError`. */
+  /** `true` when the entry was past the route's `ttl`. */
   readonly stale: boolean
 }
 
@@ -123,10 +115,7 @@ export interface CacheStaleIfErrorEvent {
   readonly replaced: number
 }
 
-/**
- * A response handed to the store, which did not reject it. One of its tags may have changed since the request began: the
- * store may then have left the entry out, or hides it.
- */
+/** A response the store took. An eviction since the request began may already hide it. */
 export interface CacheStoreEvent {
   readonly route: CacheRoute
   /** The store key; see {@link CacheMissEvent.key}. */
@@ -139,7 +128,7 @@ export interface CacheStoreEvent {
   readonly tags?: readonly string[]
 }
 
-/** A response the policy would have stored, left out. Nothing reached the store. */
+/** A response the policy would have stored, left out. */
 export interface CacheSkipEvent {
   readonly route: CacheRoute
   /** The store key; see {@link CacheMissEvent.key}. */
@@ -155,18 +144,12 @@ export interface CacheInvalidateEvent {
   readonly tags: readonly string[]
 }
 
-/**
- * What failed: a store or lock call, or the tag header. `evict` is an eviction by tags; `lock` is an attempt on, or a
- * release of, the `HTTPCacheLock`; `tag-header` is a `tagHeader` value left out of a response.
- */
+/** What failed: a store call, a call on the `HTTPCacheLock`, or the value of the `tagHeader`. */
 export type CacheOperation = 'get' | 'put' | 'evict' | 'lock' | 'tag-header'
 
 /**
- * A store call that rejected, or was given up on after `storeTimeout`; a lock that rejected, or did not answer within
- * `lockTimeout`. A failed `get` was treated as a miss, a failed write or eviction was skipped, a failed lock ran the
- * handler without it. A failed release may leave the key taken until its lease lapses; it is reported when the release
- * settles, which may be after the response, and not inside the request's hook. A `tag-header` value that `format` threw
- * on, or that is not a valid field value, was left out, and the response went out without it.
+ * A store or lock call that failed or timed out, or a `tagHeader` value left out of a response. The request goes on
+ * without it.
  */
 export interface CacheErrorEvent {
   readonly route: CacheRoute
@@ -177,17 +160,8 @@ export interface CacheErrorEvent {
 }
 
 /**
- * Notified of what the HTTP cache did for each request on a route that declares caching.
- *
- * Every method is optional and called synchronously, inside the request's own hook, so whatever the request's
- * async context holds — an active tracing span, for one — is still current, except `onError` for a failed lock
- * release, called when the release settles, and `onStore`, `onSkip` and the `put` error of a streamed response, called
- * as its body is sent. `HTTPCaching` catches a method that
- * throws, or whose returned promise rejects, logs the first from each method on the application logger, and never
- * lets it reach the response. A returned promise is not awaited.
- *
- * Reports outcomes the cache status header does not carry: a request whose method the route does not cache, an
- * `only-if-cached` request answered `504`, a response left out of the store.
+ * Told what the HTTP cache did on the routes that declare caching or invalidation. Every method is optional, and a
+ * returned promise is not awaited.
  */
 export interface CacheObserver {
   onHit?(event: CacheHitEvent): void
@@ -198,10 +172,7 @@ export interface CacheObserver {
   onInvalidate?(event: CacheInvalidateEvent): void
   /** A miss already reported, whose `5xx` a stale entry then replaced. Not a second hit. */
   onStaleIfError?(event: CacheStaleIfErrorEvent): void
-  /**
-   * Without one, `HTTPCaching` logs these failures itself, on the application logger, at most once a minute for
-   * each operation.
-   */
+  /** Without one, `HTTPCaching` logs these failures itself, at a limited rate. */
   onError?(event: CacheErrorEvent): void
 }
 
@@ -228,13 +199,7 @@ const methods: Record<keyof CacheObserver, true> = {
 /** Every {@link CacheObserver} method name. */
 export const observerMethods = Object.keys(methods) as readonly (keyof CacheObserver)[]
 
-/**
- * Fans each event out to `observers`, in argument order.
- *
- * The result has a method only where at least one observer implements it, read when this is called. Each
- * observer is called as a method, so a class-based one keeps its `this`. A throwing observer stops the fan-out
- * to the ones after it.
- */
+/** Fans each event out to `observers`, in argument order. One that throws keeps the event from those after it. */
 export function composeObservers(...observers: readonly CacheObserver[]): CacheObserver {
   const composed: Record<string, (event: unknown) => void> = {}
 

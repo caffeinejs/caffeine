@@ -1,7 +1,4 @@
-/**
- * A Map that replaces what outer levels hold under its key rather than merging with it when the levels are laid over
- * each other: route options make one where a key's `null` drops what the groups set.
- */
+/** A Map that replaces what outer levels hold under its key, where a plain Map merges with it. */
 export class ReplacingMap<K, V> extends Map<K, V> {}
 
 export function mergeValue(existing: unknown, incoming: unknown): unknown {
@@ -38,12 +35,10 @@ export function mergeValue(existing: unknown, incoming: unknown): unknown {
   return incoming
 }
 
-/**
- * Merges each own enumerable key of `source`, a symbol included, into `target` through {@link mergeValue}. An own
- * `__proto__` key is skipped: written by assignment, it would set `target`'s prototype.
- */
+/** Merges each own enumerable key of `source`, a symbol included, into `target` through {@link mergeValue}. */
 export function mergeInto(target: Record<PropertyKey, unknown>, source: object): void {
   for (const key of ownKeys(source)) {
+    // Written by assignment, an own `__proto__` key would set the prototype of `target`.
     if (key !== '__proto__') {
       target[key] = mergeValue(target[key], (source as Record<PropertyKey, unknown>)[key])
     }

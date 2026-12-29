@@ -11,11 +11,6 @@ const read = runtime
   .schema({ response: { 200: RuntimeSchema } })
   .handler((_, { tool }) => tool.read())
 
-/**
- * The process at the moment it is read.
- *
- * - `GET /runtime`
- */
 export function runtimeRouter(tool: RuntimeTool) {
   return toolRoutes(tool, read)
 }

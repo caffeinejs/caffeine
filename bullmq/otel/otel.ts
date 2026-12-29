@@ -18,28 +18,15 @@ import type { Counter, Gauge, Histogram, MetricOptions, Span, Telemetry } from '
 const SCOPE = '@caffeinejs/bullmq'
 
 export interface BullMQInstrumentationOptions {
-  /** Defaults to the global provider, `trace.getTracerProvider()`, read for each span. */
+  /** Defaults to the provider registered with the OpenTelemetry API. */
   tracerProvider?: TracerProvider
-  /** Defaults to the global provider, `metrics.getMeterProvider()`, read when BullMQ creates an instrument. */
+  /** Defaults to the provider registered with the OpenTelemetry API. */
   meterProvider?: MeterProvider
 }
 
 /**
- * BullMQ's `Telemetry` over the OpenTelemetry API, for the BullMQ builder's `.telemetry(...)`: it records the spans
- * BullMQ starts, carries the trace context BullMQ writes into a job to the worker that runs it, and passes BullMQ's job
- * metrics to the meter provider, with no switch to turn them off.
- *
- * A span joins the active trace only when a context manager is registered with the OpenTelemetry API, and the trace
- * context reaches the worker only through a registered propagator: an SDK such as `NodeSDK` registers both. BullMQ
- * leaves the context out of a job added with `telemetry: { omitContext: true }`. Providers are read when used, so an SDK
- * started after this call still gets the spans and the metrics. A job whose trace context cannot be parsed, or on which
- * the registered propagator throws, runs as one that carries none, and the OpenTelemetry diagnostics logger gets a
- * warning.
- *
- * @example
- * ```ts
- * BullMQ(b => b.connection({ host: 'localhost' }).telemetry(otel()).queue(Emails))
- * ```
+ * BullMQ's `Telemetry` over the OpenTelemetry API, for the builder's `.telemetry(...)`. A trace continues from the code
+ * that adds a job into its worker only when the SDK registers a context manager and a propagator, as `NodeSDK` does.
  */
 export function otel(instrumentation: BullMQInstrumentationOptions = {}): Telemetry<Context> {
   // One instrument is kept per name, and only one made on a real meter: a no-op one would stay no-op for good.

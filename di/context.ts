@@ -4,8 +4,8 @@ import { token } from './key.js'
 declare const kContextKeyType: unique symbol
 
 /**
- * Phantom brand that attaches the value type to a {@link ContextKey}. Invariant, so a key never widens: a
- * `ContextKey<string>` is not a `ContextKey<string | number>`.
+ * Attaches the value type to a {@link ContextKey} without widening: a `ContextKey<string>` is not a `ContextKey<string
+ * | number>`.
  */
 export interface ContextKeyBrand<in out T> {
   // Taken and returned, so the brand is invariant structurally too: `in out` alone does not hold through
@@ -26,11 +26,8 @@ export function contextKey<T>(description: string): ContextKey<T> {
 }
 
 /**
- * A set of slots carried along one asynchronous continuation by a {@link ContextStorage}.
- *
- * {@link ExecutionContext.with} returns a new context and leaves this one as it was, so a frame started inside another
- * extends it without changing what the outer frame sees. {@link ExecutionContext.remove} empties a slot in place, for
- * every context that shares it.
+ * The slots an asynchronous continuation carries in a {@link ContextStorage}. {@link ExecutionContext.with} makes a new
+ * context, while {@link ExecutionContext.remove} changes every context that shares the slot.
  */
 export class ExecutionContext {
   /** The context with no slot set. */
@@ -59,11 +56,7 @@ export class ExecutionContext {
     return undefined
   }
 
-  /**
-   * A context with `key` set to `value` and every other slot as here. This one is left as it was.
-   *
-   * A value `key` held here is not carried into the new context.
-   */
+  /** Makes a context with `key` set to `value`. This one is left as it was. */
   with<T>(key: ContextKey<T>, value: T): ExecutionContext {
     // The newest slot is the one set again by nested work, such as a span inside a span.
     if (this.#key === key) {
@@ -87,12 +80,7 @@ export class ExecutionContext {
     return new ExecutionContext(key, value, rest)
   }
 
-  /**
-   * Empties the slot of `key` in place. This context, every context that shares that slot, and async work that
-   * captured one of them read `key` as unset from now on. A key this context does not hold is left alone.
-   *
-   * A context made by `with()` setting again a key set before `key` holds its own copy of `key`, which stays set.
-   */
+  /** Empties the slot of `key` in place, here and in every context that shares it. */
   remove<T>(key: ContextKey<T>): void {
     if (this.#key === key) {
       this.#value = undefined
@@ -108,13 +96,9 @@ export class ExecutionContext {
 }
 
 /**
- * Carries an {@link ExecutionContext} along asynchronous continuations: the shape of `AsyncLocalStorage` from
- * `node:async_hooks`, which satisfies it as it is, without extending it. Each container takes its own from the
- * registered {@link ContextStorageFactory}, which `container.bindContextStorage(...)` replaces before the container
- * initializes. Once it initializes, the container binds it under the token of the same name.
- *
- * A frame meant to keep the caller's slots extends them: `storage.run((storage.getStore() ?? ExecutionContext.ROOT)
- * .with(key, value), fn)`. One started from {@link ExecutionContext.ROOT} hides them, the request scope included.
+ * Carries an {@link ExecutionContext} along asynchronous continuations; an `AsyncLocalStorage` is one. To keep the
+ * caller's slots, such as the request scope, build a frame on `getStore() ?? ExecutionContext.ROOT`, not on `ROOT`
+ * alone.
  */
 export interface ContextStorage {
   /** Runs `fn` with `context` as the store of every continuation it starts. */
@@ -124,7 +108,7 @@ export interface ContextStorage {
   getStore(): ExecutionContext | undefined
 }
 
-/** The injection key of the container's {@link ContextStorage}. The container binds it. */
+/** The key that injects the container's {@link ContextStorage}. */
 export const ContextStorage = token<ContextStorage>(Symbol.for('@caffeinejs/di:context-storage'))
 
 /** Makes the {@link ContextStorage} of one container. */
@@ -133,10 +117,8 @@ export type ContextStorageFactory = () => ContextStorage
 let factory: ContextStorageFactory | undefined
 
 /**
- * Registers the {@link ContextStorageFactory} every container constructed from now on takes its own storage from. A
- * container takes it once, when it is constructed. Replaces the factory registered before. The Node entry of
- * `@caffeinejs/di` registers one that makes an `AsyncLocalStorage`; elsewhere none is registered, and a container has no
- * context storage and no request scope unless one is bound with `container.bindContextStorage(...)`.
+ * Sets what makes the {@link ContextStorage} of each container constructed from now on. The Node.js entry of the
+ * package sets one itself.
  */
 export function bindContextStorageFactory(contextStorageFactory: ContextStorageFactory): void {
   factory = notNil(contextStorageFactory, 'Parameter contextStorageFactory must not be null or undefined')

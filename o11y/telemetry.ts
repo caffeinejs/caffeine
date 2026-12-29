@@ -35,8 +35,9 @@ export const DURATION_BUCKETS: readonly Duration[] = [
   10 * Second,
 ]
 
-/** Whether the boundaries are finite, non-negative and in ascending order. The SDK would sort them without a word. */
+/** Whether the boundaries are finite, non-negative and in ascending order. */
 export function ascendingBoundaries(boundaries: readonly Duration[]): boolean {
+  // Refused rather than handed over: the SDK would sort them without a word.
   return boundaries.every(
     (boundary, i) => Number.isFinite(boundary) && boundary >= 0 && (i === 0 || boundary > boundaries[i - 1]!),
   )
@@ -70,8 +71,8 @@ export function errorType(err: unknown): string {
 }
 
 /**
- * What an application injects to record telemetry: tracers and meters from the providers the `O11y` feature was given,
- * or, for one it was not given, from the provider registered with the OpenTelemetry API when the call is made.
+ * What an application injects to record telemetry of its own. Its tracers and meters come from the providers the `O11y`
+ * feature was given, else from those registered with the OpenTelemetry API.
  */
 export class Telemetry {
   readonly #tracerProvider: TracerProvider | undefined
@@ -96,10 +97,7 @@ export class Telemetry {
   }
 }
 
-/**
- * An instrument of this package's scope, made on the first call and kept. One made while no meter provider is registered
- * is not kept, so a provider registered later is reached.
- */
+/** An instrument of this package's scope, made on the first call and kept. */
 export function instrument<T>(telemetry: Telemetry, create: (meter: Meter) => T): () => T {
   let kept: T | undefined
   return () => {
@@ -108,6 +106,7 @@ export function instrument<T>(telemetry: Telemetry, create: (meter: Meter) => T)
     }
     const meter = telemetry.meter(SCOPE)
     const made = create(meter)
+    // Not kept while no meter provider is registered, so one registered later is reached.
     if (meter !== createNoopMeter()) {
       kept = made
     }

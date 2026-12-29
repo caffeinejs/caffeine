@@ -49,9 +49,9 @@ import type { ToolInfo } from './tool.js'
 
 /** What the devtools' own server listens on, and where the devtools are served on it. */
 export interface DevToolsConfig {
-  /** Default `127.0.0.1`: the devtools answer nobody outside the machine unless told to. */
+  /** The address the devtools listen on. Default `127.0.0.1`. */
   host: string
-  /** Default `9090`. */
+  /** `0` for a port the system picks. Default `9090`. */
   port: number
   /** Default `/devtools`. */
   path: string
@@ -82,7 +82,7 @@ export const DevToolsIndexSchema = $t.Object({
 
 export type DevToolsIndex = InferSchema<typeof DevToolsIndexSchema>
 
-/** The name of the server `DevTools()` adds, and its listener in `app.listeners`, unless `listener(name)` names it. */
+/** The default name of the server `DevTools()` adds. */
 export const DEVTOOLS_LISTENER = 'devtools'
 
 const DEFAULT_HOST = '127.0.0.1'
@@ -91,10 +91,7 @@ const DEFAULT_PATH = '/devtools'
 
 const kResolve: unique symbol = Symbol('@caffeinejs/devtools:resolve')
 
-/**
- * What a devtools mount serves and who may reach it, for `devTools(d => ...)` and, through `DevTools(d => ...)`, for
- * the devtools' own server.
- */
+/** Configures what the devtools serve and who may reach them. */
 export class DevToolsPluginBuilder {
   #path: string | undefined
   #authorize: RouteAuthzOptions | undefined
@@ -102,18 +99,15 @@ export class DevToolsPluginBuilder {
   readonly #redact: string[] = []
   #allowProduction = false
 
-  /** Where the devtools are served, `/devtools` by default. Every tool is under it: `/devtools/routes`. */
+  /** Where the devtools are served, `/devtools` by default. */
   path(path: string): this {
     this.#path = path
     return this
   }
 
   /**
-   * What every devtools route requires, as `router.authorize(...)` takes it: roles, policies, schemes.
-   *
-   * It takes `.install(Authentication(...))` on the application. `DevTools()` registers the authentication gate on
-   * its own server whenever authentication is installed, so the application's fallback policy reaches the devtools
-   * too; with `devTools()` the server's own gate authenticates.
+   * What every devtools route requires, as `router.authorize(...)` takes it. It needs `Authentication(...)` installed
+   * on the application.
    */
   authorize(options: RouteAuthzOptions = {}): this {
     this.#authorize = options
@@ -121,9 +115,8 @@ export class DevToolsPluginBuilder {
   }
 
   /**
-   * Shows configuration values, where by default only their paths and origins are. A secret stays masked: a
-   * `$t.Secret` field, a path whose segment names one (`password`, `token`, `apiKey`, ...), a path {@link redact}
-   * names, and the password of a URL.
+   * Shows configuration values, which are left out by default. Name with {@link redact} each secret that neither
+   * `$t.Secret` nor its key marks.
    */
   showConfigValues(): this {
     this.#showConfigValues = true
@@ -131,8 +124,8 @@ export class DevToolsPluginBuilder {
   }
 
   /**
-   * Masks the configuration values under these dotted paths, besides what the schema and the key names mark. `*`
-   * stands for one segment and `**` for any number: `redact('stripe.*', 'db.url')`.
+   * Masks the configuration values under these dotted paths. `*` stands for one segment and `**` for one or more:
+   * `redact('stripe.*', 'db.url')`.
    */
   redact(...paths: string[]): this {
     this.#redact.push(...paths)
@@ -140,8 +133,8 @@ export class DevToolsPluginBuilder {
   }
 
   /**
-   * Starts the devtools where `NODE_ENV` is `production`, which is refused otherwise. Protect them with
-   * {@link authorize}, or serve them where nothing outside your network reaches.
+   * Lets the devtools start in production, which is refused otherwise. Protect them with {@link authorize}, or serve
+   * them where only your network reaches.
    */
   allowProduction(): this {
     this.#allowProduction = true
@@ -160,10 +153,7 @@ export class DevToolsPluginBuilder {
   }
 }
 
-/**
- * The devtools on a server of their own: `DevTools()` adds a listener named {@link DEVTOOLS_LISTENER} unless
- * `listener(name)` names it, on `127.0.0.1:9090` unless told otherwise, and serves the devtools there alone.
- */
+/** Configures the devtools and the server of their own they are served on. */
 export class DevToolsBuilder<C = unknown> extends FeatureBuilder<C> {
   readonly [kFeatureName] = 'devtools'
 
@@ -175,28 +165,31 @@ export class DevToolsBuilder<C = unknown> extends FeatureBuilder<C> {
   #resolved: DevToolsOptions | undefined
   #address: { host: string; port: number } | undefined
 
-  /** Takes what the configuration holds: `d.config(config.app.devtools)`. A fluent setter wins over it. */
+  /** Takes the settings from the configuration: `d.config(config.app.devtools)`. A fluent setter wins over them. */
   config(config: Partial<DevToolsConfig>): this {
     this.#config = config
     return this
   }
 
   /**
-   * The name of the devtools' server, `devtools` by default: its key in `app.listeners`. Name it otherwise when the
-   * application already has a listener named `devtools`.
+   * The name of the devtools' server in `app.listeners`, {@link DEVTOOLS_LISTENER} by default. Name it otherwise when
+   * the application already has a listener of that name.
    */
   listener(name: string): this {
     this.#listener = name
     return this
   }
 
-  /** The address the devtools' server listens on, `127.0.0.1` by default. */
+  /**
+   * The address the devtools' server listens on. Set {@link authorize} when it is not a loopback one: anyone who
+   * reaches it reads the devtools.
+   */
   host(host: string): this {
     this.#host = host
     return this
   }
 
-  /** The port the devtools' server listens on, `9090` by default; `0` for one the system picks. */
+  /** The port the devtools' server listens on, `0` for one the system picks. */
   port(port: number): this {
     this.#port = port
     return this
@@ -276,21 +269,10 @@ export class DevToolsBuilder<C = unknown> extends FeatureBuilder<C> {
 }
 
 /**
- * Serves the devtools on a server of their own, listening on `127.0.0.1:9090` unless told otherwise:
+ * Serves the devtools on a server of their own, which only this machine reaches by default.
  *
- * ```ts
- * createWebApplication({ adapter: node() }).install(DevTools())
- * createWebApplication({ adapter: node() }).install(
- *   DevTools((d, { config }) => d.config(config.app.devtools).authorize({ roles: ['ops'] })),
- * )
- * ```
- *
- * Every tool is a set of REST resources under `/devtools/<id>`, and `GET /devtools` lists them: the bindings and the
- * dependency graph, the configuration, the routes and what protects them, health, refreshables, container events,
- * runtime and info.
- *
- * @throws ErrDevToolsInProduction at start-up where `NODE_ENV` is `production` and `allowProduction()` was not called.
- * @throws ErrDevToolsConfiguration at start-up for a malformed path, host or port.
+ * @throws ErrDevToolsInProduction at start-up in production when `allowProduction()` was not called.
+ * @throws ErrDevToolsConfiguration at start-up for a malformed option.
  * @throws ErrFeatureNotInstalled at start-up when `authorize(...)` is set and `Authentication(...)` is not installed.
  */
 export function DevTools<C = unknown>(configure?: FeatureConfigurer<DevToolsBuilder<C>, C>): Feature<C> {
@@ -298,15 +280,11 @@ export function DevTools<C = unknown>(configure?: FeatureConfigurer<DevToolsBuil
 }
 
 /**
- * Serves the devtools on a server that already exists: the application's own with `.use(devTools())`, a listener's
- * with `l.use(devTools())`. The server's own gate and fallback policy apply to them as to every route there, and
- * `authorize(...)` adds what they require. On a router they serve under its path, and the index links each tool's
- * routes as patterns.
+ * Serves the devtools on a server that already exists: `.use(devTools())`. Prefer {@link DevTools}, which keeps them
+ * off the port the application serves its users on.
  *
- * Prefer `.install(DevTools())`, which keeps them off the port the application serves its users on.
- *
- * @throws ErrDevToolsInProduction at start-up where `NODE_ENV` is `production` and `allowProduction()` was not called.
- * @throws ErrDevToolsConfiguration at start-up for a malformed path.
+ * @throws ErrDevToolsInProduction at start-up in production when `allowProduction()` was not called.
+ * @throws ErrDevToolsConfiguration at start-up for a malformed option.
  */
 export function devTools<C = unknown>(configure?: HTTPPluginConfigurer<DevToolsPluginBuilder, C>): HTTPPlugin<C> {
   return context => {
@@ -404,20 +382,11 @@ function indexRouter(registry: RouteRegistry, path: string, tools: readonly Tool
 }
 
 /**
- * Every route of the built-in tools, relative to the devtools path: what `brewer` reads to type a client for them.
- *
- * ```ts
- * const devtools = brewer<DevToolsRoutes>('http://127.0.0.1:9090/devtools')
- * const res = await devtools.config.properties.get()
- * ```
+ * Every route of the built-in tools, relative to the devtools path, to type a client: `brewer<DevToolsRoutes>(url)`.
  */
 export type DevToolsRoutes = ReturnType<typeof indexRouter> | ReturnType<typeof builtInRouters>[number]
 
-/**
- * What every devtools route asks of a request before it runs: a loopback name on a loopback address, and JSON for a
- * request that changes something, which a cross-site form cannot send without a preflight. Every answer from here on,
- * its own refusals included, is kept out of caches; the authentication gate, which runs first, answers on its own.
- */
+/** What every devtools request must pass: a loopback name on a loopback address, and JSON when it changes something. */
 const devToolsGuard: HTTPPlugin = ({ server }) => {
   server.onRequest(ctx => {
     ctx.header('cache-control', 'no-store')
@@ -431,10 +400,7 @@ const devToolsGuard: HTTPPlugin = ({ server }) => {
 
 const CHANGING = new Set(['POST', 'PUT', 'PATCH'])
 
-/**
- * Whether a `Content-Type` is JSON, `application/json` or `application/<anything>+json`: a body a cross-site form
- * cannot send without a preflight, which is what keeps a changing request same-origin.
- */
+// Only the types a cross-site form cannot send without a preflight, which keeps a changing request same-origin.
 function isJSON(contentType: string | undefined): boolean {
   const type = (contentType ?? '').split(';', 1)[0]!.trim().toLowerCase()
 
@@ -497,17 +463,10 @@ function isLoopback(host: string): boolean {
 }
 
 /**
- * Refuses a request that reached a loopback address under a `Host` naming anything else.
+ * Refuses a request that reached a loopback address under any other host name, as one from a DNS rebinding page does.
+ * It checks no request that came in on another address.
  *
- * A page on another site can resolve its own name to `127.0.0.1` (DNS rebinding) and become same-origin with a
- * server listening there, which takes it past every check a browser makes. Its requests still carry its own name as
- * the `Host`, so a server only this machine should reach answers loopback names alone. Under `bun()`, whose request
- * carries no socket, a request from a loopback peer is one that came in on loopback. A request that came in on another
- * address, or with no address to tell — one an application under no adapter answers, or `app.request(...)`'s — is left
- * alone.
- *
- * @throws ErrHTTPMisdirectedRequest for a loopback request whose `Host` is not `localhost`, `*.localhost`,
- * `127.x.x.x` or `[::1]`.
+ * @throws ErrHTTPMisdirectedRequest for a loopback request whose `Host` is not a loopback name.
  */
 export function assertLoopbackHost(ctx: IContext): void {
   const local = localAddressOf(ctx) ?? loopbackPeerOf(ctx)
@@ -529,12 +488,10 @@ export function assertLoopbackHost(ctx: IContext): void {
   }
 }
 
-/**
- * Under `bun()`, the peer of a request, when it is a loopback address: Bun hands its server first in
- * `ctx.platform.runtime`, and a request from a loopback peer can only have come in on a loopback address.
- */
+/** The peer of a request under `bun()`, when it is a loopback address. */
 function loopbackPeerOf(ctx: IContext): string | undefined {
   const platform = ctx.platform as { name: string; runtime?: readonly unknown[] }
+  // Bun hands its server first in `ctx.platform.runtime`.
   const server = platform.name === 'fetch' ? platform.runtime?.[0] : undefined
   const requestIP = (server as { requestIP?: (request: Request) => { address: string } | null } | undefined)?.requestIP
 
@@ -542,6 +499,7 @@ function loopbackPeerOf(ctx: IContext): string | undefined {
     return undefined
   }
 
+  // A request from a loopback peer can only have come in on a loopback address.
   const peer = requestIP.call(server, ctx.req.raw)?.address
   return peer !== undefined && isLoopback(peer) ? peer : undefined
 }

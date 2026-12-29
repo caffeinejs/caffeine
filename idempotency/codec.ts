@@ -16,12 +16,8 @@ const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
 /**
- * UTF-8 JSON that round-trips `Date`, `bigint`, `Uint8Array`, `Map` and `Set` anywhere in the value, and
- * `undefined` at the top level. Each is written as `{ "$caffeine": "<type>", "value": ... }`; a plain object that
- * has a `$caffeine` key of its own is escaped, so it decodes as written. Other members follow JSON: an `undefined`
- * member is dropped, and a class instance keeps only its own enumerable properties.
- *
- * `encode` throws `TypeError` for a function, a symbol, a stream, an invalid `Date` or a cycle.
+ * UTF-8 JSON that also round-trips `Date`, `bigint`, `Uint8Array`, `Map` and `Set`. A class instance comes back as a
+ * plain object of its own enumerable properties, and a function, a symbol, a stream or a cycle cannot be stored.
  */
 export const jsonCodec: IdempotencyCodec<unknown> = {
   encode(value) {

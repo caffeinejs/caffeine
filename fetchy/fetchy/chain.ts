@@ -4,19 +4,14 @@ import type { FetchyRequest } from './request.js'
 import type { FetchyResponse } from './response.js'
 
 /**
- * Linked-list interceptor chain: each interceptor decides whether to call
- * `chain.proceed(request)` to continue to the next interceptor (and, eventually, the actual
- * network call), possibly after inspecting/mutating the request or the resulting response.
+ * What an interceptor is given: the request, and `proceed()`, which sends a request on and resolves with its response.
  */
 export interface Chain {
   request(): FetchyRequest
 
   proceed(request: FetchyRequest): Promise<FetchyResponse>
 
-  /**
-   * The configuration of the operation being called. One object serves every call to the
-   * operation, on every client of its class.
-   */
+  /** The configuration of the operation being called. Its other calls share it, so never change it. */
   meta(): MethodSpec
 }
 

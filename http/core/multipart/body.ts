@@ -10,7 +10,7 @@ import { ErrMultipartBodyBuffered, ErrMultipartLimit, ErrMultipartPartSkipped } 
 export interface MultipartField {
   readonly kind: 'field'
   readonly name: string
-  /** Decoded as UTF-8, whatever charset the part or a `_charset_` field names, as `Request.formData()` decodes it. */
+  /** Decoded as UTF-8, whatever charset the part or a `_charset_` field names. */
   readonly value: string
   /** The part's `Content-Type` as the client declared it, `text/plain` when it declared none. */
   readonly type: string
@@ -56,7 +56,7 @@ class Failure {
   constructor(readonly error: unknown) {}
 }
 
-/** Queued for a file part: its head, its bytes, then its end. A field is queued whole. */
+/** What the queue holds: a field whole, and a file as its head, its bytes, then its end. */
 type Event = MultipartField | PartHead | Uint8Array | typeof PART_END | Failure
 
 type ReadResult = Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>['read']>>
@@ -67,12 +67,8 @@ const DONE: IteratorReturnResult<undefined> = { done: true, value: undefined }
 const UTF8 = new TextDecoder('utf-8', { ignoreBOM: true })
 
 /**
- * A request's multipart body, read once, forward, as it is asked for.
- *
- * {@link parts} streams it part by part, a file as a stream, and {@link stream} and {@link streams} its files alone;
- * {@link formData}, {@link file} and {@link files} buffer the whole body. One beside the other sees what the other
- * left: `formData()` after a few parts holds the rest. Once `formData()` is called, {@link stream} and {@link streams}
- * throw.
+ * A request's multipart body, read once and forward: as it arrives with {@link parts}, {@link stream} and
+ * {@link streams}, or buffered with {@link formData}, {@link file} and {@link files}.
  */
 export class MultipartBody {
   readonly #source: ReadableStream<Uint8Array>
@@ -143,11 +139,8 @@ export class MultipartBody {
   }
 
   /**
-   * The whole body buffered, read once: every call returns the same `FormData`.
-   *
-   * A file is the runtime's own `File`, and its `type` is what that `File` keeps of the declared one: lower-cased,
-   * and under Bun `text/plain`, `text/html` and `application/json` gain `;charset=utf-8`. {@link parts} gives the type
-   * as the client sent it. Compare media types by type and subtype, not as whole strings.
+   * Every part not yet read, buffered: every call returns the same `FormData`. Compare a file's `type` by its media
+   * type alone, since the runtime may add a charset to it.
    */
   formData(): Promise<FormData> {
     this.#form ??= this.#readForm().catch((err: unknown) => {
@@ -158,7 +151,7 @@ export class MultipartBody {
     return this.#form
   }
 
-  /** The first file of `formData()`, or the first under the field `name`. Its `type` is as {@link formData} says. */
+  /** The first file of {@link formData}, or the first under the field `name`. */
   async file(name?: string): Promise<File | undefined> {
     const form = await this.formData()
     for (const value of name === undefined ? form.values() : form.getAll(name)) {
@@ -169,24 +162,17 @@ export class MultipartBody {
     return undefined
   }
 
-  /** Every file of `formData()`, in the order sent. Their `type` is as {@link formData} says. */
+  /** Every file of {@link formData}, in the order sent. */
   async files(): Promise<File[]> {
     const form = await this.formData()
     return [...form.values()].filter(value => value instanceof File)
   }
 
   /**
-   * The first file not yet read, or the first under the field `name`, its bytes as a stream, handed over as soon as
-   * its headers arrive; `undefined` once none is left. The parts before it are dropped, fields included, and the
-   * parts after it stay for the next call.
+   * The first file not yet read, or the first under the field `name`, as a stream; `undefined` when none is left. The
+   * parts before it are dropped, and asking for another part drops what is left of it.
    *
-   * Finding it reads the parts before it and the file's headers: a malformed body, or a limit passed on the way, such
-   * as `maxFiles`, `maxFieldSize`, a `maxFileSize` of a file before it or the cap on a part's headers, rejects the
-   * call. The file's own `maxFileSize` fails its stream as it is read. Read the stream before asking for anything
-   * else: the next part skips what is left of it.
-   *
-   * @throws ErrMultipartBodyBuffered, as a rejection, once `formData()` has been called; the failure `formData()`
-   *   met, when it failed.
+   * @throws ErrMultipartBodyBuffered when the body was buffered.
    */
   async stream(name?: string): Promise<MultipartFile | undefined> {
     for await (const file of this.#streamFiles()) {
@@ -198,11 +184,10 @@ export class MultipartBody {
   }
 
   /**
-   * Every file not yet read, in the order sent, each as a stream handed over as soon as its headers arrive; the fields
-   * are dropped. Nothing is read until the first `next()`. The next file skips what is left of the one before.
+   * Every file not yet read, in the order sent, each as a stream; the fields are dropped. Asking for the next file
+   * drops what is left of the one before.
    *
-   * @throws ErrMultipartBodyBuffered once `formData()` has been called: from this call, or from the `next()` after
-   *   it; the failure `formData()` met, when it failed.
+   * @throws ErrMultipartBodyBuffered when the body was buffered.
    */
   streams(): AsyncIterableIterator<MultipartFile> {
     this.#refuseBuffered()

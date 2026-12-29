@@ -1,10 +1,8 @@
 import { LOCAL_ORIGIN, urlOf } from './url_builder.js'
 
 /**
- * Builds a `RequestInit` fluently. A traditional builder (mirrors `ErrHTTPBuilder`) with two ergonomic
- * combos — {@link RequestInitBuilder.json} and {@link RequestInitBuilder.bearer} — plus optional URL
- * parts ({@link RequestInitBuilder.path}/{@link RequestInitBuilder.query}) consumed only by
- * {@link RequestInitBuilder.toRequest}.
+ * Builds a `RequestInit` fluently, or a `Request` with {@link RequestInitBuilder.toRequest}. Only a `Request` carries
+ * the path and the query.
  */
 export function newReq(): RequestInitBuilder {
   return new RequestInitBuilder()
@@ -95,8 +93,7 @@ export class RequestInitBuilder {
   }
 
   /**
-   * Builds a full `Request` from `path()`/`query()` plus the accumulated init. Absolute via a default
-   * `http://localhost` origin — the client rebases it onto its own origin.
+   * Builds a `Request` for the path, on `http://localhost` unless the path is a full URL.
    *
    * @throws Error when no path was set.
    */

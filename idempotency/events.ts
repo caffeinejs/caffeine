@@ -45,11 +45,8 @@ export const IDEMPOTENCY_CHANNELS: { readonly [E in keyof IdempotencyEventMap]: 
 }
 
 /**
- * What one idempotency service did, as a typed `EventEmitter`. Read it from `IdempotencyService.events`.
- *
- * Listeners run synchronously. A listener that throws, or returns a promise that rejects, never fails an
- * operation: the first failure of each event is logged on the service's logger and the rest are dropped. There is
- * no `error` event.
+ * What one idempotency service did, read from `IdempotencyService.events`. A listener that throws never fails an
+ * operation, and there is no `error` event.
  */
 export class IdempotencyEvents extends EventEmitter<IdempotencyEventMap> {
   readonly #log: Logger

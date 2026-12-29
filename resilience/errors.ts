@@ -11,15 +11,8 @@ export class ErrResilience extends Error {
 }
 
 /**
- * An option, an argument, a name or an annotation was invalid.
- *
- * It is thrown synchronously where the bad value is given: by the factories, `compose()`, `decorate()`, the
- * `Resilience()` builder, a resilience annotation and a `ResilienceRegistry` lookup of an undefined name.
- * `Resilience()` and `ResilienceHTTP()` throw it at `bootstrap()`.
- *
- * A call rejects with it when it cannot run as configured: a delay computed at call time is not a finite number, a
- * predicate such as `retryOn` or a fallback's `on` returns anything but a boolean, or an annotated method names an
- * instance or a fallback method that does not exist.
+ * Thrown when an option, an argument, a name or an annotation is invalid. A call can reject with it too, when a
+ * computed delay or a predicate's answer is unusable.
  */
 export class ErrInvalidOption extends ErrResilience {
   constructor(message: string) {
@@ -29,15 +22,8 @@ export class ErrInvalidOption extends ErrResilience {
 }
 
 /**
- * A policy refused the call; the operation did not run. `retryAfter` is how long until the policy would let a call
+ * A policy refused the call, and the operation did not run. `retryAfter` is how long until the policy would let a call
  * through again, when it knows.
- *
- * Retry never retries a refusal, whatever its `retryOn` says, and a circuit breaker never records one. A retry whose
- * earlier attempt reached the operation never rejects with one: a refusal that ends it hands back that attempt's
- * outcome, so a caller that receives a refusal knows no attempt ran.
- *
- * A built-in refusal carries no stack trace unless its policy was created with `captureStackTrace: true`: it is built
- * without running its constructor, so `instanceof` and its fields work, but `Error.isError()` answers `false`.
  */
 export class ErrCallRefused extends ErrResilience {
   readonly retryAfter: Duration | undefined
@@ -50,9 +36,8 @@ export class ErrCallRefused extends ErrResilience {
 }
 
 /**
- * What a resilience error means to a transport answering a client: `unavailable`, a policy refused the call and it
- * never ran, or `timeout`, a time limit passed and the outcome is unknown. A transport maps it to its own status,
- * such as HTTP 503 and 504, or gRPC `UNAVAILABLE` and `DEADLINE_EXCEEDED`.
+ * What a resilience error means to a transport that answers a client: `unavailable` when a policy refused the call and
+ * it never ran, `timeout` when a time limit passed and the outcome is unknown.
  */
 export interface ResilienceFailure {
   readonly kind: 'unavailable' | 'timeout'
@@ -74,19 +59,18 @@ export function failureOf(error: unknown): ResilienceFailure | undefined {
   return undefined
 }
 
-/**
- * A refusal built without running its class's constructor, so no stack trace is captured: refusals come in bulk
- * while a dependency is down, and a capture costs several times the rest of a refusal. `fields` are set in order after
- * `message`, as the constructors set them, and `stack` is the first line alone, as an error without frames prints.
- */
+/** Builds a refusal without running its class's constructor, so no stack trace is captured. */
 export function refusal<E extends ErrCallRefused>(
   cls: abstract new (...args: never) => E,
   message: string,
   fields: { readonly [K in Exclude<keyof E, keyof Error>]: E[K] } & { readonly name: string },
 ): E {
+  // Refusals come in bulk while a dependency is down, and a capture costs several times the rest of one.
   const error = Object.create(cls.prototype) as E
   Object.defineProperty(error, 'message', { value: message, writable: true, configurable: true })
+  // After `message`, as the constructors set them.
   Object.assign(error, fields)
+  // The first line alone, as an error without frames prints.
   Object.defineProperty(error, 'stack', { value: `${fields.name}: ${message}`, writable: true, configurable: true })
   return error
 }

@@ -49,18 +49,12 @@ export interface DeclaringClass {
   readonly methods: readonly MethodBuilder[]
 }
 
-/**
- * Lists the classes from `target` up its constructor chain that carry fetchy configuration, the root first.
- *
- * A class counts only through the metadata object it owns. tsc and esbuild link a subclass's metadata to its
- * parent's, SWC only when the subclass has a class decorator, so reading through that link would find a base class's
- * members on its subclass under one compiler and not under another. A metadata object owned twice, as when a mixin
- * copies a class's statics, counts once, for the class closest to the root.
- */
+/** Lists the classes from `target` up its constructor chain that carry fetchy configuration, the root first. */
 export function getDeclaringClasses(target: Function): DeclaringClass[] {
   const found: [Function, object][] = []
 
   for (let C: unknown = target; typeof C === 'function' && C !== Function.prototype; C = Object.getPrototypeOf(C)) {
+    // Only metadata the class owns counts: compilers differ on when they link a subclass's metadata to its parent's.
     if (!Object.hasOwn(C, Symbol.metadata)) {
       continue
     }
@@ -78,6 +72,7 @@ export function getDeclaringClasses(target: Function): DeclaringClass[] {
   for (let i = found.length - 1; i >= 0; i--) {
     const [owner, metadata] = found[i]
 
+    // Owned twice when a mixin copies a class's statics: it counts once, for the class closest to the root.
     if (seen.has(metadata)) {
       continue
     }

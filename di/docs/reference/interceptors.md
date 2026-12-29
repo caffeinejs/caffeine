@@ -2,6 +2,7 @@
 
 - [PostResolutionInterceptor](#postresolutioninterceptor)
 - [PostProcessor](#postprocessor)
+- [Aspects](#aspects)
 
 ---
 
@@ -45,7 +46,7 @@ interface PostProcessor {
 
 A global hook that runs on every non-bypassed instance in the container.
 Unlike `PostResolutionInterceptor`, a `PostProcessor` is not bound to a specific
-binding — it sees every instance.
+binding.
 
 Register a post-processor on the container's `postProcessors` set before
 calling `init()`:
@@ -72,3 +73,47 @@ await di.init()
 Both `beforeInit` and `afterInit` must return the instance (or a replacement).
 Bindings decorated with `@BypassPostProcessors` or configured with
 `.byPassPostProcessors()` are excluded from all post-processors.
+
+---
+
+## Aspects
+
+An aspect runs its hooks around the methods its pointcuts select. Declare one with
+`@Aspect(pointcuts, deps?)`, which needs no `@Injectable`:
+
+```ts
+import { $aop, Aspect, type JoinPoint, type MethodAspect } from '@caffeinejs/di'
+
+@Aspect([$aop.forClass(UserService, 'findUser')], [Logger])
+class LoggingAspect implements MethodAspect<UserService> {
+  constructor(private readonly logger: Logger) {}
+
+  before(joinPoint: JoinPoint<UserService>) {
+    this.logger.info(`calling ${String(joinPoint.methodName)}`)
+  }
+}
+```
+
+A class without the decorator is registered with `container.aspect()`:
+
+```ts
+di.aspect(LoggingAspect, t => t.toSelf([Logger]).pointcuts($aop.forClass(UserService, 'findUser')))
+```
+
+| Hook                       | What it does                                                                                                                     |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `before(jp)`               | Runs before the method. It may change `jp.args`.                                                                                 |
+| `around(jp)`               | Replaces the call. `jp.proceed()` runs the method, and may be called again, as a retry does.                                     |
+| `afterReturn(jp, result)`  | Receives the result, resolved when the method is async. What it returns becomes the result, so return `result` to keep it.       |
+| `afterThrow(jp, error)`    | Receives the error. Returning swallows it, and the call gives `undefined`: throw `error` again to keep the failure.              |
+| `after(jp, result, error)` | Receives the result, or the error. It is not called when `afterThrow` throws synchronously. A promise it returns is not awaited. |
+
+- An aspect is a singleton. Inject a shorter-lived dependency with `$i.provide`.
+- Of several aspects on one method, the one with the lowest `@Order` is the outermost.
+- Only methods are intercepted, not getters or functions a getter returns.
+- An instance that takes no new property, such as a frozen one, is wrapped in a proxy, on which a method that uses a
+  private member (`#field`) fails.
+- A selected method that an instance defines itself as neither writable nor configurable cannot be intercepted: resolving
+  the instance fails with `ErrInvalidAspect`.
+- An object that two containers resolve runs the aspects of the first one only.
+- An aspect that is reset serves the instances built afterwards. An instance built before keeps the old one.

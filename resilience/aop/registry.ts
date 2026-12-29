@@ -57,10 +57,7 @@ interface EventsByKind {
   fallback: FallbackEvents
 }
 
-/**
- * One event of one instance a registry holds: `kind` and `type` tell which, so `event` is the exact payload that
- * instance's `on(type, ...)` receives.
- */
+/** One event of an instance a registry holds: `kind` and `type` narrow `event` to its payload. */
 export type ResilienceEvent = {
   [K in keyof EventsByKind]: {
     [T in keyof EventsByKind[K]]: {
@@ -117,11 +114,8 @@ function subscribe(kind: keyof EventsByKind, instance: unknown, listener: Listen
 export const kAddFallback = Symbol('@caffeinejs/resilience:add-fallback')
 
 /**
- * The presets one container shares: every method that names a preset gets the same instances, and so the same state.
- * Every instance is built when the registry is, so a bad option fails at start-up. Each is named after its preset, in
- * events and metrics alike: `registry.retry('inventory')` is the retry of preset `inventory`.
- *
- * The `Resilience()` feature builds and binds it; inject it to use the same instances by hand, or to instrument them.
+ * The instances of every preset, shared by the methods that name it. Inject it to use them by hand, or to instrument
+ * them: `registry.retry('inventory')` is the retry of preset `inventory`.
  */
 export class ResilienceRegistry {
   declare [Symbol.dispose]: () => void
@@ -221,19 +215,8 @@ export class ResilienceRegistry {
   }
 
   /**
-   * Calls `listener` with every event of every instance the registry holds, fallbacks included, a fallback added later
-   * too. Returns the function that stops it.
-   *
-   * It listens to every event type, so each instance builds every event it emits; an instance's own `on(type, ...)`
-   * listens to one.
-   *
-   * ```ts
-   * registry.on(e => {
-   *   if (e.kind === 'circuitBreaker' && e.type === 'stateChange') {
-   *     logger.warn({ breaker: e.name, from: e.event.from, to: e.event.to }, 'circuit breaker')
-   *   }
-   * })
-   * ```
+   * Calls `listener` with every event of every instance the registry holds, fallbacks included. Returns the function
+   * that stops it.
    */
   on(listener: (event: ResilienceEvent) => unknown): () => void {
     const offs: (() => void)[] = []
@@ -263,11 +246,7 @@ export class ResilienceRegistry {
     }
   }
 
-  /**
-   * Disposes every instance it holds, so no wait outlives a shutdown: a sleeping retry and a call waiting for a slot or
-   * a permit end at once. `Resilience()` calls it when the application shuts down. The `[Symbol.dispose]` alias does
-   * the same.
-   */
+  /** Disposes the instances it holds. `Resilience()` calls it when the application shuts down. */
   dispose(): void {
     for (const breaker of this.#circuitBreakers.values()) {
       breaker.dispose()

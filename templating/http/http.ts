@@ -10,7 +10,7 @@ declare module '@caffeinejs/http' {
     [kViewLocals]?: Record<string, unknown>
   }
   interface RouteOptions {
-    /** Read by `View(...)`; set with `.config({ view: { transform: false } })`. */
+    /** Settings of the views this route answers with. */
     view?: ViewRouteOptions
   }
 }
@@ -21,15 +21,15 @@ export interface ViewRouteOptions {
 }
 
 /**
- * Answers with a rendered template. It needs `Templating()` installed on the application. `name` is a template name,
- * never request input. The content type is `text/html; charset=utf-8` unless the response already has one. Data is the
- * engine's default context, then {@link viewLocals}, then `model`.
+ * Answers with a rendered template. Never take `name` from request input: it would choose which template is rendered.
  */
 export function View(name: string, model?: object, options?: Pick<RenderOptions, 'engine' | 'layout'>): ViewResult {
   return new ViewResult(name, model, options)
 }
 
-/** This request's locals: data every `View(...)` it renders gets, under the view's own model, such as what a hook sets. */
+/**
+ * Data every `View(...)` of this request gets: add keys to it, such as in a hook. A key in the view's own model wins.
+ */
 export function viewLocals(ctx: IContext): Record<string, unknown> {
   let locals = ctx.vars[kViewLocals]
 
@@ -41,9 +41,6 @@ export function viewLocals(ctx: IContext): Record<string, unknown> {
   return locals
 }
 
-/**
- * A rendered template returned from a handler or an error handler. Not constructed directly — use {@link View}.
- */
 class ViewResult extends Responder {
   constructor(
     readonly name: string,

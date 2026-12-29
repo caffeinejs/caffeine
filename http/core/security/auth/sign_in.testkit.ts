@@ -48,11 +48,7 @@ export class MemoryRememberMeTokenStore implements RememberMeTokenStore {
 
 /**
  * Wires an OAuth strategy built in a test to a cookie scheme named `Cookie`, the way the authentication builder does,
- * and returns the service both are reached through. The session a callback signs in is read with
- * `service.authenticate(ctx, 'Cookie')`, or through the strategy with `service.authenticate(ctx, <strategy>)`.
- *
- * `users` is the user provider a strategy with `localUsers` looks users up in; `remember` turns the cookie's durable
- * remember-me on with that store, and needs `users`.
+ * and returns the service both are reached through.
  */
 export function wireSignIn(
   strategy: RemoteAuthenticationHandler<RemoteAuthenticationOptions>,

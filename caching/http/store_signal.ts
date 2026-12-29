@@ -23,14 +23,8 @@ export class ErrCacheStoreTimeout extends Error {
 }
 
 /**
- * Runs one store or lock call under the signal it is owed: the request's, the timeout's, both, or none.
- *
- * With no timeout the call is handed the request signal as is — no timer, no promise of this function's own.
- * With one, the call gets a signal of its own that aborts with either, and the promise handed back rejects with
- * {@link ErrCacheStoreTimeout} when the timeout is what aborted it, or with the request signal's reason
- * otherwise; a request already over is rejected with its reason and the store is not called. The hook's listener
- * is registered ahead of the store's, so the store's own abort rejection, which arrives second, lands on a
- * promise already settled. Nothing outlives the call: its timer and listeners go when it settles.
+ * Runs one store or lock call under the request's signal and the timeout, and rejects with the reason of the one that
+ * aborts it.
  */
 export function withStoreSignal<T>(
   operation: CacheOperation,
@@ -66,6 +60,7 @@ export function withStoreSignal<T>(
       reject(signal.reason)
     }
 
+    // Ahead of the store's own listener, so that the store's rejection lands on a promise already settled.
     signal.addEventListener('abort', onAbort, { once: true })
 
     let pending: Promise<T>

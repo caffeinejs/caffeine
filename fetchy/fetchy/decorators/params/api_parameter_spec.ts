@@ -6,9 +6,8 @@ export interface APIParameterApplyContext {
 }
 
 /**
- * A parameter binding, produced by a plain factory function (`Param`, `Query`, `Body`, ...) and
- * consumed positionally by `@Params([...])`. TC39 has no parameter decorators, so this is the
- * substitute extension point for binding method arguments to parts of the outgoing request.
+ * Binds one argument of an operation to a part of the request. `Param()`, `Query()`, `Body()` and the like each return
+ * one, for `@Params([...])`.
  */
 export interface APIParameterSpec {
   apply(ctx: APIParameterApplyContext): void

@@ -30,10 +30,7 @@ export class ErrKafkaMissingTopic extends ErrKafka {
   }
 }
 
-/**
- * Thrown when no group id can be resolved for a listener (no per-listener group and no default). Where the group id
- * is set depends on how the listener was declared, so the solutions come from the throw site.
- */
+/** Thrown when neither a listener nor its instance sets a group id. */
 export class ErrKafkaMissingGroupID extends ErrKafka {
   constructor(handler: string, ...solutions: string[]) {
     super(
@@ -100,10 +97,7 @@ export class ErrKafkaUnknownInstance extends ErrKafka {
   }
 }
 
-/**
- * Thrown by `KafkaListenerContainer.pause` and `resume` when no listener of the instance consumes in the group. Which
- * groups it has depends on the instance, so the solutions come from the throw site.
- */
+/** Thrown by `KafkaListenerContainer.pause` and `resume` when no listener of the instance consumes in the group. */
 export class ErrKafkaUnknownGroup extends ErrKafka {
   constructor(groupID: string, instance: string, ...solutions: string[]) {
     super(
@@ -131,22 +125,16 @@ export class ErrKafkaNackExhausted extends ErrKafka {
 }
 
 /**
- * Thrown by a batch listener to name the record that failed. `index` is its position in the array this call received.
- *
- * Every record before it must be fully handled, because the engine commits them, under `manual` too, without an
- * `ack()`. A listener that handles records in parallel throws any other error instead. Retry classification, the
- * recoverer and the dead-letter headers see `cause`.
+ * Thrown by a batch listener to name the record that failed, by its position in the array received. Every record before
+ * it counts as handled, so a listener that handles records in parallel must throw any other error instead.
  *
  * @example
  * ```ts
- * @KafkaListener({ topics: 'orders', batch: true })
- * async onOrders(messages: KafkaMessage<Order>[]) {
- *   for (const [index, message] of messages.entries()) {
- *     try {
- *       await this.orders.save(message.value)
- *     } catch (err) {
- *       throw new ErrKafkaBatchRecord(index, err)
- *     }
+ * for (const [index, message] of messages.entries()) {
+ *   try {
+ *     await this.orders.save(message.value)
+ *   } catch (err) {
+ *     throw new ErrKafkaBatchRecord(index, err)
  *   }
  * }
  * ```
@@ -167,10 +155,7 @@ export class ErrKafkaBatchRecord extends ErrKafka {
   }
 }
 
-/**
- * Thrown when an option is out of its range, or does not apply where it is set. The rule and the solutions come from
- * the throw site.
- */
+/** Thrown when an option is out of its range, or does not apply where it is set. */
 export class ErrKafkaInvalidOption extends ErrKafka {
   constructor(option: string, value: number | boolean | string, rule: string, ...solutions: string[]) {
     super(
@@ -206,17 +191,13 @@ export class ErrKafkaInvalidRetryAttempt extends ErrKafka {
 const MAX_PATH = 128
 
 /**
- * Passed to the recoverer when a record's key or value cannot be deserialized, so the listener never ran for it. It is
- * never retried. The record's `value` then holds the value's bytes as the broker sent them. When the key failed, the
- * record's `key` is `undefined` and {@link key} holds its bytes. `cause` is what the deserializer threw.
- *
- * The bytes are copies the engine took before the deserializer ran when the listener's group has a recoverer, a
- * dead-letter topic or a retry topic. Otherwise they are the buffers the deserializer received.
+ * Passed to the recoverer when a record's key or value cannot be deserialized; such a record is never retried. The
+ * record's `value` then holds bytes, and {@link key} holds those of a key that failed.
  */
 export class ErrKafkaDeserialization extends ErrKafka {
   constructor(
     topic: string,
-    /** The part that could not be deserialized. The value is not tried once the key failed. */
+    /** The part that could not be deserialized. */
     readonly part: 'key' | 'value',
     /** The key's bytes when the key failed; `null` or `undefined` for a record with no key. */
     readonly key: Buffer | null | undefined,
@@ -235,10 +216,8 @@ export class ErrKafkaDeserialization extends ErrKafka {
 }
 
 /**
- * Passed to the recoverer when a record's value does not match the `schema.value` of its `@KafkaListener`, or the
- * schema threw, so the listener never ran for it. It is never retried. `issues` lists what the schema refused, empty
- * when it threw; the thrown error is then the `cause`. An issue's message comes from the schema's library and can quote
- * the value; the error's own message never does.
+ * Passed to the recoverer when a record's value does not match the listener's schema, or the schema threw; such a
+ * record is never retried. The message of an issue can quote the value.
  */
 export class ErrKafkaInvalidValue extends ErrKafka {
   constructor(
@@ -275,7 +254,10 @@ function invalidValue(issues: readonly SchemaIssue[], threw: boolean): string {
   return `its value does not match the schema: ${issues.length} ${issues.length === 1 ? 'error' : 'errors'}${where}`
 }
 
-/** Thrown at start when a retry or dead-letter topic name is not one Kafka accepts, or two groups map to one retry topic. */
+/**
+ * Thrown at start when Kafka would refuse the name of a retry or dead-letter topic, or when two source topics or groups
+ * would share a retry topic.
+ */
 export class ErrKafkaInvalidTopicName extends ErrKafka {
   constructor(message: string) {
     super(message, 'ERR_KAFKA_INVALID_TOPIC_NAME')
@@ -283,10 +265,7 @@ export class ErrKafkaInvalidTopicName extends ErrKafka {
   }
 }
 
-/**
- * Thrown when a duration option is out of its range, or out of order with another timeout. The rule and the solutions
- * come from the throw site.
- */
+/** Thrown when a duration option is out of its range, or out of order with another timeout. */
 export class ErrKafkaInvalidDuration extends ErrKafka {
   constructor(option: string, value: Duration, rule: string, ...solutions: string[]) {
     super(
@@ -300,7 +279,7 @@ export class ErrKafkaInvalidDuration extends ErrKafka {
   }
 }
 
-/** Thrown when a size option is out of its range. The rule and the solutions come from the throw site. */
+/** Thrown when a size option is out of its range. */
 export class ErrKafkaInvalidSize extends ErrKafka {
   constructor(option: string, value: ByteSize, rule: string, ...solutions: string[]) {
     super(
@@ -314,10 +293,7 @@ export class ErrKafkaInvalidSize extends ErrKafka {
   }
 }
 
-/**
- * Thrown when the TLS settings are ambiguous, a file they name cannot be read, or the key cannot be loaded. The
- * solutions come from the throw site.
- */
+/** Thrown when the TLS settings are ambiguous, a file they name cannot be read, or the key cannot be loaded. */
 export class ErrKafkaInvalidTLS extends ErrKafka {
   constructor(detail: string, options: ErrorOptions | undefined, ...solutions: string[]) {
     super(
@@ -346,10 +322,7 @@ export class ErrKafkaIdempotentAcks extends ErrKafka {
   }
 }
 
-/**
- * Thrown at start when the broker refuses the SASL handshake or the credentials. The cause is the library's error. The
- * message never carries the username or the password.
- */
+/** Thrown at start when the broker refuses the SASL handshake or the credentials. */
 export class ErrKafkaAuthentication extends ErrKafka {
   constructor(mechanism: string, options: ErrorOptions) {
     super(
@@ -371,7 +344,7 @@ export class ErrKafkaAuthentication extends ErrKafka {
 
 /**
  * Thrown at start when a retry or dead-letter topic cannot be created, or the partition count of its source topic
- * cannot be read. A topic that already exists is not an error. The cause is the library's error.
+ * cannot be read.
  */
 export class ErrKafkaTopicProvisioning extends ErrKafka {
   constructor(operation: 'create' | 'describe', topic: string, reason: string, options: ErrorOptions) {
@@ -403,12 +376,8 @@ function quotedTopic(topic: string): string {
 }
 
 /**
- * Thrown by `KafkaProducer.send`, `sendMessage` and `sendBatch`, and so by `KafkaContext.send`, when a send fails, and
- * destroys a `KafkaProducer.asStream()` stream whose batch fails. `records` are the records as given, before
- * serialization; the cause is the error the send failed with.
- *
- * A record of a batch may have been written even so: the producer sends each partition leader's records in its own
- * request. `records` is not enumerable, so a logger that serializes the error leaves the record values out.
+ * Thrown when a send fails, and what destroys a stream of `KafkaProducer.asStream()` whose batch fails. `records` holds
+ * the records as given, some of which may have been written even so.
  */
 export class ErrKafkaSend extends ErrKafka {
   declare readonly records: readonly KafkaOutboundMessage[]
@@ -456,7 +425,7 @@ export class ErrKafkaStreamEnded extends ErrKafka {
   }
 }
 
-/** Thrown when the integration is used without a broker address. The solutions come from the throw site. */
+/** Thrown when the integration is used without a broker address. */
 export class ErrKafkaMissingBrokers extends ErrKafka {
   constructor(...solutions: string[]) {
     super(
@@ -489,15 +458,8 @@ export class ErrKafkaSchemaRegistryConflict extends ErrKafka {
 }
 
 /**
- * A schema could not be read from the schema registry, or could not be compiled. The cause is the error of
- * `@platformatic/kafka`, or what a callback of the registry object threw. There is none for a schema type that
- * `@platformatic/kafka` does not know.
- *
- * The message gives the registry's HTTP status when it refused the schema, and never the cause's own text:
- * `errorDetail('debug')` logs the cause too.
- *
- * It is the cause of the {@link ErrKafkaSend} of a record sent with that schema. On a consumer it fails the message
- * stream, and the container's `error` event carries it.
+ * A schema could not be read from the schema registry, or could not be compiled. It is the `cause` of the
+ * {@link ErrKafkaSend} of a record sent with that schema, and on a consumer the `error` event carries it.
  */
 export class ErrKafkaSchemaFetch extends ErrKafka {
   readonly schemaID: number

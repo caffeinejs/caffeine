@@ -11,11 +11,6 @@ const read = info
   .schema({ response: { 200: InfoSchema } })
   .handler((_, { tool }) => tool.read())
 
-/**
- * The application's name, profiles and what its features run, and the process it runs in.
- *
- * - `GET /info`
- */
 export function infoRouter(tool: InfoTool) {
   return toolRoutes(tool, read)
 }

@@ -17,10 +17,7 @@ import { requestInProcess } from './in_process.js'
 import { HTTPServer } from './server.js'
 import { resolveServerSettings, type ResolvedServerSettings, type ServerSettings } from './settings.js'
 
-/**
- * The key of an adapter's hosting function: how it hosts each server. Kept out of the root barrel: an adapter takes it
- * from `@caffeinejs/http/platform`.
- */
+/** The key of an adapter's hosting function, which says how it hosts each server. */
 export const kHosting: unique symbol = Symbol('@caffeinejs/http:hosting')
 
 /** A server the application runs: the engine behind it, and its lifecycle. `L` is what its `run` listens with. */
@@ -38,10 +35,7 @@ export interface HostedServer<I = unknown, L = unknown> extends IServer<I> {
 /** How an application hosts one server: the settings its engine runs with, and what serves the ready engine. */
 export interface ServerHosting<I = unknown, L = unknown> {
   readonly settings: ResolvedServerSettings
-  /**
-   * `customize` runs the `serverCallback`s on the server: the adapter awaits it as soon as its server exists, and on a
-   * failure closes what it built and rethrows.
-   */
+  /** Hosts `engine`: the adapter awaits `customize` once its server exists, and closes that server when it fails. */
   serve(
     engine: HTTPServer,
     context: HTTPSetupContext,
@@ -50,9 +44,8 @@ export interface ServerHosting<I = unknown, L = unknown> {
 }
 
 /**
- * What serves an application on a runtime: `node()` from `@caffeinejs/http-node`, `bun()` from `@caffeinejs/http-bun`.
- * `S` is what `.server(...)` returns under it, `I` what `app.instance` is, `L` what `run(options)` takes. An
- * application given none answers through `fetch` alone.
+ * What serves an application on a runtime, such as `node()` from `@caffeinejs/http-node`. `S` is what the
+ * `.server(...)` callback returns under it, `I` what `app.instance` is and `L` what `run(options)` takes.
  */
 export interface ServerAdapter<S extends object = object, I = unknown, L = never> {
   /** Never set: carries `S`, `I` and `L` for the application's types. */
@@ -64,7 +57,7 @@ export interface ServerAdapter<S extends object = object, I = unknown, L = never
 /** Any adapter: a bare `WebApplication` takes an application under any of them. */
 export type AnyServerAdapter = ServerAdapter<object, unknown, unknown>
 
-/** What `.server(...)` returns under `A`. */
+/** What the `.server(...)` callback returns under `A`. */
 export type AdapterSettings<A extends AnyServerAdapter> = NonNullable<A['__types']>['settings']
 
 /** What `app.instance` is under `A`. */
@@ -106,10 +99,7 @@ export function addressOf(
   return { host: bound.address, port: bound.port, path: '', origin: originOf(scheme, bound.address, bound.port) }
 }
 
-/**
- * An origin for `host` that can be dialled: `0.0.0.0` and `::` are addresses to accept connections on, not addresses
- * to dial, so both map to their loopback equivalent; IPv6 is bracketed.
- */
+/** An origin for `host` that can be dialled: a wildcard host becomes the loopback, and IPv6 is bracketed. */
 function originOf(scheme: 'http' | 'https', host: string, port: number): string {
   if (host === '0.0.0.0') {
     return `${scheme}://127.0.0.1:${port}`
@@ -122,16 +112,13 @@ function originOf(scheme: 'http' | 'https', host: string, port: number): string 
   return host.includes(':') ? `${scheme}://[${host}]:${port}` : `${scheme}://${host}:${port}`
 }
 
-/** Logs where a server listens, once it does: the same line under every adapter. */
+/** Logs where a server listens. */
 export function logListening(logger: Logger, address: ServerAddress | undefined): void {
   const where = address === undefined ? '' : address.origin || address.path
   logger.info({ address: where }, `Server listening at ${where}`)
 }
 
-/**
- * What `app.listeners` hands out for `server`: what it is and where it listens, read on each access, but not its
- * lifecycle.
- */
+/** `server` without its lifecycle, as `app.listeners` hands it out. */
 export function viewOf<I>(server: IServer<I>): IServer<I> {
   return {
     get instance() {
@@ -145,7 +132,6 @@ export function viewOf<I>(server: IServer<I>): IServer<I> {
   }
 }
 
-/** Whether `value` is a server adapter: an object with a hosting function. */
 export function isServerAdapter(value: unknown): value is AnyServerAdapter {
   return (
     typeof value === 'object' &&
@@ -176,18 +162,16 @@ export interface EngineInput {
   readonly basePath: string | undefined
   readonly settings: ResolvedServerSettings
   recordRoutes(routes: readonly Route[]): void
-  /**
-   * Called with what registers a group while the engine registers its routes, and with `undefined` once it has: a route
-   * mounted from an `onRoute` hook is handed to it.
-   */
+  /** Receives what adds route groups while the engine registers its routes, and `undefined` once none can be added. */
   readonly registering: (add: ((groups: readonly IRouteGroup<Context>[]) => void) | undefined) => void
 }
 
 /**
- * Binds {@link IContext} request-scoped, read from the slot the engine sets in each request's frame, and returns
- * that slot's key. The key is this binding's own, so two applications on one storage never read each other's request.
+ * Binds {@link IContext} request-scoped, read from the slot the engine sets in each request's frame, and returns that
+ * slot's key.
  */
 export function bindContext(container: Container): ContextKey<Context> {
+  // This binding's own key, so two applications on one storage never read each other's request.
   const key = contextKey<Context>('@caffeinejs/http:context')
 
   container.bind(IContext, t =>
@@ -209,8 +193,7 @@ export function bindContext(container: Container): ContextKey<Context> {
 }
 
 /**
- * Builds the engine for one server: checks authentication and authorization, registers the routes with their hooks,
- * and records them.
+ * Builds the engine of one server and records its routes.
  *
  * @throws ErrConfiguration for what the engine cannot serve.
  */

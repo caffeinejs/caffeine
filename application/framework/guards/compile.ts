@@ -4,19 +4,14 @@ import { errMessage } from '@caffeinejs/std/err'
 import { ErrGuardConfiguration } from './errors.js'
 import type { BaseGuard } from './guard.js'
 
-/** A guard ready to run, and the name of the key it was bound under: the class name, or the token's description. */
+/** A guard ready to run, and the name of the key it was bound under. */
 export type CompiledGuard<G extends BaseGuard<never>> =
   | { readonly kind: 'instance'; readonly name: string; readonly instance: G }
   | { readonly kind: 'provider'; readonly name: string; readonly provider: Provider<G> }
 
 /**
- * Resolves `keys` to a dense chain. Empty input yields an empty array.
- *
- * Singleton guards whose graph does not reach request scope are instantiated once here.
- * Everything else is a {@link Provider} so `get()` runs inside the live request scope.
- *
- * `compiledByKey` is shared across globals and every route so an InjectionToken compiled twice (a global and a
- * route's own, or the same guard on two routes) reuses the closed-over instance / provider.
+ * Resolves `keys` to the chain `runGuards` runs. Pass one `compiledByKey` to every call, so that a guard named twice is
+ * compiled once.
  *
  * @param owner - What referenced the keys, named in failures, e.g. `PetController.list`
  * @throws ErrGuardConfiguration when a key has no binding, or its binding has no `guard` method.

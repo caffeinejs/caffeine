@@ -7,11 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { UndiciResponse } from './undici_response.js'
 
-/**
- * undici lets go of a call's signal only once the body of its answer closes. A body nobody can read, as on a 204,
- * must close by itself, or a signal the call was given keeps the whole request alive: a signal combined with
- * `AbortSignal.any`, as a time limiter builds for every call, is kept by Node for as long as it has a listener.
- */
+// A signal keeps a request in memory for as long as undici listens to it, so a body nobody can read, as on a 204, must
+// close by itself.
 
 let server: Server | undefined
 const agent = new Agent()

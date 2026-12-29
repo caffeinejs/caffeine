@@ -21,11 +21,8 @@ import { authentication } from '../../security/security.js'
 import { csrf } from '../csrf.js'
 
 /**
- * A webhook receiver behind `csrf()`: what a provider's delivery looks like, what a forgery from a victim's browser
- * looks like, and what an exemption hands over to the receiver.
- *
- * The receiver checks an HMAC over the bytes it was sent, as GitHub and Stripe ask, so a delivery the check lets
- * through still has to prove where it came from.
+ * A webhook receiver behind `csrf()`: a provider's delivery, a forgery from a victim's browser, and what an exemption
+ * hands over to the receiver.
  */
 
 const SECRET = 'whsec_test'

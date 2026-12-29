@@ -14,9 +14,8 @@ export interface ExponentialOptions {
   /** Upper bound of every delay. Defaults to 30 seconds. */
   maxDelay?: Duration
   /**
-   * Randomization factor in `[0, 1)`: a delay `d` becomes a value in `[d·(1−jitter), d·(1+jitter)]`, cut at
-   * `maxDelay`. A delay that reached the cap is spread over `[maxDelay·(1−jitter), maxDelay]`. Defaults to 0.5;
-   * `0` waits exactly.
+   * How far each delay is randomized, from 0 to less than 1: `0.5` moves it by up to half either way, never past
+   * `maxDelay`. Defaults to 0.5.
    */
   jitter?: number
 }
@@ -30,8 +29,8 @@ function invalid(reason: string): ErrInvalidOption {
 }
 
 /**
- * A delay of `initialDelay · multiplier^(attempt−1)`, capped at `maxDelay`, then randomized by `jitter` without
- * passing the cap.
+ * Delays that start at `initialDelay` and are multiplied by `multiplier` at each attempt, up to `maxDelay`, then
+ * randomized by `jitter`.
  *
  * @throws {@link ErrInvalidOption} when an option is out of range.
  */

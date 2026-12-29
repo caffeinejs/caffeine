@@ -17,13 +17,7 @@ import {
 } from '../index.js'
 import { Tokens } from './_tokens.js'
 
-/**
- * Authentication as applications meet it, against a real server: an OAuth access token that expires, a refresh token
- * that rotates, many calls refused at once, Basic and Digest challenges, a rotated API key, redirects to other
- * origins, and callers that leave while a refresh is under way.
- *
- * Every route records what reached it, so each test asserts on the credentials the server saw.
- */
+/** Authentication as applications meet it, asserted on the credentials a real server saw. */
 
 interface Hit {
   method: string

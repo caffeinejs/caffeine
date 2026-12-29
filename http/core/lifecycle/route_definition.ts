@@ -19,16 +19,8 @@ export type AuthoredHooks = { readonly [K in RequestHookName]?: readonly Request
 export type HookRun = (ctx: IContext, arg?: unknown) => unknown
 
 /**
- * One route as an `onRoute` hook sees it and writes it.
- *
- * The server reads `methods`, `url`, `handler`, `schema`, `bodyLimit`, `timeout`, `accept`, `contentType`, `header`,
- * `statusCode`, `bodyAs`, `detail` and `trace` once the last `onRoute` hook for this route returns: the last write wins.
- * `name`, `group`, `parameters`, `guards` and `authorization` are read-only. The router registers the route under the
- * constraints it declared, whatever a hook writes to `options.constraints`. The limits `multipart()` writes are read as
- * the server serves a request, to leave a multipart body unread. What a hook adds for this route alone goes through its
- * `on…` methods, such as `route.onRequest(...)`: without a position it runs after the server's, the scopes' and the
- * route's own hooks of that point, in the order `onRoute` hooks add them, and {@link RouteHookOptions} places it
- * elsewhere. What a hook records for the route goes through {@link options}.
+ * One route as an `onRoute` hook reads and writes it: the last write wins. Its `on…` methods add hooks for this route
+ * alone.
  *
  * @throws ErrConfiguration from an `on…` method for position `'first'` on a point other than `onSend`.
  */
@@ -47,16 +39,13 @@ export interface RouteDefinition<R = unknown> extends Route<R>, RequestHookMetho
   /** What serves the route: the one it compiled, until a hook writes another. */
   handler: (ctx: IContext) => unknown
   /**
-   * Wraps this route's hooks and guards, to time them: called once for each while the server builds the route, and what
-   * it returns runs in place of `run` on every request. It must run `run` and return what `run` returned, or a promise of
-   * it. `name` is that of the function, the controller's method, or the class or token of the guard, or `anonymous`.
+   * Wraps each hook and guard of this route, to time them. What it returns runs in place of `run`: it must call `run`
+   * and return its result, or a promise of it, or the hook or guard is skipped.
    */
   trace?: (point: RequestHookName | 'guard', name: string, run: HookRun) => HookRun
   /**
-   * What the route and its groups declared with `config(...)` or `@RouteOptions(...)`, and what `onRoute` hooks wrote
-   * for this route on this server. A plugin writes keys of its own, and a later hook sees what an earlier one wrote.
-   * Frozen once the last `onRoute` hook for this route returns, and read at request time as `ctx.options`. Replace a
-   * nested value, never mutate one: a declared value is shared by every route it covers.
+   * What the route and its groups declared, and what `onRoute` hooks wrote, read at request time as `ctx.options`.
+   * Write keys of your own, and replace a nested value rather than mutate it, since other routes may share it.
    */
   readonly options: Partial<RouteOptions>
   // Each takes `options` on top of the method it overrides: a route's own hook may be placed among the others.
@@ -74,9 +63,8 @@ export interface RouteDefinition<R = unknown> extends Route<R>, RequestHookMetho
 /** Where a hook a {@link RouteDefinition} adds runs among the others of its point. */
 export interface RouteHookOptions {
   /**
-   * `'last'`: after every hook of that point that is not itself `'last'`, whichever plugin added it; `'last'` hooks run
-   * in the order added. `'first'`, on `onSend` only: before every hook the application and its plugins added, after
-   * the framework's own. A request-side hook that ran first would run ahead of the gates and guards.
+   * `'last'` runs after the hooks of that point added without a position. `'first'`, on `onSend` only, runs before
+   * every other hook of it.
    */
   position?: 'first' | 'last'
 }
@@ -103,7 +91,7 @@ export function groupOf<R>(group: IRouteGroup<R>): RouteGroup {
   }
 }
 
-/** The read view of `route` on one server. It holds `group` and `options` themselves, not copies. */
+/** The read view of `route` on one server, which holds `group` and `options` themselves, not copies. */
 export function routeOf<R>(
   route: Omit<Route<R>, 'methods' | 'url' | 'group' | 'options'>,
   group: RouteGroup,

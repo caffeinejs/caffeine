@@ -4,13 +4,9 @@ import type { Call } from './call.js'
 import { ErrBFFInvalidTimeout, ErrBFFTimeout } from './errors.js'
 
 /**
- * Bounds one call, `timeout(2 * Second)`.
+ * Rejects a call with {@link ErrBFFTimeout} once `limit` has passed.
  *
- * The timer stays referenced. It is what settles a call that ignores the signal, and it is cleared when the
- * call settles, so it does not hold the process afterwards.
- *
- * @throws {@link ErrBFFInvalidTimeout} when `limit` is not a finite duration above zero and at most
- * {@link MAX_TIMER_DELAY}: a `0`ms timer would abort every call.
+ * @throws {@link ErrBFFInvalidTimeout} when `limit` is not above zero, or is longer than {@link MAX_TIMER_DELAY}.
  */
 export function timeout<T>(limit: Duration): (call: Call<T>) => Call<T> {
   if (!Number.isFinite(limit) || limit <= 0 || limit > MAX_TIMER_DELAY) {
@@ -31,6 +27,7 @@ function deadline<T>(call: Call<T>, signal: AbortSignal, ms: number): Promise<T>
   }
   signal.addEventListener('abort', onParent, { once: true })
 
+  // Referenced on purpose: it is what settles a call that ignores the signal.
   const timer = setTimeout(() => {
     controller.abort(new ErrBFFTimeout(ms))
   }, ms)

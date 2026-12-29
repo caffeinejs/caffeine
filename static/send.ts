@@ -6,35 +6,20 @@ import { ErrStaticFileUnavailable } from './errors.js'
 import { FileResponder, type PreparedFile } from './serve.js'
 import { kServedMounts, type ServedMount } from './static.js'
 
-/**
- * The slice of an `IContext` {@link sendFile} reads: the route, whose server's mounts it sends from. A structural
- * slice, so every context fits.
- */
+/** The part of an `IContext` {@link sendFile} reads. */
 export interface StaticContext {
   readonly route: Route | undefined
 }
 
 /**
- * Sends a file a `staticFiles(...)` mount lists, from a handler: the handler returns what this returns.
+ * Answers with a file a `staticFiles(...)` mount lists, `unrouted` ones included: return it from the handler. `path` is
+ * the file's manifest key, and `root` picks the mount by its directory, the first that is not live by default.
  *
- * The answer is the one the mount's own route gives, `Accept-Encoding`, preconditions and a range included, with
- * `Cache-Control` always `private`: this cannot see the gate of the route that called it. A file `unrouted` keeps off
- * the router is sent all the same. Preconditions and ranges apply to a `GET` or a `HEAD` the handler left at `200`; a
- * status it set is kept, with the whole file.
- *
- * `path` is the manifest's key as written, such as `'100%.txt'`, or, with a leading `/`, a URL path: the slash is
- * dropped and each segment percent-decoded, so `'/100%25.txt'` names the same file. A decoded segment holding a `/`
- * names nothing. A path the manifest does not list, `..` included, is a `404`. `root` picks the mount by the root its
- * `.serve(...)` was given; without it, the first mount that is not in live mode, and when every mount is, the call
- * throws. On a request no route matched, such as one an error handler answers, there is no route to find the mounts
- * by.
- *
- * @throws {@link ErrStaticFileUnavailable} when no `staticFiles(...)` is installed, no mount serves `root`, `root`
- *   names a live mount, or on a request no route matched
+ * @throws {@link ErrStaticFileUnavailable} when no mount is found, or `root` names a live one
  * @throws `ErrHTTPNotFound` when the mount lists no such file
  * @example
  * ```ts
- * .get('/*', ctx => (isDocumentRequest(ctx) ? sendFile(ctx, 'index.html', DIST) : notFound(ctx)))
+ * .get('/dashboard', ctx => sendFile(ctx, 'index.html'))
  * ```
  */
 export function sendFile(ctx: StaticContext, path: string, root?: StaticRoot): Responder {
@@ -48,10 +33,9 @@ export function sendFile(ctx: StaticContext, path: string, root?: StaticRoot): R
 }
 
 /**
- * The mount a static helper reads: the one serving `root`, or the first.
+ * The mount a static helper reads: the one serving `root`, or the first that is not live.
  *
- * @throws {@link ErrStaticFileUnavailable} on a request no route matched, with no `staticFiles(...)` installed or
- *   serving no root, with a root no mount serves, or a live mount: named by `root`, or the only ones there are
+ * @throws {@link ErrStaticFileUnavailable} when no such mount is found, or `root` names a live one
  */
 export function servedMount(
   ctx: StaticContext,

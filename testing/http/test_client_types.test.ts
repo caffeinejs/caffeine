@@ -51,12 +51,7 @@ const app = createWebApplication({ adapter: node() }).mount(pets, greet)
 type Pet = { id: number; name: string }
 type Problem = { detail: string }
 
-/**
- * Holds an assertion that is checked by the compiler and never run.
- *
- * These calls would stand an application up, and what is under test is the type of the call rather than its
- * result — so the body is built and dropped.
- */
+/** Holds an assertion that the compiler checks and nothing runs. */
 function typeOnly(_assertions: () => unknown): void {}
 
 describe('what a client can be built from', () => {

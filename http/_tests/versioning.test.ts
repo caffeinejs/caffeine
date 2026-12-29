@@ -6,13 +6,7 @@ import { healthProbes } from '../core/health/index.js'
 import { Router, version } from '../index.js'
 import { adapter } from '../platform/adapter.testkit.js'
 
-/**
- * Version is a routing key: the request must select one of two same-URL handlers *before* a handler runs.
- * These lock the contract — semver `Accept-Version`, prefer-versioned, 404 on a miss, no invented default —
- * so a change to how the constraint is compiled or handed to the matcher fails here rather than in production
- * routing. Decorated-controller coverage is in `versioning_decorated.test.ts` (kept apart for registry
- * isolation).
- */
+/** Two handlers of one URL told apart by their version, for programmatic routes. */
 describe('API versioning', () => {
   const petsV1AndV2 = () => {
     const v1 = new Router('/pets').name('PetsV1').config(version('1.0.0'))

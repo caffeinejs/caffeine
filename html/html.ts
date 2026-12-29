@@ -4,15 +4,14 @@ import { Responder, type ActionResult, type IContext } from '@caffeinejs/http'
 import { isThenable } from '@caffeinejs/http/platform'
 
 /**
- * Rendered markup, or a promise of it: what `@kitajs/html` evaluates JSX to, and what a `renderToString` returns.
- * `null` and `undefined` are markup with nothing in it.
+ * Rendered markup, or a promise of it, such as a JSX expression of `@kitajs/html`. `null` and `undefined` are empty
+ * markup.
  */
 export type HTMLNode = string | null | undefined | Promise<string | null | undefined>
 
 /** Markup sent as it is rendered, such as what `renderToStream` from `@kitajs/html/suspense` returns. */
 export type HTMLStream = ReadableStream | Readable
 
-/** One response's settings. Content-Type cannot be set here: see {@link HTML}. */
 export interface HTMLOptions {
   /** Whether a document starting with `<html>` gains a `<!doctype html>` prefix. Default `true`. */
   doctype?: boolean
@@ -25,34 +24,11 @@ const DEFAULT_CONTENT_TYPE = 'text/html; charset=utf-8'
 const DOCTYPE = '<!doctype html>'
 
 /**
- * Answers with rendered markup.
- *
- * ```tsx
- * @Get('/')
- * index() {
- *   return HTML(<Home name="world" />)
- * }
- * ```
- *
- * `HTML` escapes nothing: the markup goes out as the renderer wrote it. `@kitajs/html` writes an element's children
- * as markup too, so every element that holds a value needs its `safe` attribute.
- *
- * Content-Type is `text/html; charset=utf-8` unless the response already carries one, from the route's `@Produces` or
- * the handler's own `ctx.header('content-type', ...)`.
- *
- * A document whose first element is `<html>` gains a `<!doctype html>` prefix when it has no doctype, unless
- * `options.doctype` is `false`. A component that renders nothing gives `null`, which answers an empty page.
+ * Answers with rendered markup. Nothing is escaped: with `@kitajs/html`, each element that directly holds a value needs
+ * the `safe` attribute.
  */
 export function HTML(node: HTMLNode, options?: HTMLOptions): HTMLResult
-/**
- * Answers with markup sent as it is rendered.
- *
- * The stream goes out as it is: nothing in it is escaped, and it gains no doctype, so a document writes its own.
- * Content-Type is set as it is for markup.
- *
- * A stream that fails before its first chunk is answered by the application's error handlers. One that fails later cuts
- * the body, since the status has already been sent.
- */
+/** Answers with markup sent as it is rendered. Nothing is escaped, and no doctype is added. */
 export function HTML(stream: HTMLStream | Promise<HTMLStream>): HTMLResult
 export function HTML(node: HTMLNode | HTMLStream | Promise<HTMLStream>, options?: HTMLOptions): HTMLResult {
   return new HTMLResult(node, options)
@@ -140,12 +116,6 @@ function lacksDoctype(markup: string): boolean {
   return /^<html[\s>]/i.test(rest)
 }
 
-/**
- * Markup returned from a handler, an error handler or a hook. The engine detects it and answers
- * with the rendered document under `text/html`.
- *
- * Not constructed directly — use {@link HTML}.
- */
 class HTMLResult extends Responder {
   constructor(
     readonly node: Rendered | PromiseLike<Rendered>,

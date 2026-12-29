@@ -3,16 +3,12 @@ import type { ParameterPicker, ParameterPickOptions } from '@caffeinejs/applicat
 import type { KafkaMessage } from '../config.js'
 
 /**
- * The built-in Kafka parameter pickers, mirroring the HTTP `$p` catalog. Each factory returns a tagged
- * descriptor; `@KafkaParams(k => [...])` records an ordered array of them, one per handler argument.
- *
- * On a batch listener every pick but `context()` yields an array, one entry per record; `context()` yields a
- * `KafkaBatchContext`.
+ * The picks `@KafkaParams` offers, one per handler argument. On a batch listener each yields an array, one entry per
+ * record, except `context()`, which yields a `KafkaBatchContext`.
  */
 export interface KafkaPickers {
   /** The deserialized message value (payload). */
   value(): ParameterPickOptions<KafkaMessage>
-  /** The message key. */
   key(): ParameterPickOptions<KafkaMessage>
   /** The whole header map, values as bytes. */
   headers(): ParameterPickOptions<KafkaMessage>
@@ -20,19 +16,15 @@ export interface KafkaPickers {
   header(name: string): ParameterPickOptions<KafkaMessage>
   /** A single header as the bytes sent; `undefined` when absent or null. */
   headerBytes(name: string): ParameterPickOptions<KafkaMessage>
-  /** The topic the message came from. */
   topic(): ParameterPickOptions<KafkaMessage>
-  /** The partition the message came from. */
   partition(): ParameterPickOptions<KafkaMessage>
-  /** The message offset. */
   offset(): ParameterPickOptions<KafkaMessage>
-  /** The message timestamp. */
   timestamp(): ParameterPickOptions<KafkaMessage>
   /** The whole {@link KafkaMessage} envelope (headers, topic, key, value, partition, offset, commit). */
   message(): ParameterPickOptions<KafkaMessage>
   /** The {@link KafkaContext} for this delivery (ack/nack, metadata, send). */
   context(): ParameterPickOptions<KafkaMessage>
-  /** A custom extractor over the raw message. */
+  /** What `fn` takes from the record. Set `async` when `fn` returns a promise. */
   pick(
     fn: (message: KafkaMessage) => unknown | Promise<unknown>,
     opts?: { async?: boolean },

@@ -50,10 +50,9 @@ export const defaultSerializers: KafkaSerializers = {
 const PARSE_OPTIONS = { protoAction: 'error', constructorAction: 'ignore' } as const
 
 /**
- * Reads a value as JSON, refusing one that holds a `__proto__` key: copied onto an object, that key would set its
- * prototype, and give the value properties its schema never checked.
+ * Reads a value as JSON, refusing a `__proto__` key, which could set the prototype of an object it is copied onto.
  *
- * @throws SyntaxError for text that is not JSON, or that holds a forbidden key.
+ * @throws SyntaxError for text that is not JSON, or that holds a `__proto__` key.
  */
 function jsonValueDeserializer(data?: Buffer): unknown {
   if (!Buffer.isBuffer(data)) {
@@ -67,10 +66,7 @@ function jsonValueDeserializer(data?: Buffer): unknown {
   return sjson.parse(text, undefined, PARSE_OPTIONS) as unknown
 }
 
-/**
- * Default consumer deserializers: string keys and JSON values (mirrors the serializers). A JSON value holding a
- * `__proto__` key fails to deserialize.
- */
+/** Default consumer deserializers: string keys, and JSON values that hold no `__proto__` key. */
 export const defaultDeserializers: KafkaDeserializers = {
   key: stringDeserializer,
   value: jsonValueDeserializer,
@@ -150,13 +146,13 @@ type KafkaPartitioner = NonNullable<
 >
 
 /**
- * A partitioner that puts a keyed record where the Java client puts it, so a key has one partition whichever client
- * writes it. Records without a key take their topic's partitions in turn, as under the library's default
- * partitioner: its `compatibilityPartitioner` alone puts them all on partition 0.
+ * Puts a keyed record where the Java client puts it, and deals the records without a key to their topic's partitions in
+ * turn.
  */
 function javaPartitioner(): KafkaPartitioner {
   const turns = new Map<string, number>()
   return (message, key) => {
+    // The library's `compatibilityPartitioner` alone puts every record without a key on partition 0.
     if (Buffer.isBuffer(key)) {
       return compatibilityPartitioner(message, key)
     }
@@ -166,7 +162,7 @@ function javaPartitioner(): KafkaPartitioner {
   }
 }
 
-/** The library's options of one send. Unset options are left out, so the producer's own apply. */
+/** The library's options of one send, without the unset ones. */
 export function produceOptions(
   options: KafkaProduceOptions,
 ): ProduceOptions<string, unknown, string, KafkaHeaderValue | undefined> {
@@ -180,10 +176,7 @@ export function produceOptions(
   })
 }
 
-/**
- * The library's producer options. `retries` is always set: left unset, the library retries an idempotent producer
- * without end. Durations become whole milliseconds, rounded up.
- */
+/** The library's producer options. */
 export function producerOptions(
   config: ResolvedKafkaConfig,
 ): ProducerOptions<string, unknown, string, KafkaHeaderValue | undefined> {
@@ -201,6 +194,7 @@ export function producerOptions(
       repeatOnStaleMetadata: producer.repeatOnStaleMetadata,
     }),
     partitioner: javaPartitioner(),
+    // Always set: left unset, the library retries an idempotent producer without end.
     retries: producer.retries,
     ...(producer.linger === undefined ? {} : { linger: Math.ceil(producer.linger) }),
     ...(producer.retryDelay === undefined ? {} : { retryDelay: Math.ceil(producer.retryDelay) }),
@@ -213,7 +207,7 @@ export function producerOptions(
   }
 }
 
-/** The library's consumer options for one group. Durations become whole milliseconds, rounded up. */
+/** The library's consumer options for one group. */
 export function consumerOptions(
   config: ResolvedKafkaConfig,
   groupID: string,
@@ -288,10 +282,7 @@ function reason(error: unknown): string {
   return brokerErrorID(error) ?? String((error as Error | undefined)?.message ?? error).replace(/\.$/, '')
 }
 
-/**
- * Why a send failed, for an error's first line: the broker's error id, or a fixed description. Never the error's
- * message, which may quote a record.
- */
+/** Why a send failed, for an error's first line, without the error's own message, which may quote a record. */
 export function sendFailure(error: unknown): string {
   if (error instanceof ErrKafkaSchemaFetch) {
     return `schema ${error.schemaID} could not be read from the schema registry`
@@ -309,12 +300,9 @@ export function sendFailure(error: unknown): string {
   return 'the producer rejected the records'
 }
 
-/**
- * The production client factory. Builds real `@platformatic/kafka` clients. The narrow casts adapt the
- * vendor's fully-generic `Producer`/`Consumer` to the integration's string-key/JSON-value surface — the one
- * place the vendor generics are pinned.
- */
+/** The factory of the real `@platformatic/kafka` clients. */
 export const defaultKafkaClients: KafkaClients = {
+  // The casts pin the library's generics to string keys and JSON values.
   createProducer(config: ResolvedKafkaConfig): LibraryProducer {
     return new Producer(producerOptions(config) as never) as unknown as LibraryProducer
   },

@@ -25,12 +25,8 @@ export interface ConfigLayer {
   readonly origins?: ReadonlyMap<string, string>
   readonly profile?: string
   /**
-   * Whether the placeholders in this layer's strings are filled in once every layer has merged, before validation:
-   * `${env:NAME}` with an environment variable, `${config:path}` with a value of the merged configuration, and
-   * `${env:NAME:-text}` with `text` when there is nothing better. A placeholder that loses the merge is never filled
-   * in, and what one brings in is taken as it is.
-   *
-   * A placeholder can read any environment variable: set this only on text the application's own authors wrote.
+   * Whether `${env:NAME}` and `${config:path}` in this layer's strings are filled in. A placeholder can read any
+   * environment variable: set this only on text the application's own authors wrote.
    */
   readonly interpolate?: boolean
 }
@@ -46,44 +42,38 @@ export interface ConfigLoadContext {
 }
 
 /**
- * Where configuration comes from.
- *
- * A source with none of `live`, `pollInterval` and `watch` is static: it is loaded once, at start-up, and never
- * again, not even by `reload()`.
+ * Where configuration comes from. A source with none of `live`, `pollInterval` and `watch` is loaded once, and
+ * `reload()` does not reach it.
  */
 export interface ConfigSource {
   /** Unique within one configuration. */
   readonly name: string
-  /**
-   * This source's layers, lowest precedence first. Runs at start-up, and again on each reload of a live source, but
-   * never while an earlier call still runs, even one the store stopped waiting for.
-   */
+  /** This source's layers, lowest precedence first. Never called while an earlier call still runs. */
   load(context: ConfigLoadContext): readonly ConfigLayer[] | Promise<readonly ConfigLayer[]>
   /** The data can change while the process runs. */
   readonly live?: boolean
   /** The store reloads this source on this period. Implies `live`. */
   readonly pollInterval?: Duration
-  /** Calls `changed` whenever `load` would now return something else. Returns the stop call. Implies `live`. */
+  /**
+   * Calls `changed` whenever `load` would now return something else, and returns the call that stops it. Implies
+   * `live`.
+   */
   watch?(changed: () => void): () => void
   /**
-   * Start-up proceeds without this source when its first load fails. Its trigger still retries it.
-   *
-   * Absence is not failure: a source with nothing to contribute returns no layer, and needs no flag for it.
+   * Start-up proceeds without this source when its first load fails. A source that merely has nothing to contribute
+   * returns no layer, and needs no flag for it.
    */
   readonly optional?: boolean
   close?(): void | Promise<void>
 }
 
 /**
- * A configuration schema: the `$t` dialect (TypeBox) or any {@link https://standardschema.dev | Standard Schema},
- * such as zod v4, valibot or arktype. The library's own validator runs, refinements and transforms included.
+ * A configuration schema: the `$t` dialect, or any {@link https://standardschema.dev | Standard Schema} such as zod,
+ * valibot or arktype.
  */
 export type ConfigSchema<T = unknown> = TSchema | StandardSchemaV1<unknown, T>
 
-/**
- * The deep read-only projection of `T`: arrays become read-only, elements included, and functions pass through.
- * Projecting a projection changes nothing.
- */
+/** The deep read-only projection of `T`. */
 export type ReadonlyConfig<T> = {
   readonly [K in keyof T]: ReadonlyConfigValue<T[K]>
 }
@@ -115,7 +105,7 @@ export type SchemaSatisfies<
   Config extends Partial<Options> & { readonly [K in Exclude<keyof Config, KeyOfAny<Options>>]: never },
 > = Config
 
-/** The validated tree at one revision. Frozen. A reload replaces it and never mutates it. */
+/** The validated tree at one revision, frozen. A reload replaces it and never mutates it. */
 export type ConfigSnapshot<T> = ReadonlyConfig<T>
 
 /** What `newConfiguration(...).build().config` holds and `loadConfig()` takes. Data only. */
@@ -139,9 +129,8 @@ export interface ConfigDefinition<T = unknown> {
 export type ConfigTrigger = 'static' | 'manual' | 'poll' | 'watch'
 
 /**
- * Notified, synchronously, right after a reload swapped in a new snapshot. A reload does not wait for a promise it
- * returns, and it never runs concurrently with itself: a swap that lands before that promise settles reaches it once
- * it has, the newest only.
+ * Called after a reload that changed something. While a promise it returned is pending, later changes wait and reach it
+ * as one.
  */
 export type ConfigChangeListener<V> = (value: V, previous: V, change: ConfigChange) => void | Promise<void>
 

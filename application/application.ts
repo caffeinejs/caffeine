@@ -42,11 +42,7 @@ import { type ShutdownOptions, defaultShutdownOptions, kShutdownPolicy } from '.
 export interface ApplicationOptions<TConfig = unknown> {
   container?: Container | Options
   /**
-   * Profiles to activate, merged with the container's own and with the host's: `--caffeine.profiles`, or else
-   * `CAFFEINE_PROFILES`, from the environment or the base dotenv file.
-   *
-   * The container's come first, then these, then the host's, and a profile named twice keeps its first place. A
-   * later profile's overlays win over an earlier one's.
+   * Profiles to activate, after the container's own and before those the host names. A later profile's overlays win.
    */
   profiles?: string[]
   /** Built with {@link newConfiguration}. Omitted, the application loads no source and keeps every key. */
@@ -55,23 +51,12 @@ export interface ApplicationOptions<TConfig = unknown> {
   logger?: Logger | false
 }
 
-/**
- * Post-run information {@link Application.run} resolves to. Application kinds widen it — the HTTP
- * application adds where the server bound — so a caller can `run().then(info => …)` without holding the
- * application reference.
- */
+/** What {@link Application.run} resolves to. */
 export interface RunInfo {
   /** The resolved application name from `caffeine.name`. */
   readonly name: string
-  /** The active configuration profiles. */
   readonly profiles: readonly string[]
-  /**
-   * What features reported about what they run, through {@link RunInfoContrib}: in push order, duplicates kept.
-   *
-   * ```ts
-   * for (const entry of info.contrib) app.log.info(entry, 'running')
-   * ```
-   */
+  /** What features reported about what they run, through {@link RunInfoContrib}. */
   readonly contrib: readonly RunInfoEntry[]
 }
 
@@ -83,15 +68,13 @@ export interface RunInfoEntry {
 }
 
 /**
- * Where features report what they run, for {@link RunInfo.contrib}. The application binds one: a feature pushes from
- * its bootstrap hook, `kit.container.get(RunInfoContrib).push(...)`, and a plugin or a service that injects
- * it pushes from wherever it learns what it reports. What is pushed once {@link Application.run} has resolved is not
- * in the info it resolved to.
+ * Where features report what they run, for {@link RunInfo.contrib}. What is pushed once {@link Application.run} has
+ * resolved is not in the info it resolved to.
  */
 export class RunInfoContrib {
   readonly #entries: RunInfoEntry[] = []
 
-  /** Adds entries as they are, in order. Nothing is deduplicated. */
+  /** Adds entries as they are. Nothing is deduplicated. */
   push(...entries: RunInfoEntry[]): void {
     this.#entries.push(...entries)
   }
@@ -105,10 +88,7 @@ export class RunInfoContrib {
 /** Where the framework's own block lives in the configuration tree. */
 export const CAFFEINE_CONFIG_NAMESPACE = ['caffeine'] as const
 
-/**
- * The framework's own configuration: read from `caffeine.*` by every application, whether or not the
- * application's schema declares it. Declaring it is what puts it in the application's own config object too.
- */
+/** The framework's own configuration, read from `caffeine.*` whether or not the application's schema declares it. */
 export interface CaffeineConfig {
   name: string
 }
@@ -188,19 +168,8 @@ export class ErrConfigNotReady extends ErrCaffeine {
 }
 
 /**
- * A headless application: owns the DI container, the installed {@link Feature}s, and the lifecycle
- * (bootstrap → run → close), with no serving platform. Bootstrap and destroy hooks live on the container: a class
- * binding that implements `OnBootstrap` / `OnDestroy` runs during `container.init()` / `container.dispose()`. A
- * feature that takes in work, such as Kafka, starts it in `run()` and stops it in `close()`, around the platform.
- * The HTTP `WebApplication` extends this and fills the protected `setup`/`start`/`drain`/`stop` steps.
- *
- * Configures fluently, and is itself the running instance — there is no separate builder:
- *
- * ```ts
- * createApplication({ config: conf.config })
- *   .install(Kafka((k, { config }) => k.brokers(config.app.kafka.brokers)))
- *   .shutdown(s => s.drainDelay(5 * Second))
- * ```
+ * A headless application: a container, its {@link Feature}s and their lifecycle. Configure it with the fluent methods,
+ * then call {@link Application.run}.
  */
 export class Application<TConfig = unknown> {
   readonly #container: Container
@@ -245,9 +214,6 @@ export class Application<TConfig = unknown> {
   // When the teardown's budget ends, on the clock of `performance.now()`.
   #deadline = Infinity
 
-  /**
-   * Constructs the container from the given options, or uses a caller-supplied container as-is.
-   */
   constructor(options: ApplicationOptions<TConfig> = {}) {
     const c = options.container
 
@@ -296,18 +262,13 @@ export class Application<TConfig = unknown> {
     return [...this.#profiles]
   }
 
-  /**
-   * The application's availability: whether it has started, whether it is accepting work, and whether it is
-   * draining. Owned here so every application kind has one, and read — never written — by
-   * {@link ApplicationHealth}.
-   */
+  /** Whether the application has started, accepts work and is draining. */
   get availability(): ApplicationAvailability {
     return this.#availability
   }
 
   /**
-   * The application's {@link ApplicationHealth}: the instance its container binds, which injecting it or
-   * `container.get(ApplicationHealth)` also returns.
+   * The application's {@link ApplicationHealth}, the instance its container binds.
    *
    * @throws ErrApplicationNotReady until {@link bootstrap} has resolved, and once {@link close} has disposed the
    *   container.
@@ -322,8 +283,7 @@ export class Application<TConfig = unknown> {
   }
 
   /**
-   * The configuration as it is now: the snapshot of the current revision, which a reload replaces rather than
-   * mutates. Available once configuration has loaded, which is before {@link bootstrap} resolves.
+   * The configuration as it is now. A reload replaces the snapshot and never mutates it.
    *
    * @throws ErrConfigNotReady until configuration has loaded.
    */
@@ -336,18 +296,10 @@ export class Application<TConfig = unknown> {
     return this.configSnapshot as ConfigSnapshot<TConfig>
   }
 
-  /**
-   * Records a feature without {@link install}'s dedupe refusal, and without virtual dispatch — the constructor
-   * runs before a subclass's own fields exist, so an overridable method cannot be called from there. The name
-   * still enters the installed set, so {@link hasFeature} answers for built-ins and a user feature colliding
-   * with a built-in name is refused loudly.
-   *
-   * This is also the one place the application's configuration type is erased. `#features` is
-   * `Feature<unknown>[]` because the store behind the kits is `ConfigStore<unknown>` by design, and a feature's
-   * hooks take their kit as a method, so the parameter is bivariant and the erasure holds both ways.
-   */
+  /** Records a feature without {@link install}'s refusal of a name already taken. */
   #register(feature: Feature<TConfig>): void {
     this.#installed.add(feature[kFeatureName])
+    // Erases `TConfig`: the store behind every kit is a `ConfigStore<unknown>`.
     this.#features.push(feature as Feature)
   }
 
@@ -358,26 +310,10 @@ export class Application<TConfig = unknown> {
   }
 
   /**
-   * Installs a feature. Callable at any point before {@link bootstrap}, and once per {@link kFeatureName} — an
-   * instanced feature (`Kafka('orders')`) carries a distinct name, so it does not clash with the default
-   * instance.
-   *
-   * A feature binds into the container; it never wires a server, so where an `.install(...)` call sits in the
-   * chain does not matter. Every feature configures before the container initializes, and before any server
-   * plugin runs.
-   *
-   * The feature's configure callback is written where the feature is constructed, and its second argument is
-   * typed against the schema the `config` constructor option declared.
-   *
-   * ```ts
-   * const conf = newConfiguration(schema).build()
-   *
-   * createApplication({ config: conf.config })
-   *   .install(Kafka((k, { config }) => k.brokers(config.app.kafka.brokers)))
-   * ```
+   * Installs a feature, once per {@link kFeatureName}.
    *
    * @throws ErrFeatureAlreadyInstalled when a feature with the same {@link kFeatureName} is already installed.
-   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
+   * @throws ErrApplicationStarted once {@link bootstrap} has started, unless called from its callback.
    */
   install(feature: Feature<TConfig>): this {
     this.assertConfigurable()
@@ -401,12 +337,9 @@ export class Application<TConfig = unknown> {
   }
 
   /**
-   * Configures graceful shutdown: the drain delay, the teardown budget, the signals that trigger it, and the
-   * dispatcher that delivers them. The feature is registered either way, so this only overrides the defaults.
-   * A fluent method is the last word; `SHUTDOWN__DRAIN_DELAY` reaches the feature only through
-   * `.shutdown((s, { config }) => s.config(config.shutdown))`.
+   * Overrides the defaults of graceful shutdown, which every application has.
    *
-   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
+   * @throws ErrApplicationStarted once {@link bootstrap} has started, unless called from its callback.
    */
   shutdown(configure: FeatureConfigurer<ShutdownBuilder<TConfig>, TConfig>): this {
     this.assertConfigurable()
@@ -415,21 +348,18 @@ export class Application<TConfig = unknown> {
   }
 
   /**
-   * The application's logger. Always answers: before `bootstrap()` has configured it, the `ApplicationOptions.logger`
-   * given, else a child of the global {@link Log} named `caffeine`.
+   * The application's logger. Before {@link bootstrap} has configured it, the one given as an option, else a child of
+   * the global {@link Log}.
    */
   get log(): Logger {
     return this.#logger ?? Log.for('caffeine')
   }
 
   /**
-   * Configures the application's logger, with access to the resolved configuration — `.logger((b, { config })
-   * => b.disable(config.app.logEnabled))`. The feature is registered either way, so this only overrides the
-   * default.
-   * Deferred to `bootstrap()`, like every other feature: {@link log} and the injected `Logger` reflect it once
-   * `bootstrap()` has run, not as soon as this returns.
+   * Configures the application's logger. {@link log} and the injected `Logger` reflect it once {@link bootstrap} has
+   * run.
    *
-   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
+   * @throws ErrApplicationStarted once {@link bootstrap} has started, unless called from its callback.
    */
   logger(configure: FeatureConfigurer<LoggerBuilder<TConfig>, TConfig>): this {
     this.assertConfigurable()
@@ -440,7 +370,7 @@ export class Application<TConfig = unknown> {
   /**
    * Sets the {@link Banner} {@link run} prints as the application starts.
    *
-   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
+   * @throws ErrApplicationStarted once {@link bootstrap} has started, unless called from its callback.
    */
   banner(banner: Banner<TConfig>): this {
     this.assertConfigurable()
@@ -448,11 +378,7 @@ export class Application<TConfig = unknown> {
     return this
   }
 
-  /**
-   * Refuses configuration once {@link bootstrap} has started: the feature list is read once, so a later change
-   * would be dropped rather than applied. The {@link bootstrap} callback is the exception, and it runs before
-   * that list is read.
-   */
+  /** Throws when the application can no longer be configured. Call it first in every method that configures it. */
   protected assertConfigurable(): void {
     if (this.#booting && !this.#configuring) {
       throw new ErrApplicationStarted()
@@ -460,32 +386,12 @@ export class Application<TConfig = unknown> {
   }
 
   /**
-   * Brings the application up to the point where it can serve.
+   * Loads the configuration and readies the container and the features, without starting them. Runs once: a later call
+   * returns the same promise, so a failed boot is not retried.
    *
-   * 1. the active profiles are decided;
-   * 2. configuration **loads**, once, already profile-aware;
-   * 3. `caffeine.name` is read, and the active profiles are applied to the container;
-   * 4. `configure`, when passed, runs — configuration is still open, and {@link config} already answers;
-   * 5. the application's {@link ApplicationAvailability} is bound;
-   * 6. every feature **configures** — running the application's configure callback against its builder, then
-   *    binding into the container;
-   * 7. the load is reported, through the logger the features settled on;
-   * 8. the container initializes;
-   * 9. every feature **bootstraps** — looking up bindings;
-   * 10. the platform is set up, and the configuration's live sources start being watched.
-   *
-   * `configure` is awaited before `container.init()`. It is not an `OnBootstrap` hook.
-   *
-   * Configuration loads before any feature configures and while binding is still open, which is what lets a
-   * feature be configured from a setting it then consumes at binding time. Loading inside `container.init()`
-   * would be too late for both.
-   *
-   * Runs once: a later call — while booting or after — answers with the same promise and does not run its own
-   * callback, so a failed boot is not retried.
-   *
-   * @param configure - Called after configuration has loaded, before features configure and before the container
-   *   initializes.
-   * @throws ErrApplicationClosed once {@link close} has been called: a closed application is not started again.
+   * @param configure - Receives the loaded configuration, and may still configure the application. A later call's is
+   *   ignored.
+   * @throws ErrApplicationClosed once {@link close} has been called.
    */
   bootstrap(): Promise<void>
   bootstrap(configure: (config: ConfigSnapshot<TConfig>, app: this) => void | Promise<void>): Promise<void>
@@ -629,20 +535,11 @@ export class Application<TConfig = unknown> {
   }
 
   /**
-   * Readies the application if needed, runs every feature, starts the platform, and resolves to its {@link RunInfo}.
-   *
-   * Features run one after another in install order, before the platform starts serving. A feature or platform that
-   * fails to start stops the features that ran, waiting at most the shutdown budget, and `run()` rejects with the
-   * original error: an error of that stop is logged.
-   *
-   * Runs once. A second call is refused, where one to {@link bootstrap} or {@link close} joins the first: a subclass's
-   * `run()` takes start options — the HTTP application's listen options — and joining would drop a second call's
-   * without a word.
+   * Starts the application, readying it first when needed. Runs once: a failed start stops the features that ran and
+   * rejects with the original error.
    *
    * @throws ErrApplicationRunning when `run()` has already been called, whatever became of that call.
-   * @throws ErrApplicationClosed once {@link close} has been called, including while `run()` was still booting. When the
-   *   close arrives while features run, `run()` rejects once {@link close} has settled, with the failure of the feature
-   *   under way when it had one. One that arrives while the platform starts lets it finish, and `run()` resolves.
+   * @throws ErrApplicationClosed once {@link close} has been called, including while `run()` was still booting.
    */
   async run(): Promise<RunInfo> {
     // Ahead of the first await, so a second call is refused even while the first is still booting.
@@ -687,10 +584,7 @@ export class Application<TConfig = unknown> {
     return this.runInfo()
   }
 
-  /**
-   * Runs every feature, one after another, then starts the platform. A failure stops the features that ran. Once a close
-   * has begun it starts nothing more, leaves what ran for the teardown to stop, and resolves to `false`.
-   */
+  /** Runs every feature, then starts the platform. */
   async #startAll(): Promise<boolean> {
     try {
       const kit = this.bootstrapKit()
@@ -722,7 +616,10 @@ export class Application<TConfig = unknown> {
     }
   }
 
-  /** Stops every feature that ran, all at once, and hands each failure to `failed` as it happens. Never rejects. */
+  /**
+   * Stops every feature that ran, all at once, and hands each failure to `failed` as it happens, so that it never
+   * rejects.
+   */
   async #stopFeatures(deadline: number, failed: (error: unknown) => void): Promise<void> {
     const ran = this.#ran.splice(0)
     if (ran.length === 0) {
@@ -743,35 +640,11 @@ export class Application<TConfig = unknown> {
   }
 
   /**
-   * Shuts down in the order an orchestrator needs, which is not the order a teardown alone would give.
+   * Drains and shuts down the application, for good. Once the teardown budget is spent, it resolves without waiting for
+   * the hooks still running, and logs what failed.
    *
-   * 1. availability starts refusing, so a readiness probe reports 503 on its very next poll — liveness stays
-   *    correct, because a draining process must be left to finish, not restarted;
-   * 2. the drain delay elapses while the application keeps working **normally**. The routing table has not caught
-   *    up yet and real traffic is still arriving; rejecting it here is the bug this window exists to avoid;
-   * 3. only then teardown runs — {@link drain}, then every feature's stop hook and {@link stop} together, then
-   *    `container.dispose()` (which runs every `OnDestroy` hook).
-   *
-   * Step 2 has to precede teardown, which is why it is here and not an `OnDestroy` hook: the container disposes
-   * its instances in parallel-safe reverse order with no place to hold a fixed delay ahead of them.
-   *
-   * Safe at any point of the lifecycle, and final: a closed application is not readied or run again. Before
-   * {@link bootstrap} it tears nothing down, since nothing was brought up, and the application is closed all the same;
-   * during it, it waits for the boot to settle first. An application that never served — readied but never run —
-   * skips step 2, having no routing table to wait for. One still starting when the close arrives finishes the step
-   * under way and starts nothing after it, so that what it opened is then closed. After a failed {@link bootstrap}, it
-   * tears down what the boot brought up and logs, rather than throws, what that teardown hits: `bootstrap()` already
-   * reported the failure, and in a `finally` a second error would replace it.
-   *
-   * Never waits for the teardown past its budget. Once the budget is spent, a warning is logged, whatever the platform
-   * still waits on, such as an open connection, is cut, and the call resolves: what failed, before the budget ran out
-   * or after, is logged, not thrown. A feature's stop hook or a shutdown hook still running cannot be stopped: it goes
-   * on in the background, and the hooks after it run once it ends. When {@link drain} spends the whole budget, every
-   * feature's stop hook begins only then, in the background too: end the process at once and they are cut short. Reaching
-   * the budget does not end the process: work a hook left open keeps it alive.
-   *
-   * @throws AggregateError when teardown fails within its budget, to the call that started the shutdown only. Every
-   * other call waits for the same shutdown and resolves.
+   * @throws AggregateError when the teardown of a booted application fails within its budget. A later call waits for
+   *   the same shutdown and resolves.
    */
   close(): Promise<void> {
     // An orchestrator re-sends SIGTERM, and a host may close what it already closed: a later call joins the
@@ -842,30 +715,18 @@ export class Application<TConfig = unknown> {
     }
   }
 
-  /**
-   * The drain policy: what the shutdown feature published under {@link kShutdownPolicy}, else
-   * {@link defaultShutdownOptions} — the latter only when a shutdown starts before the container has
-   * initialized, since the feature is registered unconditionally and binds the key at configure.
-   *
-   * `.shutdown(s => s.drainDelay(10 * Second))` is how an application states its drain; the feature folds that with
-   * the configuration tree and publishes the resolved policy here.
-   */
+  /** The resolved shutdown policy, or the defaults until {@link bootstrap} has settled it. */
   protected shutdownOptions(): ShutdownOptions {
     return this.#shutdownPolicy ?? defaultShutdownOptions()
   }
 
   /**
-   * Drains the platform, stops it and every feature that ran together, then disposes the container, inside one shared
-   * budget, and hands back whatever any step threw.
-   *
-   * One budget rather than one each: what the boot-time check validated against the termination grace period is
-   * `drainDelay + shutdownTimeout`, so a full budget for disposal on top of one for the stop would put
-   * `SIGKILL` inside the window that check promised. A budget of `0` waits indefinitely.
-   *
-   * On expiry the overrun and every failure are logged, not thrown, and {@link forceStop} cuts whatever the platform is
-   * still waiting on. What is left of the teardown is not awaited: it goes on in the background, and logs what it hits.
+   * Stops everything within one shared budget, `0` waiting indefinitely, and returns what failed; past the budget,
+   * failures are logged instead.
    */
   async #teardown(budget: Duration): Promise<unknown[]> {
+    // One budget for every step: start-up checked that `drainDelay + shutdownTimeout` fits the termination grace
+    // period.
     this.#deadline = deadlineIn(budget)
     const spent = Promise.withResolvers<void>()
     const errors: unknown[] = []
@@ -920,15 +781,14 @@ export class Application<TConfig = unknown> {
     return []
   }
 
-  /** Ran once availability has started refusing, before the drain delay. */
+  /** For a subclass: called as the application starts to drain, while it still serves. */
   protected beforeDrain(): void | Promise<void> {
     // Nothing to do in a bare application.
   }
 
   /**
-   * Abandons whatever {@link drain} or {@link stop} is still waiting on, once the teardown budget is spent. Called only
-   * then, at which point the orchestrator's `SIGKILL` is the alternative. {@link close} does not wait for it, and a
-   * failure of it is logged.
+   * For a subclass: abandons whatever {@link drain} or {@link stop} still waits on. Called only once the teardown
+   * budget is spent, and not awaited.
    */
   protected forceStop(): void | Promise<void> {
     // Nothing in flight in a bare application.
@@ -939,15 +799,12 @@ export class Application<TConfig = unknown> {
     return { name: this.name, profiles: this.profiles, contrib: this.#contrib.entries }
   }
 
-  /** The snapshot of the current revision. Readable from {@link setup} onward. */
+  /** The snapshot of the current revision, readable from {@link beforeConfigure} onward. */
   protected get configSnapshot(): ConfigSnapshot<unknown> {
     return this.configStore.current
   }
 
-  /**
-   * The loaded configuration. Readable from {@link setup} onward; before configuration has loaded there is nothing
-   * to hand back.
-   */
+  /** The store of the loaded configuration, readable from {@link beforeConfigure} onward. */
   protected get configStore(): ConfigStore<unknown> {
     if (this.#store === undefined) {
       throw new Error('Configuration has not been loaded yet')
@@ -961,7 +818,6 @@ export class Application<TConfig = unknown> {
     return this.#ready
   }
 
-  /** The features installed on the application. */
   protected get features(): readonly Feature[] {
     return this.#features
   }
@@ -992,59 +848,55 @@ export class Application<TConfig = unknown> {
     }
   }
 
-  /** The features configured, bootstrapped, then run and stopped. Subclasses may prepend framework ones. */
+  /** The features the application configures, runs and stops. A subclass may add its own. */
   protected configurers(): Feature[] {
     return [...this.#features]
   }
 
   /**
-   * Ran during {@link bootstrap}, after the callback and before the feature list is read. Subclasses install
-   * features that depend on what that callback configured. Configuration is still open. The container has not
-   * initialized.
+   * For a subclass: installs the features that depend on what the {@link bootstrap} callback configured. Configuration
+   * is still open, and the container is not ready.
    */
   protected beforeConfigure(): void {
     // Nothing in a headless application.
   }
 
-  /** Ran during `bootstrap()`, after `container.init()`. Subclasses wire their platform here, without serving. */
+  /** For a subclass: wires the platform, without serving. The container is ready. */
   protected setup(): Promise<void> {
     return Promise.resolve()
   }
 
-  /** Ran during `run()`, after every feature has run. Subclasses start serving here. */
+  /** For a subclass: starts serving. */
   protected start(): Promise<void> {
     return Promise.resolve()
   }
 
   /**
-   * Ran during `close()`, before any feature stops. Subclasses stop taking in work here, and resolve once what they took
-   * in is finished: a request may wait for work a feature does. Features stop without it once the shutdown budget is
-   * spent.
+   * For a subclass: stops taking in work, and resolves once what was taken in is finished. The features keep running
+   * until then, for at most the shutdown budget.
    */
   protected drain(): Promise<void> {
     return Promise.resolve()
   }
 
   /**
-   * Ran during `close()`, once {@link drain} has settled and before `container.dispose()`, at the same time as every
-   * feature's stop hook. Subclasses tear down their platform here.
+   * For a subclass: tears down the platform, which {@link setup} may not have finished. The container is not disposed
+   * yet.
    */
   protected stop(): Promise<void> {
     return Promise.resolve()
   }
 }
 
-/**
- * Creates a headless {@link Application}. Mirrors the HTTP `createWebApplication`.
- *
- * Install features with `.install(Feature(configure))` — can be called at any point in the chain before
- * `bootstrap()`. Configuration is built separately with `newConfiguration` and passed in as `{ config }`.
- */
+/** Creates a headless {@link Application}, one with no server. */
 export function createApplication<TConfig = unknown>(options?: ApplicationOptions<TConfig>): Application<TConfig> {
   return new Application(options)
 }
 
-/** Waits for `work`, which never rejects, up to `budget`; `0` waits indefinitely. Resolves to whether it ended in time. */
+/**
+ * Waits for `work`, which never rejects, up to `budget`, `0` waiting indefinitely, and resolves to whether it ended in
+ * time.
+ */
 async function settledWithin(work: Promise<void>, budget: Duration): Promise<boolean> {
   if (budget <= 0) {
     await work
@@ -1064,7 +916,7 @@ async function settledWithin(work: Promise<void>, budget: Duration): Promise<boo
   }
 }
 
-/** When `budget` ends, on the clock of `performance.now()`. Never, for the `0` that waits indefinitely. */
+/** When `budget` ends, on the clock of `performance.now()`, and never for `0`, which waits indefinitely. */
 function deadlineIn(budget: Duration): number {
   return budget > 0 ? performance.now() + budget : Infinity
 }

@@ -5,19 +5,15 @@ import { extendMemberInjectableAttributes } from './registrar/index.js'
 
 /** The callbacks {@link OnLifecycle} configures for a bean produced by a `@Provides` or `@ProvidesAsync` method. */
 export interface OnLifecycleOptions<T> {
-  /** Called during `init()` with the produced instance, after every binding has been resolved. */
+  /** Called with the instance during `init()`, which awaits it. */
   bootstrap?: (instance: T) => void | unknown | Promise<void | unknown>
-  /** Called with the produced instance before the container is disposed. */
+  /** Called with the instance before the container destroys it. */
   destroy?: (instance: T) => void | unknown | Promise<void | unknown>
 }
 
 /**
- * Configures bootstrap and pre-destroy callbacks for a bean produced by a `@Provides` or `@ProvidesAsync`
- * method. Each callback receives the produced instance and may be asynchronous.
- *
- * The instance type is inferred from the method's return type. A promise is unwrapped, because the callbacks
- * receive the resolved instance. A type argument is optional; when given, the method must return that type or a
- * promise of it.
+ * Sets the lifecycle callbacks of what a `@Provides` or `@ProvidesAsync` method makes. They receive the instance, never
+ * its promise.
  *
  * @example
  * ```ts

@@ -23,13 +23,6 @@ const bindingGraph = di
   .schema({ querystring: InternalQuerySchema, response: { 200: DependencyGraphSchema } })
   .handler((ctx, { tool }) => tool.graph(ctx.req.query().internal === 'true'))
 
-/**
- * The container's bindings, as a table and as a dependency graph.
- *
- * - `GET /di/bindings`: every binding; `?internal=true` adds the framework's own
- * - `GET /di/bindings/:id`: one binding
- * - `GET /di/graph`: the dependency graph with its Mermaid source; `?internal=true` as above
- */
 export function diRouter(container: Container) {
   return toolRoutes(new DITool(container), bindings, binding, bindingGraph)
 }

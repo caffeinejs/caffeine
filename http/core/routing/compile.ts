@@ -48,14 +48,11 @@ export interface RouteGroupMeta<R> {
   handleError?: RouteGroupErrorHandler<R>
   /** What {@link IRouteGroup.methodHooks} is for the group. */
   methodHooks?: AuthoredHooks
-  /**
-   * The dispatch for one route. A source that leaves it undefined gets the spec's own `handle` called with the
-   * picked arguments, which is all a plain function needs.
-   */
+  /** The dispatch for one route. Without one, the route calls the spec's own `handle` with the picked arguments. */
   dispatch?(route: RouteSpec<R>): RouteDispatch<R, unknown>
 }
 
-/** Compiles a spec into a registrable {@link IRouteGroup}. See {@link createRouteGroupCompiler}. */
+/** Compiles a spec into a registrable {@link IRouteGroup}. */
 export type RouteGroupCompiler = <R>(
   spec: RouteGroupSpec<R>,
   meta: RouteGroupMeta<R>,
@@ -63,10 +60,8 @@ export type RouteGroupCompiler = <R>(
 ) => IRouteGroup<R>
 
 /**
- * Builds the compiler every route source shares.
- *
- * The guard cache and the authorization configuration are resolved once here rather than per group, so two
- * sources compiling routes into the same application see one guard instance per key and one set of policies.
+ * Builds the {@link RouteGroupCompiler} of one application. Share it between route sources, so that their routes get
+ * the same guard instances and policies.
  */
 export function createRouteGroupCompiler(context: Omit<HTTPSetupContext, 'server'>): RouteGroupCompiler {
   const container = context.container
@@ -196,12 +191,7 @@ export function createRouteGroupCompiler(context: Omit<HTTPSetupContext, 'server
   }
 }
 
-/**
- * The dispatch of a route whose source declared a plain function: call it with the picked arguments.
- *
- * A spec with neither `handle` nor a source-supplied dispatch is a source bug, and it is worth catching while
- * routes are being registered rather than on the first request.
- */
+/** The dispatch of a route whose source declared a plain function: calls it with the picked arguments. */
 function defaultDispatch<R>(route: RouteSpec<R>): RouteDispatch<R, unknown> {
   const handle = route.handle
 
@@ -220,10 +210,7 @@ function defaultDispatch<R>(route: RouteSpec<R>): RouteDispatch<R, unknown> {
   return compilers => compilers.handler(route.parameters, handle)
 }
 
-/**
- * Whether a route declares authorization protection, without needing a policy to evaluate it — used only
- * when authorization is not installed, where {@link compileRoutePolicy} cannot run.
- */
+/** Whether a route declares authorization protection, for an application that installed no authorization. */
 function declaresAuthzProtection(authz: RouteAuthz | undefined): boolean {
   return authz !== undefined && !authz.allowAnonymous
 }
@@ -279,13 +266,7 @@ function identityOf(entry: CompiledGuard<Guard>): unknown {
   return guard instanceof FunctionGuard && guard.deps === undefined ? guard.fn : entry
 }
 
-/**
- * The scheme names that authenticate a route: the ones it named, or the application's default when it named
- * none.
- *
- * Resolved once per route, while it is compiled, so nothing downstream has to know that "named no scheme"
- * means "whatever the authentication feature defaults to".
- */
+/** The scheme names a route declared, or the application's default when it declared none. */
 function effectiveSchemes(named: readonly string[] | undefined, defaultScheme: string | undefined): readonly string[] {
   if (named !== undefined && named.length > 0) {
     return named

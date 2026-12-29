@@ -1,12 +1,7 @@
 import { ErrCaffeineWebApplication } from '@caffeinejs/http'
 import { errMessage } from '@caffeinejs/std/err'
 
-/**
- * Devtools refused to start where `NODE_ENV` is `production` and `allowProduction()` was not called.
- *
- * The devtools describe the application to whoever can reach them: its bindings, its configuration, its routes and
- * what protects each one. Production asks for that on purpose, never by default.
- */
+/** Thrown at start-up in production when `allowProduction()` was not called. */
 export class ErrDevToolsInProduction extends ErrCaffeineWebApplication {
   constructor(...solutions: string[]) {
     super(
@@ -24,7 +19,7 @@ export class ErrDevToolsInProduction extends ErrCaffeineWebApplication {
   }
 }
 
-/** A devtools option is malformed: a path, a host, a port. Thrown at start-up. */
+/** Thrown at start-up when a devtools option is malformed. */
 export class ErrDevToolsConfiguration extends ErrCaffeineWebApplication {
   constructor(message: string) {
     super(message, 'ERR_DEVTOOLS_CONFIGURATION')

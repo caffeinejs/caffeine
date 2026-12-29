@@ -88,10 +88,7 @@ async function makeStateCookie(nonce: string, state = 'oidc-st', returnTo = '/da
   )
 }
 
-/**
- * An application with a user signed in through the callback, and the cookie that sign-in gave them. `claims` ride
- * in the id_token the provider's token endpoint answers with.
- */
+/** An application with a user signed in through the callback, and their cookie; `claims` go into the id_token. */
 async function signedInApp(claims: Record<string, unknown>) {
   const pair = await generateKeyPair('RS256')
   const localJwks = createLocalJWKSet({ keys: [{ ...(await exportJWK(pair.publicKey)), kid: 'k1', use: 'sig' }] })
@@ -240,9 +237,7 @@ describe('OIDC integration', () => {
     })
 
     /**
-     * Behind a gateway forwarding `/api/...`: `callbackURL` is the URL the provider sends the browser back to, so it
-     * carries the base, while the server takes the base off before routing. The callback route has to be where the
-     * stripped request lands, and every page the browser is sent on to has to carry the base again.
+     * Behind a gateway that forwards `/api/...`, `callbackURL` carries the base path, and the server routes without it.
      */
     describe('under a base path', () => {
       const BASED_CALLBACK_URL = 'https://oidc-app.example.com/api/oidc/callback'
@@ -444,12 +439,6 @@ describe('OIDC integration', () => {
     expect(prot.status).toBe(401)
   })
 
-  /**
-   * The redirect into the provider is a browser mechanism: `fetch` follows it itself, lands on a cross-origin
-   * provider that sends no CORS headers, and the caller sees a network error instead of "you are not signed
-   * in". So a caller that does not look like a navigation gets a 401 it can actually read, with the same
-   * authorization URL — and the same state cookie — it would have been redirected to.
-   */
   it('answers 401 rather than redirecting a caller that is not a browser navigation', async () => {
     @Authorize()
     @Controller('/oidc-int-xhr')

@@ -17,17 +17,13 @@ export class ErrRedisCache extends Error {
 
 export interface RedisHTTPCacheStoreOptions {
   /**
-   * Put in front of every key this store writes, as given: no separator is added. Defaults to `caffeinejs:cache:`;
-   * `''` puts nothing in front. May not hold `{` or `}`.
+   * Put in front of every key as given, with no separator added. Defaults to `caffeinejs:cache:`; it may not hold `{`
+   * or `}`.
    */
   prefix?: string
   /**
-   * How long a tag marker is kept: a non-negative duration. Defaults to `0`, which never expires.
-   *
-   * Set it to bound how many markers the server holds, and keep it well above the longest `ttl` plus the longest stale
-   * window: a marker that lapses takes every entry recorded under it down with it, since what they recorded no longer
-   * matches, so the entries under a tag miss at least once per `tagTtl`. Keep it above the longest a handler runs too:
-   * an eviction whose marker lapses first is missed by a response already being produced.
+   * How long a tag marker is kept. Defaults to `0`, which never expires; keep any other value above the longest handler
+   * run, or an eviction can be missed, and well above the longest `ttl` plus stale window.
    */
   tagTtl?: Duration
 }

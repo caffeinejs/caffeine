@@ -154,14 +154,10 @@ function resolveRetryOptions(options: Partial<RetryOptions>): RetryOptions {
 }
 
 /**
- * Opts a class (default for all its operations) or an operation into retry, carried out by `RetryInterceptor`
- * (`@caffeinejs/fetchy/retry`). Unset fields take `DEFAULT_RETRY_OPTIONS`: 3 attempts, idempotent methods and QUERY,
- * a jittered exponential backoff from 500 ms. A method-level `@Retry()` replaces a class-level one whole; options are
- * not merged across levels. `RetryInterceptor` says what is retried and when.
+ * Retries an operation, or every operation of a class, on a network failure or a status such as 503. The client needs a
+ * `RetryInterceptor`, and an operation's `@Retry()` replaces its class's whole.
  *
- * The client must carry a `RetryInterceptor`: `Fetchy.create()` throws `ErrFetchyRetryNotInstalled` otherwise.
- * @throws {@link ErrFetchyInvalidRetryOptions} when an option cannot work, such as `maxAttempts: 0`, a negative
- * `backoff`, a method that is not an HTTP token, or a header option that is not a valid header name.
+ * @throws {@link ErrFetchyInvalidRetryOptions} when an option cannot work, such as `maxAttempts: 0`.
  */
 export function Retry(options: Partial<RetryOptions> = {}) {
   // Validated at declaration, before a request could run on options that cannot work.

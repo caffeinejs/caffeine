@@ -25,10 +25,7 @@ export interface Handler {
   readonly listeners: readonly ListenerSpec[]
 }
 
-/**
- * The `@KafkaHandler` classes of one Kafka instance, taken from those of the whole application. They are looked up the
- * first time they are read, and kept. Looking them up creates no handler, so a handler may do it while it is created.
- */
+/** The `@KafkaHandler` classes of one Kafka instance, looked up when first read, without creating a handler. */
 export class Handlers implements Iterable<Handler> {
   readonly #instance: string
   readonly #config: ConfigSnapshot<unknown>
@@ -75,7 +72,7 @@ export function findHandlers(container: Pick<ContainerOps, 'getBindingsByLabel' 
 }
 
 /**
- * Checks the instance and the lifetime of every handler. It creates none.
+ * Checks the instance and the lifetime of every handler, without creating one.
  *
  * @throws ErrKafkaInvalidHandlerLifetime when a handler is transient, by its own lifetime or the container's default.
  * @throws ErrKafkaUnknownInstance when a handler names an instance that is not installed.

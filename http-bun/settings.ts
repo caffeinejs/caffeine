@@ -14,27 +14,18 @@ import {
 
 import type { BunServeOptions, BunTLS } from './runtime.js'
 
-/** Where `bun()` listens, in node:net's names, so a `listen` section reads the same under `node()`. */
+/** Where `bun()` listens, in node:net's names. */
 export type BunListen = Pick<ListenOptions, 'host' | 'port' | 'path' | 'reusePort' | 'ipv6Only'>
 
 /** What `.server(...)` returns under `bun()`. */
 export interface BunServerSettings extends ListeningServerSettings {
-  /**
-   * Where to listen, in node:net's names: `host`, `port`, `path` (a Unix socket), `reusePort`, `ipv6Only`, bound as
-   * node:net binds them. `run(options)` merges over it, key by key. With no `host` and no `path`, `localhost`; with
-   * nothing at all, also a port the OS assigns.
-   */
+  /** Where to listen; `run(options)` merges over it, key by key. Defaults to `localhost` and a port the OS assigns. */
   listen?: BunListen
   /** Serves TLS: the key and certificate, as node:https takes them. */
   https?: BunTLS
-  /**
-   * Also serves HTTP/2 on the same port: Bun's `http2` option.
-   *
-   * Over `https`, a client that offers `h2` gets HTTP/2; over cleartext, a connection that opens with the HTTP/2
-   * preface does. Experimental in Bun.
-   */
+  /** Also serves HTTP/2 on the same port, over TLS or in cleartext. Refused on a Unix socket. */
   http2?: boolean
-  /** `false`, with `http2: true`, refuses HTTP/1.x clients: Bun's `http1` option. Defaults to `true`. */
+  /** Set to `false`, with `http2: true`, to refuse HTTP/1.x clients. Defaults to `true`. */
   http1?: boolean
 }
 
@@ -129,9 +120,7 @@ function assertBunTLS(https: Record<string, unknown>): void {
 const BUN_LISTEN: ReadonlySet<string> = new Set(['host', 'port', 'path', 'reusePort', 'ipv6Only'])
 
 /**
- * Bun's listen options for `listen` merged under `run(options)`, key by key, bound as node:net binds them: a port wins
- * over a path, and `localhost` is the host when neither a host nor a path is set. With nothing set at all, a port the
- * OS assigns, so Bun never falls back to its own default, 3000 or `$PORT`.
+ * Bun's listen options for `listen` merged under `run(options)`, bound as node:net binds them.
  *
  * @throws ErrConfiguration for an option Bun does not take, and for a host with no port and no path.
  */
@@ -153,6 +142,7 @@ export function bunListenOptions(
 
   const { host, port, path, reusePort, ipv6Only } = merged
 
+  // With nothing set, a port the OS assigns: Bun would otherwise listen on a default port of its own.
   if (Object.keys(merged).length === 0) {
     return { hostname: 'localhost', port: 0 }
   }

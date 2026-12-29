@@ -9,7 +9,7 @@ export class AuthzRouteService {
     this.#evaluators = evaluators
   }
 
-  /** Every evaluator has to allow. A promise only when one of them had to wait for its answer. */
+  /** Allows the user only when every policy of the route does. */
   authorize(ctx: IContext, user: Principal, resource?: unknown): AuthzResult | Promise<AuthzResult> {
     return this.#authorize(ctx, user, resource, 0)
   }

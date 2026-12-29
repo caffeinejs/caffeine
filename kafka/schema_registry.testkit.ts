@@ -6,22 +6,19 @@ import type { TestContext } from 'vitest'
 /** A stub of a schema registry: what it holds, what it was asked, and how to make it fail. */
 export interface StubRegistry {
   readonly url: string
-  /** What the registry holds, by id. A test may add to it. */
+  /** What the registry holds, by id; a test may add to it. */
   readonly schemas: Map<number, { schemaType?: 'PROTOBUF' | 'JSON'; schema: string }>
   /** The path of each request, in order. */
   readonly requests: string[]
   /** When it returns a value, that is the answer instead. */
   answer?: (id: number) => { status: number; body: string } | undefined
-  /** Stops the server and its connections. Also runs when the test finishes; a second call does nothing. */
+  /** Stops the server and its connections, unless the end of the test already did. */
   close(): Promise<void>
 }
 
 const SCHEMA_PATH = /^\/schemas\/ids\/(\d+)$/
 
-/**
- * Starts a registry on port 0 of `127.0.0.1` that answers `GET /schemas/ids/{id}`, or 404 with `error_code` 40403 for an
- * id it does not hold. It is closed when the test finishes.
- */
+/** Starts a registry on `127.0.0.1` that answers `GET /schemas/ids/{id}`, and closes when the test finishes. */
 export async function startRegistry(context: Pick<TestContext, 'onTestFinished'>): Promise<StubRegistry> {
   const schemas: StubRegistry['schemas'] = new Map()
   const requests: string[] = []

@@ -74,9 +74,9 @@ export interface RequestCacheControl {
   readonly noCache: boolean
   readonly noStore: boolean
   readonly onlyIfCached: boolean
-  /** Seconds. Absent when the directive is, or when its value is not a number. */
+  /** Seconds, or `undefined` when the directive is absent or its value is not a number. */
   readonly maxAge: number | undefined
-  /** Seconds the entry must stay fresh for (RFC 9111 §5.2.1.3). Absent as `maxAge` is. */
+  /** Seconds the entry must stay fresh for (RFC 9111 §5.2.1.3). */
   readonly minFresh: number | undefined
   /** Seconds past its freshness the client accepts (RFC 9111 §5.2.1.2); `Infinity` for the bare directive. */
   readonly maxStale: number | undefined
@@ -240,10 +240,8 @@ function connectionFieldsOf(connection: string | string[] | undefined): Set<stri
 }
 
 /**
- * How a stored entry's headers land on a reply. On a `hit` a header an earlier hook already set belongs to this
- * request — CORS, authentication — and outranks the stored one; a `revalidation` carries only what guides a cache
- * update (RFC 9110 §15.4.5), and the header `applyStoredHeaders` is also given; a `replacement` writes the entry over an error response the handler produced, so the
- * stored headers win. `Vary` accumulates in every mode.
+ * How a stored entry's headers land on a reply: as a `hit`, on the `304` of a `revalidation`, or as the `replacement`
+ * of an error.
  */
 export type StoredHeadersMode = 'hit' | 'revalidation' | 'replacement'
 
@@ -261,6 +259,7 @@ export function applyStoredHeaders(
       }
     }
   } else {
+    // On a hit, a header an earlier hook set belongs to this request, CORS for one, and outranks the stored one.
     const overwrite = mode === 'replacement'
     for (const name in headers) {
       if (name !== 'vary' && (overwrite || !ctx.hasHeader(name))) {
@@ -382,10 +381,7 @@ export function durationSeconds(route: RouteDefinition, option: string, value: D
   return seconds
 }
 
-/**
- * What reads a route's tags off a request: `undefined` when the route has none and none are required. A list is checked
- * here, once, and a function's answer on each request.
- */
+/** What reads a route's tags off a request, or `undefined` when the route names none. */
 export function tagsResolver(
   route: RouteDefinition,
   tags: CacheTags | undefined,

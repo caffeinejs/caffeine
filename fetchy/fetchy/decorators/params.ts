@@ -2,9 +2,8 @@ import { configureMember } from './decorator_util.js'
 import type { APIParameterSpec } from './params/api_parameter_spec.js'
 
 /**
- * Binds a method's arguments to request parts, in declaration order. TC39 has no parameter
- * decorators, so this single method decorator accepts an ordered array of parameter specs
- * (`Param`, `Query`, `QueryName`, `Header`, `Body`, `Field`, `Part`, `Signal`) instead.
+ * Binds an operation's arguments to parts of the request, in order, with specs such as `Param('id')`, `Query('page')`
+ * and `Body()`.
  */
 export function Params(specs: APIParameterSpec[]) {
   return function (_value: unknown, context: ClassMethodDecoratorContext | ClassFieldDecoratorContext): void {

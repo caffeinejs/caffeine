@@ -17,11 +17,7 @@ import type { OIDCAuthenticationOptions } from './options.js'
 /** The strategy name these handlers are registered under; cookies are sealed per scheme. */
 const SCHEME = 'OIDC'
 
-/**
- * These tests exercise the strategy, not a store implementation, so they use the smallest store that satisfies the
- * contract. The shipped `TestCookieSessionStore` lives in `@caffeinejs/testing/http`, which depends on this package:
- * importing it back would make the dependency circular for no gain here.
- */
+// Not `TestCookieSessionStore`: `@caffeinejs/testing` depends on this package.
 class FakeSessionStore implements CookieSessionStore {
   readonly sessions = new Map<string, StoredCookieSession>()
 
@@ -260,11 +256,6 @@ describe('OIDCAuthenticationHandler signing in to a cookie scheme with a session
       expect(url.searchParams.get('post_logout_redirect_uri')).toBe('https://app.example.com/goodbye')
     })
 
-    /**
-     * The whole point of the redirect. Ending only the local session leaves the provider's alive, so the next
-     * sign-in re-authenticates with no prompt and the user believes they signed out — on a shared machine the next
-     * person is one click from their account.
-     */
     it('drops the local session as well as redirecting', async () => {
       const { handler, service, sessionCookie } = signingIn({ saveTokens: true })
       const value = await signIn(handler, sessionCookie)
@@ -305,11 +296,6 @@ describe('OIDCAuthenticationHandler signing in to a cookie scheme with a session
       expect(store.sessions.size).toBe(0)
     })
 
-    /**
-     * Local sign-out must not depend on the IdP being reachable. With endSessionEndpoint configured, no discovery is
-     * needed at all; the previous order resolved discovery first, so a down /.well-known left the user fully
-     * authenticated behind a 500.
-     */
     it('signs out locally even when the discovery endpoint is unreachable', async () => {
       const { handler, sessionCookie } = signingIn({
         saveTokens: true,

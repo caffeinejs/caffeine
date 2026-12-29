@@ -18,13 +18,7 @@ import {
 } from '../../../index.js'
 import { adapter } from '../../../platform/adapter.testkit.js'
 
-/**
- * A controller bound with `@BindTo(...)`: the controller counterpart of `l.mount(...)`, carrying its
- * own plugin, guards and `@Catch` methods to the listener that serves it.
- *
- * Isolated: a `@Controller` registers into the process-wide registry, so every application in this file serves it
- * and must install the server it is bound to.
- */
+// Every application in this file serves the controller below, so each must install the server it is bound to.
 
 const listener = { host: '127.0.0.1', port: 0 }
 

@@ -3,16 +3,16 @@ import { token } from '@caffeinejs/di'
 /** The severity levels every {@link Logger} understands, in ascending order of importance. */
 export type LogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal' | 'silent'
 
-/** The levels a mapping or a `LogFn` set actually emits at — `silent` is a threshold, not one of them. */
+/** The levels a record is written at: every level but `silent`, which is a threshold only. */
 export type EmitLevel = Exclude<LogLevel, 'silent'>
 
 /** Fields a child logger merges into every record it writes. */
 export type Bindings = Record<string, unknown>
 
-/** A field's value transform before it is written — Pino's own `SerializerFn` shape, reimplemented here. */
+/** Transforms a field's value before it is written. */
 export type SerializerFn = (value: unknown) => unknown
 
-/** Pino's own `redactOptions` shape, reimplemented here so the contract needs no import from `pino`. */
+/** The fields a logger redacts, in the shape of Pino's own options. */
 export interface RedactOptions {
   paths: string[]
   censor?: string | ((value: unknown, path: string[]) => unknown)
@@ -20,8 +20,8 @@ export interface RedactOptions {
 }
 
 /**
- * What a child logger may override at the moment it is derived — the same shape as Pino's own
- * `ChildLoggerOptions`, reimplemented here so the contract needs no import from `pino`.
+ * What a child logger may override, in the shape of Pino's own options. A `ConsoleLogger` applies `level` alone, so it
+ * redacts nothing.
  */
 export interface ChildOptions<TLevel extends string = string> {
   level?: string
@@ -37,11 +37,10 @@ export interface ChildOptions<TLevel extends string = string> {
 }
 
 /**
- * One severity's call signature, data first.
+ * Writes a record: the fields first, then the message and the arguments that format it. A string in the first position
+ * is the message.
  *
- * An object in the first position carries the structured fields and the message follows it; a string in the
- * first position is the message. Trailing arguments format the message the way `util.format` does.
- *
+ * @example
  * ```ts
  * log.error({ err }, 'cannot load order %s', orderID)
  * ```
@@ -52,20 +51,15 @@ export interface LogFn {
   (msg: string, ...args: unknown[]): void
 }
 
-/** A level's name-to-number and number-to-name mapping — Pino's own `LevelMapping` shape. */
+/** The numbers of a logger's levels by name, and their names by number. */
 export interface LevelMapping<TLevel extends string = string> {
   values: Record<TLevel, number>
   labels: Record<number, TLevel>
 }
 
 /**
- * The logging contract, independent of whatever library writes the records.
- *
- * The shape is Pino's, so a `pino.Logger` satisfies it as it stands.
- *
- * `level` is a plain string rather than {@link LogLevel} because an implementation may define levels of its
- * own; {@link LOG_LEVELS} names the seven every implementation here supports. `TLevel` and `TBindings` type
- * {@link levels} and {@link bindings} for an implementation that knows more specifically what it carries.
+ * The logging contract, in Pino's shape: a `pino.Logger` satisfies it as it stands. `level` is a plain string because
+ * an implementation may define levels of its own.
  */
 export interface Logger<TLevel extends string = string, TBindings extends Bindings = Bindings> {
   level: string
@@ -77,7 +71,7 @@ export interface Logger<TLevel extends string = string, TBindings extends Bindin
   warn: LogFn
   error: LogFn
   fatal: LogFn
-  /** Writes nothing, whatever the level. Present so a severity can be silenced by name. */
+  /** Writes nothing, whatever the level. */
   silent: LogFn
   /** Whether a record at `level` would be written, given the current level. */
   isLevelEnabled(level: string): boolean
@@ -90,18 +84,8 @@ export interface Logger<TLevel extends string = string, TBindings extends Bindin
 }
 
 /**
- * The injection key of the application's logger, under the same name as its type.
- *
- * ```ts
- * @Injectable([Logger])
- * class CatalogService {
- *   constructor(private readonly log: Logger) {}
- * }
- * ```
- *
- * Always resolves once the container has initialized: `Application` binds the logger `.logger(...)` or
- * `ApplicationOptions.logger` configured, else a bare `ConsoleLogger`, during `bootstrap()`. Binding it yourself
- * fails with `ErrDuplicateBinding`.
+ * The injection key of the application's logger, configured with `.logger(...)`. Binding it yourself fails with
+ * `ErrDuplicateBinding`.
  */
 export const Logger = token<Logger>(Symbol.for('@caffeinejs/application:logger'))
 

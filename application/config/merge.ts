@@ -5,11 +5,8 @@ import { isForbiddenKey, isIndex, isPlainObject, splitKey } from './tree.js'
 import type { ConfigLayer, ConfigObject, ConfigValue } from './types.js'
 
 /**
- * Merges layers into one tree. A later layer wins: plain objects merge key by key, and anything else replaces
- * what was there, so an array is replaced whole and an empty array clears a list. `undefined` is skipped.
- *
- * The result shares arrays and scalars with the layers and owns every object, so it can be frozen without
- * touching a layer.
+ * Merges layers into one tree, a later one winning: plain objects merge key by key, and anything else replaces what was
+ * there.
  */
 export function mergeLayers(layers: readonly ConfigLayer[]): ConfigObject {
   const merged: Record<string, unknown> = {}
@@ -42,16 +39,14 @@ function mergeInto(target: Record<string, unknown>, layer: ConfigObject): Record
 }
 
 /**
- * Builds a tree from paths that are already split. A node whose keys are the indices 0 to n - 1 becomes an array.
- * Any other keys stay the keys of an object, numbers included, so `messages.404` is a record's key.
- *
- * A later entry for the same path wins. A path containing `__proto__`, `constructor` or `prototype` is skipped.
+ * Builds a tree from split paths: a node whose keys are the indices 0 to n - 1 becomes an array, and a later entry for
+ * a path wins.
  *
  * @param source - Names the input in an error.
- * @param onConflict - Called, instead of throwing, with the path of a value that is dropped because the same path
- *   is also a parent. The parent wins, whichever came first.
- * @throws ErrConfig `ERR_CONFIG_KEY_CONFLICT` when a path is set both as a value and as a parent, unless
- *   `onConflict` is given.
+ * @param onConflict - Called, instead of throwing, with the path of a value that is dropped because the same path is
+ *   also a parent.
+ * @throws ErrConfig `ERR_CONFIG_KEY_CONFLICT` when a path is set both as a value and as a parent, unless `onConflict`
+ *   is given.
  */
 export function buildTree(
   entries: Iterable<readonly [parts: readonly string[], value: ConfigValue]>,
@@ -73,12 +68,8 @@ export function buildTree(
 }
 
 /**
- * Expands an object whose keys are dotted paths, at any depth: `{ 'db.host': 'x' }` becomes
- * `{ db: { host: 'x' } }`, and `servers[0].host` addresses an array element. Arrays and scalars are taken whole.
- * Keys that are the indices 0 to n - 1 make an array; any other numbers, such as status codes, are keys.
- *
- * For a format with no nesting of its own, handed to a file source's parser:
- * `new FileConfigSource('./app.ini', text => expandKeys(ini.parse(text)))`.
+ * Expands dotted keys into a tree, for the parser of a format with no nesting: `{ 'db.host': 'x' }` becomes `{ db: {
+ * host: 'x' } }`. `servers[0].host` addresses an array element.
  *
  * @throws ErrConfig `ERR_CONFIG_KEY_CONFLICT` when a path is set both as a value and as a parent.
  */

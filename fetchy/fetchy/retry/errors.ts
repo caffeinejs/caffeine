@@ -3,9 +3,8 @@ import { errMessage } from '@caffeinejs/std/err'
 import { ErrFetchy } from '../errors.js'
 
 /**
- * Thrown by `@Retry()`, `exponential()` and the `RetryInterceptor` constructor when their options cannot work, by
- * `Fetchy.create()` when an `attemptTimeout` is not shorter than its call timeout or an `idempotencyKeyHeader`
- * has a fixed value, all before any request is sent, and by a call whose `backoff` or `shouldRetry` function returns a value the retry cannot use.
+ * Thrown when a retry option cannot work, or when a `backoff` or `shouldRetry` function returns a value that cannot be
+ * used.
  */
 export class ErrFetchyInvalidRetryOptions extends ErrFetchy {
   /**
@@ -23,10 +22,7 @@ export class ErrFetchyInvalidRetryOptions extends ErrFetchy {
   }
 }
 
-/**
- * Thrown by `Fetchy.create()` when an operation carries `@Retry()` and the client has no `RetryInterceptor`,
- * which would leave the retry silently undone.
- */
+/** Thrown by `Fetchy.create()` when an operation carries `@Retry()` and the client has no `RetryInterceptor`. */
 export class ErrFetchyRetryNotInstalled extends ErrFetchy {
   /**
    * @param label - The operation, e.g. `UsersAPI.getUser`

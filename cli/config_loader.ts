@@ -10,13 +10,10 @@ const CONFIG_EXTENSIONS = ['.ts', '.js', '.mjs', '.json', '.yaml', '.yml'] as co
 const MODULE_EXTENSIONS = new Set<string>(['.ts', '.js', '.mjs'])
 
 /**
- * Reads the project config.
- *
- * Without `configPath` the extensions in {@link CONFIG_EXTENSIONS} are probed in order and the
- * first `.caffeinerc.<ext>` that exists wins. An extensionless `.caffeinerc` is never read.
+ * Reads the project config from `configPath`, or from the `.caffeinerc.<ext>` file in `cwd`.
  *
  * @param configPath - Explicit config file, resolved against `cwd`
- * @throws Error when no config is found, or when a JSON or YAML config does not match the schema
+ * @throws Error when no config is found, or when a JSON or YAML config does not match the schema.
  */
 export async function loadConfig(cwd: string, configPath?: string): Promise<CaffeineConfig> {
   if (configPath) {

@@ -7,15 +7,8 @@ import { expandDotenv } from './interpolation.js'
 import { PROFILES_VARIABLE } from './profiles.js'
 
 /**
- * Loads dotenv files into `process.env`.
- *
- * It is handed files the most specific first: with `dev` then `prod` active, `.env.prod`, `.env.dev`, then `.env`.
- * The first file to set a variable wins, and a variable that is already set wins over every file, as
- * `process.loadEnvFile` and dotenv have it when handed the list as it is. A loader that overrides lets a file outrank
- * the environment the application was started with.
- *
- * It is called with the base file alone first, since that file may name the profiles, and, once a profile is active,
- * again with every file. A file that is not there is the loader's to skip.
+ * Loads dotenv files into `process.env`, skipping one that is not there. The files come the most specific first: the
+ * first to set a variable must win, and a variable already set must win over every file.
  */
 export type DotenvLoader = (filenames: string[]) => void | Promise<void>
 
@@ -23,26 +16,17 @@ export interface DotenvOptions {
   loader: DotenvLoader
   /** The directory the files are in. */
   path: string
-  /**
-   * Defaults to `.env`. A profile's file is the base name, a dot and the profile: `.env.dev`. The base file alone may
-   * name the profiles, with `CAFFEINE_PROFILES`.
-   */
+  /** Defaults to `.env`. A profile's file is the base name, a dot and the profile: `.env.dev`. */
   baseName?: string
   /**
-   * Whether `${env:NAME}` in what the files set is expanded as they load. **Defaults to `true`.** A reference reads
-   * another entry the files set, or else the environment; `${config:path}` is refused, since no source has loaded yet.
-   * The expanded text is what `process.env` holds from then on.
-   *
-   * Turn it off for a loader that expands values itself, which would read a placeholder its own way, or to take the
-   * files as written.
+   * Whether `${env:NAME}` in the files is expanded as they load. Defaults to `true`: turn it off for a loader that
+   * expands values itself.
    */
   interpolate?: boolean
 }
 
 /**
- * Loads the dotenv files and settles the profiles with them: the base file first, then the profiles `profilesOf`
- * reads, then the files of those profiles. What the files set is expanded once every file has loaded, and
- * `CAFFEINE_PROFILES` as soon as the base file has, since it names the profiles.
+ * Loads the dotenv files and returns the active profiles, which the base file may name.
  *
  * @throws ErrConfig `ERR_CONFIG_DOTENV` when the loader throws, with what it threw as the cause.
  * @throws ErrConfig `ERR_CONFIG_INTERPOLATION` when what the files set cannot be expanded.

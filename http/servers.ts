@@ -57,10 +57,7 @@ export interface ServerSetupInput {
   readonly customize: (context: HTTPSetupContext, instance: unknown) => Promise<void>
 }
 
-/**
- * Every server an application runs, built one after another from its {@link ServerDefinition}, in order: the
- * application's own first, so it is the first to listen and the first to close.
- */
+/** Every server an application runs, the application's own first. */
 export class ServerSet {
   readonly #entries: Entry[]
   /** One per server whose close has begun: resolves to what failed, and never rejects. */
@@ -93,8 +90,7 @@ export class ServerSet {
   }
 
   /**
-   * Compiles the groups each server serves, and refuses a controller bound to no server. Returns every group
-   * compiled, for the application's route table.
+   * Compiles the groups each server serves, and returns them all for the application's route table.
    *
    * @throws ErrConfiguration for a controller bound to a name no server has.
    */
@@ -249,15 +245,11 @@ export class ServerSet {
   }
 
   /**
-   * Begins closing every server, one after another, each once the one before it has finished what it had in flight: the
-   * application's own first, so probes and metrics on a listener answer until then. Resolves once all have. Never
-   * rejects: {@link teardown} reports what failed, and waits for the connections still open.
-   *
-   * Closes every server built, and the engine of a server whose build failed after its engine was built. For a server
-   * whose build failed before then, runs the `onClose` of the plugins that had registered, once. Closes the rest even
-   * when one fails.
+   * Begins closing every server, resolves once each has finished what it had in flight, and never rejects:
+   * {@link teardown} reports what failed.
    */
   async drain(): Promise<void> {
+    // One after another, the application's own first: probes and metrics on a listener answer until it has finished.
     for (const entry of this.#entries) {
       const closing = closeEntry(entry)
       this.#closing.push(closing)
@@ -266,11 +258,7 @@ export class ServerSet {
     }
   }
 
-  /**
-   * Waits for every server {@link drain} began closing to be down, its connections ended. Called once that has settled.
-   * Resolves to what failed: every `onClose` that failed of the plugins of a server never built, where a built engine
-   * logs each and rejects with the first.
-   */
+  /** Waits for every server {@link drain} began closing to be down, and resolves to what failed. */
   async teardown(): Promise<unknown[]> {
     return (await Promise.all(this.#closing)).flat()
   }
@@ -286,11 +274,7 @@ export class ServerSet {
   }
 }
 
-/**
- * Folds every `.server(configure)` result into one, section by section: a section that is an object is
- * shallow-merged over the one before it, anything else replaces it as given. An object section is copied, never
- * aliased — a live configuration node is read-only, and Node writes into what it is handed.
- */
+/** Folds every `.server(configure)` result into one, section by section. */
 async function resolveServerOptions(
   configurers: readonly ServerConfigurer<object>[],
   context: Omit<HTTPSetupContext, 'server'>,
@@ -304,6 +288,7 @@ async function resolveServerOptions(
       }
 
       const current = merged[section]
+      // Copied, never aliased: a configuration node is read-only, and Node writes into what it is handed.
       merged[section] = isPlainObject(value) ? { ...(isPlainObject(current) ? current : {}), ...value } : value
     }
   }
@@ -325,8 +310,8 @@ function controllerScopes(groups: readonly IRouteGroup<Context>[]): RouteGroupSc
 }
 
 /**
- * Builds a server's engine with `build`, which registers its plugins first. A failure before the engine exists leaves
- * the hooks of the plugins that registered on `entry`, for teardown to run their `onClose`.
+ * Builds a server's engine, and on a failure keeps the hooks of the plugins that registered, for teardown to run their
+ * `onClose`.
  */
 async function strandOnFailure(
   entry: Entry,
@@ -342,7 +327,7 @@ async function strandOnFailure(
   }
 }
 
-/** Closes what was built of a server. Its engine has begun closing once this returns. Resolves to what failed. */
+/** Closes what was built of a server, and resolves to what failed. */
 async function closeEntry(entry: Entry): Promise<unknown[]> {
   try {
     if (entry.server === undefined && entry.engine === undefined) {
@@ -355,7 +340,7 @@ async function closeEntry(entry: Entry): Promise<unknown[]> {
   }
 }
 
-/** Runs every `onClose` the entry's stranded hooks hold, once, each with its own context. Resolves to what failed. */
+/** Runs every `onClose` the entry's stranded hooks hold, once, and resolves to what failed. */
 async function closeStranded(entry: Entry): Promise<unknown[]> {
   const failures: unknown[] = []
   const batches = entry.stranded ?? []
@@ -374,10 +359,7 @@ async function closeStranded(entry: Entry): Promise<unknown[]> {
   return failures
 }
 
-/**
- * What the plugins on a server mounted, under its `routers` or at its root, compiled as the application's own routers
- * are and labelled with that server, less the groups it already `served`: the routers' declared groups among them.
- */
+/** Compiles what the plugins on a server mounted, less the groups it already `served`. */
 function compileMounted(
   routers: readonly AnyRouter[],
   served: readonly IRouteGroup<Context>[],
@@ -404,8 +386,8 @@ function isServed(scopes: readonly RouteGroupScope[], groups: readonly IRouteGro
 }
 
 /**
- * Refuses a controller bound with `@BindTo` to a name no installed server has. Nothing would serve it, and serving it
- * on the application's own server instead would expose what its binding kept off that server.
+ * Refuses a controller bound to a name no server has: the application's own server would expose what the binding kept
+ * off it.
  */
 function assertEveryControllerServed<R>(routing: Routing<R>, installed: readonly string[]): void {
   const [unserved] = routing.unselected()

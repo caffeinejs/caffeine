@@ -11,7 +11,7 @@ import { BUILD_FILE, CLIENT_DIRECTORY, SERVER_DIRECTORY, SERVER_FILE, type Front
 export interface Project {
   readonly root: string
   write(path: string, text: string): Promise<void>
-  /** Writes the Vite config. `config` and `plugins` are text placed in it. */
+  /** Writes the Vite config, with `config` and `plugins` placed in it as text. */
   configure(config?: string, plugins?: string): Promise<void>
   remove(): Promise<void>
 }

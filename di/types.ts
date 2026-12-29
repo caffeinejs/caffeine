@@ -1,19 +1,9 @@
-/**
- * Ctor represents a class constructor.
- */
 export type Ctor<T = any, Arguments extends unknown[] = any[]> = new (...args: Arguments) => T
 
-/**
- * AbstractCtor represents an abstract class constructor.
- */
 export type AbstractCtor<T = any, Arguments extends unknown[] = any[]> = abstract new (...args: Arguments) => T
 
-/**
- * AnyClass represents any class constructor.
- */
+/** Any class, an abstract one included. */
 export type AnyClass = abstract new (...args: any[]) => any
 
-/**
- * ClassMember represents a member of a class.
- */
+/** A member name of `TClass`, for autocompletion. Any other name is accepted too. */
 export type ClassMember<TClass extends AnyClass> = keyof InstanceType<TClass> | (string & {}) | (symbol & {})

@@ -25,11 +25,7 @@ import {
 import { Retry, RetryInterceptor } from '../retry/index.js'
 import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
 
-/**
- * A multipart body is only as good as what a server parses back out of it, so these tests read each request as `fetch`
- * would send it: as a `Request` built from it, parsed with `formData()`. `fetch` writes the boundary into
- * `content-type` only when nothing else set one, so a request fetchy labelled has already lost it.
- */
+// These tests read each request as a server would: as a `Request` built from it, parsed with `formData()`.
 
 // The request as `fetch` builds it from what a transport is handed.
 function wire(request: FetchyRequest): Request {

@@ -27,7 +27,7 @@ const root = basename(here) === 'dist' ? dirname(here) : here
 export interface BuildAppOptions {
   /** The container to build on; a fresh one by default. */
   container?: Container
-  /** The application logger, or `false` for a silent one. Tests pass `false`. */
+  /** The application logger, or `false` for a silent one. */
   logger?: Logger | false
 }
 

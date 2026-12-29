@@ -11,24 +11,20 @@ import { DEFAULT_BODY_LIMIT, isBodyLimit } from './body.js'
 import { configurationError, kindOf, USE_ADAPTER, USE_NODE } from './error.js'
 import { compileTrustProxy, type TrustProxy } from './trust.js'
 
-/** What `.server(...)` returns under no adapter, and what every adapter's settings start from. */
+/** What the `.server(...)` callback returns under no adapter, and what every adapter's settings start from. */
 export interface ServerSettings {
   /**
-   * How long a route may take before the request is answered 503: its handler, then the first chunk of a stream it
-   * answered with. Nothing is cut after that chunk. Unset: no limit. A route's `@Timeout` wins.
+   * How long a route may take, up to the first chunk of a stream it answers with, before the request is answered 503.
+   * No limit by default; a route's `@Timeout` wins.
    */
   handlerTimeout?: Duration
   /** The matcher routes are registered in. Defaults to {@link findMyWayMatcher}. */
   matcher?: RouteMatcherFactory
-  /**
-   * Constraint strategies routes may name besides `version` and `host`, such as one resolved out of the container.
-   * One named `version` or `host` replaces the built-in.
-   */
+  /** Constraint strategies routes may name besides `version` and `host`. One of either name replaces the built-in. */
   constraints?: readonly ConstraintStrategy<unknown>[]
   /**
-   * Whether `X-Forwarded-Host` and `X-Forwarded-Proto` decide `ctx.req.host` and `ctx.req.protocol`: `true` trusts
-   * any peer, and the last entry of each header wins. Unset: no peer. Under no adapter the runtime gives no peer
-   * address, so proxies named by address need an adapter that knows the peer: `node()` or `bun()`.
+   * Whether `X-Forwarded-Host` and `X-Forwarded-Proto` from any peer decide `ctx.req.host` and `ctx.req.protocol`.
+   * Defaults to `false`: set it to `true` only when every request comes through a proxy you trust.
    */
   trustProxy?: boolean
   /**
@@ -37,28 +33,23 @@ export interface ServerSettings {
    */
   requestIDHeader?: string
   /**
-   * The largest request body a route reads, in bytes, such as `10 * MiB`; a route's own `bodyLimit` wins. A larger
-   * body answers 413. Unset: `1 * MiB`.
+   * The largest request body a route reads, `1 * MiB` by default. A larger one answers 413, and a route's own
+   * `bodyLimit` wins.
    */
   bodyLimit?: ByteSize
   /**
-   * Whether a request that arrives while the server drains is refused with a 503 through the error handlers, instead
-   * of being served. Served, it is one more request the close waits for, and it has no `ctx.server.waitUntil`. Under
-   * no adapter nothing stops requests from arriving, so overlapping requests can keep the close waiting until a
-   * shutdown budget, if one is set, forces it. A request pipelined behind one served this way can lose its answer:
-   * the connection closes after the answer before it. Unset: `true`.
+   * Whether a request that arrives while the server drains is refused with a 503 instead of being served, `true` by
+   * default. With `false`, the close waits for each one served.
    */
   return503OnClosing?: boolean
   /**
-   * Turns a route's TypeBox schemas into validators and serializers. Unset: {@link typeBoxSchemaCompiler}. A Standard
-   * Schema slot validates itself whatever this is.
+   * Compiles a route's TypeBox request schemas into validators, and its response schemas into serializers. Defaults to
+   * {@link typeBoxSchemaCompiler}.
    */
   schemaCompiler?: SchemaCompiler
   /**
-   * Resolves the host's `waitUntil` binding for an adapter-free `app.fetch(request, ...runtime)` invocation.
-   *
-   * On first access to `ctx.server`, receives the arguments after the request in their original order. Return a
-   * bound method or closure, or `undefined` when this invocation has no binding. Unset by default.
+   * Returns the host's `waitUntil` for one `app.fetch(request, ...runtime)` call, handed the arguments after the
+   * request. Return a bound method or a closure, or `undefined` when the call has none.
    */
   fetchWaitUntil?: (runtime: readonly unknown[]) => ServerContext['waitUntil']
 }
@@ -66,11 +57,8 @@ export interface ServerSettings {
 /** Settings shared by listening adapters, which know each request's peer and own its background work. */
 export interface ListeningServerSettings extends Omit<ServerSettings, 'trustProxy' | 'fetchWaitUntil'> {
   /**
-   * Which peers' `X-Forwarded-Host` and `X-Forwarded-Proto` decide `ctx.req.host` and `ctx.req.protocol`.
-   *
-   * `true` trusts any peer. A list, or a comma-separated string, names the proxies: each entry an address, a CIDR
-   * range, or `loopback`, `linklocal` or `uniquelocal`. The last entry of each header wins. Unset: no peer. A hop
-   * count is refused, since it cannot tell a proxy from a client.
+   * Which peers' `X-Forwarded-Host` and `X-Forwarded-Proto` decide `ctx.req.host` and `ctx.req.protocol`, none by
+   * default. Name the proxies, as in `['loopback', '10.0.0.0/8']`: `true` trusts any peer, a client included.
    */
   trustProxy?: boolean | string | readonly string[]
 }
@@ -103,7 +91,7 @@ const FETCH_APPLICATION: ApplicationKind = {
   peerAddress: false,
 }
 
-/** The longest a timer waits: a timer set for longer fires at once. */
+/** The longest duration a timer can wait out. */
 export const MAX_TIMEOUT: Duration = 2_147_483_647
 
 /** Whether `value` is a duration a timer can wait out: above 0, and at most {@link MAX_TIMEOUT}. */
@@ -157,13 +145,10 @@ export function isOptions(value: unknown): value is object {
 export const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
 
 /**
- * What `.server(...)` resolved to, checked and with its defaults. The sections only `application` takes are left to
- * its caller.
+ * Checks what the `.server(...)` callback returned and fills in the defaults. The sections only `application` takes are
+ * left to the caller.
  *
- * @throws ErrConfiguration for a section that is not a setting, a `handlerTimeout` not above 0, a `matcher` that is
- *   not a function, a `constraints` setting that is not an array of strategies or names one twice, a `trustProxy` the
- *   application cannot apply, a `requestIDHeader` that is not a header name, a `return503OnClosing` that is not a
- *   boolean, or a `fetchWaitUntil` that is not a function.
+ * @throws ErrConfiguration for a section `application` does not take, or a value a setting cannot have.
  */
 export function resolveServerSettings(
   settings: object,

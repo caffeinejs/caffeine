@@ -9,7 +9,7 @@ import type { OIDCAuthenticationOptionsBuilder } from './oidc/index.js'
 import type { OpaqueTokenAuthenticationOptionsBuilder } from './opaque/opaque_options.js'
 import type { RefreshTokenOptionsBuilder } from './refresh/refresh_options.js'
 
-/** The scheme kinds an `addX(...)` call can register. Each has one entry in {@link SCHEME_CONFIG}. */
+/** The scheme kinds an `addX(...)` call can register. */
 export type SchemeKind = 'jwt' | 'basic' | 'cookie' | 'opaque' | 'oidc' | 'oauth' | 'github'
 
 type ChallengeMode = 'auto' | 'redirect' | 'status'
@@ -135,13 +135,7 @@ export interface OAuthSchemeConfig {
   mapClaims?: Readonly<Record<string, string>>
 }
 
-/**
- * One scheme's block under `schemes`: every kind's keys, since the kind is known only to the `addX(...)` call.
- * Each scheme reads the keys of its own kind and ignores the rest.
- *
- * `tokenEndpointAuthMethod` takes OpenID Connect's values, `'auto'` included; an OAuth 2.0 scheme does not
- * accept `'auto'`.
- */
+/** One scheme's block under `schemes`. A scheme reads the keys of its own kind and ignores the rest. */
 export type AuthSchemeConfig = JWTSchemeConfig &
   BasicSchemeConfig &
   OpaqueSchemeConfig &
@@ -150,9 +144,8 @@ export type AuthSchemeConfig = JWTSchemeConfig &
   OIDCSchemeConfig
 
 /**
- * `credentials.*`: the identity stamped on a principal built from a username and password. `roleClaimType` also reads
- * the roles of the application's own users signed in through an OAuth strategy with `localUsers`, and restored by
- * remember-me, whether or not `addCredentials(...)` is called.
+ * `credentials.*`: the identity of a user signed in with a password. `roleClaimType` also applies to users signed in
+ * through `localUsers` or remember-me, with or without `addCredentials(...)`.
  */
 export interface AuthCredentialsConfig {
   scheme?: string
@@ -167,21 +160,8 @@ export interface RefreshTokenConfig {
 }
 
 /**
- * What an application may configure for authentication, handed to the builder with
- * `AuthenticationBuilder.config`.
- *
- * `schemes` is keyed by the name the `addX(...)` call gave the scheme.
- *
- * **A scheme addressed by environment variable needs a lowercase name.** `EnvConfigSource` lowercases each
- * path segment before folding underscores into camelCase, so `AUTH__SCHEMES__BEARER__SECRET` resolves to
- * `auth.schemes.bearer`, not `auth.schemes.Bearer`. The default names the `addX` methods choose are
- * capitalized (`Bearer`, `Basic`, `Cookie`, `OpaqueToken`), so name the scheme explicitly —
- * `addJWTBearer('jwt', ...)` — wherever an environment variable has to reach it. A file or an inline source
- * addresses a capitalized name as written.
- *
- * **Every key is spelled the way its environment variable folds**, so `CLIENT_ID` sets `clientId` and
- * `CALLBACK_URL` sets `callbackUrl`. That is not always the spelling of the builder method the key feeds:
- * `clientId` is what `clientID(...)` is called with.
+ * What an application may configure for authentication, handed over with `AuthenticationBuilder.config`. `schemes` is
+ * keyed by the name the `addX(...)` call gave each scheme.
  */
 export interface AuthConfig {
   defaultAuthenticateScheme?: string
@@ -193,23 +173,12 @@ export interface AuthConfig {
 }
 
 /**
- * How each configurable key of `K` is applied to an options builder: one setter per key, so a key without one
- * does not compile.
- *
- * The builder's own setter is called rather than the built object being merged, because the setters carry
- * logic a merge would skip: `JWTAuthenticationOptionsBuilder.secret()` mirrors into both the verify options
- * and the sign service, and `issuer`/`audience` are deliberately *absent* rather than `undefined` so that
- * `JWTService.verify` can spread over its own defaults.
+ * How each configurable key of `K` is applied to an options builder: one setter for each key, so a key without one does
+ * not compile.
  */
 export type SchemeAppliers<B, K> = { readonly [P in keyof K]-?: (builder: B, value: NonNullable<K[P]>) => void }
 
-/**
- * Replays the configured values onto the builder, after the application's own callback has run.
- *
- * Order is what makes a builder call a *default*: the callback sets code values first, and whatever
- * configuration resolved is applied over them. A key the tree does not carry leaves the code value alone, and
- * a key another kind declares is not read.
- */
+/** Applies the configured values over the ones the application's own callback set. */
 export function applyScheme<B, K extends object>(
   builder: B,
   appliers: SchemeAppliers<B, K>,
@@ -340,12 +309,7 @@ const oauth: SchemeAppliers<OAuth2AuthenticationOptionsBuilder, OAuthSchemeConfi
   mapClaims: (b, v) => b.mapClaims(v),
 }
 
-/**
- * Every scheme kind's appliers, keyed by the kind the `addX` call recorded.
- *
- * `github` shares OAuth 2.0's surface: the preset only supplies endpoint and scope defaults, and it is applied to
- * the same builder.
- */
+/** Every scheme kind's appliers, `github` sharing those of OAuth 2.0. */
 export const SCHEME_CONFIG = {
   jwt,
   basic,

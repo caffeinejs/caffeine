@@ -13,10 +13,7 @@ class Logger {
   }
 }
 
-/**
- * Compile-time contract of `@Injectable` dependency lists. Never called: the assertions are the
- * `@ts-expect-error` comments, which fail the build if the error they mark stops happening.
- */
+/** Compile-time contract of `@Injectable` dependency lists, held by its `@ts-expect-error` comments. */
 function injectableTupleTypeChecks(): void {
   @Injectable()
   class NoArgs {}
@@ -178,11 +175,7 @@ function injectableTupleTypeChecks(): void {
 
 void injectableTupleTypeChecks
 
-/**
- * Compile-time contract of the remaining decorator paths: `@Provides`, `@Configuration`, `@Aspect` and
- * `@Inject`. Same rules as `@Injectable` — one injection per parameter, checked by position and arity — plus
- * the key-to-member relation, which is what stops a token being attached to something it does not name.
- */
+/** Compile-time contract of the injections of `@Provides`, `@Configuration`, `@Aspect` and `@Inject`. */
 function decoratorDependencyTypeChecks(): void {
   const kMsg = token<string>(Symbol('msg'))
 

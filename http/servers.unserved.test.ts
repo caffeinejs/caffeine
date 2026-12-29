@@ -4,12 +4,8 @@ import { createWebApplication } from './application.js'
 import { type ActionResult, BindTo, Controller, Get, type WebApplication } from './index.js'
 import { adapter } from './platform/adapter.testkit.js'
 
-/**
- * A controller bound to a name no installed server has stops the application at start-up rather than landing anywhere:
- * serving it on the application's own server would expose what its binding kept off it.
- *
- * Isolated: a `@Controller` registers into the process-wide registry, so every application in this file serves it.
- */
+// In a file of its own: every application here serves its controllers.
+/** A controller bound to a name no server has stops start-up. */
 
 @BindTo('nowhere')
 @Controller('/jobs')

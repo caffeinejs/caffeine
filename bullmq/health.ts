@@ -4,12 +4,7 @@ import type { BullMQRuntime, InstanceSettings } from './internal/index.js'
 
 type Opened = Pick<BullMQRuntime, 'startedWorkers' | 'queues' | 'flowProducers' | 'queueEventsProducers'>
 
-/**
- * Reports to the readiness probe whether the workers of one instance run, and whether its workers, queues, flow
- * producer and queue events producers reach their store. A paused worker is up. A queue, flow producer or queue events
- * producer nobody injected yet is not checked, so an instance that opened nothing is up. Queue events are never
- * checked: a blocking read holds their connection.
- */
+/** Reports to the readiness probe whether the workers of one instance run and what it has opened reaches the store. */
 export class BullMQHealthIndicator extends HealthIndicator {
   readonly #runtime: Opened
   readonly #settings: Pick<InstanceSettings, 'label'>
@@ -27,6 +22,7 @@ export class BullMQHealthIndicator extends HealthIndicator {
   }
 
   async check(): Promise<HealthReport> {
+    // Queue events are left out: a blocking read holds their connection.
     const workers = this.#runtime.startedWorkers()
     const queues = this.#runtime.queues()
     const flowProducers = this.#flowProducer ? this.#runtime.flowProducers() : []

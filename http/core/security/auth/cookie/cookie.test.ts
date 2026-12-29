@@ -26,7 +26,7 @@ function makeHandler(configure: (o: CookieAuthenticationOptionsBuilder) => void 
   return new CookieAuthenticationHandler('Cookie', b.build())
 }
 
-/** A context whose headers say "browser navigation" — the case a `loginPath` redirect is meant for. */
+/** A context whose headers say it is a browser navigation. */
 function makeNavCtx(url?: string, basePath = '') {
   return makeCtx(undefined, url, { 'sec-fetch-mode': 'navigate' }, basePath)
 }

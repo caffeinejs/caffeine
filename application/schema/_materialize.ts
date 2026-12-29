@@ -2,18 +2,7 @@ import { type TSchema, TypeGuard } from '@sinclair/typebox'
 import { Value } from '@sinclair/typebox/value'
 
 /**
- * Creates the object nodes a schema declares and the input omits, so a block whose fields all carry defaults
- * materializes from nothing instead of failing as a missing required property.
- *
- * `Value.Default` walks the value rather than the schema, so an absent property has nothing to descend into and a
- * nested object is never built from its children's defaults. This walks the schema instead, and only ever adds an
- * empty node — every value in the result still comes from the input or from a declared default, so a wrong value
- * fails validation exactly as before. That is the half of `Value.Cast` worth having: it repairs structure and not
- * content.
- *
- * An absent object that declares its own `default` is seeded with a clone of it rather than with `{}`, which is
- * what `Value.Default` would have placed there — so materializing first changes nothing for those schemas, and
- * their deeper levels get filled in too.
+ * Creates the required object nodes a schema declares and the input omits, each a clone of its own `default` or empty.
  */
 export function materializeObjects(schema: TSchema, value: unknown): unknown {
   return visit(schema, value, new Set())

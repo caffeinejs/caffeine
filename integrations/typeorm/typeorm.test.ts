@@ -13,7 +13,7 @@ import { IRepository } from './injection.js'
 import { IDataSource } from './keys.js'
 import { TypeORM } from './plugin.js'
 
-/** What the sql.js driver adds to the entity manager. Not on TypeORM's barrel, so it is named structurally. */
+/** What the sql.js driver adds to the entity manager, which TypeORM does not export. */
 type ExportableManager = { exportDatabase(): Uint8Array }
 
 const opened: Array<() => Promise<unknown>> = []

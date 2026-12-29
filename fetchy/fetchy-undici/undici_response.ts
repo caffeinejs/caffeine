@@ -40,9 +40,7 @@ function webStream(readable: Dispatcher.ResponseData['body']): ReadableStream<Ui
   })
 }
 
-/**
- * The {@link FetchyResponse} an undici `request` resolves to. It is not an `instanceof Response`.
- */
+/** The {@link FetchyResponse} an undici `request` resolves to, which is not an `instanceof Response`. */
 export class UndiciResponse implements FetchyResponse {
   readonly #data: Dispatcher.ResponseData
   #headers: Headers | undefined

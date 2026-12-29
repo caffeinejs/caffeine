@@ -10,11 +10,9 @@ import { addressOf } from '@caffeinejs/http/platform'
 /** Every server the Node adapter builds: what `app.instance` is under `node()`. */
 export type NodeHTTPServer = Server | HTTPSServer | Http2Server | Http2SecureServer
 
-/**
- * Keeps every TCP connection `server` has open, for {@link destroyConnections}: Node can destroy neither an HTTP/2
- * server's nor one whose TLS handshake never finished.
- */
+/** Keeps every TCP connection `server` has open, for {@link destroyConnections}. */
 export function trackConnections(server: NetServer): Set<Socket> {
+  // Node can destroy neither an HTTP/2 server's connections nor one whose TLS handshake never finished.
   const open = new Set<Socket>()
   server.on('connection', (socket: Socket) => {
     open.add(socket)

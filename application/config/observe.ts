@@ -6,12 +6,8 @@ import type { ConfigStore } from './store.js'
 import type { ConfigLayer, ConfigReloadOutcome, ConfigTrigger } from './types.js'
 
 /**
- * The `node:diagnostics_channel` names a configuration store publishes on.
- *
- * `load` and `reload` are tracing channels: subscribe with `tracingChannel(name)`, and each load of one source, or
- * each reload, publishes `start`, `end`, `asyncStart` and `asyncEnd` around one message. By `asyncEnd` the message
- * carries its `result`, or the `error` a failed load threw. `change` is a plain channel, published after a swap.
- * Channels are process-wide, so every message names the `store` that published it. Read a message; never write to it.
+ * The `node:diagnostics_channel` names a configuration store publishes on: `load` and `reload` are tracing channels,
+ * `change` is a plain one. Read a message; never write to it.
  */
 export const CONFIG_CHANNELS = {
   load: 'caffeinejs:config:load',
@@ -32,7 +28,7 @@ export interface ConfigReloadMessage {
   readonly store: ConfigStore<unknown>
   readonly trigger: ConfigTrigger
   readonly sources: readonly string[]
-  /** A reload never fails, so this is how every one ends. */
+  /** How the reload ended, once it has. */
   readonly result?: ConfigReloadOutcome
 }
 
@@ -46,7 +42,7 @@ export const loadChannel = tracingChannel<ConfigLoadMessage>(CONFIG_CHANNELS.loa
 export const reloadChannel = tracingChannel<ConfigReloadMessage>(CONFIG_CHANNELS.reload)
 const changeChannel = channel(CONFIG_CHANNELS.change)
 
-/** Runs `fn` inside a tracing channel, or bare when nobody listens: no message is built and no wrapper runs. */
+/** Runs `fn` inside a tracing channel, or bare when nobody listens. */
 export function traced<C extends object, R>(
   tc: TracingChannel<C>,
   message: () => NoInfer<C>,
@@ -61,21 +57,15 @@ export function publishChange(message: () => ConfigChangeMessage): void {
   }
 }
 
-/** How long the first load took, in milliseconds. Read by {@link logConfigLoaded}. */
+/** How long the first load took, in milliseconds. */
 export const kFirstLoadMs: unique symbol = Symbol('@caffeinejs/config:first-load-ms')
 
-/** Rounds a duration for a log field: two decimals, because a local load takes well under a millisecond. */
+/** Rounds a duration for a log field, to two decimals. */
 export function roundMs(ms: number): number {
   return Math.round(ms * 100) / 100
 }
 
-/**
- * Writes the first load's report at `debug`: `configuration loaded`, then one record per source. A source that failed
- * is written at `warn`.
- *
- * Configuration loads before the logger is configured, because the logger is configured from configuration, so the
- * store cannot write this itself. The host calls it once the logger is final.
- */
+/** Logs the report of the first load, which the store does not log itself. Call it once the logger is configured. */
 export function logConfigLoaded(logger: Logger, store: ConfigStore<unknown>): void {
   const log = logger.child({ name: 'config' })
   const inspection = store.inspect()
@@ -108,12 +98,7 @@ export function logConfigLoaded(logger: Logger, store: ConfigStore<unknown>): vo
   }
 }
 
-/**
- * The events a running store logs, one method per event, with fixed messages and field names. Values are never
- * logged, only paths.
- *
- * The logger is read on every event rather than captured, so a logger replaced after start-up is followed.
- */
+/** The events a running store logs, one method per event, with paths and never values. */
 export class ConfigEvents {
   readonly #logger: () => Logger
   #parent: Logger | undefined

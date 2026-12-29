@@ -57,17 +57,8 @@ import { PoolOptionsBuilder } from '../pool_options_builder.js'
 import { UndiciTransportFactory } from '../undici_transport_factory.js'
 import { OtherFile, OtherFormData } from './other_form_data.js'
 
-/**
- * The same calls over each transport, against a server that records every request it reads whole. What the server
- * receives and what a call returns are the same over both, but for two differences that are the transports' own:
- *
- * - `@RawResponse()`: fetch returns its native `Response`, undici an `UndiciResponse`, not an `instanceof Response`;
- * - fetch adds request headers of its own (`accept`, `user-agent`, ...), so a case asserts only the headers it is about.
- *
- * Both reject a network failure with an `ErrFetchyTransport` whose `cause` is the transport's own error. Both follow
- * redirects, but each fails its own way on one it does not follow: past 20 redirects, or on a 307 or 308 whose body
- * was a stream, fetch rejects with an `ErrFetchyTransport` and undici hands the 3xx back as `ErrFetchyHTTP`.
- */
+// The same calls over each transport, against a server that records every request it reads whole. fetch adds request
+// headers of its own (`accept`, `user-agent`), so a case asserts only the headers it is about.
 
 interface Received {
   method: string

@@ -73,19 +73,16 @@ class HTTPTransport extends ResilienceTransport {
 
 /** What `ResilienceHTTP(h => h.config(...))` takes. */
 export interface ResilienceHTTPConfig {
-  /** The HTTP methods a handler may retry without declaring itself repeatable. */
+  /**
+   * The HTTP methods a handler may retry without declaring itself repeatable. Defaults to `SAFE_METHODS` from
+   * `@caffeinejs/http`.
+   */
   readonly retryableMethods?: readonly string[]
 }
 
 /**
- * Refuses, at `bootstrap()`, a retry on a controller handler that running twice could harm, whether `@Retry` or the
- * preset `@Resilient` names gives it.
- *
- * A handler may be retried only when every HTTP method routed to it is retryable, by default `SAFE_METHODS` from
- * `@caffeinejs/http`, or when it declares itself repeatable with `@Retry(name, { repeatable: true })` or
- * `@Resilient(name, { repeatable: true })`. `PUT` and `DELETE` are idempotent, not safe: a replay repeats every side
- * effect of the handler, not only its final state. A route that reads its body as a stream is refused even then. A
- * retry on a service a handler calls is not checked.
+ * Refuses, at `bootstrap()`, a retry on a controller handler that running twice could harm. A retry on a service the
+ * handler calls is not checked.
  */
 export class ResilienceHTTPBuilder<C = unknown> extends FeatureBuilder<C> {
   readonly [kFeatureName] = 'resilience-http'
@@ -99,8 +96,8 @@ export class ResilienceHTTPBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Replaces the methods a handler may retry without declaring itself repeatable. It replaces the default rather than
-   * adding to it: `h.retryableMethods(...SAFE_METHODS, 'PUT')`.
+   * Replaces the methods a handler may retry without declaring itself repeatable, the default ones included:
+   * `h.retryableMethods(...SAFE_METHODS, 'PUT')`.
    */
   retryableMethods(...methods: string[]): this {
     this.#retryableMethods = methods
@@ -139,17 +136,10 @@ export class ResilienceHTTPBuilder<C = unknown> extends FeatureBuilder<C> {
 }
 
 /**
- * Installs the HTTP replay check for the resilience annotations: a retry on a controller handler for a method that
- * is not safe (`SAFE_METHODS`: `GET`, `HEAD`, `OPTIONS`, `TRACE` and `QUERY`) fails `bootstrap()`, unless the handler
- * declares itself repeatable or the method is allowed with `retryableMethods(...)`.
+ * Refuses a retry on a controller handler that running twice could harm, and keeps the client's own errors, as
+ * {@link isClientError} tells them, from being retried, counted or answered by a fallback. It needs `Resilience()`.
  *
- * It also keeps the client's own errors, as {@link isClientError} tells them, out of the policies of every controller
- * method: such an error is never retried, a circuit breaker records it as ignored, and a fallback never answers it.
- *
- * It needs `Resilience()`, and `Resilience()` needs it once any controller carries a retry, a circuit breaker or a
- * fallback.
- *
- * @throws {@link ErrInvalidOption} at `bootstrap()` naming the route, the handler and the method.
+ * @throws {@link ErrInvalidOption} at `bootstrap()` when a handler carries such a retry.
  */
 export function ResilienceHTTP<C = unknown>(configure?: FeatureConfigurer<ResilienceHTTPBuilder<C>, C>): Feature<C> {
   return new ResilienceHTTPBuilder<C>(configure as never)

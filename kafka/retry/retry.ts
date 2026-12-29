@@ -18,9 +18,8 @@ interface BlockingMarker {
 export const kRetrying = Symbol('@caffeinejs/kafka:retrying')
 
 /**
- * A retry destination a {@link RetryStrategy} consumes from beyond the main topic: one delay tier. The engine
- * opens an isolated consumer for `topic` and auto-provisions it (with `partitions`, if given). `delay` is the
- * block-and-sleep floor a record waits before the retry consumer invokes the handler.
+ * A retry topic of a {@link RetryStrategy}. A record waits in it until the time its `x-retry-not-before` header gives,
+ * whatever `delay` says.
  */
 export interface RetryTopic {
   topic: string
@@ -28,11 +27,7 @@ export interface RetryTopic {
   partitions?: number
 }
 
-/**
- * One record's journey through a retry strategy, handed to {@link RetryStrategy.dispatch}. The listener
- * container implements it, closing over the route, message, ack mode, and `KafkaProducer`; a strategy only orchestrates
- * the primitives (invoke → classify → forward/recover → commit) without touching the engine internals.
- */
+/** One record on its way through a {@link RetryStrategy}, with the operations the strategy may use on it. */
 export interface RetryDelivery {
   /** The consumed record (its topic may be a retry topic; `sourceTopic` is the origin). */
   readonly message: KafkaMessage
@@ -49,74 +44,54 @@ export interface RetryDelivery {
   /** The delay the handler requested via `ctx.nack(delay)`, if any. */
   readonly nackDelay?: Duration
   /**
-   * Aborted when the container starts to stop, the consumer fails, or a join revokes the record's partition. A strategy
-   * passes it to every wait; a wait it ends rejects, and the record stays uncommitted for redelivery.
+   * Aborted when the record must stop waiting, such as when the application stops. Pass it to every wait and let the
+   * rejection through.
    */
   readonly signal: AbortSignal
-  /** Resets the per-attempt signal state and sets the current 1-based attempt (drives `ctx.attempt`). */
+  /** Starts an attempt: clears the `ack` and `nack` of the last one, and sets the number `ctx.attempt` gives. */
   reset(attempt: number): void
   /** Runs the handler once. Throws whatever the handler throws. */
   invoke(): Promise<void>
   /** Classifies a thrown error: `true` = retry, `false` = terminal (recover). */
   classify(error: unknown, attempt: number): boolean
-  /** Blocks until the record's `x-retry-not-before` time (no-op when absent or already past). */
+  /** Waits until a record read from a retry topic is due. */
   sleepUntilReady(): Promise<void>
-  /** Publishes this record to `topic` (a retry or dead-letter topic), stamping the journey headers. */
+  /** Publishes this record to `topic`, with headers that say where it came from. */
   forward(topic: string, headers?: Record<string, KafkaHeaderValue>): Promise<void>
   /**
-   * Terminal path: reports the failure to `onFailure` and runs the resolved recoverer. Does not commit.
-   *
-   * Rejects when the recoverer rejects, until `maxRecoveryFailures` is reached: the record stays uncommitted, the
-   * consume loop fails, and the record is redelivered.
+   * Reports the failure and hands the record to the recoverer, without committing it. When it rejects, let the
+   * rejection through and do not commit.
    */
   recover(error: unknown): Promise<void>
-  /**
-   * Marks the record for commit after a successful handler run, honouring the ack mode (`record` marks it; `auto` and
-   * `manual` do not). The container commits once the record has settled.
-   */
+  /** Marks the record for commit after its handler succeeded, as the ack mode allows. */
   commitSuccess(): Promise<void>
-  /**
-   * Marks the record for commit after forwarding or recovery, honouring the ack mode (`auto` leaves it to autocommit).
-   * The container commits once the record has settled.
-   */
+  /** Marks the record for commit after it was forwarded or recovered, as the ack mode allows. */
   commitAdvance(): Promise<void>
   /** Internal: reports that the listener threw `error` and the record is tried again. */
   [kRetrying]?(error: unknown): void
 }
 
-/**
- * The retry SPI the listener container delegates every dispatch to. A strategy declares the retry topics it needs
- * consumed and created ({@link topics}), names its dead-letter topic ({@link deadLetterTopic}) and drives one delivery
- * ({@link dispatch}).
- * Ship-with builtins: {@link blockingRetry} (in-process, the default) and {@link retryTopics} (per-level
- * non-blocking, Uber reliable-reprocessing).
- */
+/** How failed records are retried: {@link blockingRetry}, {@link retryTopics} or your own. */
 export interface RetryStrategy {
-  /** Extra retry topics (delay tiers) a consumer group consumes + auto-creates for a source topic. Blocking returns `[]`. */
+  /** The retry topics of a consumer group for a source topic, each read by a consumer of its own. */
   topics(source: string, groupID: string): RetryTopic[]
   /**
-   * The dead-letter topic of a consumer group for a source topic, if this strategy names one: where `deadLetter` then
-   * publishes, and what the engine creates for it.
+   * The dead-letter topic of a consumer group for a source topic, if this strategy names one: `deadLetter` then
+   * publishes to it.
    */
   deadLetterTopic?(source: string, groupID: string): string | undefined
-  /** Drives one record through the strategy. */
+  /** Drives one record to its commit, its forward or its recovery. */
   dispatch(delivery: RetryDelivery): Promise<void>
 }
 
-/** Tuning for the topic-forwarding strategies ({@link retryTopics}). */
 export interface RetryTopicOptions {
   /**
-   * Names a retry topic for a source topic, 0-based level and consumer group. Default `${source}-${groupID}-retry-${level}`.
-   *
-   * Listeners of one group on one topic share the default names: a record one of them failed may be retried by
-   * another, with that listener's handler and retry policy. Give each its own names to keep their retries apart.
+   * Names the retry topic of a level, counted from 0. Default `${source}-${groupID}-retry-${level}`: listeners of one
+   * group on one topic share it, so one may retry a record another failed.
    */
   topicNamer?: (source: string, level: number, groupID: string) => string
   /**
-   * Names the dead-letter topic for a source topic and consumer group. Default `${source}-${groupID}.DLT`.
-   *
-   * Listeners of one group on one topic share the default name; give each its own name to keep their dead-lettered
-   * records apart. Their retry topics stay shared unless `topicNamer` names them apart too.
+   * Names the dead-letter topic. Default `${source}-${groupID}.DLT`, which listeners of one group on one topic share.
    */
   deadLetterNamer?: (source: string, groupID: string) => string
   /** Partition count for auto-created retry topics. */
@@ -124,9 +99,8 @@ export interface RetryTopicOptions {
 }
 
 /**
- * In-process blocking retry: re-invokes the handler up to `attempts` times with backoff, stalling only the
- * current partition (other partitions of the same consumer keep flowing). On exhaustion — or a non-retryable
- * error — it recovers (dead-letter/custom). This is v3's behaviour and the default when `.retry(policy)` is set.
+ * Retries a record in place, up to `attempts` calls in all. Once they are spent, or at once for an error that is not
+ * retryable, the record goes to recovery.
  *
  * @throws ErrKafkaInvalidDuration when the backoff `delay` or `max` is not a duration from 0ms to 2147483647ms.
  */
@@ -176,8 +150,8 @@ export function blockingRetry(policy: RetryPolicy): RetryStrategy {
 }
 
 /**
- * Internal: the policy of a strategy {@link blockingRetry} returned; undefined for any other strategy, a copy of one
- * that replaced `dispatch` or `topics` included.
+ * Internal: the policy of a strategy {@link blockingRetry} returned, or undefined for any other, a changed copy
+ * included.
  */
 export function blockingPolicy(strategy: RetryStrategy): RetryPolicy | undefined {
   const marker = (strategy as { [kBlocking]?: BlockingMarker })[kBlocking]
@@ -187,10 +161,8 @@ export function blockingPolicy(strategy: RetryStrategy): RetryPolicy | undefined
 }
 
 /**
- * Non-blocking per-level retry topics (the pattern Uber documented as reliable reprocessing). A failing record
- * is published to the group's next `${source}-${groupID}-retry-N` topic — each an isolated consumer with its own escalating delay
- * tier — and the source offset advances immediately, so live traffic never blocks. Exhausting the last tier (or
- * a non-retryable error) recovers the record, as blocking retry does.
+ * Retries a record through topics of their own, `${source}-${groupID}-retry-N` by default, so that a failing record
+ * does not hold back the ones after it. A retried record loses its place in the order.
  *
  * @throws ErrKafkaInvalidDuration when the backoff `delay` or `max` is not a duration from 0ms to 2147483647ms.
  * @throws ErrKafkaInvalidOption when `partitions` is not an integer from 1 to 2147483647.

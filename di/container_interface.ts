@@ -17,91 +17,46 @@ import type { Snapshot } from './snapshot.js'
 import { Ctor } from './types.js'
 
 /**
- * Scope validation checks to apply during container initialization.
+ * How strictly the scope of a component must match the scopes of what it depends on.
  *
- * - `'no-mix'` (default): every dependency must share the exact same scope as its consumer.
- * - `'compatible-scopes-only'`: durable-scoped consumers (e.g. singleton) cannot depend on non-durable-scoped
- *   dependencies (e.g. transient, request). The reverse is allowed.
- * - `'off'`: scope validation is disabled.
+ * - `'compatible-scopes-only'`: it cannot outlive a dependency
+ * - `'no-mix'`: both have the same scope
+ * - `'off'`: not checked
  */
 export type ScopeCheckMode = 'compatible-scopes-only' | 'no-mix' | 'off'
 
-/**
- * Options to build a {@link CaffeineIoC} container instance.
- */
 export interface Options {
-  /**
-   * The profiles to use for the container.
-   *
-   * @defaultValue `[]`
-   */
+  /** The active profiles, none by default. */
   profiles?: string[]
 
-  /**
-   * The default scope used for bindings that do not specify one explicitly.
-   *
-   * @defaultValue `Scopes.SINGLETON`
-   */
+  /** The scope of a binding that does not name one. Defaults to `Scopes.SINGLETON`. */
   defaultScopeID?: NamedToken<Scope>
 
-  /**
-   * The default lazy loading behavior for bindings that does not specify one explicitly.
-   *
-   * @defaultValue `false`
-   */
+  /** Whether a binding that does not say is built on first use instead of during `init()`. Defaults to `false`. */
   lazy?: boolean
 
-  /**
-   * Checks to apply during container initialization.
-   *
-   * @defaultValue `{ scopes: 'compatible-scopes-only' }`
-   */
   checks?: {
-    /**
-     * Scope validation checks to apply during container initialization.
-     *
-     * @defaultValue `'compatible-scopes-only'`
-     */
+    /** How strictly scopes must match. Defaults to `'compatible-scopes-only'`. */
     scopes?: ScopeCheckMode
 
-    /**
-     * Whether to enable detection of circular dependencies.
-     *
-     * @defaultValue `true`
-     */
+    /** Whether a circular dependency fails the compilation. Defaults to `true`. */
     circularReferences?: boolean
   }
 
-  /**
-   * Whether the container registers the decorated bindings (`@Injectable`, `@Configuration`, …) when it compiles.
-   *
-   * Off, decorators are ignored entirely: a class bound with `bind()` gets only what its binding declares.
-   *
-   * @defaultValue `true`
-   */
+  /** Whether the container registers decorated classes, such as `@Injectable` ones. Defaults to `true`. */
   decorators?: boolean
 
-  /**
-   * Modules to load. Applied during {@link Container.compile} / {@link Container.init}.
-   * Further modules can be appended with {@link Container.addModules} until init.
-   *
-   * @defaultValue `[]`
-   */
+  /** The modules to run when the container compiles. {@link Container.addModules} adds more. */
   modules?: Array<Module | ModuleFn>
 }
 
-/**
- * Describes a binding in the container and its associated key.
- */
+/** A binding and the key it is registered under. */
 export interface BindingDescriptor {
   key: InjectionToken
   binding: Binding
 }
 
-/**
- * Container describes the IoC container API.
- * @see {@link CaffeineIoC} for the implementation of the container and more information.
- */
+/** The API of the container, which {@link CaffeineIoC} implements. */
 export interface Container extends AsyncDisposable {
   readonly profiles: ReadonlySet<string>
   readonly size: number
@@ -198,9 +153,7 @@ export interface Container extends AsyncDisposable {
   toString(): string
 }
 
-/**
- * {@link Container} operations that components can have access to safely.
- */
+/** What a component can do with the {@link Container}: look up and resolve. */
 export type ContainerOps = Pick<
   Container,
   | 'get'
@@ -223,12 +176,8 @@ export type ContainerOps = Pick<
 >
 
 /**
- * {@link Container} binding operations available to components that run before
- * the container is initialized.
- *
- * Nothing is registered until the container compiles, so the lookups (`entries`, `getBinding*`, `wrap*`) find
- * nothing before then. A module runs while the container compiles and finds the decorated bindings and those bound
- * by hand; a feature's configure step runs before it and finds none.
+ * What code that declares bindings, such as a module, can do with the {@link Container}. A lookup finds only what is
+ * registered by then.
  */
 export type ContainerBindingOps = Pick<
   Container,

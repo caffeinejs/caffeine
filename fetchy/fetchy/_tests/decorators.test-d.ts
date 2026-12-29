@@ -17,10 +17,7 @@ import { Retry } from '../retry/index.js'
 import { Timeout } from '../timeout/index.js'
 
 /**
- * An operation may be declared as a field as well as a method, and every decorator that accepts a member has
- * to accept both. A field decorator is called with `undefined` where a method decorator is called with the
- * function, so a decorator typing that parameter as `Function` is rejected on a field with `TS1240` — which
- * nothing at run time can catch, since the call never happens. `npm run test:typecheck` is the test.
+ * Every decorator that takes a member must accept a field too, where its first argument is `undefined`, not a function.
  */
 
 @API('/token')

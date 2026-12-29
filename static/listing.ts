@@ -17,17 +17,10 @@ export interface DirectoryListing {
    * `'docs/api/'`.
    */
   readonly path: string
-  /**
-   * Subdirectory names. On a manifest or scan mount, those holding a file the mount serves; on a live mount, those
-   * the mount's rules do not hide, empty ones included.
-   */
+  /** Subdirectory names, without a trailing slash. */
   readonly directories: readonly string[]
   readonly files: readonly ListedFile[]
-  /**
-   * Whether entries were left out: a listing holds at most 1000. A manifest or scan mount keeps the first by name; a
-   * live mount keeps the first the directory yields, and stops reading after 10000 entries, kept or not, so it is
-   * `true` once that many are read, even when the listing holds every entry it would show.
-   */
+  /** Whether entries can be missing: a listing holds at most 1000. */
   readonly truncated: boolean
 }
 
@@ -122,8 +115,8 @@ export function manifestListings(
 }
 
 /**
- * The listing of the directory `path` (`''` or ending in `/`) at real path `real`, already checked: the files and
- * directories in it the rules serve, never a symlink, read one entry at a time up to {@link LISTING_READ_LIMIT}.
+ * The listing of the directory `path` at real path `real`, already checked: what the rules serve among the first
+ * {@link LISTING_READ_LIMIT} entries.
  */
 export async function readListing(
   real: string,
