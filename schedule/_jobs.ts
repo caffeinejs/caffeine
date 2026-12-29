@@ -1,24 +1,28 @@
 import type { ConfigSnapshot } from '@caffeinejs/application/config'
 import { type Binding, type Container, reflect, Scopes } from '@caffeinejs/di'
-import { type Duration, formatDuration } from '@caffeinejs/std/duration'
-import { errMessage } from '@caffeinejs/std/err'
-import { Cron as CronExpression } from 'croner'
+import { formatDuration } from '@caffeinejs/std/duration'
 
-import { Cron, Every, type JobSetting } from './decorators.js'
-import { ErrScheduleConfiguration } from './errors.js'
-import type { Job, ScheduledRun } from './scheduler.js'
+import { everyCron } from './cron.js'
+import {
+  Cron,
+  type CronDefinition,
+  type CronSettings,
+  Every,
+  type EveryDefinition,
+  type EverySettings,
+} from './decorators.js'
+import { type ErrorHandlers, ownHandlers, sharedHandlers, UseJobErrorHandler } from './error_handler.js'
+import { refused } from './errors.js'
+import type { CaffeineScheduler, ScheduledRun } from './scheduler.js'
 
-type Instance = Record<string | symbol, (run: ScheduledRun) => unknown>
+type Instance = Record<string | symbol, (run: ScheduledRun, second: any) => any>
 
-type Next = NonNullable<Job['next']>
-
-/** The jobs of every class bound in the container. It builds none of them. */
+/** Gives the scheduler the jobs of every class bound in the container. It builds none of them. */
 export function planJobs(
-  container: Pick<Container, 'getBindingsBy' | 'wrapBinding'>,
+  container: Pick<Container, 'getBindingsBy' | 'getBinding' | 'wrapBinding'>,
   config: ConfigSnapshot<unknown>,
-  timezone: string | undefined,
-): Job[] {
-  const jobs: Job[] = []
+  scheduler: CaffeineScheduler,
+): void {
   const owners = new Map<string, string>()
 
   for (const { key, binding } of container.getBindingsBy(() => true)) {
@@ -27,8 +31,27 @@ export function planJobs(
       continue
     }
 
-    for (const [method, definition] of [...reflect.members(type, Cron), ...reflect.members(type, Every)]) {
-      const { name } = definition
+    // Each kind reads its settings in its own way, once the job has passed the checks below.
+    const jobs = [
+      ...Array.from(reflect.members(type, Cron), ([method, definition]) => ({
+        method,
+        name: definition.name,
+        settings: () => cronSettings(definition, config),
+      })),
+      ...Array.from(reflect.members(type, Every), ([method, definition]) => ({
+        method,
+        name: definition.name,
+        settings: () => everySettings(definition, config),
+      })),
+    ]
+    if (jobs.length === 0) {
+      continue
+    }
+
+    const provider = container.wrapBinding(binding as Binding<Instance>)
+    let classHandlers: ErrorHandlers[] | undefined
+
+    for (const { method, name, settings } of jobs) {
       const owner = `${type.name}.${String(method)}`
 
       if (binding.scopeID !== Scopes.SINGLETON) {
@@ -47,99 +70,64 @@ export function planJobs(
       }
       owners.set(name, owner)
 
-      const provider = container.wrapBinding(binding as Binding<Instance>)
-      const run = (scheduled: ScheduledRun) => provider.get()[method]!(scheduled)
+      const { expression, options } = settings()
 
-      let next: Next
-      if ('expression' in definition) {
-        const own = definition.timezone === undefined ? undefined : read(definition.timezone, config)
-        next = cronNext(read(definition.expression, config), own ?? timezone, name)
-      } else {
-        next = everyNext(read(definition.interval, config), name)
-      }
+      classHandlers ??= [
+        ownHandlers(type, () => provider.get()),
+        sharedHandlers(container, reflect.get(type, UseJobErrorHandler) ?? [], type.name),
+      ]
+      const handlers = [
+        sharedHandlers(container, reflect.get(type, UseJobErrorHandler, method) ?? [], owner),
+        ...classHandlers,
+      ]
 
-      const off = definition.enabled !== undefined && read(definition.enabled, config) === false
-      jobs.push(off ? { name, run } : { name, run, next })
+      scheduler.register(name, expression, (run, context) => provider.get()[method]!(run, context), options, handlers)
     }
   }
-
-  return jobs
 }
 
-function read<T>(setting: JobSetting<T, any>, config: ConfigSnapshot<unknown>): T {
-  // The cast: a `T` that is itself a function is not a setting, and TypeScript cannot rule it out.
-  return typeof setting === 'function'
-    ? (setting as (kit: { config: ConfigSnapshot<unknown> }) => T)({ config })
-    : setting
+function cronSettings(definition: CronDefinition, config: ConfigSnapshot<unknown>) {
+  const given = definition.expression === undefined ? {} : { expression: definition.expression }
+  const { expression, ...options } = settle<CronSettings<any>>(given, definition.options, config)
+
+  return { expression, options }
 }
 
-function cronNext(expression: string, timezone: string | undefined, job: string): Next {
-  if (timezone !== undefined) {
-    requireTimezone(timezone, job)
-  }
+function everySettings(definition: EveryDefinition, config: ConfigSnapshot<unknown>) {
+  const given = definition.interval === undefined ? {} : { interval: definition.interval }
+  // One by one: an object shared with a cron job may carry its settings.
+  const { interval, paused, maxRuns, startAt, stopAt, protect, unref, context } = settle<EverySettings<any>>(
+    given,
+    definition.options,
+    config,
+  )
 
-  let cron: CronExpression
-  try {
-    cron = new CronExpression(expression, { timezone })
-  } catch (err) {
+  const every = everyCron(interval, startAt)
+  if (every === undefined) {
+    const text = typeof interval === 'number' ? formatDuration(interval) : String(interval)
     throw refused(
-      `Cannot schedule job "${job}": "${expression}" is not a cron expression`,
-      ['Write five fields, such as "0 3 * * *", or six with seconds first'],
-      err,
+      `Cannot schedule job "${definition.name}": interval "${text}" is not a positive number of whole seconds`,
+      ['Pass a duration such as 5 * Minute'],
     )
   }
 
-  const next: Next = after => cron.nextRun(new Date(after))?.getTime()
-  if (next(Date.now()) === undefined) {
-    throw refused(`Cannot schedule job "${job}": "${expression}" matches no future date`, [
-      'Check the day and the month, such as 30 February',
-      'Or remove the job, when its year has passed',
-    ])
+  return {
+    expression: every.expression,
+    options: { paused, maxRuns, stopAt, protect, unref, context, ...every.options, timezone: 'UTC' },
   }
-
-  return next
 }
 
-// `new CronExpression` accepts an unknown timezone, failing on the first run time, and reads '' as none.
-function requireTimezone(timezone: string, job: string): void {
-  let cause: unknown
-
-  // `Intl` accepts an offset as a timezone.
-  if (!/^[+-]/.test(timezone)) {
-    try {
-      new Intl.DateTimeFormat('en', { timeZone: timezone })
-      return
-    } catch (err) {
-      cause = err
-    }
+// The settings a decorator gives: as they are, or written by a callback onto what was given beside it.
+function settle<S extends object>(
+  given: Partial<S>,
+  own: object | ((settings: S, kit: { config: ConfigSnapshot<any> }) => void) | undefined,
+  config: ConfigSnapshot<unknown>,
+): S {
+  if (typeof own !== 'function') {
+    return { ...own, ...given } as S
   }
+  const settings = { ...given } as S
+  ;(own as (settings: S, kit: { config: ConfigSnapshot<any> }) => void)(settings, { config })
 
-  throw refused(
-    `Cannot schedule job "${job}": "${timezone}" is not a timezone name`,
-    ['Use a name such as "Europe/Lisbon" or "UTC"'],
-    cause,
-  )
-}
-
-function everyNext(interval: Duration, job: string): Next {
-  if (!Number.isFinite(interval) || interval <= 0) {
-    const text = typeof interval === 'number' ? formatDuration(interval) : String(interval)
-    throw refused(`Cannot schedule job "${job}": interval "${text}" is not a positive duration`, [
-      'Pass a duration such as 5 * Minute',
-    ])
-  }
-
-  const step = Math.ceil(interval)
-
-  return after => (Math.floor(after / step) + 1) * step
-}
-
-function refused(message: string, solutions: readonly string[], cause?: unknown): ErrScheduleConfiguration {
-  return new ErrScheduleConfiguration(
-    errMessage(message)
-      .solutions(...solutions)
-      .reference('@caffeinejs/schedule', ErrScheduleConfiguration)
-      .build(),
-    cause === undefined ? undefined : { cause },
-  )
+  return settings
 }

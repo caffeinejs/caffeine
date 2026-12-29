@@ -39,12 +39,13 @@
     "clean:dist": "rm -rf dist",
     "test": "vitest run"
   },
-  "dependencies": {
+  "devDependencies": {
     "croner": "^11.2.1"
   },
   "peerDependencies": {
     "@caffeinejs/application": "0.0.0",
     "@caffeinejs/di": "0.0.0",
-    "@caffeinejs/std": "0.0.0"
+    "@caffeinejs/std": "0.0.0",
+    "croner": "^11.2.1"
   }
 }

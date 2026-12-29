@@ -10,7 +10,7 @@ export class ErrSchedule extends Error {
   }
 }
 
-/** Thrown at start-up when a job is declared in a way that cannot work. */
+/** Thrown when a job or an error handler is declared in a way that cannot work. */
 export class ErrScheduleConfiguration extends ErrSchedule {
   constructor(message: string, options?: ErrorOptions) {
     super(message, 'ERR_SCHEDULE_CONFIGURATION', options)
@@ -23,11 +23,24 @@ export class ErrScheduleUnknownJob extends ErrSchedule {
   constructor(name: string) {
     super(
       errMessage(`Cannot trigger job "${name}": no job has that name`)
-        .solutions('Pass the name given to @Cron or @Every', 'Bind the class that declares the job in the container')
+        .solutions(
+          'Pass the name given to @Cron, @Every or Scheduler.add',
+          'Bind the class that declares the job in the container',
+        )
         .reference('@caffeinejs/schedule', ErrScheduleUnknownJob)
         .build(),
       'ERR_SCHEDULE_UNKNOWN_JOB',
     )
     this.name = 'ErrScheduleUnknownJob'
   }
+}
+
+export function refused(message: string, solutions: readonly string[], cause?: unknown): ErrScheduleConfiguration {
+  return new ErrScheduleConfiguration(
+    errMessage(message)
+      .solutions(...solutions)
+      .reference('@caffeinejs/schedule', ErrScheduleConfiguration)
+      .build(),
+    cause === undefined ? undefined : { cause },
+  )
 }

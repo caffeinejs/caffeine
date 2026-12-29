@@ -2,82 +2,119 @@ import type { FeatureConfigureKit } from '@caffeinejs/application'
 import { type Annotation, createAnnotation } from '@caffeinejs/di'
 import type { Duration } from '@caffeinejs/std/duration'
 
+import type { CronExpression, CronOptions } from './cron.js'
 import type { ScheduledRun } from './scheduler.js'
 
-/** A job's setting: a value, or a function that reads it from the configuration. Name the configuration's type on its parameter. */
-export type JobSetting<T, C = unknown> = T | ((kit: Pick<FeatureConfigureKit<C>, 'config'>) => T)
+type Kit<C> = Pick<FeatureConfigureKit<C>, 'config'>
 
-export interface JobOptions<C = unknown> {
-  /** `false` plans no run, and the job can still be triggered by name. Default `true`. */
-  enabled?: JobSetting<boolean, C>
+/** What a `@Cron` callback writes: the expression and the options. */
+export interface CronSettings<T = undefined> extends CronOptions<T> {
+  expression: CronExpression
 }
 
-export interface CronOptions<C = unknown> extends JobOptions<C> {
-  /** A timezone name, such as `Europe/Lisbon`, over the one `Schedule(...)` sets. */
-  timezone?: JobSetting<string, C>
+/** Writes a job's settings from the configuration. Name the configuration's type on the second parameter. */
+export type CronConfigurer<C = unknown, T = undefined> = (job: CronSettings<T>, kit: Kit<C>) => void | undefined
+
+export type EveryOptions<T = undefined> = Pick<
+  CronOptions<T>,
+  'paused' | 'maxRuns' | 'startAt' | 'stopAt' | 'protect' | 'unref' | 'context'
+>
+
+/** What an `@Every` callback writes: the interval and the options. */
+export interface EverySettings<T = undefined> extends EveryOptions<T> {
+  interval: Duration
 }
 
-export interface CronDefinition extends CronOptions<any> {
+/** Writes a job's settings from the configuration. Name the configuration's type on the second parameter. */
+export type EveryConfigurer<C = unknown, T = undefined> = (job: EverySettings<T>, kit: Kit<C>) => void | undefined
+
+export interface CronDefinition {
   readonly name: string
-  readonly expression: JobSetting<string, any>
+  /** Left out when `options` is a callback that sets it. */
+  readonly expression?: CronExpression
+  readonly options?: CronOptions<any> | CronConfigurer<any, any>
 }
 
-export interface EveryDefinition extends JobOptions<any> {
+export interface EveryDefinition {
   readonly name: string
-  readonly interval: JobSetting<Duration, any>
+  /** Left out when `options` is a callback that sets it. */
+  readonly interval?: Duration
+  readonly options?: EveryOptions<any> | EveryConfigurer<any, any>
 }
 
-type Method<This> = (this: This, run: ScheduledRun) => unknown
+type Method<This, T> = (this: This, run: ScheduledRun, context: T) => unknown
 
-/** A decorator for a public instance method that takes a {@link ScheduledRun}, or nothing. */
-export type JobMethod = <This>(
-  target: Method<This>,
-  context: ClassMethodDecoratorContext<This, Method<This>> & { readonly static: false; readonly private: false },
+/** A decorator for a public instance method that takes a {@link ScheduledRun}, then the job's context. */
+export type JobMethod<T = undefined> = <This>(
+  target: Method<This, T>,
+  context: ClassMethodDecoratorContext<This, Method<This, T>> & { readonly static: false; readonly private: false },
 ) => void
 
+// `NoInfer`: without it the context is inferred from the method, and one that needs a context compiles when none is
+// given.
+interface CronDecorator {
+  <C = unknown, T = undefined>(name: string, configure: CronConfigurer<C, T>): JobMethod<NoInfer<T>>
+  <C = unknown, T = undefined>(
+    name: string,
+    expression: CronExpression,
+    options?: CronOptions<T> | CronConfigurer<C, T>,
+  ): JobMethod<NoInfer<T>>
+}
+
+interface EveryDecorator {
+  <C = unknown, T = undefined>(name: string, configure: EveryConfigurer<C, T>): JobMethod<NoInfer<T>>
+  <C = unknown, T = undefined>(
+    name: string,
+    interval: Duration,
+    options?: EveryOptions<T> | EveryConfigurer<C, T>,
+  ): JobMethod<NoInfer<T>>
+}
+
 /**
- * Runs the method on a cron expression of five fields, or six with seconds first. `name` is unique in the application,
- * and names the job in logs and in `Scheduler.trigger(...)`.
+ * Runs the method on a cron expression, or once at a date. `name` is unique in the application, and names the job in
+ * logs and in the {@link Scheduler}.
  *
  * @example
  * ```ts
  * @Cron('reports.nightly', '0 3 * * *')
- * async nightly(run: ScheduledRun) {
- *   await this.reports.build({ signal: run.signal })
- * }
+ * async nightly(run: ScheduledRun) {}
+ *
+ * @Cron('digest', (job, { config }: Pick<FeatureConfigureKit<AppConfig>, 'config'>) => {
+ *   job.expression = config.app.digest.cron
+ * })
+ * async digest() {}
  * ```
  */
 export const Cron = createAnnotation.on('method')(
-  (name: string, expression: JobSetting<string, any>, options: CronOptions<any> = {}): CronDefinition => ({
-    ...options,
-    name,
-    expression,
-  }),
+  (
+    name: string,
+    expression: CronExpression | CronConfigurer<any, any>,
+    options?: CronOptions<any> | CronConfigurer<any, any>,
+  ): CronDefinition =>
+    typeof expression === 'function' ? { name, options: expression } : { name, expression, options },
   { static: false, private: false },
-) as unknown as (<C = unknown>(
-  name: string,
-  expression: JobSetting<string, C>,
-  options?: CronOptions<C>,
-) => JobMethod) &
-  Annotation<CronDefinition, 'method'>
+) as unknown as CronDecorator & Annotation<CronDefinition, 'method'>
 
 /**
- * Runs the method on every multiple of `interval` since 1 January 1970 UTC, whenever the process started:
- * `5 * Minute` runs at :00, :05 and :10, and `1 * Day` at midnight UTC.
+ * Runs the method on every multiple of `interval` in UTC, whenever the process started: `5 * Minute` runs at :00, :05
+ * and :10.
  *
  * @example
  * ```ts
  * @Every('cache.warm', 5 * Minute)
  * async warm() {}
+ *
+ * @Every('cache.sweep', (job, { config }: Pick<FeatureConfigureKit<AppConfig>, 'config'>) => {
+ *   job.interval = config.app.sweep
+ * })
+ * async sweep() {}
  * ```
  */
 export const Every = createAnnotation.on('method')(
-  // `enabled` alone: an `expression` among the options would make it a cron job.
-  (name: string, interval: JobSetting<Duration, any>, { enabled }: JobOptions<any> = {}): EveryDefinition => ({
-    name,
-    interval,
-    enabled,
-  }),
+  (
+    name: string,
+    interval: Duration | EveryConfigurer<any, any>,
+    options?: EveryOptions<any> | EveryConfigurer<any, any>,
+  ): EveryDefinition => (typeof interval === 'function' ? { name, options: interval } : { name, interval, options }),
   { static: false, private: false },
-) as unknown as (<C = unknown>(name: string, interval: JobSetting<Duration, C>, options?: JobOptions<C>) => JobMethod) &
-  Annotation<EveryDefinition, 'method'>
+) as unknown as EveryDecorator & Annotation<EveryDefinition, 'method'>

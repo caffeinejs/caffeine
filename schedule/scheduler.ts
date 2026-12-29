@@ -2,37 +2,47 @@ import type { Logger } from '@caffeinejs/application/logger'
 import { token } from '@caffeinejs/di'
 import { type Duration, Second } from '@caffeinejs/std/duration'
 
-import { ErrScheduleUnknownJob } from './errors.js'
+import { type CronExpression, type CronJob, type CronOptions, newCron } from './cron.js'
+import { type ErrorHandlers, handleFailure } from './error_handler.js'
+import { ErrScheduleUnknownJob, refused } from './errors.js'
 
-// The longest a timer sleeps before it looks at the clock again, so a clock set forward, or a machine that was
-// suspended, delays a run by this much at most. It also keeps every delay inside what a timer can wait.
-const MAX_SLEEP: Duration = 30 * Second
 // What a job gets to answer its abort, kept out of the time the application has left.
 const ABORT_GRACE: Duration = 2 * Second
 
-/** What a job's method receives. */
+/** What a job receives first. */
 export interface ScheduledRun {
+  readonly name: string
   /** Aborts when the application cannot wait for the job any longer. Pass it to what the job calls. */
   readonly signal: AbortSignal
+  readonly job: CronJob
 }
 
-/** A job, as {@link Scheduler.jobs} lists it. */
-export interface ScheduledJob {
-  readonly name: string
-  /** `undefined` when no run is planned, such as for a job that is turned off. */
-  readonly nextRun: Date | undefined
-}
+/** The work of a job. `context` is the `context` of its options. */
+export type JobFunction<T = undefined> = (run: ScheduledRun, context: T) => unknown
 
 export interface TriggerResult {
-  /** `false` when the job was already running, or the scheduler has stopped. */
+  /** `false` when the job did not run: it was already running, or the application is not. */
   readonly executed: boolean
 }
 
-/** Lists the scheduled jobs and runs one on demand. */
 export interface Scheduler {
-  jobs(): readonly ScheduledJob[]
+  /** Every job, by its name. */
+  readonly jobs: ReadonlyMap<string, CronJob>
   /**
-   * Runs a job now, even one that is turned off, and waits for it. Rejects when the job fails, with what it threw.
+   * Adds a job. It starts with the application, or at once when the application is running.
+   *
+   * @throws {@link ErrScheduleConfiguration} when the job cannot work, or its name is taken.
+   */
+  add<T = undefined>(
+    name: string,
+    expression: CronExpression,
+    run: JobFunction<NoInfer<T>>,
+    options?: CronOptions<T>,
+  ): CronJob<T>
+  /** Stops a job and forgets it. A run that has started goes on. `false` when no job has that name. */
+  remove(name: string): boolean
+  /**
+   * Runs a job now, even a paused one, and waits for it. Rejects when the job fails.
    *
    * @throws {@link ErrScheduleUnknownJob} when no job has that name.
    */
@@ -41,72 +51,132 @@ export interface Scheduler {
 
 export const Scheduler = token<Scheduler>(Symbol.for('@caffeinejs/schedule:scheduler'))
 
-/** A job ready to run. */
-export interface Job {
-  readonly name: string
-  readonly run: (run: ScheduledRun) => unknown
-  // The first time due after `after`, both epoch milliseconds. A job that is turned off has none.
-  readonly next?: (after: number) => number | undefined
+interface Entry {
+  readonly job: CronJob
+  /** What croner calls for each run. It never rejects. */
+  readonly run: (job: CronJob, context: unknown) => Promise<void>
+  /** The last run, ended or not. Rejects with what it failed with. */
+  last?: Promise<void>
 }
 
-interface Slot {
-  readonly job: Job
-  due?: number
-  timer?: ReturnType<typeof setTimeout>
-  /** Set while the job runs. */
-  running?: AbortController
-  /** The last run, settled or not. */
-  done?: Promise<void>
+interface Run {
+  readonly name: string
+  readonly controller: AbortController
+  readonly done: Promise<void>
 }
 
 export class CaffeineScheduler implements Scheduler {
-  readonly #slots: ReadonlyMap<string, Slot>
+  readonly #entries = new Map<string, Entry>()
+  // The runs in progress.
+  readonly #runs = new Set<Run>()
   readonly #log: Logger
-  #stopped = false
+  readonly #handlers: ErrorHandlers
+  readonly #timezone: string | undefined
+  #running = false
 
-  constructor(jobs: readonly Job[], log: Logger) {
-    this.#slots = new Map(jobs.map(job => [job.name, { job }]))
+  constructor(log: Logger, handlers: ErrorHandlers = new Map(), timezone?: string) {
     this.#log = log
+    this.#handlers = handlers
+    this.#timezone = timezone
   }
 
-  jobs(): readonly ScheduledJob[] {
-    return [...this.#slots.values()].map(({ job, due }) => ({
-      name: job.name,
-      nextRun: due === undefined ? undefined : new Date(due),
-    }))
+  get jobs(): ReadonlyMap<string, CronJob> {
+    return new Map([...this.#entries].map(([name, { job }]) => [name, job]))
+  }
+
+  add<T = undefined>(
+    name: string,
+    expression: CronExpression,
+    run: JobFunction<NoInfer<T>>,
+    options: CronOptions<T> = {},
+  ): CronJob<T> {
+    return this.register(name, expression, run, options, [])
+  }
+
+  /** `add`, for a job with error handlers of its own. */
+  register(
+    name: string,
+    expression: CronExpression,
+    work: JobFunction<any>,
+    options: CronOptions<any>,
+    handlers: readonly ErrorHandlers[],
+  ): CronJob {
+    if (this.#entries.get(name)?.job.isStopped() === false) {
+      throw refused(`Cannot schedule job "${name}": another job has that name`, [
+        'Give each job a name of its own',
+        'Or remove the other job first, with Scheduler.remove',
+      ])
+    }
+
+    const job = newCron(name, expression, options, this.#timezone)
+    const entry: Entry = {
+      job,
+      run: async (_, context) => {
+        const controller = new AbortController()
+        const done = this.#call(work, { name, signal: controller.signal, job }, context, handlers)
+        const current: Run = { name, controller, done }
+        this.#runs.add(current)
+        entry.last = done
+
+        try {
+          await done
+        } catch {
+          // Handled already, and `trigger` reads it from `last`. croner awaits no planned run, so a rejection here would
+          // crash the process.
+        } finally {
+          this.#runs.delete(current)
+        }
+      },
+    }
+    this.#entries.set(name, entry)
+    if (this.#running) {
+      job.schedule(entry.run)
+    }
+
+    return job
+  }
+
+  remove(name: string): boolean {
+    this.#entries.get(name)?.job.stop()
+
+    return this.#entries.delete(name)
   }
 
   async trigger(name: string): Promise<TriggerResult> {
-    const slot = this.#slots.get(name)
-    if (slot === undefined) {
+    const entry = this.#entries.get(name)
+    if (entry === undefined) {
       throw new ErrScheduleUnknownJob(name)
     }
-    if (this.#stopped || slot.running !== undefined) {
+    const { job } = entry
+    // croner's own trigger ignores `protect`.
+    if (!this.#running || (job.isBusy() && job.options.protect !== false)) {
       return { executed: false }
     }
-    await this.#run(slot)
+
+    const ended = job.trigger()
+    // croner has called the job by now, so this is the run just started.
+    const { last } = entry
+    await ended
+    await last
 
     return { executed: true }
   }
 
   start(): void {
-    const now = Date.now()
-    for (const slot of this.#slots.values()) {
-      slot.due = slot.job.next?.(now)
-      this.#arm(slot)
+    this.#running = true
+    for (const { job, run } of this.#entries.values()) {
+      job.schedule(run)
     }
   }
 
   /** Plans no more runs, waits for the running ones, and aborts those still running when `timeLeft` runs short. */
   async stop(timeLeft: Duration): Promise<void> {
-    this.#stopped = true
-    const slots = [...this.#slots.values()]
-    for (const slot of slots) {
-      clearTimeout(slot.timer)
-      slot.due = undefined
+    this.#running = false
+    for (const { job } of this.#entries.values()) {
+      job.stop()
     }
 
-    const done = Promise.allSettled(slots.map(slot => slot.done ?? Promise.resolve()))
+    const done = Promise.allSettled([...this.#runs].map(run => run.done))
     // No timer waits forever.
     if (timeLeft === Infinity) {
       await done
@@ -116,10 +186,10 @@ export class CaffeineScheduler implements Scheduler {
       return
     }
 
-    const names = () => slots.filter(({ running }) => running !== undefined).map(({ job }) => job.name)
+    const names = () => [...this.#runs].map(run => run.name)
     this.#log.warn({ jobs: names() }, 'Cannot wait longer for the running jobs: aborting them')
-    for (const { running } of slots) {
-      running?.abort()
+    for (const { controller } of this.#runs) {
+      controller.abort()
     }
 
     if (!(await settledWithin(done, ABORT_GRACE))) {
@@ -127,48 +197,16 @@ export class CaffeineScheduler implements Scheduler {
     }
   }
 
-  #arm(slot: Slot): void {
-    if (slot.due !== undefined) {
-      // Node warns about a delay below 0, which a busy process can reach.
-      const delay = Math.min(Math.max(0, slot.due - Date.now()), MAX_SLEEP)
-      slot.timer = setTimeout(() => this.#tick(slot), delay)
-    }
-  }
-
-  #tick(slot: Slot): void {
-    const now = Date.now()
-    if (now < slot.due!) {
-      this.#arm(slot)
-      return
-    }
-
-    // From now, not from the time that was due: however many runs a busy process missed, this one stands for them all.
-    slot.due = slot.job.next!(now)
-    this.#arm(slot)
-
-    // A job never overlaps itself: a run due while the one before it is running is skipped.
-    if (slot.running === undefined) {
-      this.#run(slot).catch(() => {
-        // `#call` has logged it, and a planned run has no caller to tell.
-      })
-    }
-  }
-
-  #run(slot: Slot): Promise<void> {
-    slot.done = this.#call(slot)
-    return slot.done
-  }
-
-  async #call(slot: Slot): Promise<void> {
-    // Set before the call, so a job that triggers itself is told it is already running.
-    slot.running = new AbortController()
+  async #call(
+    work: JobFunction<any>,
+    run: ScheduledRun,
+    context: unknown,
+    handlers: readonly ErrorHandlers[],
+  ): Promise<void> {
     try {
-      await slot.job.run({ signal: slot.running.signal })
-    } catch (err) {
-      this.#log.error({ err, job: slot.job.name }, 'A scheduled job failed')
-      throw err
-    } finally {
-      slot.running = undefined
+      await work(run, context)
+    } catch (error) {
+      throw await handleFailure(error, run, handlers, this.#handlers, this.#log)
     }
   }
 }

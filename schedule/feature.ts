@@ -11,10 +11,12 @@ import { Logger } from '@caffeinejs/application/logger'
 import { Scopes } from '@caffeinejs/di'
 
 import { planJobs } from './_jobs.js'
+import { type JobErrorHandlerRef, sharedHandlers } from './error_handler.js'
 import { CaffeineScheduler, Scheduler } from './scheduler.js'
 
 export class ScheduleBuilder<C = unknown> extends FeatureBuilder<C> {
   #timezone?: string
+  readonly #errorHandlers: JobErrorHandlerRef[] = []
 
   get [kFeatureName](): string {
     return 'schedule'
@@ -26,13 +28,29 @@ export class ScheduleBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
+  /** Adds shared error handlers for every job, tried after the job's own. */
+  errorHandlers(...handlers: JobErrorHandlerRef[]): this {
+    this.#errorHandlers.push(...handlers)
+    return this
+  }
+
   protected override configure({ container, config }: FeatureConfigureKit<C>): void {
     const timezone = this.#timezone
+    const handlers = this.#errorHandlers
     // Planned as the container initializes, once every class is bound: a wrong job fails `bootstrap()`.
     container.bind(CaffeineScheduler, t =>
       t
         .toFunction(
-          logger => new CaffeineScheduler(planJobs(container, config, timezone), logger.child({ name: 'schedule' })),
+          logger => {
+            const scheduler = new CaffeineScheduler(
+              logger.child({ name: 'schedule' }),
+              sharedHandlers(container, handlers, 'the application'),
+              timezone,
+            )
+            planJobs(container, config, scheduler)
+
+            return scheduler
+          },
           [Logger],
         )
         .names(Scheduler)

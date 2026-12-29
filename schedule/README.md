@@ -1,9 +1,10 @@
 # @caffeinejs/schedule
 
-Runs methods of a CaffeineJS application on a cron expression or at a fixed interval.
+Runs methods of a CaffeineJS application on a cron expression or at a fixed interval, with
+[croner](https://croner.56k.guru).
 
 ```sh
-npm install -E @caffeinejs/schedule
+npm install -E @caffeinejs/schedule croner
 ```
 
 Install every `@caffeinejs/*` package at the same exact version: [Versioning](https://github.com/caffeinejs/caffeine/blob/main/docs/versioning.md).
@@ -55,18 +56,60 @@ in one process, or make each job safe to repeat.
 
 ## Cron expressions and timezones
 
-An expression has five fields, such as `0 3 * * *`, or six with seconds first, such as `30 0 3 * * *`. An expression
-that is not valid, or that matches no future date (`0 0 30 2 *`, 30 February), fails start-up.
+An expression has five fields, such as `0 3 * * *`, six with seconds first, such as `30 0 3 * * *`, or seven with a year
+last, such as `0 0 3 1 1 * 2027`. The nicknames `@yearly`, `@annually`, `@monthly`, `@weekly`, `@daily`, `@midnight` and
+`@hourly` work too, as do `L` (last), `W` (nearest weekday), `#` (nth weekday of the month) and `+` (the day of the month
+and the weekday must both match). The [croner documentation](https://croner.56k.guru) has the syntax.
 
-Without a timezone, an expression is read in the local timezone of the process. Set one for every job with
-`Schedule(s => s.timezone('Europe/Lisbon'))`, or for one job with its `timezone` option:
+A `Date` in place of the expression runs the job once. A date over a second in the past does not run, unless `allowPast`
+is on.
+
+An expression or an option that is not valid, or an expression that matches no date at all (`0 0 30 2 *`, 30 February),
+fails start-up.
+
+Without a timezone, an expression is read in the local timezone of the process. Set one for every `@Cron` job and added
+job with `Schedule(s => s.timezone('Europe/Lisbon'))`, or for one job with its `timezone` option:
 
 ```ts
-@Cron('reports.nightly', '0 3 * * *', { timezone: 'America/New_York' })
-async nightly() {}
+import { Injectable } from '@caffeinejs/di'
+import { Cron } from '@caffeinejs/schedule'
+
+@Injectable()
+class NightlyJobs {
+  @Cron('reports.nightly', '0 3 * * *', { timezone: 'America/New_York' })
+  async nightly() {}
+}
 ```
 
-A timezone is a name, such as `Europe/Lisbon` or `UTC`. An offset, such as `+02:00`, is refused.
+A timezone is a name, such as `Europe/Lisbon` or `UTC`, or an offset, such as `+02:00`. An empty string means no
+timezone.
+
+## Options
+
+The options of `@Cron` and `Scheduler.add` are those of [croner](https://croner.56k.guru). `@Every` takes `paused`,
+`maxRuns`, `startAt`, `stopAt`, `protect`, `unref` and `context`.
+
+| Option                | What it does                                                                                                   |
+| --------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `paused`              | The job plans no run until it is resumed. You can still trigger it.                                            |
+| `protect`             | Skips a run while the one before is running. On by default. A function is called for each planned run skipped. |
+| `maxRuns`             | The most planned runs. Each process counts its own, from zero when it starts.                                  |
+| `startAt`             | No run before this `Date` or ISO 8601 string.                                                                  |
+| `stopAt`              | No run from this `Date` or ISO 8601 string on.                                                                 |
+| `interval`            | The least time between two runs, a `Duration` in whole seconds, such as `15 * Minute`.                         |
+| `timezone`            | The timezone the expression is read in.                                                                        |
+| `utcOffset`           | The offset from UTC in minutes, in place of a timezone.                                                        |
+| `dayOffset`           | Moves each run by a number of days, such as `-1` for the day before.                                           |
+| `domAndDow`           | The day of the month and the weekday must both match.                                                          |
+| `mode`                | The number of fields an expression may have.                                                                   |
+| `alternativeWeekdays` | Counts weekdays from 1 for Sunday to 7 for Saturday.                                                           |
+| `sloppyRanges`        | Accepts steps such as `5/15`.                                                                                  |
+| `fixedTimeRule`       | Which expressions [run once when clocks change](#when-clocks-change).                                          |
+| `allowPast`           | Runs a job whose date is in the past.                                                                          |
+| `context`             | The [second argument](#context) of the job.                                                                    |
+| `unref`               | Lets the process exit while the job's timer is pending.                                                        |
+
+A `protect` function must not throw: a throw crashes the process.
 
 ### When clocks change
 
@@ -80,17 +123,59 @@ With a list, a range, a step or a wildcard in one of them, a time in the gap is 
 In `America/New_York`, `30 2,14 * * *` skips 02:30 on 14 March 2027, and `30 1,13 * * *` runs at both 01:30 on
 7 November 2027.
 
-Use `UTC` for a job that must not repeat.
+For a list or a range that must not repeat, set `fixedTimeRule: 'no-wildcard'`, or use `UTC`.
 
 ## Intervals
 
-`@Every` runs on every multiple of its interval since 1 January 1970 UTC, whenever the process started: `5 * Minute` runs
-at :00, :05 and :10, and `1 * Day` at midnight UTC.
+`@Every` takes a whole number of seconds. It runs on multiples of the interval in UTC, whenever the process started:
+`5 * Minute` runs at :00, :05 and :10, and `1 * Day` at midnight UTC.
+
+```ts
+import { Injectable } from '@caffeinejs/di'
+import { Every } from '@caffeinejs/schedule'
+import { Minute } from '@caffeinejs/std/duration'
+
+@Injectable()
+class CacheJobs {
+  @Every('cache.warm', 5 * Minute, { maxRuns: 10 })
+  async warm() {}
+}
+```
+
+A cron expression can say a number of seconds or minutes that divides 60, of hours that divides 24, or one day. For any
+other interval, such as `7 * Minute`:
+
+1. A run over a second late, or a manual trigger, skips the next run.
+2. With a `startAt`, the interval counts from it.
+3. A clock set back to before the application started stops the runs until the clock catches up.
+
+## Context
+
+The `context` of a job's options is the second argument of its method, and the two types must agree:
+
+```ts
+import { Injectable } from '@caffeinejs/di'
+import { Cron, type CronSettings, type ScheduledRun } from '@caffeinejs/schedule'
+
+@Injectable()
+class RegionJobs {
+  @Cron('reports.eu', '0 3 * * *', { context: { region: 'eu' } })
+  async europe(run: ScheduledRun, { region }: { region: string }) {}
+
+  @Cron('reports.us', '0 9 * * *', (job: CronSettings<{ region: string }>) => {
+    job.context = { region: 'us' }
+  })
+  async america(run: ScheduledRun, { region }: { region: string }) {}
+}
+```
+
+A callback that sets the context names its type, as `CronSettings<{ region: string }>` does above. For `@Every`, use
+`EverySettings`.
 
 ## Settings from the configuration
 
-The expression, the interval, the timezone and `enabled` each take a value, or a function that reads it from the
-configuration. Name the configuration's type on the function's parameter:
+The last argument of `@Cron` and `@Every` can be a callback that reads the configuration and writes the settings. Use it
+alone, to set the expression or the interval too, or after one. Name the configuration's type on its second parameter:
 
 ```ts
 import { createApplication, type FeatureConfigureKit, newConfiguration } from '@caffeinejs/application'
@@ -98,6 +183,7 @@ import { InlineConfigSource } from '@caffeinejs/application/config/inline'
 import { $t, type InferSchema } from '@caffeinejs/application/schema'
 import { Injectable } from '@caffeinejs/di'
 import { Cron, Every, Schedule } from '@caffeinejs/schedule'
+import { Hour } from '@caffeinejs/std/duration'
 
 const schema = $t.Object({
   app: $t.Object({
@@ -111,11 +197,26 @@ type Kit = Pick<FeatureConfigureKit<AppConfig>, 'config'>
 
 @Injectable()
 class DigestJobs {
-  @Cron('digest', ({ config }: Kit) => config.app.digest.cron, { enabled: ({ config }: Kit) => config.app.digest.on })
+  @Cron('digest', (job, { config }: Kit) => {
+    job.expression = config.app.digest.cron
+    job.paused = !config.app.digest.on
+  })
   async digest() {}
 
-  @Every('cache.warm', ({ config }: Kit) => config.app.warmEvery)
+  @Cron('digest.weekly', '0 8 * * 1', (job, { config }: Kit) => {
+    job.paused = !config.app.digest.on
+  })
+  async weekly() {}
+
+  @Every('cache.warm', (job, { config }: Kit) => {
+    job.interval = config.app.warmEvery
+  })
   async warm() {}
+
+  @Every('cache.sweep', Hour, (job, { config }: Kit) => {
+    job.paused = !config.app.digest.on
+  })
+  async sweep() {}
 }
 
 const { config } = newConfiguration(schema)
@@ -125,15 +226,161 @@ const { config } = newConfiguration(schema)
 await createApplication({ config }).install(Schedule()).run()
 ```
 
-`enabled: false` turns a job off: no run is planned, and you can still trigger it by name. Its other settings are checked
-all the same.
+The callback returns nothing, so write its body in braces. It cannot be `async`.
+
+`paused: true` turns a job off: no run is planned until you resume it, and you can still trigger it by name. Its other
+settings are checked all the same.
+
+## Handling failures
+
+A handler receives the run and the error. A method with `@OnJobError` handles the failures of its own class's jobs. A
+class with `@JobErrorHandler` is shared: attach it with `@UseJobErrorHandler` to a job or to a class, or give it to every
+job with `errorHandlers`.
+
+```ts
+import { createApplication } from '@caffeinejs/application'
+import { Injectable } from '@caffeinejs/di'
+import {
+  Cron,
+  JobErrorHandler,
+  OnJobError,
+  Schedule,
+  type ScheduledRun,
+  UseJobErrorHandler,
+} from '@caffeinejs/schedule'
+
+class ErrTimeout extends Error {}
+class ErrRefused extends Error {}
+class ErrNoData extends Error {}
+
+@Injectable()
+class Alerts {
+  async send(job: string, error: Error): Promise<void> {}
+}
+
+@JobErrorHandler([ErrTimeout, ErrRefused], [Alerts])
+class AlertOnFailure {
+  constructor(private readonly alerts: Alerts) {}
+
+  async handle(run: ScheduledRun, error: ErrTimeout | ErrRefused) {
+    await this.alerts.send(run.name, error)
+  }
+}
+
+@JobErrorHandler(ErrRefused)
+class IgnoreRefused {
+  handle(run: ScheduledRun, error: ErrRefused) {}
+}
+
+@UseJobErrorHandler(AlertOnFailure)
+@Injectable()
+class ImportJobs {
+  @Cron('import.orders', '0 2 * * *')
+  async orders() {}
+
+  @UseJobErrorHandler(IgnoreRefused)
+  @Cron('import.prices', '0 4 * * *')
+  async prices() {}
+
+  @OnJobError(ErrNoData)
+  noData(run: ScheduledRun, error: ErrNoData) {
+    throw new Error(`Job ${run.name} found no data`, { cause: error })
+  }
+}
+
+await createApplication()
+  .install(Schedule(s => s.timezone('Europe/Lisbon').errorHandlers(AlertOnFailure)))
+  .run()
+```
+
+A failure goes to the first of these places with a handler for its class, or for a base class of it:
+
+1. The handlers attached to the job.
+2. The class's `@OnJobError` methods.
+3. The handlers attached to the class.
+4. The application's handlers, given to `errorHandlers`.
+
+Within one place, the handler of the nearest class wins. Two handlers for one error class in one place fail start-up.
+
+A handler that returns has handled the failure, and nothing is logged. A handler that throws replaces the error: pass the
+first one as `cause`, or it is lost. What a handler of the job or of its class throws goes on to the application's
+handlers, and what an application's handler throws is logged.
+
+A failure that no handler takes is logged with the job's name. So is a thrown value that is not an `Error`, which reaches
+no handler.
+
+A run cut short by shutdown that fails reaches the handlers too, with `run.signal.aborted` set.
+
+## Listing, adding and triggering jobs
+
+Inject `Scheduler` to reach the jobs:
+
+```ts
+import { Injectable } from '@caffeinejs/di'
+import { Scheduler } from '@caffeinejs/schedule'
+import { Hour } from '@caffeinejs/std/duration'
+
+async function sendReminder(signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted()
+}
+
+@Injectable([Scheduler])
+class Admin {
+  constructor(private readonly scheduler: Scheduler) {}
+
+  pause(name: string) {
+    this.scheduler.jobs.get(name)?.pause()
+  }
+
+  resume(name: string) {
+    this.scheduler.jobs.get(name)?.resume()
+  }
+
+  upcoming(name: string): Date[] | undefined {
+    return this.scheduler.jobs.get(name)?.nextRuns(3)
+  }
+
+  remind() {
+    this.scheduler.add('reminder', new Date(Date.now() + Hour), run => sendReminder(run.signal))
+  }
+
+  cancelReminder(): boolean {
+    return this.scheduler.remove('reminder')
+  }
+
+  async buildReportsNow(): Promise<boolean> {
+    const { executed } = await this.scheduler.trigger('reports.nightly')
+
+    return executed
+  }
+}
+```
+
+`jobs` maps each name to its [croner job](https://croner.56k.guru). A job that has ended stays in it until it is removed
+or its name is used again.
+
+`add(name, expression, run, options)` adds a job. It starts with the application, or at once when the application is
+running. It throws `ErrScheduleConfiguration` when the job cannot work or its name is taken. `remove(name)` stops a job
+and forgets it, and a run that has started goes on.
+
+`trigger(name)` runs a job now, even a paused one, and waits for it. It needs a running application. `executed` is
+`false`, and the job does not run, when the application is not running or the job already is. With `protect: false`, a
+running job is triggered again.
+
+`trigger` rejects with `ErrScheduleUnknownJob` when no job has that name. It also rejects when the job fails, even when a
+handler took the failure.
+
+Use `trigger`, not the job's own `trigger()`. The job's own runs beside one in progress, and after shutdown or `remove`,
+and it resolves when the job fails.
 
 ## How runs behave
 
-- A job never overlaps itself. A run due while the one before it is still running is skipped.
-- A run that is late, such as after the process was busy or the machine slept, happens once, however many were due.
-- Runs missed while the process is down are not made up.
-- A run that fails is logged with the job's name, and the schedule goes on.
+1. A job never overlaps itself, unless `protect` is `false`. A run due while the one before it is still running is
+   skipped.
+2. A run that is late, such as after the process was busy or the machine slept, happens once, however many were due.
+3. Runs missed while the process is down are not made up.
+4. A run that fails goes to the [error handlers](#handling-failures), and the schedule goes on.
+5. A job past its `stopAt` or its year runs no more, and does not fail start-up.
 
 For work that must survive a failure or a restart, use a queue, such as [`@caffeinejs/bullmq`](https://github.com/caffeinejs/caffeine/tree/main/bullmq#readme).
 
@@ -146,39 +393,6 @@ left. A job that ignores its signal is left behind after those 2 seconds.
 Without a budget, `.shutdown(s => s.shutdownTimeout(0))`, jobs are waited for and never aborted.
 
 Pass `run.signal` to what a job calls, so that the call ends when the signal aborts.
-
-## Listing and triggering jobs
-
-Inject `Scheduler` to list the jobs, or to run one now:
-
-```ts
-import { Injectable } from '@caffeinejs/di'
-import { Scheduler } from '@caffeinejs/schedule'
-
-@Injectable([Scheduler])
-class Admin {
-  constructor(private readonly scheduler: Scheduler) {}
-
-  list() {
-    return this.scheduler.jobs()
-  }
-
-  async buildReportsNow(): Promise<boolean> {
-    const { executed } = await this.scheduler.trigger('reports.nightly')
-
-    return executed
-  }
-}
-```
-
-`jobs()` gives each job's `name` and `nextRun`. `nextRun` is `undefined` when no run is planned: before the application
-runs, for a job that is turned off, and once the scheduler has stopped.
-
-`trigger(name)` runs a job, even one that is turned off, and waits for it. `executed` is `false`, and the job does not
-run, when it is already running or the scheduler has stopped.
-
-`trigger` rejects with `ErrScheduleUnknownJob` when no job has that name. It also rejects when the job fails, with what
-the job threw. That failure is logged too, so a caller that logs what it catches writes it twice.
 
 ## Job classes are singletons
 

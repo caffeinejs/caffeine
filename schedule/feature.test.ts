@@ -53,9 +53,10 @@ describe('Schedule', () => {
     await vi.advanceTimersByTimeAsync(3 * Second)
 
     expect(runs).toBe(0)
-    expect(app.container.get(Scheduler).jobs()[0]!.nextRun).toBeUndefined()
+    expect(app.container.get(Scheduler).jobs.get('a')!.isRunning()).toBe(false)
 
     await app.run()
+    expect(app.container.get(Scheduler).jobs.get('a')!.isRunning()).toBe(true)
     await vi.advanceTimersByTimeAsync(3 * Second)
 
     expect(runs).toBe(3)

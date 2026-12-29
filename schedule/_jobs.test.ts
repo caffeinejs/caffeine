@@ -2,13 +2,14 @@ import { createApplication, type FeatureConfigureKit, newConfiguration } from '@
 import { InlineConfigSource } from '@caffeinejs/application/config/inline'
 import { $t, type InferSchema } from '@caffeinejs/application/schema'
 import { bindScope, CaffeineIoC, type Container, type Scope, Scopes, token, unbindScope } from '@caffeinejs/di'
-import { Day, Hour, Minute } from '@caffeinejs/std/duration'
+import { Day, Hour, Minute, Second } from '@caffeinejs/std/duration'
+import { Cron as Croner } from 'croner'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { Cron, Every } from './decorators.js'
+import { Cron, type CronSettings, Every, type EverySettings } from './decorators.js'
 import { ErrScheduleConfiguration } from './errors.js'
 import { Schedule, type ScheduleConfigurer } from './feature.js'
-import { Scheduler } from './scheduler.js'
+import { type ScheduledRun, Scheduler } from './scheduler.js'
 
 const NOW = Date.UTC(2026, 11, 29, 10, 0)
 
@@ -80,7 +81,7 @@ async function run(options: Options, now = NOW): Promise<Scheduler> {
 }
 
 function nextRuns(scheduler: Scheduler): Record<string, string | undefined> {
-  return Object.fromEntries(scheduler.jobs().map(job => [job.name, job.nextRun?.toISOString()]))
+  return Object.fromEntries([...scheduler.jobs].map(([name, job]) => [name, job.nextRun()?.toISOString()]))
 }
 
 async function refused(options: Options): Promise<Error> {
@@ -94,7 +95,7 @@ async function refused(options: Options): Promise<Error> {
   return err as Error
 }
 
-function cronJob(expression: unknown, options?: { timezone?: string; enabled?: boolean }) {
+function cronJob(expression: unknown, options?: { timezone?: string; paused?: boolean }) {
   class Jobs {
     @Cron('a', expression as string, options)
     run(): void {}
@@ -137,10 +138,7 @@ describe('planJobs lookup', () => {
     })
     await app.bootstrap()
 
-    const names = app.container
-      .get(Scheduler)
-      .jobs()
-      .map(job => job.name)
+    const names = [...app.container.get(Scheduler).jobs.keys()]
 
     expect(names.toSorted()).toEqual(['inherited', 'made', 'own'])
   })
@@ -168,10 +166,7 @@ describe('planJobs lookup', () => {
     })
     await app.bootstrap()
 
-    const names = app.container
-      .get(Scheduler)
-      .jobs()
-      .map(job => job.name)
+    const names = [...app.container.get(Scheduler).jobs.keys()]
 
     expect(names.toSorted()).toEqual(['port', 'token'])
   })
@@ -211,7 +206,7 @@ describe('planJobs lookup', () => {
   })
 
   it('keeps an interval an interval when its options carry the settings of a cron job', async () => {
-    const shared = { enabled: true, expression: '0 3 * * *' }
+    const shared = { paused: false, expression: '0 3 * * *', interval: 15 * Minute, utcOffset: 60 }
 
     class Jobs {
       @Every('a', 5 * Minute, shared)
@@ -223,15 +218,22 @@ describe('planJobs lookup', () => {
     expect(nextRuns(scheduler)).toEqual({ a: '2026-12-29T10:05:00.000Z' })
   })
 
-  it('reads the expression, the interval, the timezone and enabled from the configuration', async () => {
+  it('reads the expression, the interval, the timezone and paused from the configuration', async () => {
     class Jobs {
-      @Cron('cron', ({ config }: Kit) => config.app.cron!, { timezone: ({ config }: Kit) => config.app.timezone! })
+      @Cron('cron', (job, { config }: Kit) => {
+        job.expression = config.app.cron!
+        job.timezone = config.app.timezone
+      })
       cron(): void {}
 
-      @Every('every', ({ config }: Kit) => config.app.every!)
+      @Every('every', (job, { config }: Kit) => {
+        job.interval = config.app.every!
+      })
       every(): void {}
 
-      @Every('off', Minute, { enabled: ({ config }: Kit) => config.app.on! })
+      @Every('off', Minute, (job, { config }: Kit) => {
+        job.paused = !config.app.on
+      })
       off(): void {}
     }
 
@@ -243,8 +245,135 @@ describe('planJobs lookup', () => {
     expect(nextRuns(scheduler)).toStrictEqual({
       cron: '2026-12-30T03:00:00.000Z',
       every: '2026-12-29T10:15:00.000Z',
-      off: undefined,
+      off: '2026-12-29T10:01:00.000Z',
     })
+    expect(scheduler.jobs.get('off')!.isRunning()).toBe(false)
+    expect(scheduler.jobs.get('every')!.isRunning()).toBe(true)
+  })
+
+  it('takes a setting the configuration does not have as left out', async () => {
+    class Jobs {
+      @Cron('a', '0 3 * * *', (job, { config }: Kit) => {
+        job.timezone = config.app.timezone
+        job.paused = config.app.on
+      })
+      run(): void {}
+    }
+
+    const scheduler = await run({ bind: bound(Jobs), schedule: s => s.timezone('Asia/Tokyo') })
+
+    expect(nextRuns(scheduler)).toEqual({ a: '2026-12-29T18:00:00.000Z' })
+    expect(scheduler.jobs.get('a')!.isRunning()).toBe(true)
+  })
+
+  it('shows a callback the expression given beside it, which it may replace', async () => {
+    const seen: unknown[] = []
+
+    class Jobs {
+      @Cron('a', '0 3 * * *', job => {
+        seen.push(job.expression)
+        job.expression = '0 12 * * *'
+      })
+      run(): void {}
+    }
+
+    const scheduler = await run({ bind: bound(Jobs), schedule: s => s.timezone('UTC') })
+
+    expect(seen).toEqual(['0 3 * * *'])
+    expect(nextRuns(scheduler)).toEqual({ a: '2026-12-29T12:00:00.000Z' })
+  })
+
+  it('counts an interval no expression can say on its multiples', async () => {
+    const runs: number[] = []
+
+    class Jobs {
+      @Every('a', 7 * Minute)
+      run(): void {
+        runs.push(Date.now())
+      }
+    }
+
+    // `bootstrap()` has read the real clock by now, so the faked time must be later.
+    await run({ bind: bound(Jobs) }, (Math.floor(Date.now() / Day) + 1) * Day)
+    await vi.advanceTimersByTimeAsync(21 * Minute)
+
+    expect(runs).toHaveLength(3)
+    expect(runs.map(time => time % (7 * Minute))).toEqual([0, 0, 0])
+  })
+})
+
+describe('planJobs settings', () => {
+  // None is croner's default.
+  const context = { region: 'eu' }
+  const received: unknown[] = []
+  const protect = (): void => {}
+  const every = {
+    paused: true,
+    maxRuns: 3,
+    startAt: '2027-01-05T00:00:00',
+    stopAt: '2027-02-05T00:00:00',
+    protect,
+    unref: true,
+    context,
+  }
+  const cron = {
+    ...every,
+    interval: 2 * Hour,
+    utcOffset: 60,
+    dayOffset: 1,
+    domAndDow: true,
+    mode: '5-part' as const,
+    alternativeWeekdays: true,
+    sloppyRanges: true,
+    fixedTimeRule: 'no-wildcard' as const,
+    allowPast: true,
+  }
+
+  class Jobs {
+    @Cron('cron.options', '0 3 * * *', cron)
+    cronOptions(_run: ScheduledRun, given: typeof context): void {
+      received.push(given)
+    }
+
+    @Cron(
+      'cron.callback',
+      (job: CronSettings<typeof context>) => void Object.assign(job, cron, { expression: '0 3 * * *' }),
+    )
+    cronCallback(_run: ScheduledRun, given: typeof context): void {
+      received.push(given)
+    }
+
+    @Every('every.options', 5 * Minute, every)
+    everyOptions(_run: ScheduledRun, given: typeof context): void {
+      received.push(given)
+    }
+
+    @Every(
+      'every.callback',
+      (job: EverySettings<typeof context>) => void Object.assign(job, every, { interval: 5 * Minute }),
+    )
+    everyCallback(_run: ScheduledRun, given: typeof context): void {
+      received.push(given)
+    }
+  }
+
+  it.each([
+    ['cron.options', '0 3 * * *', { ...cron, interval: (2 * Hour) / Second }],
+    ['cron.callback', '0 3 * * *', { ...cron, interval: (2 * Hour) / Second }],
+    ['every.options', '*/5 * * * *', { ...every, timezone: 'UTC' }],
+    ['every.callback', '*/5 * * * *', { ...every, timezone: 'UTC' }],
+  ])('hands croner every setting of %s, and the method its context', async (name, expression, options) => {
+    const scheduler = await run({ bind: bound(Jobs), schedule: s => s.timezone('Asia/Tokyo') })
+
+    const job = scheduler.jobs.get(name)!
+
+    expect(job.options).toEqual(new Croner(expression, options).options)
+    expect(job.runsLeft()).toBe(3)
+
+    received.length = 0
+    await scheduler.trigger(name)
+    expect(received).toHaveLength(1)
+    expect(received[0]).toBe(context)
   })
 })
 
@@ -261,6 +390,17 @@ describe('planJobs timezones', () => {
     const scheduler = await run({ bind: bound(Jobs), schedule: s => s.timezone('Asia/Tokyo') })
 
     expect(nextRuns(scheduler)).toEqual({ own: '2026-12-30T08:00:00.000Z', shared: '2026-12-29T18:00:00.000Z' })
+  })
+
+  it('keeps an interval in UTC, whatever the timezone of the application', async () => {
+    class Jobs {
+      @Every('a', Day)
+      run(): void {}
+    }
+
+    const scheduler = await run({ bind: bound(Jobs), schedule: s => s.timezone('Asia/Kolkata') })
+
+    expect(nextRuns(scheduler)).toEqual({ a: '2026-12-30T00:00:00.000Z' })
   })
 
   it.each([
@@ -302,53 +442,80 @@ describe('planJobs timezones', () => {
   })
 })
 
-describe('planJobs turned off jobs', () => {
-  it('plans no run for it and still runs it on demand', async () => {
+describe('planJobs paused jobs', () => {
+  it('lists its next run, does not run it on time and runs it on demand', async () => {
     let runs = 0
 
     class Jobs {
-      @Cron('a', '0 3 * * *', { enabled: false })
+      @Cron('a', '0 3 * * *', { paused: true })
       run(): void {
         runs++
       }
     }
 
-    const scheduler = await run({ bind: bound(Jobs) })
+    const scheduler = await run({ bind: bound(Jobs), schedule: s => s.timezone('UTC') })
     await vi.advanceTimersByTimeAsync(Day)
 
-    expect(nextRuns(scheduler)).toStrictEqual({ a: undefined })
+    expect(nextRuns(scheduler)).toStrictEqual({ a: '2026-12-31T03:00:00.000Z' })
     expect(runs).toBe(0)
     await expect(scheduler.trigger('a')).resolves.toEqual({ executed: true })
     expect(runs).toBe(1)
   })
 
   it('refuses a wrong expression all the same', async () => {
-    await refused({ bind: bound(cronJob('nonsense', { enabled: false })) })
+    await refused({ bind: bound(cronJob('nonsense', { paused: true })) })
   })
 })
 
 describe('planJobs refusals', () => {
   it.each([
     ['an expression that is not one', cronJob('nonsense')],
-    ['an expression that matches no future date', cronJob('0 0 30 2 *')],
     ['an unknown timezone', cronJob('0 3 * * *', { timezone: 'Mars/Olympus' })],
-    ['an offset for a timezone', cronJob('0 3 * * *', { timezone: '+02:00' })],
-    ['an empty timezone', cronJob('0 3 * * *', { timezone: '' })],
-    ['an interval of 0', everyJob(0)],
-    ['a negative interval', everyJob(-1)],
-    ['an interval that is not a number', everyJob(Number.NaN)],
-    ['an endless interval', everyJob(Number.POSITIVE_INFINITY)],
+    ['an interval that is not whole seconds', everyJob(1500)],
   ])('refuses %s', async (_, type) => {
     await refused({ bind: bound(type) })
   })
 
   it('refuses an expression the configuration does not set', async () => {
     class Jobs {
-      @Cron('a', ({ config }: Kit) => config.app.cron!)
+      @Cron('a', (job, { config }: Kit) => {
+        job.expression = config.app.cron!
+      })
       run(): void {}
     }
 
     await refused({ bind: bound(Jobs) })
+  })
+
+  it('refuses a callback that sets no expression', async () => {
+    class Jobs {
+      @Cron('a', () => {})
+      run(): void {}
+    }
+
+    await refused({ bind: bound(Jobs) })
+  })
+
+  it('refuses a callback that sets no interval', async () => {
+    class Jobs {
+      @Every('a', () => {})
+      run(): void {}
+    }
+
+    await refused({ bind: bound(Jobs) })
+  })
+
+  it('fails start-up with what a callback throws', async () => {
+    const err = new Error('boom')
+
+    class Jobs {
+      @Cron('a', '0 3 * * *', () => {
+        throw err
+      })
+      run(): void {}
+    }
+
+    await expect(newApp({ bind: bound(Jobs) }).bootstrap()).rejects.toBe(err)
   })
 
   it('refuses one name in two classes', async () => {
@@ -402,8 +569,8 @@ describe('planJobs refusals', () => {
     }
   })
 
-  it.each(['Mars/Olympus', '+02:00', ''])('refuses "%s" as the timezone of the application', async timezone => {
-    await refused({ bind: bound(cronJob('0 3 * * *')), schedule: s => s.timezone(timezone) })
+  it('refuses an unknown timezone of the application', async () => {
+    await refused({ bind: bound(cronJob('0 3 * * *')), schedule: s => s.timezone('Mars/Olympus') })
   })
 
   it('refuses a wrong expression at start-up in a lazy container too', async () => {
