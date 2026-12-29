@@ -10,7 +10,7 @@ import type { VaryReply } from '../../vary.js'
 import { ErrCaffeineWebApplication } from '../error/common.js'
 import { withCharset } from '../error/encode.js'
 import { mediaTypeEssence } from '../error/serializer.js'
-import { andThen, isThenable, type SendPayload, type ValueEntry } from '../lifecycle/lifecycle.js'
+import { isThenable, type SendPayload } from '../lifecycle/lifecycle.js'
 import type { IRoute } from '../routing/route.js'
 import { checkRouteResponse } from '../routing/spec.js'
 import type { CompiledSerializer, SchemaCompiler } from '../validation/validation.js'
@@ -378,8 +378,8 @@ export function compileSerializers(
 }
 
 /**
- * What `value` goes out as, with the headers it carries written to `ctx`: a promise when an `onBeforeSerialization`
- * hook answers with one or fails, `null` for no body.
+ * What `value` goes out as, with the headers it carries written to `ctx`: `null` for no body, and an {@link Unwritten}
+ * for JSON the `onBeforeSerialization` hooks are still to see.
  *
  * @throws ErrInvalidPayloadType for a value that is not text, bytes or a stream under a type that is not JSON.
  * @throws ErrResponseBodyConsumed for a `Response` whose body was read.
@@ -389,7 +389,7 @@ export function shapeAnswer(
   value: unknown,
   keepStatus: boolean,
   status: number,
-): SendPayload | HeldStream | PromiseLike<SendPayload> {
+): SendPayload | HeldStream | Unwritten {
   if (typeof value === 'object' && value !== null && isPlainJSON(value)) {
     const type = ctx.getHeader('content-type')
     return serializeJSON(ctx, value, status, type, type === undefined || isJSONType(type))
@@ -438,51 +438,9 @@ export function answer(ctx: Context, result: unknown, unwrapped = false, firstPa
   ctx[kAnswer](result)
 }
 
-/**
- * Hands `value` through the `onBeforeSerialization` entries and returns what they leave of it: a promise only when an
- * entry answers with one.
- *
- * @param expired - Whether the first pass was over at the start.
- * @param from - For its own calls.
- */
-function runBeforeSerialization(
-  ctx: Context,
-  entries: readonly ValueEntry<Context>[],
-  value: unknown,
-  expired: boolean,
-  from = 0,
-): unknown {
-  let current = value
-
-  for (let i = from; i < entries.length; i++) {
-    if (superseded(ctx, expired)) {
-      break
-    }
-
-    const result = entries[i](ctx, current)
-
-    if (isThenable(result)) {
-      const before = current
-      return Promise.resolve(result).then(settled =>
-        runBeforeSerialization(ctx, entries, valueAfter(ctx, before, settled), expired, i + 1),
-      )
-    }
-
-    current = valueAfter(ctx, current, result)
-  }
-
-  return current
-}
-
-// Whether the answer being written is no longer the one to send: a timeout fired since `expired` was read, or a server
-// close cut the request.
-function superseded(ctx: Context, expired: boolean): boolean {
-  return ctx.responded || ctx.expired !== expired
-}
-
-// The context is what its chained methods return, never a value to write.
-function valueAfter(ctx: Context, current: unknown, result: unknown): unknown {
-  return result === undefined || result === ctx ? current : result
+/** An answer to write as JSON once the route's `onBeforeSerialization` hooks have run over its value. */
+export class Unwritten {
+  constructor(public value: unknown) {}
 }
 
 /** A Node stream or a `Blob` answer kept as the handler returned it, so the platform can send it as it is. */
@@ -577,11 +535,7 @@ export class HeldStream {
 }
 
 // What goes out for what `payloadOf` hands it.
-function serialize(
-  ctx: Context,
-  payload: unknown,
-  status: number,
-): SendPayload | HeldStream | PromiseLike<SendPayload> {
+function serialize(ctx: Context, payload: unknown, status: number): SendPayload | HeldStream | Unwritten {
   if (payload === undefined) {
     return null
   }
@@ -620,15 +574,15 @@ function serialize(
   return serializeJSON(ctx, payload, status, type, json)
 }
 
-// JSON, under the route's serializer for `status`, or for the one the `onBeforeSerialization` hooks leave; refused under a
-// type that is not JSON.
+// JSON, under the route's serializer for `status`, or left to be written after the `onBeforeSerialization` hooks; refused
+// under a type that is not JSON.
 function serializeJSON(
   ctx: Context,
   payload: unknown,
   status: number,
   type: string | undefined,
   json: boolean,
-): SendPayload | PromiseLike<SendPayload> {
+): SendPayload | Unwritten {
   if (!json) {
     throw new ErrInvalidPayloadType(
       errMessage(
@@ -641,33 +595,13 @@ function serializeJSON(
   }
 
   const sent = type === undefined ? 'application/json; charset=utf-8' : withCharset(type)
-  const hooks = ctx.beforeSerialization
-  if (hooks.length === 0) {
-    const write = ctx.serializerFor(status, type ?? 'application/json')
-    ctx.header('content-type', sent)
-    return write === undefined ? JSON.stringify(payload) : write(payload)
-  }
-
-  // Before the hooks, which read it. The serializer after them: they may change the status and the type.
   ctx.header('content-type', sent)
-  const expired = ctx.expired
-  let left: unknown
-  try {
-    left = runBeforeSerialization(ctx, hooks, payload, expired)
-  } catch (err) {
-    // It fails the request, as an async one does, and is not thrown to who answered.
-    return Promise.reject(err)
+  if (ctx.beforeSerialization.length > 0) {
+    return new Unwritten(payload)
   }
 
-  return andThen(left, value => {
-    // Nobody reads it, and `ctx` holds the other answer's status and type.
-    if (superseded(ctx, expired)) {
-      return null
-    }
-
-    const write = ctx.serializerFor(ctx.statusCode, ctx.getHeader('content-type') ?? 'application/json')
-    return write === undefined ? JSON.stringify(value) : write(value)
-  })
+  const write = ctx.serializerFor(status, type ?? 'application/json')
+  return write === undefined ? JSON.stringify(payload) : write(payload)
 }
 
 /** A Node or web stream, or a `Blob`, as the `Uint8Array` chunks a `Response` reads, its strings encoded as UTF-8. */
@@ -976,13 +910,9 @@ export function discardChunk(value: unknown, failed: (err: unknown) => void): vo
 
 type BodyKind = 'text' | 'lines'
 
-/** Runs a call into a source in the frame of the request it answers. */
-type Enter = <R>(fn: () => R) => R
-
 /** Reads a source, and those nested in its chunks, as one body of text or of JSON lines. */
 class ChunkCursor {
   readonly #stack: OpenSource[]
-  readonly #enter: Enter
   readonly #failed: (err: unknown) => void
   #released = false
   #kind: BodyKind | undefined
@@ -991,9 +921,8 @@ class ChunkCursor {
   type: string | undefined
 
   /** `failed` hears of a web stream that could not be cancelled. */
-  constructor(root: ChunkIterator, enter: Enter, failed: (err: unknown) => void) {
+  constructor(root: ChunkIterator, failed: (err: unknown) => void) {
     this.#stack = [{ iterator: root }]
-    this.#enter = enter
     this.#failed = failed
   }
 
@@ -1015,7 +944,7 @@ class ChunkCursor {
         return undefined
       }
 
-      const step = await this.#enter(() => top.iterator.next())
+      const step = await top.iterator.next()
       if (step.done) {
         this.#stack.pop()
         continue
@@ -1028,7 +957,7 @@ class ChunkCursor {
         return undefined
       }
 
-      const nested = this.#enter(() => openNested(value, this.#failed))
+      const nested = openNested(value, this.#failed)
       if (nested !== undefined) {
         this.#stack.push(nested)
         continue
@@ -1073,12 +1002,12 @@ class ChunkCursor {
     // Each entry on its own: one that fails to close must not keep the others, or its own iterator, from being released.
     for (const entry of this.#stack.splice(0).reverse()) {
       try {
-        this.#enter(() => entry.close?.(reason))
+        entry.close?.(reason)
       } catch {
         // The source is dropped; nothing can answer for it.
       }
 
-      void this.#enter(() => releaseChunks(entry.iterator, reason))
+      void releaseChunks(entry.iterator, reason)
     }
   }
 
@@ -1190,13 +1119,10 @@ export class ChunkBody {
   /** The body as the bytes to send under `status`. */
   stream(ctx: Context, status: number): ReadableStream<Uint8Array> {
     const write = this.#write === undefined ? ctx.serializerFor(status) : this.#write.write
-    const enter = ctx.requestFrame()
-    const bytes = ReadableStream.from<Uint8Array>({
-      [Symbol.asyncIterator]: () => ({
-        next: () => this.#next(ctx, write, enter),
-        return: (reason?: unknown) => this.#release(reason, enter),
-      }),
-    })
+    const bytes = streamOf(
+      () => this.#next(ctx, write),
+      reason => this.#release(reason),
+    )
     this.#bytes = bytes
     // The body itself: a closure made for each answer costs a measurable share of a short one.
     ctx[kChunkBody] = this
@@ -1213,25 +1139,21 @@ export class ChunkBody {
     return payload === this.#bytes ? this.#cursor?.failure : undefined
   }
 
-  async #next(ctx: Context, write: CompiledSerializer | undefined, enter: Enter): Promise<IteratorResult<Uint8Array>> {
+  async #next(ctx: Context, write: CompiledSerializer | undefined): Promise<Uint8Array | undefined> {
     const first = this.#first
     if (first !== undefined) {
       this.#first = undefined
-      return { done: false, value: first }
+      return first
     }
 
     if (this.#ended) {
-      return DONE
+      return undefined
     }
 
     let cursor: ChunkCursor | undefined
     let chunk: Uint8Array | undefined
     try {
-      cursor = this.#cursor ??= new ChunkCursor(
-        enter(() => openChunks(this.#source!)),
-        enter,
-        dropReporter(ctx),
-      )
+      cursor = this.#cursor ??= new ChunkCursor(openChunks(this.#source!), dropReporter(ctx))
       chunk = await cursor.next(
         () => (this.#declared ? ctx.getHeader('content-type') : undefined),
         () => write,
@@ -1245,7 +1167,7 @@ export class ChunkBody {
         // The source did not open: one that is its own iterator is open already, and is let go.
         const own = ownIterator(this.#source)
         if (own !== undefined) {
-          void enter(() => releaseChunks(own, err))
+          void releaseChunks(own, err)
         }
       } else {
         cursor.release(err)
@@ -1263,21 +1185,12 @@ export class ChunkBody {
       throw err
     }
 
-    if (chunk === undefined) {
-      this.#ended = true
-      return DONE
-    }
-
-    return { done: false, value: chunk }
-  }
-
-  #release(reason: unknown, enter: Enter): Promise<IteratorResult<Uint8Array>> {
-    this.#releaseOnce(reason, enter)
-    return Promise.resolve(DONE)
+    this.#ended = chunk === undefined
+    return chunk
   }
 
   // Not awaited: a source paused at an `await` would hold the cancel until that `await` settles.
-  #releaseOnce(reason: unknown, enter: Enter): void {
+  #release(reason: unknown): void {
     this.#ended = true
     if (this.#cursor === undefined) {
       const own = ownIterator(this.#source)
@@ -1285,11 +1198,65 @@ export class ChunkBody {
         return
       }
 
-      this.#cursor = new ChunkCursor(own, enter, noop)
+      this.#cursor = new ChunkCursor(own, noop)
     }
 
     this.#cursor.release(reason)
   }
+}
+
+// The bytes `next` gives, as a stream that ends at `undefined`. Whoever reads the stream, or cancels it, only settles a
+// promise here: `next` and `release` are called in the async context this function was.
+function streamOf(
+  next: () => Promise<Uint8Array | undefined>,
+  release: (reason: unknown) => void,
+): ReadableStream<Uint8Array> {
+  let controller!: ReadableStreamDefaultController<Uint8Array>
+  let open = true
+  let ask!: () => void
+  let cancel!: (reason: unknown) => void
+  const nextAsk = (): Promise<void> =>
+    new Promise(resolve => {
+      ask = resolve
+    })
+
+  let asked = nextAsk()
+  void new Promise<unknown>(resolve => {
+    cancel = resolve
+  }).then(release)
+  void (async () => {
+    try {
+      while (open) {
+        await asked
+        asked = nextAsk()
+        const chunk = open ? await next() : undefined
+        if (open && chunk !== undefined) {
+          controller.enqueue(chunk)
+        } else if (open) {
+          open = false
+          controller.close()
+        }
+      }
+    } catch (err) {
+      // Of no effect on a stream cancelled meanwhile.
+      controller.error(err)
+    }
+  })()
+
+  return new ReadableStream<Uint8Array>(
+    {
+      start: c => {
+        controller = c
+      },
+      pull: () => ask(),
+      cancel: reason => {
+        open = false
+        ask()
+        cancel(reason)
+      },
+    },
+    { highWaterMark: 0 },
+  )
 }
 
 /**
@@ -1298,19 +1265,14 @@ export class ChunkBody {
 async function primeChunks(ctx: Context, source: ChunkSource): Promise<void> {
   // A timeout firing during the read answers 503 instead; a catch handler answering that timeout starts expired.
   const expired = ctx.expired
-  const enter = ctx.requestFrame()
   let cursor: ChunkCursor
   try {
-    cursor = new ChunkCursor(
-      enter(() => openChunks(source)),
-      enter,
-      dropReporter(ctx),
-    )
+    cursor = new ChunkCursor(openChunks(source), dropReporter(ctx))
   } catch (err) {
     // A source that is its own iterator is open already, though it would not hand one out.
     const own = ownIterator(source)
     if (own !== undefined) {
-      enter(() => void releaseChunks(own, err))
+      void releaseChunks(own, err)
     }
     throw err
   }

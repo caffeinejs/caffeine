@@ -886,35 +886,16 @@ describe('onBeforeSerialization', () => {
     expect(hook).toHaveBeenCalledTimes(0)
   })
 
-  // What the handler answers with instead goes through the hooks too.
-  it.each<[string, (ctx: IContext) => ActionResult]>([
-    ['returns', () => secretive()],
-    ['gives ctx.body', ctx => ctx.body(secretive())],
-  ])('leaves a value that cannot be written to the handler, whose catch %s another', async (_name, fallback) => {
-    const res = await answerOf(
-      new Router('/r')
-        .get('/')
-        .onBeforeSerialization(withoutSecret)
-        .handler(ctx => {
-          try {
-            return ctx.badRequest({ n: 1n })
-          } catch {
-            return fallback(ctx)
-          }
-        }),
-    )
-
-    expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ a: 1 })
-  })
-
-  // The call has returned by the time the hook has settled.
-  it('answers a value that cannot be written with the error handlers once a hook is asynchronous', async () => {
+  // The call has returned by the time a hook runs, so the handler cannot catch the failure.
+  it.each([
+    ['a synchronous', () => undefined],
+    ['an asynchronous', async () => undefined],
+  ])('answers a value that cannot be written with the error handlers after %s hook', async (_name, hook) => {
     let caught = false
     const res = await answerOf(
       new Router('/r')
         .get('/')
-        .onBeforeSerialization(async () => undefined)
+        .onBeforeSerialization(hook)
         .handler(ctx => {
           try {
             return ctx.body({ n: 1n })

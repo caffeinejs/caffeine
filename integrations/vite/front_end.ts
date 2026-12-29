@@ -28,7 +28,7 @@ declare module '@caffeinejs/http' {
  * The front end `vite()` serves, for the page a handler renders: call it on each request. `S`, the type of the module
  * `caffeine({ server })` names, is not checked.
  *
- * @throws ErrConfiguration when `vite()` is not installed on the server.
+ * @throws ErrConfiguration when `vite()` is not installed on the server, or the request was refused before it ran.
  */
 export async function frontEnd<S = unknown>(
   ctx: IContext<object, object, object, object, object, unknown>,
@@ -36,8 +36,9 @@ export async function frontEnd<S = unknown>(
   const load = ctx.vars[kFrontEnd]
   if (load === undefined) {
     throw configurationError(
-      `Cannot load the front end for "${ctx.req.method} ${ctx.req.path}": vite() is not installed on the server`,
+      `Cannot load the front end for "${ctx.req.method} ${ctx.req.path}": vite() has not seen this request`,
       'Add .use(vite()) from @caffeinejs/vite to the application',
+      'Add it before the plugins and hooks that may refuse a request',
     )
   }
 

@@ -46,9 +46,6 @@ export interface SendHooks {
   handedOver?(): void
 }
 
-/** What {@link ServerPlatform.readBody} calls once: with the whole body, or with why it could not be read. */
-export type BodyDone = (...result: [err: Error, bytes: undefined] | [err: undefined, bytes: Uint8Array]) => void
-
 /**
  * How the engine reads one request of a runtime and answers it. `N` is what the runtime hands per request, `P` is
  * `ctx.platform`, `R` is what its entry returns.
@@ -84,12 +81,12 @@ export interface ServerPlatform<N, P extends ContextPlatform, R> {
   /** Whether something other than the route started reading the body, or set it to be decoded as text. */
   bodyConsumed(native: N): boolean
   /**
-   * Reads the whole body and calls `done` once, after returning and in the async context of the call. Fail with
-   * `ErrHTTPContentTooLarge` past `limit` and `ErrHTTPBadRequest` for a body cut short.
+   * Reads the whole body. Reject with `ErrHTTPContentTooLarge` past `limit` and `ErrHTTPBadRequest` for a body cut
+   * short.
    *
    * @param declared - The `Content-Length` the request declares, `NaN` when it is not a number.
    */
-  readBody(native: N, limit: ByteSize, declared: number | undefined, done: BodyDone): void
+  readBody(native: N, limit: ByteSize, declared: number | undefined): Promise<Uint8Array>
   /**
    * Holds what is left of the request's body to `limit` once the answer has gone. Leave it out on a platform that does
    * not read that rest.

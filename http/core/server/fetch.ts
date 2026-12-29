@@ -63,12 +63,7 @@ export const fetchPlatform: ServerPlatform<Request, FetchContextPlatform, Respon
   hasBody: request => request.body !== null && request.headers.get('content-length') !== '0',
   bodyConsumed,
   // A client that leaves lets go of its body: the read does not wait on what it would have sent.
-  readBody: (request, limit, _declared, done) => {
-    readLimited(request.body, limit, request.signal).then(
-      bytes => done(undefined, bytes),
-      (err: unknown) => done(asError(err), undefined),
-    )
-  },
+  readBody: (request, limit) => readLimited(request.body, limit, request.signal),
   watch: (request, onLeave) => whenAborted(request.signal, onLeave),
   remoteAddress: () => undefined,
   context: (_request, extra) => ({ name: 'fetch', runtime: (extra as readonly unknown[] | undefined) ?? [] }),

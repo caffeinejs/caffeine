@@ -216,13 +216,17 @@ describe('reading the body', () => {
     expect(res.status).toBe(400)
   })
 
-  it('never reads the body of a GET', async () => {
-    const served = await serve(new Router('/b').get('/').handler(ctx => ({ body: ctx.req.body() ?? null })))
+  it.each([
+    ['of its own', 'GET'],
+    ['that takes a POST too', ['GET', 'POST']],
+  ])('never reads the body of a GET on a route %s', async (_name, methods) => {
+    const served = await serve(new Router('/b').route(methods, '/').handler(ctx => ({ body: ctx.req.body() ?? null })))
 
     const res = await served.fetch(
       new Request('http://localhost/b', { headers: { 'content-type': 'application/json' } }),
     )
 
+    expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ body: null })
   })
 })

@@ -7,7 +7,6 @@ import {
 } from '@caffeinejs/http'
 import {
   addressOf,
-  type BodyDone,
   configurationError,
   fetchPlatform,
   FetchServer,
@@ -96,12 +95,12 @@ export class BunHostedServer implements HostedServer<BunServer | undefined, BunL
       ...fetchPlatform,
       requestLifetime: 'local',
       headers,
-      readBody: (request, limit, declared, done) =>
-        readBody(request, limit, declared, (...result) => {
-          if (result[0] instanceof ErrHTTPContentTooLarge) {
+      readBody: (request, limit, declared) =>
+        readBody(request, limit, declared).catch((err: unknown) => {
+          if (err instanceof ErrHTTPContentTooLarge) {
             refused.add(request)
           }
-          done(...result)
+          throw err
         }),
       refuseBody: request => {
         refused.add(request)
@@ -182,16 +181,14 @@ export class BunHostedServer implements HostedServer<BunServer | undefined, BunL
 
 // A body that declares its length is read whole: the engine has refused one declared over the limit, and Bun reads
 // exactly the declared length. A chunked one is counted as it streams, cut at the limit.
-function readBody(request: Request, limit: ByteSize, declared: number | undefined, done: BodyDone): void {
+function readBody(request: Request, limit: ByteSize, declared: number | undefined): Promise<Uint8Array> {
   if (request.headers.get('content-length') === null) {
-    fetchPlatform.readBody(request, limit, declared, done)
-    return
+    return fetchPlatform.readBody(request, limit, declared)
   }
 
-  request.bytes().then(
-    bytes => done(undefined, bytes),
-    () => done(new ErrHTTPBadRequest('The request body was cut short'), undefined),
-  )
+  return request.bytes().catch(() => {
+    throw new ErrHTTPBadRequest('The request body was cut short')
+  })
 }
 
 // Every header by lower-case name, as `fetchPlatform.headers` reads them: a repeated Set-Cookie keeps its last value.

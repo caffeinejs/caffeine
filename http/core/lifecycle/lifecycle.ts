@@ -23,10 +23,10 @@ export type RequestHook<V = Record<never, never>, C = Record<never, never>> = (
 ) => void | Promise<void>
 
 /**
- * Runs the rest of a request in a callback, such as that of `AsyncLocalStorage.run`: calls `next` once, before it returns,
- * and returns what `next` returned.
+ * Runs the rest of a request, such as inside `AsyncLocalStorage.run`: call `next` once and return its promise, which
+ * settles once the request is over and never rejects.
  */
-export type RequestWrapper = <T>(next: () => T) => T
+export type RequestWrapper = (next: () => Promise<void>) => Promise<void>
 
 /**
  * Runs once the request is routed, ahead of every guard: what it answers goes to a caller no guard has checked. It may
@@ -93,10 +93,15 @@ export interface RequestHooks<V = Record<never, never>, C = Record<never, never>
 /** The server lifecycle, handed the context of the plugin or application that added the hook. */
 export interface ServerHooks<C = unknown> {
   /**
-   * Runs for every request the plugin covers, as soon as its context exists and before the request scope opens. It must
-   * be synchronous and must not answer; inject nothing request-scoped, and use `ctx`.
+   * Runs for every request the plugin covers, as soon as its context exists, and returns what the whole request runs
+   * inside.
+   *
+   * @example
+   * ```ts
+   * server.wrap(ctx => next => tenancy.run(ctx.req.header('x-tenant'), next))
+   * ```
    */
-  onContext: (ctx: IContext<Record<never, never>, C>, kit: HTTPSetupContext<C>) => void
+  wrap: (ctx: IContext<Record<never, never>, C>, kit: HTTPSetupContext<C>) => RequestWrapper
   /**
    * Runs once for each route, before the server reads it: it may write the route's fields and add hooks to it. It must
    * be synchronous.
@@ -164,11 +169,8 @@ export interface RequestHookMethods<V = Record<never, never>, C = Record<never, 
 
 /** One method per server hook point. */
 export interface ServerHookMethods<C = unknown> {
-  /**
-   * Adds a hook that runs for every request to the scope's routes as soon as its context exists. It is synchronous:
-   * see {@link ServerHooks.onContext}.
-   */
-  onContext(fn: ServerHooks<C>['onContext']): this
+  /** Adds what every request to the scope's routes runs inside: see {@link ServerHooks.wrap}. */
+  wrap(fn: ServerHooks<C>['wrap']): this
   /** Adds a hook that runs once for each route, before it serves. It is synchronous: see {@link ServerHooks}. */
   onRoute(fn: ServerHooks<C>['onRoute']): this
   /** Adds a hook that runs once the server is built, before it serves a request. */
@@ -245,8 +247,8 @@ export abstract class HookAdder<C = unknown>
   extends RequestHookAdder<Record<never, never>, C>
   implements ServerHookMethods<C>, BodyParserMethods
 {
-  onContext(fn: ServerHooks<C>['onContext']): this {
-    this[kAddHook]('onContext', fn)
+  wrap(fn: ServerHooks<C>['wrap']): this {
+    this[kAddHook]('wrap', fn)
     return this
   }
 
@@ -355,12 +357,6 @@ export type HookEntry<X> = (ctx: X) => void | PromiseLike<void>
 /** One entry of `onRequest`: as a {@link HookEntry}, or answers with what the rest of the request runs in. */
 export type RequestEntry<X> = (ctx: X) => void | RequestWrapper | PromiseLike<void | RequestWrapper>
 
-/** What an entry of `onRequest` returned to run the rest in, and the entry to go on with inside it. */
-export interface Wrapping {
-  readonly wrap: RequestWrapper
-  readonly next: number
-}
-
 /** One entry of `onSend`: `undefined` keeps the payload. */
 export type SendEntry<X> = (ctx: X, payload: SendPayload) => SendPayload | void | PromiseLike<SendPayload | void>
 
@@ -369,172 +365,6 @@ export type ValueEntry<X> = (ctx: X, value: unknown) => unknown
 
 /** One entry of `onError`. */
 export type ErrorEntry<X> = (ctx: X, err: Error) => void | PromiseLike<void>
-
-/** What a runner stops at: a request already answered, or whose first pass is over. */
-export interface Answerable {
-  readonly sent: boolean
-  /** Whether its first pass is over, as when its timeout fired or a forced close cut it. */
-  readonly expired?: boolean
-}
-
-/** Runs `entries` in order until the request is answered or its first pass is over, waiting for each thenable. */
-export function runHooks<X extends Answerable>(entries: readonly HookEntry<X>[], ctx: X): void | Promise<void> {
-  return runFrom(entries, ctx, 0)
-}
-
-function runFrom<X extends Answerable>(entries: readonly HookEntry<X>[], ctx: X, from: number): void | Promise<void> {
-  for (let i = from; i < entries.length; i++) {
-    if (ctx.sent || ctx.expired === true) {
-      return
-    }
-
-    const result = entries[i](ctx)
-
-    if (isThenable(result)) {
-      return Promise.resolve(result).then(() => runFrom(entries, ctx, i + 1))
-    }
-  }
-}
-
-/** As {@link runHooks} from the entry at `from`, but stops at one that returns a {@link RequestWrapper}. */
-export function runRequestHooks<X extends Answerable>(
-  entries: readonly RequestEntry<X>[],
-  ctx: X,
-  from: number,
-): void | Wrapping | Promise<void | Wrapping> {
-  for (let i = from; i < entries.length; i++) {
-    if (ctx.sent || ctx.expired === true) {
-      return
-    }
-
-    const result = entries[i](ctx)
-
-    if (isThenable(result)) {
-      return Promise.resolve(result).then(wrap =>
-        typeof wrap === 'function' ? { wrap, next: i + 1 } : runRequestHooks(entries, ctx, i + 1),
-      )
-    }
-    if (typeof result === 'function') {
-      return { wrap: result, next: i + 1 }
-    }
-  }
-}
-
-/**
- * Hands `payload` through `entries` in order, and cancels the stream an entry returned when a later one fails.
- *
- * @param after - Called once each entry has settled without failing, with whether it replaced the payload.
- */
-export function runSendHooks<X>(
-  entries: readonly SendEntry<X>[],
-  ctx: X,
-  payload: SendPayload,
-  after?: (ctx: X, replaced: boolean) => void,
-): SendPayload | Promise<SendPayload> {
-  return sendFrom(entries, ctx, payload, 0, payload, after)
-}
-
-function sendFrom<X>(
-  entries: readonly SendEntry<X>[],
-  ctx: X,
-  payload: SendPayload,
-  from: number,
-  origin: SendPayload,
-  after: ((ctx: X, replaced: boolean) => void) | undefined,
-): SendPayload | Promise<SendPayload> {
-  let current = payload
-
-  for (let i = from; i < entries.length; i++) {
-    let result: ReturnType<SendEntry<X>>
-    try {
-      result = entries[i](ctx, current)
-    } catch (err) {
-      abandon(current, origin, err)
-      throw err
-    }
-
-    if (isThenable(result)) {
-      const before = current
-      return Promise.resolve(result).then(
-        next => {
-          const kept = next === undefined ? before : next
-          after?.(ctx, kept !== before)
-          return sendFrom(entries, ctx, kept, i + 1, origin, after)
-        },
-        (err: unknown) => {
-          abandon(before, origin, err)
-          throw err
-        },
-      )
-    }
-
-    const kept = result === undefined ? current : result
-    after?.(ctx, kept !== current)
-    current = kept
-  }
-
-  return current
-}
-
-// A stream an entry returned in place of the caller's payload, which nothing will read now.
-function abandon(current: SendPayload, origin: SendPayload, reason: unknown): void {
-  if (current !== origin && current instanceof ReadableStream) {
-    current.cancel(reason).catch(() => undefined)
-  }
-}
-
-/**
- * Runs every `onError` entry in order, whether or not the request is answered, and hands what one throws to `failed`.
- */
-export function runErrorHooks<X>(
-  entries: readonly ErrorEntry<X>[],
-  ctx: X,
-  err: Error,
-  failed: (err: Error) => void,
-): void | Promise<void> {
-  return runEach(entries as readonly ((ctx: X, arg: unknown) => void | PromiseLike<void>)[], ctx, err, failed)
-}
-
-/** Runs every entry in order, whether or not the request is answered, and hands what one throws to `failed`. */
-export function runAll<X>(
-  entries: readonly HookEntry<X>[],
-  ctx: X,
-  failed: (err: Error) => void,
-): void | Promise<void> {
-  return runEach(entries, ctx, undefined, failed)
-}
-
-// The runners that never stop at an answered request, nor at a failure.
-function runEach<X>(
-  entries: readonly ((ctx: X, arg: unknown) => void | PromiseLike<void>)[],
-  ctx: X,
-  arg: unknown,
-  failed: (err: Error) => void,
-  from = 0,
-): void | Promise<void> {
-  for (let i = from; i < entries.length; i++) {
-    let result: void | PromiseLike<void>
-    let pending: boolean
-
-    try {
-      result = entries[i](ctx, arg)
-      pending = isThenable(result)
-    } catch (failure) {
-      failed(asError(failure))
-      continue
-    }
-
-    if (pending) {
-      return Promise.resolve(result).then(
-        () => runEach(entries, ctx, arg, failed, i + 1),
-        (failure: unknown) => {
-          failed(asError(failure))
-          return runEach(entries, ctx, arg, failed, i + 1)
-        },
-      )
-    }
-  }
-}
 
 /** A callback-style hook as an entry, settled synchronously when `done` is called before the hook returns. */
 export function callbackEntry<X>(hook: (ctx: X, done: (err?: Error) => void) => void): HookEntry<X> {
@@ -579,7 +409,7 @@ export function andThen<T, U>(value: T | PromiseLike<T>, next: (value: T) => U |
   return isThenable(value) ? Promise.resolve(value).then(next) : next(value)
 }
 
-/** Whether `value` is a promise or another thenable, which the sync-first runners wait on. */
+/** Whether `value` is a promise or another thenable. */
 export function isThenable<T>(value: T | PromiseLike<T>): value is PromiseLike<T> {
   return typeof (value as PromiseLike<T> | null | undefined)?.then === 'function'
 }
