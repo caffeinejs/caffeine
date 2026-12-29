@@ -28,7 +28,10 @@ interface Lane {
   readonly signal: AbortSignal
 }
 
-/** The group generation the library stamps on a record (`metadata.consumer.generationId`); 0 when absent. */
+/**
+ * The group generation the library stamps on a record (`metadata.consumer.generationId`), the member epoch with the
+ * `consumer` protocol; 0 when absent.
+ */
 function generationOf(message: KafkaMessage): number {
   const consumer = (message.metadata as { consumer?: { generationId?: unknown } } | undefined)?.consumer
   return typeof consumer?.generationId === 'number' ? consumer.generationId : 0

@@ -12,6 +12,7 @@ import {
   type GroupPartitionsAssignerTopicsSelector,
   type GroupProtocolsMetadataCallback,
   type GroupProtocolSubscription,
+  type GroupProtocolValue,
   idProperty,
   type Message,
   type MessageToProduce,
@@ -207,8 +208,9 @@ export interface KafkaConsumerConfig {
   /** How long the group waits for a heartbeat before it drops the consumer. Default 60 seconds. */
   sessionTimeout?: Duration
   /**
-   * How long the group waits for every member to rejoin during a rebalance. Default 102 seconds, or `sessionTimeout`
-   * with `waitForPendingCommitsOnRebalance`.
+   * How long the group waits for every member to rejoin during a rebalance. With the `consumer` protocol, how long a
+   * consumer has to give up the partitions it lost. Default 102 seconds, or `sessionTimeout` with
+   * `waitForPendingCommitsOnRebalance`.
    */
   rebalanceTimeout?: Duration
   /** How often the consumer sends a heartbeat; shorter than both timeouts. Default 3 seconds. */
@@ -266,10 +268,16 @@ export interface KafkaConsumerConfig {
    * Has a rebalance wait until the records already read are committed, so that the next owner of a partition does not
    * handle them again. Default `false`. The consumers of retry topics never wait, and neither does one with autocommit.
    *
-   * A consumer waits for at most `rebalanceTimeout` less two `heartbeatInterval`s, and the rest of the group waits for
-   * it, an application that is starting included. Left unset, `rebalanceTimeout` is then `sessionTimeout`. Set well
-   * above it, a listener call longer than `sessionTimeout` has the group drop the consumer, and its record is handled
-   * again. With `cooperative-sticky` it waits for the partitions it gives up only, for up to `rebalanceTimeout`.
+   * Left unset, `rebalanceTimeout` is then `sessionTimeout`.
+   *
+   * With the `classic` protocol, a consumer waits for at most `rebalanceTimeout` less two `heartbeatInterval`s, and the
+   * rest of the group waits for it, an application that is starting included. With `rebalanceTimeout` well above
+   * `sessionTimeout`, a listener call longer than `sessionTimeout` has the group drop the consumer, and its record is
+   * handled again. With `cooperative-sticky` it waits for the partitions it gives up only, for up to
+   * `rebalanceTimeout`.
+   *
+   * With the `consumer` protocol it waits for the partitions it gives up only, for up to `rebalanceTimeout`. A wait that
+   * runs out has the broker remove the consumer, which is then closed and reopened.
    *
    * A record not committed in time makes every rebalance wait that long: one a `manual` listener never acks, with none
    * acked after it, one in a long retry backoff, one of a paused group. A smaller `highWaterMark` and `maxBuffered`
@@ -285,20 +293,42 @@ export interface KafkaConsumerConfig {
   heartbeatStallTimeout?: Duration
   /**
    * How long closing a consumer waits for its request to leave the group. Unset: as long as the request takes. At 0 it
-   * sends none, and the group keeps the member until its session expires. No effect with `groupInstanceId`.
+   * sends none, and the group keeps the member until its session expires. With the `classic` protocol, no effect with
+   * `groupInstanceId`.
    */
   leaveGroupTimeout?: Duration
   /**
-   * Makes the consumer a static member of its group. One that comes back before `sessionTimeout`, with the group stable
-   * and its assignor unchanged, gets its partitions back without a rebalance.
+   * Who assigns the partitions of the group. `classic` (default): its members do, with `protocols`. `consumer`: the
+   * broker does (KIP-848, Kafka 4.0 or later), and a rebalance stops only the partitions that change owner.
+   *
+   * With `consumer` the broker sets the session timeout and the heartbeat interval
+   * (`group.consumer.session.timeout.ms`, `group.consumer.heartbeat.interval.ms`). `sessionTimeout` and
+   * `heartbeatInterval` do not reach it, though start-up still checks them against each other and `rebalanceTimeout`.
+   * Unused too are `protocols`, `groupLostRejoinDelay`, `partitionAssigner`, `partitionAssignerTopicsSelector`,
+   * `protocolsMetadata` and `assignmentUserData`. A consumer the broker removed from the group is closed and reopened
+   * after a backoff.
+   *
+   * With `consumer` and a `groupInstanceId`, a process that died without leaving the group keeps its id until its
+   * session expires: until then, start-up under the same id fails.
+   */
+  groupProtocol?: GroupProtocolValue
+  /**
+   * The broker's assignor for the group with `groupProtocol: 'consumer'`, such as `uniform` or `range`. Unset: the
+   * broker's default. One the broker does not have fails start-up. Unused with `classic`.
+   */
+  groupRemoteAssignor?: string
+  /**
+   * Makes the consumer a static member of its group. One that comes back before its session expires, with the group
+   * stable and its assignor unchanged, gets its partitions back without a rebalance.
    *
    * The id must differ between the running processes of a group and stay the same when one restarts, such as the name
-   * of a StatefulSet pod. Two processes with one id take the membership from each other. Listeners that share a group
-   * each set their own on `@KafkaListener`, or start fails with `ErrKafkaInvalidOption`. Two named instances that share
-   * a group on one cluster need different ids too, which is not checked. The consumers of retry topics use the
-   * listener's id, in their own groups.
+   * of a StatefulSet pod. Two processes with one id take the membership from each other with the `classic` protocol;
+   * with `consumer`, the second one fails to start. Listeners that share a group each set their own on
+   * `@KafkaListener`, or start fails with `ErrKafkaInvalidOption`. Two named instances that share a group on one
+   * cluster need different ids too, which is not checked. The consumers of retry topics use the listener's id, in their
+   * own groups.
    *
-   * A stopped consumer keeps its partitions until `sessionTimeout`, and nobody reads them meanwhile. Give a listener
+   * A stopped consumer keeps its partitions until its session expires, and nobody reads them meanwhile. Give a listener
    * whose topics change a new id: under the old one it keeps its old partitions, and may read nothing until the group
    * rebalances.
    */
@@ -311,7 +341,8 @@ export interface KafkaConsumerConfig {
   protocols?: readonly GroupProtocolSubscription[]
   /**
    * Unset or 0, a consumer that lost its membership is closed and reopened after a backoff. Above 0, it stays open and
-   * joins again after this wait, and after each try that fails.
+   * joins again after this wait, and after each try that fails. Unused with the `consumer` protocol, which always
+   * reopens.
    *
    * Until it has joined, the status is `failed`, and only the loss is reported, not the tries that fail. Its listener
    * may be handed records another consumer now owns. Its commits wait or are dropped, so records may be handled again,
@@ -647,10 +678,10 @@ export interface ConsumerClient {
   close(force?: boolean): Promise<void>
   /**
    * Subscribes to a library event of the consumer or of the streams it opens, to `consumer:heartbeat:end`, a heartbeat
-   * the group accepted, to `lost`, a group membership the client gave up on, whose payload is `{ groupID, error }`, or to
-   * `assignments`, the partitions the consumer holds as a rebalance is reported, whose `detail` is
-   * `{ generationId, assignments }`. A stream event reaches only a listener subscribed before `consume()`. Optional —
-   * fakes may omit it.
+   * the group accepted, to `lost`, a group membership the client gave up on or a member the broker refuses, whose
+   * payload is `{ groupID, error }`, or to `assignments`, the partitions the consumer holds as a rebalance is reported,
+   * or, with the `consumer` protocol, each time they change, whose `detail` is `{ generationId, assignments }`. A
+   * stream event reaches only a listener subscribed before `consume()`. Optional — fakes may omit it.
    */
   on?(
     event: KafkaConsumerEvent | 'consumer:heartbeat:end' | 'lost' | 'assignments',

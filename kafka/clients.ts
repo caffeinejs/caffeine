@@ -87,6 +87,7 @@ export function headerValueDeserializer(data?: Buffer): Buffer | undefined {
 }
 
 const TOPIC_ALREADY_EXISTS = 36
+const LOST_MEMBER_ERRORS = ['UNKNOWN_MEMBER_ID', 'FENCED_INSTANCE_ID'] as const
 
 const ISOLATION_LEVELS = {
   read_committed: FetchIsolationLevels.READ_COMMITTED,
@@ -248,6 +249,8 @@ export function consumerOptions(
       keepPositionsOnRebalance: consumer.keepPositionsOnRebalance,
       waitForPendingCommitsOnRebalance: consumer.waitForPendingCommitsOnRebalance,
       isolationLevel: consumer.isolationLevel === undefined ? undefined : ISOLATION_LEVELS[consumer.isolationLevel],
+      groupProtocol: consumer.groupProtocol,
+      groupRemoteAssignor: consumer.groupRemoteAssignor,
       groupInstanceId: consumer.groupInstanceId,
       protocols: consumer.protocols === undefined ? undefined : [...consumer.protocols],
       partitionAssigner: consumer.partitionAssigner,
@@ -321,7 +324,8 @@ export const defaultKafkaClients: KafkaClients = {
     // failure from it. So the group is assigned nothing, and this consumer fails with what was thrown.
     let refused: { readonly error: unknown } | undefined
     let opened: { destroy(error: unknown): void } | undefined
-    const { partitionAssigner } = config.consumer
+    const { partitionAssigner, groupProtocol } = config.consumer
+    const brokerAssigned = groupProtocol === 'consumer'
     const guarded: typeof partitionAssigner =
       partitionAssigner === undefined
         ? undefined
@@ -403,9 +407,37 @@ export const defaultKafkaClients: KafkaClients = {
           // heartbeat started the rejoin. An `error` nobody listens for is thrown.
           consumer.on('consumer:group:lost', ({ error }) => listener({ groupID, error }))
           consumer.on('error', error => listener({ groupID, error }))
+          if (brokerAssigned) {
+            // The broker removed the member, or another one took its instance id. The library repeats the refused
+            // heartbeat.
+            consumer.on('consumer:heartbeat:error', ({ error }) => {
+              if (LOST_MEMBER_ERRORS.some(id => findErrorBy(error, 'apiId', id) !== null)) {
+                listener({ groupID, error })
+              }
+            })
+          }
           return
         }
         if (event === 'assignments') {
+          if (brokerAssigned) {
+            // No event says that the assignments changed. The library starts a heartbeat once it installed them, and
+            // the stream has its offsets before it reads a partition it gained, which that heartbeat may come after.
+            let reported: Consumer['assignments'] = null
+            const report = (): void => {
+              const { assignments, memberEpoch } = consumer
+              // The library stamps its records with it, and leaves it 0 here. A partition that left comes back at a
+              // higher epoch.
+              consumer.generationId = memberEpoch
+              if (assignments === reported) {
+                return
+              }
+              reported = assignments
+              listener({ groupID, detail: { generationId: memberEpoch, assignments } })
+            }
+            consumer.on('consumer:heartbeat:start', report)
+            streamListeners.push(['offsets', report])
+            return
+          }
           consumer.on('consumer:group:rebalance', () => {
             const { generationId, assignments } = consumer
             listener({ groupID, detail: { generationId, assignments } })

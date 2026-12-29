@@ -104,6 +104,51 @@ describe('consumer lifecycle events + status', () => {
     expect(engine.status()).toBe('stopped')
   })
 
+  it('ends a rebalance of the consumer protocol at the new assignment, which no join follows', async () => {
+    const broker = new FakeBroker()
+    const { app, engine } = await boot(broker, { configure: k => k.consumer({ groupProtocol: 'consumer' }) })
+
+    broker.fireEvent('consumer:group:rebalance', 'lc-group')
+    expect(engine.status()).toBe('rebalancing')
+
+    broker.fireEvent('assignments', 'lc-group', {
+      generationId: 1,
+      assignments: [{ topic: 'lc-topic', partitions: [0] }],
+    })
+
+    expect(engine.status()).toBe('running')
+    await app.close()
+  })
+
+  it('ends a rebalance of the consumer protocol that leaves it no partition, which no join follows either', async () => {
+    const broker = new FakeBroker()
+    const { app, engine } = await boot(broker, { configure: k => k.consumer({ groupProtocol: 'consumer' }) })
+
+    broker.fireEvent('consumer:group:rebalance', 'lc-group')
+    broker.fireEvent('assignments', 'lc-group', { generationId: 1, assignments: [] })
+
+    expect(engine.status()).toBe('running')
+    await app.close()
+  })
+
+  it('keeps reporting a classic rebalance until the join, whatever was assigned meanwhile', async () => {
+    const broker = new FakeBroker()
+    const { app, engine } = await boot(broker)
+
+    broker.fireEvent('consumer:group:rebalance', 'lc-group')
+    broker.fireEvent('assignments', 'lc-group', {
+      generationId: 1,
+      assignments: [{ topic: 'lc-topic', partitions: [0] }],
+    })
+
+    expect(engine.status()).toBe('rebalancing')
+
+    broker.fireEvent('consumer:group:join', 'lc-group')
+
+    expect(engine.status()).toBe('running')
+    await app.close()
+  })
+
   it.each([
     'consumer:heartbeat:stalled',
     'consumer:rejoin',
@@ -267,6 +312,36 @@ describe('consumer lifecycle events + status', () => {
     await app.close()
   })
 
+  it('reopens a consumer the broker removed, though groupLostRejoinDelay is set', async () => {
+    lcHandled = deferred()
+    const broker = new FakeBroker()
+    const { app, engine } = await boot(broker, {
+      configure: k => k.consumer({ groupProtocol: 'consumer', groupLostRejoinDelay: 5 * Second }),
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const observed = errorsOf(engine)
+    const lost = new ErrBoom('group lost')
+
+    broker.loseGroup('lc-group', lost)
+
+    expect(observed.errors).toHaveLength(1)
+    expect(observed.errors[0].error).toBe(lost)
+    expect(engine.status()).toBe('failed')
+    await flush()
+    expect(broker.closed).toEqual(['lc-group'])
+
+    await vi.advanceTimersByTimeAsync(1000)
+    await broker.consumesOf('lc-group', 2)
+    await flush()
+
+    broker.produce({ topic: 'lc-topic', value: 1 })
+    await lcHandled.promise
+    expect(engine.status()).toBe('running')
+
+    vi.useRealTimers()
+    await app.close()
+  })
+
   it('reports a lost membership once when it is reported twice', async () => {
     const broker = new FakeBroker()
     const { app, engine } = await boot(broker)
@@ -279,6 +354,41 @@ describe('consumer lifecycle events + status', () => {
 
     expect(observed.errors).toHaveLength(1)
     expect(observed.errors[0].error).toBe(lost)
+
+    vi.useRealTimers()
+    await app.close()
+  })
+
+  it('reports no removal by the broker while the container stops', async () => {
+    const closing = deferred<void>()
+    const broker = new FakeBroker({ closeGate: closing.promise })
+    const { app, engine } = await boot(broker, { configure: k => k.consumer({ groupProtocol: 'consumer' }) })
+    const observed = errorsOf(engine)
+
+    const stopping = engine.stop()
+    broker.loseGroup('lc-group', new ErrBoom('removed'))
+
+    expect(observed.errors).toEqual([])
+    expect(engine.status()).toBe('stopped')
+
+    closing.resolve()
+    await stopping
+    await app.close()
+  })
+
+  it('stays failed when a consumer the broker removed is assigned partitions before it is reopened', async () => {
+    const broker = new FakeBroker()
+    const { app, engine } = await boot(broker, { configure: k => k.consumer({ groupProtocol: 'consumer' }) })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    broker.loseGroup('lc-group', new ErrBoom('removed'))
+    broker.fireEvent('consumer:group:join', 'lc-group')
+    broker.fireEvent('assignments', 'lc-group', {
+      generationId: 9,
+      assignments: [{ topic: 'lc-topic', partitions: [0] }],
+    })
+
+    expect(engine.status()).toBe('failed')
 
     vi.useRealTimers()
     await app.close()
@@ -1015,7 +1125,7 @@ describe('disconnect grace', () => {
 
   // Boots a consumer whose first stream failed and was reopened, with the listeners the first consumer registered:
   // closing a consumer clears them in the fake broker. `first(event)` is the last of them for `event`.
-  async function bootReplaced(log: RecordingLogger) {
+  async function bootReplaced(log: RecordingLogger, configure?: BootOptions['configure']) {
     const broker = new FakeBroker()
     const base = broker.clients()
     const kept: Array<Array<[string, (payload: KafkaConsumerEventPayload) => void]>> = []
@@ -1034,7 +1144,7 @@ describe('disconnect grace', () => {
         }
       },
     }
-    const { app, engine } = await boot(broker, { log, clients })
+    const { app, engine } = await boot(broker, { log, clients, configure })
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const observed = errorsOf(engine)
 
@@ -1093,6 +1203,19 @@ describe('disconnect grace', () => {
     expect(observed.errors).toEqual([])
     expect(engine.status()).toBe('running')
     expect(consumeCount(broker)).toBe(2)
+
+    vi.useRealTimers()
+    await app.close()
+  })
+
+  it('takes no end of a rebalance from a consumer the supervisor already replaced', async () => {
+    const log = new RecordingLogger()
+    const { app, engine, broker, first } = await bootReplaced(log, k => k.consumer({ groupProtocol: 'consumer' }))
+    broker.fireEvent('consumer:group:rebalance', 'lc-group')
+
+    first('assignments')({ groupID: 'lc-group', detail: { generationId: 1, assignments: [] } })
+
+    expect(engine.status()).toBe('rebalancing')
 
     vi.useRealTimers()
     await app.close()
