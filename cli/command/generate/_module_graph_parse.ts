@@ -18,38 +18,21 @@ const REGISTERING_DECORATORS = new Map<string, Set<string>>([
 
 const REGISTERING_NAMES = new Set([...REGISTERING_DECORATORS.values()].flatMap(names => [...names]))
 
-/**
- * Top-level decorated classes of a module, split by what the generator can do with them.
- *
- * Only `exported` names can be referenced from a generated module. `unexported` and `foreign` exist so
- * the caller can report what it had to drop.
- */
+/** The decorated classes of a module: `exported` ones to provide, `unexported` and `foreign` ones to warn about. */
 export interface DecoratedClasses {
   exported: string[]
   unexported: string[]
   foreign: Array<{ name: string; decorator: string }>
 }
 
-/** Where a local identifier came from. `imported` is empty for a namespace binding. */
+/** Where a local identifier came from; `imported` is empty for a namespace binding. */
 export interface ImportBinding {
   imported: string
   spec: string
   namespace: boolean
 }
 
-/**
- * Finds the top-level classes a generated module should provide.
- *
- * A class qualifies when one of its decorators both carries a name in {@link REGISTERING_DECORATORS} and
- * resolves to an import from the package that exports it. The name alone is not enough: an application's
- * own `@Controller`, or one re-exported through a local barrel, is reported in `foreign` instead, because
- * the generator cannot tell whether it registers anything. A decorator from any other package —
- * TypeORM's `@Entity`, fetchy's `@API` — is ignored silently, which is the common case.
- *
- * Both decorator placements are recognised: `@Dec export class C` and `export @Dec class C`. Decorators on
- * class members are ignored — only the class itself can be provided. A decorated `export default class`
- * counts as unexported: it has no named binding to import.
- */
+/** Finds the top-level classes of a module whose decorators register them in the container. */
 export function parseDecoratedClasses(text: string): DecoratedClasses {
   const exported: string[] = []
   const unexported: string[] = []
@@ -132,6 +115,7 @@ export function parseDecoratedClasses(text: string): DecoratedClasses {
       }
       const name = text.slice(nameStart, index)
       if (pending.some(decorator => isRegistering(decorator, imports))) {
+        // A default export has no named binding to import, so it counts as unexported.
         if (isExport && !isDefault && name) {
           exported.push(name)
         } else {
@@ -165,17 +149,12 @@ export function parseDecoratedClasses(text: string): DecoratedClasses {
   return { exported, unexported, foreign }
 }
 
-/**
- * Maps every local identifier an `import` statement binds to the export it came from.
- *
- * `{ A }`, `{ A as B }` and `* as ns` are bound; type-only imports and a default binding are not, since
- * neither can name a decorator this generator recognises. The whole source is scanned rather than matched
- * with {@link FROM_SRC}, whose clause is capped at 400 characters — a longer one would leave every
- * decorator in the file unresolved.
- */
+/** Maps each identifier that a named or namespace import of `text` binds to the export it came from. */
 export function parseImportBindings(text: string): Map<string, ImportBinding> {
   const bindings = new Map<string, ImportBinding>()
 
+  // Scanned rather than matched with FROM_SRC, whose clause is capped at 400 characters: a longer one would leave every
+  // decorator in the file unresolved.
   let index = 0
   while (index < text.length) {
     const char = text[index]
@@ -209,13 +188,7 @@ export function parseImportBindings(text: string): Map<string, ImportBinding> {
   return bindings
 }
 
-/**
- * Import specifiers `text` treats as local sources.
- *
- * `isLocal` decides whether a specifier is worth resolving to a file — by default a relative
- * specifier (`./`, `../`). Pass a predicate that also matches tsconfig `paths` aliases to have
- * those tracked too; a bare package specifier (`@caffeinejs/di`) is still excluded either way.
- */
+/** The specifiers `text` imports or re-exports from that `isLocal` accepts, relative ones by default. */
 export function parseRelativeImports(
   text: string,
   isLocal: (spec: string) => boolean = spec => spec.startsWith('.'),

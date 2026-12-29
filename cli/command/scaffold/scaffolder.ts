@@ -5,9 +5,9 @@ export interface ScaffoldContext {
   templateDir: string
   outDir: string
   projectName: string
-  /** When false, skip AGENTS.md, CLAUDE.md, and `.agents/skills/`. Defaults to true. */
+  /** Whether to write AGENTS.md, CLAUDE.md and `.agents/skills/`, `true` by default. */
   agentsMd?: boolean
-  /** Agent pack root. When omitted, the scaffolder discovers the pack automatically. */
+  /** The agent pack directory, searched for when omitted. */
   aiDir?: string
 }
 
@@ -51,7 +51,7 @@ async function copyTree(srcDir: string, destDir: string): Promise<void> {
   }
 }
 
-/** Walks from `start` toward the filesystem root until `ai/templates` exists. */
+/** Finds the nearest `ai` directory that holds `templates`, from `start` upward. */
 export async function findAiDir(start: string): Promise<string | undefined> {
   let dir = start
   for (;;) {

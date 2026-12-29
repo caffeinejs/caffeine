@@ -7,21 +7,19 @@ import { join } from 'node:path'
 
 import { install } from './binary.testkit.js'
 
-/**
- * A binary that prints `ready`, runs `trap` on the signals it names, and otherwise ends by itself with `finished`
- * after about `seconds`, so that a launcher which keeps a signal fails a test rather than hangs it.
- */
+/** A script that runs `trap`, prints `ready`, and ends by itself with `finished` after about `seconds`. */
 function waiting(trap: string, seconds: number): string {
   return [
     trap,
     'echo ready',
+    // It ends by itself so that a launcher that keeps a signal fails a test rather than hangs it.
     'i=0',
     `while [ $i -lt ${seconds * 20} ]; do sleep 0.05; i=$((i + 1)); done`,
     'echo finished',
   ].join('\n')
 }
 
-/** Starts the launcher with Node, and returns once the binary is ready, failing if the launcher ends first. */
+/** Starts the launcher with Node and waits until the binary is ready. */
 async function start(launcher: string): Promise<{
   launcher: ChildProcess
   closed: Promise<[number | null, NodeJS.Signals | null]>
