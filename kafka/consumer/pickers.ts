@@ -10,9 +10,12 @@ export interface KafkaPickers {
   /** The deserialized message value (payload). */
   value(): ParameterPickOptions<KafkaMessage>
   key(): ParameterPickOptions<KafkaMessage>
-  /** The whole header map, values as bytes. */
+  /** The whole header map. */
   headers(): ParameterPickOptions<KafkaMessage>
-  /** A single header, decoded as UTF-8; `undefined` when absent or null. Use headerBytes() for binary values. */
+  /**
+   * A single header: what the header mapper made of it, or its bytes decoded as UTF-8; `undefined` when absent or null.
+   * Use headerBytes() for binary values.
+   */
   header(name: string): ParameterPickOptions<KafkaMessage>
   /** A single header as the bytes sent; `undefined` when absent or null. */
   headerBytes(name: string): ParameterPickOptions<KafkaMessage>
@@ -25,8 +28,8 @@ export interface KafkaPickers {
   /** The {@link KafkaContext} for this delivery (ack/nack, metadata, send). */
   context(): ParameterPickOptions<KafkaMessage>
   /** What `fn` takes from the record. Set `async` when `fn` returns a promise. */
-  pick(
-    fn: (message: KafkaMessage) => unknown | Promise<unknown>,
+  pick<HeaderValue = Buffer>(
+    fn: (message: KafkaMessage<unknown, HeaderValue>) => unknown | Promise<unknown>,
     opts?: { async?: boolean },
   ): ParameterPickOptions<KafkaMessage>
 }
@@ -78,11 +81,11 @@ function context(): ParameterPickOptions<KafkaMessage> {
   return { type: 'kafka:context' }
 }
 
-function pick(
-  fn: (message: KafkaMessage) => unknown | Promise<unknown>,
+function pick<HeaderValue = Buffer>(
+  fn: (message: KafkaMessage<unknown, HeaderValue>) => unknown | Promise<unknown>,
   opts?: { async?: boolean },
 ): ParameterPickOptions<KafkaMessage> {
-  return { type: 'custom', picker: fn as ParameterPicker<KafkaMessage>, async: opts?.async }
+  return { type: 'custom', picker: fn as unknown as ParameterPicker<KafkaMessage>, async: opts?.async }
 }
 
 export const $k: KafkaPickers = {

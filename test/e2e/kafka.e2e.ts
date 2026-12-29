@@ -18,6 +18,7 @@ import {
   type KafkaConsumerEventPayload,
   type KafkaContext,
   KafkaHandler,
+  type KafkaHeaderMapper,
   KafkaListener,
   KafkaListenerContainer,
   type KafkaMessage,
@@ -118,6 +119,8 @@ const RECOVER = `caffeine-e2e-resilience-recover-${RUN}`
 const ISOLATION = `caffeine-e2e-isolation-${RUN}`
 const SECURE = `caffeine-e2e-secure-${RUN}`
 const HEADERS = `caffeine-e2e-headers-${RUN}`
+const HEADERS_MAPPED = `caffeine-e2e-headers-mapped-${RUN}`
+const HEADERS_WRITTEN = `caffeine-e2e-headers-written-${RUN}`
 const RESTRICTED = `caffeine-e2e-restricted-${RUN}`
 const IDEMPOTENT = `caffeine-e2e-idempotent-${RUN}`
 const LOST_ACK = `caffeine-e2e-lost-ack-${RUN}`
@@ -582,6 +585,47 @@ class HeaderConsumer {
   }
 }
 
+interface Tenant {
+  id: string
+}
+
+// Reads and writes headers as an application that names their Java types in a header of their own does.
+const HEADER_TYPES = 'spring_json_header_types'
+const typedHeaders: KafkaHeaderMapper<Tenant | string | Buffer> = {
+  read: headers => {
+    const types = JSON.parse(headers.get(HEADER_TYPES)?.toString() ?? '{}') as Record<string, string>
+    return new Map(
+      [...headers].map(([name, bytes]): [string, Tenant | string | Buffer | undefined] => {
+        if (types[name] === undefined || bytes === undefined) {
+          return [name, bytes]
+        }
+        const text = bytes.toString()
+        return [name, types[name] === 'java.lang.String' ? text : (JSON.parse(text) as Tenant)]
+      }),
+    )
+  },
+  write: headers =>
+    new Map([
+      ...[...headers].map(([name, value]): [string, string] => [name, JSON.stringify(value)]),
+      [HEADER_TYPES, JSON.stringify(Object.fromEntries([...headers.keys()].map(n => [n, 'java.util.LinkedHashMap'])))],
+    ]),
+}
+
+// Fails the first attempt, as `HeaderConsumer` does.
+@KafkaHandler()
+@Profile('kafka-headers-mapped')
+class MappedHeaderConsumer {
+  @KafkaListener({ topics: HEADERS_MAPPED })
+  @KafkaRetry(retryTopics({ attempts: 2, backoff: { type: 'fixed', delay: 100 * Millisecond } }))
+  @KafkaParams(k => [k.header('tenant'), k.header('source'), k.headerBytes('x-bin'), k.context()])
+  async onRecord(tenant: Tenant, source: string, bytes: Buffer | undefined, ctx: KafkaContext): Promise<void> {
+    if (ctx.attempt === 1) {
+      throw new Error('read the headers again from the retry topic')
+    }
+    await recorder.record(this, HEADERS_MAPPED, `${tenant.id}|${source}|${bytes?.toString('hex')}`)
+  }
+}
+
 @KafkaHandler()
 @Profile('kafka-trace')
 class TraceConsumer {
@@ -681,6 +725,8 @@ describe.skipIf(!up)('kafka', () => {
       [
         SECURE,
         HEADERS,
+        HEADERS_MAPPED,
+        HEADERS_WRITTEN,
         RESTRICTED,
         IDEMPOTENT,
         LOST_ACK,
@@ -1690,11 +1736,12 @@ describe.skipIf(!up)('kafka', () => {
       )
 
       await send(BYTES, 'ok', 'ok', 'ok')
-      await produceRaw(BYTES, [bytes])
+      await produceRaw(BYTES, [bytes], { tenant: 't1' })
       const [record] = await readRecords(`${BYTES}-${group}.DLT`, 1, context)
 
       expect(Buffer.compare(record!.value, bytes)).toBe(0)
       expect(Object.fromEntries(record!.headers)).toMatchObject({
+        tenant: 't1',
         'x-exception-class': 'ErrBoom',
         'x-original-topic': BYTES,
         'x-original-partition': '0',
@@ -1883,6 +1930,40 @@ describe.skipIf(!up)('kafka', () => {
         .send(HEADERS, 'headers', { headers: { 'x-bin': bytes, 'x-text': 'héllo' } })
 
       expect(await recorder.received(handler, HEADERS, 1)).toEqual([`${bytes.toString('hex')}|héllo`])
+    })
+
+    it('maps the headers another client wrote, also from a retry topic', async context => {
+      const reading = secureApp(context, 'kafka-headers-mapped', `caffeine-e2e-headers-mapped-${RUN}`, k =>
+        k.brokers(KAFKA_BROKER).headerMapper(typedHeaders),
+      )
+      await reading.run()
+      const handler = reading.container.get(MappedHeaderConsumer)
+
+      await produceRaw(HEADERS_MAPPED, [Buffer.from('"mapped"')], {
+        source: 'checkout',
+        tenant: '{"id":"t1"}',
+        'x-bin': Buffer.from([0xff, 0x00]),
+        [HEADER_TYPES]: '{"source":"java.lang.String","tenant":"java.util.LinkedHashMap"}',
+      })
+
+      expect(await recorder.received(handler, HEADERS_MAPPED, 1)).toEqual(['t1|checkout|ff00'])
+    })
+
+    it('writes the headers its mapper makes, for another client to read', async context => {
+      const producing = secureApp(context, 'kafka-producer', `caffeine-e2e-headers-written-${RUN}`, k =>
+        k.brokers(KAFKA_BROKER).headerMapper(typedHeaders),
+      )
+      await producing.run()
+
+      await producing.container
+        .get(IKafkaProducer<Tenant>())
+        .send(HEADERS_WRITTEN, 'written', { headers: { tenant: { id: 't1' } } })
+
+      const [record] = await readRecords(HEADERS_WRITTEN, 1, context)
+      expect(Object.fromEntries(record!.headers)).toEqual({
+        tenant: '{"id":"t1"}',
+        [HEADER_TYPES]: '{"tenant":"java.util.LinkedHashMap"}',
+      })
     })
 
     it("creates and describes a topic through the instance's admin client", async context => {

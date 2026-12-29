@@ -40,8 +40,8 @@ export interface KafkaContextInit {
  * One record handed to a `@KafkaListener`, through the `context()` pick of `@KafkaParams`: its metadata, `ack`, `nack`
  * and `send`.
  */
-export class KafkaContext<Value = unknown> {
-  readonly #message: KafkaMessage<Value>
+export class KafkaContext<Value = unknown, HeaderValue = Buffer> {
+  readonly #message: KafkaMessage<Value, HeaderValue>
   readonly #groupID: string
   readonly #instance: string
   readonly #consumer: ConsumerClient
@@ -52,7 +52,7 @@ export class KafkaContext<Value = unknown> {
   readonly [kSignals]: ContextSignals = { acked: false, nacked: false, attempt: 1 }
 
   constructor(init: KafkaContextInit) {
-    this.#message = init.message as KafkaMessage<Value>
+    this.#message = init.message as unknown as KafkaMessage<Value, HeaderValue>
     this.#groupID = init.groupID
     this.#instance = init.instance
     this.#consumer = init.consumer
@@ -62,7 +62,7 @@ export class KafkaContext<Value = unknown> {
     this[kSignals].attempt = init.attempt ?? 1
   }
 
-  get message(): KafkaMessage<Value> {
+  get message(): KafkaMessage<Value, HeaderValue> {
     return this.#message
   }
 
@@ -91,7 +91,7 @@ export class KafkaContext<Value = unknown> {
     return this.#message.value
   }
 
-  get headers(): Map<string, Buffer | undefined> {
+  get headers(): Map<string, HeaderValue | undefined> {
     return this.#message.headers
   }
 

@@ -19,6 +19,7 @@ import type {
 } from './config.js'
 import { resolveConnection } from './connection.js'
 import { ErrKafkaSend } from './errors.js'
+import type { KafkaHeaderMapper } from './header_mapper.js'
 import { KafkaProducer } from './producer.js'
 import type { KafkaRuntime } from './runtime.js'
 import { kSend, kSendBytes } from './symbols.js'
@@ -34,6 +35,7 @@ interface Sent {
 interface FakeRuntimeOptions {
   client?: ResolvedKafkaConfig['client']
   serializers?: KafkaSerializers
+  headerMapper?: KafkaHeaderMapper<any>
   producer?: ResolvedKafkaConfig['producer']
   /** The 0-based creation order of the producers whose `close()` rejects, each with its own error. */
   rejectClose?: number[]
@@ -118,6 +120,7 @@ function fakeRuntime(options: FakeRuntimeOptions = {}): {
     deserializers: {},
     topicProvisioning: { autoCreate: true, partitions: 1 },
     onSendError: options.onSendError,
+    headerMapper: options.headerMapper,
   }
 
   return {
@@ -1213,6 +1216,141 @@ describe('what the producer gets', () => {
     await new KafkaProducer(runtime).sendMessage(message)
 
     expect(sent[0]!.messages).toHaveLength(1)
+    expect(sent[0]!.messages[0]).toBe(message)
+  })
+})
+
+describe('the headers a header mapper writes', () => {
+  const given = { a: 'renamed', c: 'dropped' }
+  const write: NonNullable<KafkaHeaderMapper['write']> = headers =>
+    new Map([
+      ['b', headers.get('a') as string],
+      ['d', 'added'],
+    ])
+  const written = new Map([
+    ['b', 'renamed'],
+    ['d', 'added'],
+  ])
+
+  it.each<[string, (kafkaProducer: KafkaProducer) => Promise<unknown>]>([
+    ['send', p => p.send('orders', 1, { headers: given })],
+    ['sendMessage', p => p.sendMessage({ topic: 'orders', value: 1, headers: given })],
+    ['sendBatch', p => p.sendBatch([{ topic: 'orders', value: 1, headers: given }])],
+    [
+      'asStream',
+      async p => {
+        const stream = p.asStream()
+        stream.write({ topic: 'orders', value: 1, headers: given })
+        await stream.close()
+      },
+    ],
+  ])('are what the producer gets from %s', async (_method, sending) => {
+    const { runtime, sent } = fakeRuntime({ headerMapper: { write } })
+
+    await sending(new KafkaProducer(runtime))
+
+    expect(sent).toHaveLength(1)
+    expect((sent[0]!.messages as KafkaOutboundMessage[]).map(message => message.headers)).toStrictEqual([written])
+  })
+
+  it.each([
+    { headers: { a: 'x' }, kind: 'an object', seen: [['a', 'x']] },
+    { headers: new Map([['a', 'x']]), kind: 'a Map', seen: [['a', 'x']] },
+    { headers: undefined, kind: 'no headers', seen: [] },
+  ])('come from a map of its own for $kind, so it can change it', async ({ headers, seen }) => {
+    const calls: unknown[][] = []
+    const { runtime, sent } = fakeRuntime({
+      headerMapper: {
+        write: map => {
+          calls.push([...map])
+          map.delete('a')
+          return map
+        },
+      },
+    })
+    const message = { topic: 'orders', value: 1, headers }
+
+    await new KafkaProducer(runtime).sendMessage(message)
+
+    expect(calls).toEqual([seen])
+    expect((sent[0]!.messages[0] as KafkaOutboundMessage).headers).toStrictEqual(new Map())
+    expect(message.headers).toBe(headers)
+    expect([...(headers instanceof Map ? headers : Object.entries(headers ?? {}))]).toEqual(seen)
+  })
+
+  it('fail the send with ErrKafkaSend when it throws, with the record as given', async () => {
+    const boom = new Error('cannot write')
+    const reported: ErrKafkaSend[] = []
+    const { runtime, sent } = fakeRuntime({
+      headerMapper: {
+        write: () => {
+          throw boom
+        },
+      },
+      onSendError: error => reported.push(error),
+    })
+    const message = { topic: 'orders', value: 1, headers: given }
+
+    const error = await sendError(new KafkaProducer(runtime).sendMessage(message))
+
+    expect(error.cause).toBe(boom)
+    expect(error.records).toHaveLength(1)
+    expect(error.records[0]).toBe(message)
+    expect(reported).toHaveLength(1)
+    expect(reported[0]).toBe(error)
+    expect(sent).toEqual([])
+  })
+
+  it('are not in what a failed send reports: sent again, its records are written once', async () => {
+    const down = new Error('down')
+    let fails = true
+    const { runtime, sent } = fakeRuntime({
+      headerMapper: {
+        write: headers => new Map([...headers].map(([name, value]) => [name, `written:${String(value)}`])),
+      },
+      sendError: () => (fails ? down : undefined),
+    })
+    const kafkaProducer = new KafkaProducer(runtime)
+
+    const error = await sendError(kafkaProducer.sendBatch([{ topic: 'orders', value: 1, headers: given }]))
+    fails = false
+    await kafkaProducer.sendBatch(error.records)
+
+    expect(error.cause).toBe(down)
+    expect(error.records).toStrictEqual([{ topic: 'orders', value: 1, headers: given }])
+    expect((sent.at(-1)!.messages[0] as KafkaOutboundMessage).headers).toStrictEqual(
+      new Map([
+        ['a', 'written:renamed'],
+        ['c', 'written:dropped'],
+      ]),
+    )
+  })
+
+  it('reach a tracer as the plain object it writes its own into', async () => {
+    traceSends()
+    const { runtime, sent } = fakeRuntime({ headerMapper: { write } })
+
+    await new KafkaProducer(runtime).send('orders', 1, { headers: given })
+
+    expect((sent[0]!.messages[0] as KafkaOutboundMessage).headers).toStrictEqual({ b: 'renamed', d: 'added' })
+  })
+
+  it('leave the headers of a forward as they are', async () => {
+    const { runtime, sent } = fakeRuntime({ headerMapper: { write } })
+    const kafkaProducer = new KafkaProducer(runtime)
+
+    await kafkaProducer[kSend]({ topic: 'orders-retry', value: 1, headers: given })
+    await kafkaProducer[kSendBytes]({ topic: 'orders-retry', value: Buffer.from('1'), headers: given })
+
+    expect(sent.map(({ messages }) => (messages[0] as KafkaOutboundMessage).headers)).toStrictEqual([given, given])
+  })
+
+  it('are the ones given when the mapper only reads', async () => {
+    const { runtime, sent } = fakeRuntime({ headerMapper: { read: headers => headers } })
+    const message = { topic: 'orders', value: 1, headers: given }
+
+    await new KafkaProducer(runtime).sendMessage(message)
+
     expect(sent[0]!.messages[0]).toBe(message)
   })
 })

@@ -5,7 +5,7 @@ import { FakeBroker } from '../../broker.testkit.js'
 import { type KafkaMessage, type KafkaSettings, resolveConfig } from '../../config.js'
 import { kRaw, type RawRecord } from '../../consumer/deser.js'
 import { KafkaProducer } from '../../producer.js'
-import { deadLetterRecoverer } from '../error_handling.js'
+import { type DeadLetterOptions, deadLetterRecoverer } from '../error_handling.js'
 
 class ErrBad extends Error {
   override name = 'ErrBad'
@@ -199,6 +199,60 @@ describe('deadLetterRecoverer', () => {
     expect(message.value).toEqual(Buffer.from([0xff, 0x00]))
     expect(headers['x-exception-class']).toBe('ErrBad')
     expect(headers['x-original-offset']).toBe('7')
+  })
+
+  describe.each([
+    ['without captured bytes', {}],
+    ['with captured bytes', { [kRaw]: { captured: true, key: Buffer.from('k1'), value: Buffer.from('v') } }],
+  ])('for a record with headers, %s', (_kind, metadata) => {
+    const bin = Buffer.from([0xff, 0x00])
+
+    async function deadLetterOf(
+      headers: Array<[string, Buffer | undefined]>,
+      options?: DeadLetterOptions,
+    ): Promise<Record<string, unknown>> {
+      const broker = new FakeBroker()
+      const recover = deadLetterRecoverer(kafkaProducerOn(broker), options)
+      const record = { ...withoutBytes(), metadata, headers: new Map(headers), headerEntries: headers }
+      await recover(record, new ErrBad('boom'), context)
+      expect(broker.sent).toHaveLength(1)
+      return broker.sent[0]!.headers as Record<string, unknown>
+    }
+
+    it('keeps their bytes, and a null one', async () => {
+      const headers = await deadLetterOf([
+        ['bin', bin],
+        ['nul', undefined],
+      ])
+
+      expect(headers.bin).toBe(bin)
+      expect('nul' in headers).toBe(true)
+      expect(headers.nul).toBe(undefined)
+      expect(headers['x-exception-class']).toBe('ErrBad')
+    })
+
+    it('says what failed here, over what an earlier dead letter said', async () => {
+      const headers = await deadLetterOf([
+        ['x-exception-class', Buffer.from('ErrEarlier')],
+        ['x-attempts', Buffer.from('9')],
+      ])
+
+      expect(headers['x-exception-class']).toBe('ErrBad')
+      expect(headers['x-attempts']).toBe('1')
+    })
+
+    it('keeps one named __proto__', async () => {
+      const headers = await deadLetterOf([['__proto__', bin]])
+
+      expect(Object.entries(headers)).toContainEqual(['__proto__', bin])
+      expect(headers['x-exception-class']).toBe('ErrBad')
+    })
+
+    it('lets DeadLetterOptions.headers replace one', async () => {
+      const headers = await deadLetterOf([['bin', bin]], { headers: () => ({ bin: 'replaced' }) })
+
+      expect(headers.bin).toBe('replaced')
+    })
   })
 
   it('passes a Buffer from DeadLetterOptions.headers unchanged, with and without captured bytes', async () => {

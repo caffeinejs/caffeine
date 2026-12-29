@@ -40,9 +40,12 @@ function recordPicker(p: ParameterPickOptions<KafkaMessage>): (message: KafkaMes
     case 'kafka:headers':
       return message => message.headers
     case 'kafka:header':
-      return message => message.headers.get(name as string)?.toString('utf8')
+      return message => {
+        const value: unknown = message.headers.get(name as string)
+        return Buffer.isBuffer(value) ? value.toString('utf8') : value
+      }
     case 'kafka:header-bytes':
-      return message => message.headers.get(name as string)
+      return message => message.headerEntries.findLast(([entry]) => entry === name)?.[1]
     case 'kafka:topic':
       return message => message.topic
     case 'kafka:partition':

@@ -35,6 +35,7 @@ export type {
 export * from './consumer/index.js'
 export * from './decorators/index.js'
 export * from './errors.js'
+export type { KafkaHeaderMapper } from './header_mapper.js'
 export type { KafkaHealthOptions } from './health.js'
 export type { KafkaBuilder } from './kafka_builder.js'
 export { Kafka, type KafkaConfigurer } from './feature.js'

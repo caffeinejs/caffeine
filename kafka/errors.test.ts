@@ -87,6 +87,15 @@ describe('ErrKafkaDeserialization', () => {
     expect(err.key).toBe(key)
     expect(err.cause).toBe(cause)
   })
+
+  it('names the headers as the failed part, with no key bytes', () => {
+    const cause = new Error('mapper failure')
+    const err = new ErrKafkaDeserialization('orders', 'header', undefined, { cause })
+
+    expect(err.part).toBe('header')
+    expect(err.key).toBe(undefined)
+    expect(err.cause).toBe(cause)
+  })
 })
 
 describe('ErrKafkaInvalidValue', () => {

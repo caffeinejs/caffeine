@@ -102,6 +102,7 @@ describe('compileArgs', () => {
     const msg = message()
     const bytes = Buffer.from([0xff, 0x00, 0x80])
     msg.headers.set('bin', bytes)
+    msg.headerEntries.push(['bin', bytes])
 
     const [got] = await compileArgs([$k.headerBytes('bin')])(msg, ctx)
 
@@ -111,6 +112,7 @@ describe('compileArgs', () => {
   it('returns undefined for an absent or null header', async () => {
     const msg = message()
     msg.headers.set('nul', undefined)
+    msg.headerEntries.push(['nul', undefined])
 
     expect(
       await compileArgs([$k.header('absent'), $k.header('nul'), $k.headerBytes('absent'), $k.headerBytes('nul')])(
@@ -118,6 +120,39 @@ describe('compileArgs', () => {
         ctx,
       ),
     ).toEqual([undefined, undefined, undefined, undefined])
+  })
+
+  it('gives what a header mapper made of a header, text for one it left as bytes, and the bytes sent on demand', async () => {
+    const tenant = { id: 't1' }
+    const bytes = Buffer.from('{"id":"t1"}')
+    const msg = {
+      ...message(),
+      headers: new Map<string, unknown>([
+        ['tenant', tenant],
+        ['text', Buffer.from('é')],
+      ]),
+      headerEntries: [
+        ['tenant', bytes],
+        ['text', Buffer.from('é')],
+      ],
+    } as unknown as KafkaMessage
+
+    const got = await compileArgs([$k.header('tenant'), $k.header('text'), $k.headerBytes('tenant')])(msg, ctx)
+
+    expect(got[0]).toBe(tenant)
+    expect(got[1]).toBe('é')
+    expect(got[2]).toBe(bytes)
+  })
+
+  it('returns the last bytes of a repeated header, also when they are null', async () => {
+    const last = Buffer.from('last')
+    const msg = message()
+    msg.headerEntries.push(['twice', Buffer.from('first')], ['twice', last], ['gone', last], ['gone', undefined])
+
+    const got = await compileArgs([$k.headerBytes('twice'), $k.headerBytes('gone')])(msg, ctx)
+
+    expect(got[0]).toBe(last)
+    expect(got[1]).toBe(undefined)
   })
 
   it('supports a custom pick function', async () => {

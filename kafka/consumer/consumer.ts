@@ -36,6 +36,7 @@ import {
   ErrKafkaStreamEnded,
   ErrKafkaUnknownGroup,
 } from '../errors.js'
+import { type KafkaHeaderMapper, readHeaders } from '../header_mapper.js'
 import {
   errorView,
   type KafkaFailure,
@@ -292,6 +293,25 @@ async function checkValue(
   return result.issues === undefined
     ? { view: { ...message, value: result.value } }
     : { refused: new ErrKafkaInvalidValue(message.topic, listener, result.issues.map(toSchemaIssue)) }
+}
+
+// Makes the listener's own copy of a record: its headers as the instance's mapper reads them, and its value as the
+// listener's schema gives it. Resolves with the error to recover the record with when either refuses it.
+async function listenerView(
+  message: KafkaMessage,
+  mapper: KafkaHeaderMapper<any> | undefined,
+  schema: ValueSchema | undefined,
+  listener: string,
+): Promise<{ readonly view: KafkaMessage } | { readonly refused: ErrKafkaDeserialization | ErrKafkaInvalidValue }> {
+  let view = message
+  if (mapper?.read !== undefined) {
+    try {
+      view = { ...message, headers: readHeaders(mapper, message.headers) as KafkaMessage['headers'] }
+    } catch (error) {
+      return { refused: new ErrKafkaDeserialization(message.topic, 'header', undefined, { cause: error }) }
+    }
+  }
+  return schema === undefined ? { view } : checkValue(schema, view, listener)
 }
 
 // Under `tombstones`, a record without a value passes unchecked.
@@ -1469,8 +1489,8 @@ export class KafkaListenerContainer {
     this.#schedule(w, s)
   }
 
-  // Delivers one batch of a batch listener, part by part: a record that failed to deserialize, or whose value its schema
-  // refused, is handled alone, in its place, and never reaches the listener. The schema runs before the parts are
+  // Delivers one batch of a batch listener, part by part: a record that failed to deserialize, or that the header mapper
+  // or the schema refused, is handled alone, in its place, and never reaches the listener. Both run before the parts are
   // delivered, so outside `wrap`. A rejection fails the session at the first record still running: that one and the ones
   // after it stay uncommitted. Never rejects.
   async #handleBatch(w: Worker, s: Session, records: KafkaMessage[]): Promise<void> {
@@ -1480,21 +1500,22 @@ export class KafkaListenerContainer {
     const outside = AsyncLocalStorage.snapshot()
     try {
       const route = w.plan.route
-      // What the listener's schema made of each record, when it has one.
+      // What the header mapper and the listener's schema made of each record, when there is one.
       let checks:
         | {
-            readonly refusals: Map<KafkaMessage, ErrKafkaInvalidValue>
+            readonly refusals: Map<KafkaMessage, ErrKafkaDeserialization | ErrKafkaInvalidValue>
             readonly views: Map<KafkaMessage, KafkaMessage>
           }
         | undefined
-      if (route.schema !== undefined) {
+      if (this.#hasView(route)) {
+        const { headerMapper } = this.#runtime.config
         checks = { refusals: new Map(), views: new Map() }
         for (const record of records) {
           signal.throwIfAborted()
           if (extractDeserError(record) !== undefined) {
             continue
           }
-          const checked = await checkValue(route.schema, record, String(route.handlerName))
+          const checked = await listenerView(record, headerMapper, route.schema, String(route.handlerName))
           if ('refused' in checked) {
             checks.refusals.set(record, checked.refused)
           } else {
@@ -1506,7 +1527,7 @@ export class KafkaListenerContainer {
         extractDeserError(record) !== undefined || checks?.refusals.has(record) === true
       for (const part of splitBatch(records, alone)) {
         signal.throwIfAborted()
-        // Handed its refusal: a second run of the schema cannot decide otherwise, nor call the batch listener with the
+        // Handed its refusal: a second run of the check cannot decide otherwise, nor call the batch listener with the
         // arguments of one record.
         if (part.length === 1 && alone(part[0])) {
           await this.#handle(w, s, part[0], checks?.refusals.get(part[0]))
@@ -1532,7 +1553,7 @@ export class KafkaListenerContainer {
   }
 
   // Runs records of one partition through their topic's batch listener, retrying and recovering as `deliverBatch` says.
-  // The listener gets the copy `views` holds for a record its schema checked; everything else keeps the records.
+  // The listener gets the copy `views` holds for a record; everything else keeps the records.
   #deliverBatch(
     w: Worker,
     s: Session,
@@ -1731,6 +1752,11 @@ export class KafkaListenerContainer {
     }
   }
 
+  // Whether the listener gets a copy of each record in place of the record itself.
+  #hasView(route: Route): boolean {
+    return route.schema !== undefined || this.#runtime.config.headerMapper?.read !== undefined
+  }
+
   // A retry topic maps to its source topic, so routing is by that source, not the retry topic the record arrived on;
   // the attempt comes from the record's header.
   // Sets `pending.requested` when the record is to be committed; the caller commits it through the lanes. `refused` is
@@ -1761,16 +1787,17 @@ export class KafkaListenerContainer {
       return
     }
     // Refused before the listener runs: a deserialization failure first; then, in `#dispatch`, an invalid attempt
-    // header; the schema runs only when the attempt header is valid.
+    // header; the header mapper and the schema run only when the attempt header is valid.
     const { route } = w.plan
+    const { headerMapper } = this.#runtime.config
     let refusal = refused
     let view = message
     if (refusal === undefined && deserError !== undefined) {
       refusal = new ErrKafkaDeserialization(message.topic, deserError.payloadType, keyBytes, {
         cause: deserError.error,
       })
-    } else if (refusal === undefined && attempt !== undefined && route.schema !== undefined) {
-      const checked = await checkValue(route.schema, message, String(route.handlerName))
+    } else if (refusal === undefined && attempt !== undefined && this.#hasView(route)) {
+      const checked = await listenerView(message, headerMapper, route.schema, String(route.handlerName))
       // The check can outlive the drain or a join that revoked the partition: the record then goes no further.
       if (!this.#acts(w, s, message)) {
         return
@@ -1779,6 +1806,13 @@ export class KafkaListenerContainer {
         refusal = checked.refused
       } else {
         view = checked.view
+      }
+    }
+    // Recovery is promised the bytes of a record that cannot be deserialized: its value was read before its headers.
+    if (refusal instanceof ErrKafkaDeserialization && refusal.part === 'header') {
+      const raw = rawOf(message)
+      if (raw?.captured) {
+        message.value = raw.value
       }
     }
     const context = new KafkaContext({
@@ -2092,7 +2126,7 @@ export class KafkaListenerContainer {
       },
     }
 
-    // Refused before the listener ran: its key or value could not be deserialized, its value failed the schema, or, on a
+    // Refused before the listener ran: its key, value or headers could not be read, its value failed the schema, or, on a
     // retry topic, its attempt header is missing or malformed. It is recovered and never retried.
     if (refusal !== undefined || attempt === undefined) {
       await delivery.recover(refusal ?? new ErrKafkaInvalidRetryAttempt(message.topic, header))
@@ -2106,7 +2140,7 @@ export class KafkaListenerContainer {
     if (!this.#acts(w, s, message)) {
       return
     }
-    // The listener's own copy of the record, which holds its schema's output.
+    // The listener's own copy of the record, with its mapped headers and its schema's output.
     const args = await route.extract(context.message, context)
     // Arguments can resolve after the drain gave up on this run or a join revoked its partition; the handler then
     // never starts.

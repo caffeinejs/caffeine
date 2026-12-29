@@ -38,6 +38,7 @@ import {
   ErrKafkaSchemaRegistryConflict,
   type ErrKafkaSend,
 } from './errors.js'
+import type { KafkaHeaderMapper } from './header_mapper.js'
 import {
   type KafkaErrorDetail,
   type KafkaFailure,
@@ -55,18 +56,20 @@ import type { RetryStrategy } from './retry/retry.js'
 import { type RegistrySerde, registrySerde } from './schema_registry.js'
 
 /**
- * A consumed record handed to a `@KafkaListener` method: the platformatic `Message`. Header values are the bytes sent;
- * a header sent with a null value is present with `undefined`.
+ * A consumed record handed to a `@KafkaListener` method: the platformatic `Message`. A header sent with a null value is
+ * present with `undefined`.
  */
-export interface KafkaMessage<Value = unknown> extends Omit<
+export interface KafkaMessage<Value = unknown, HeaderValue = Buffer> extends Omit<
   Message<string | undefined, Value, string, Buffer | undefined>,
-  'key'
+  'key' | 'headers'
 > {
   /**
    * `undefined` for a record whose key could not be deserialized, and, with the default key deserializer, for one sent
    * without a key.
    */
   key: string | undefined
+  /** The bytes sent, or what the `read` of `k.headerMapper(...)` made of them. `headerEntries` always holds the bytes. */
+  headers: Map<string, HeaderValue | undefined>
 }
 
 /** A header value a record is sent with: text, sent as UTF-8, or bytes, sent as they are. */
@@ -102,8 +105,8 @@ export interface TopicProvisioning {
 }
 
 /** A record accepted by the `KafkaProducer`. */
-export interface KafkaOutboundMessage<Value = unknown> extends Omit<
-  MessageToProduce<string, Value, string, KafkaHeaderValue | undefined>,
+export interface KafkaOutboundMessage<Value = unknown, HeaderValue = KafkaHeaderValue> extends Omit<
+  MessageToProduce<string, Value, string, HeaderValue | undefined>,
   'metadata'
 > {
   /** Names, by id, the schema a schema registry writes the value with. */
@@ -433,6 +436,7 @@ export interface ResolvedKafkaConfig {
   groupId?: string
   serializers: KafkaSerializers
   deserializers: KafkaDeserializers
+  headerMapper?: KafkaHeaderMapper<any>
   /** Set when the instance has a schema registry: `serializers.value` and `deserializers.value` are then its own. */
   registry?: RegistrySerde
   ackMode: KafkaAckMode
@@ -473,6 +477,7 @@ export type KafkaSettings = Omit<KafkaConfig, 'deadLetter' | 'sasl' | 'tls' | 'c
       | 'deadLetter'
       | 'serializers'
       | 'deserializers'
+      | 'headerMapper'
       | 'retryStrategy'
       | 'notRetryable'
       | 'retryable'
@@ -1135,6 +1140,7 @@ export function resolveConfig(
       ...config.deserializers,
       ...(registry === undefined ? {} : { value: registry.deserializer }),
     },
+    headerMapper: config.headerMapper,
     registry,
     ackMode: config.ackMode ?? 'record',
     fallbackMode,
