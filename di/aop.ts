@@ -86,56 +86,77 @@ export function weavingInterceptor(
 ): PostResolutionInterceptor | undefined {
   const named = (binding.type ?? (typeof key === 'function' ? key : undefined)) as AnyClass | undefined
   const entries = (named && weaving.byClass.get(named)) ?? []
-  const supplied = weaving.byInstance.length > 0 && (binding.factory !== undefined || binding.source !== undefined)
-  if (entries.length === 0 && !supplied) {
-    return undefined
+  const byName = entries.length > 0 ? namedAdvice(named!, entries) : undefined
+  // An instance the container did not build may be of another class than its binding names, or its binding names none.
+  const supplied = binding.factory !== undefined || binding.source !== undefined
+  if (!supplied || weaving.byInstance.length === 0) {
+    return byName && ((ctx, instance) => weave(instance, byName(ctx, instance), false))
   }
 
-  // The aspects the method map was built from, so an aspect a reset rebuilt rebuilds it.
-  let aspects: MethodAspect[] = []
-  let methodMap: MethodMap = new Map()
   const byClass = new Map<unknown, MethodMap>()
-
   return (ctx, instance) => {
-    if (entries.length > 0) {
-      const current = entries.map(e => ctx.container.get(e.aspectKey))
-      if (current.some((aspect, i) => aspect !== aspects[i])) {
-        methodMap = buildMethodMap(instance, entries, ctx, named!, undefined, e => {
-          const aspect = current[entries.indexOf(e)]
-          return () => aspect
-        })
-        // Kept only once it is built: a pointcut that throws must refuse the next instance too.
-        aspects = current
-      }
-      instance = weave(instance, methodMap, false)
-    }
-    // An instance the container did not build may be of another class than its binding names, or its binding names none.
+    const given = byName?.(ctx, instance)
+    const result = given === undefined ? instance : weave(instance, given, false)
     // A function tells no class of its own, and a frozen instance takes no new method.
-    if (!supplied || typeof instance !== 'object' || !Object.isExtensible(instance)) {
-      return instance
+    if (typeof result !== 'object' || !Object.isExtensible(result)) {
+      return result
     }
 
-    const cls = Object.getPrototypeOf(instance)?.constructor
+    const cls = Object.getPrototypeOf(result)?.constructor
     let own = byClass.get(cls)
     if (own === undefined) {
-      const selected = typeof cls === 'function' ? weaving.byInstance.filter(s => s.selects(ctx, cls)) : []
-      // Resolved on the first call: start-up could not order the instance after its aspects.
-      own = buildMethodMap(instance, selected.map(s => s.entry).sort(byOrder), ctx, cls, methodMap, e => () => {
-        try {
-          return ctx.container.get(e.aspectKey)
-        } catch (error) {
-          // What the aspect needs is not started yet or never will be, or the container is closed: the method runs
-          // without it.
-          if (error instanceof ErrIllegalScopeState || error instanceof ErrInvalidContainerState || startupFailed()) {
-            return undefined
-          }
-          throw error
-        }
-      })
+      own = addedAdvice(weaving, ctx, result, cls, given, startupFailed)
       byClass.set(cls, own)
     }
-    return own.size === 0 ? instance : weave(instance, own, true)
+    return own.size === 0 ? result : weave(result, own, true)
   }
+}
+
+// What the class a binding names gives, rebuilt when a reset rebuilt one of its aspects.
+function namedAdvice(cls: AnyClass, entries: WeavingEntry[]): (ctx: ResolutionContext, instance: unknown) => MethodMap {
+  let aspects: MethodAspect[] = []
+  let methodMap: MethodMap = new Map()
+
+  return (ctx, instance) => {
+    const current = entries.map(e => ctx.container.get(e.aspectKey))
+    if (current.some((aspect, i) => aspect !== aspects[i])) {
+      methodMap = buildMethodMap(instance, entries, ctx, cls, undefined, e => {
+        const aspect = current[entries.indexOf(e)]
+        return () => aspect
+      })
+      // Kept only once it is built: a pointcut that throws must refuse the next instance too.
+      aspects = current
+    }
+    return methodMap
+  }
+}
+
+// What the class of an instance adds to `given`. Its aspects are resolved on the first call: start-up could not order the
+// instance after them.
+function addedAdvice(
+  weaving: Weaving,
+  ctx: ResolutionContext,
+  instance: object,
+  cls: unknown,
+  given: MethodMap | undefined,
+  startupFailed: () => boolean,
+): MethodMap {
+  if (typeof cls !== 'function') {
+    return new Map()
+  }
+
+  const entries = weaving.byInstance.filter(s => s.selects(ctx, cls as AnyClass)).map(s => s.entry)
+  return buildMethodMap(instance, entries.sort(byOrder), ctx, cls as AnyClass, given ?? new Map(), e => () => {
+    try {
+      return ctx.container.get(e.aspectKey)
+    } catch (error) {
+      // What the aspect needs is not started yet or never will be, or the container is closed: the method runs without it.
+      if (error instanceof ErrIllegalScopeState || error instanceof ErrInvalidContainerState || startupFailed()) {
+        return undefined
+      }
+      throw error
+    }
+  })
 }
 
 export interface Weaving {
