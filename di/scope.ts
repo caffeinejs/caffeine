@@ -11,20 +11,7 @@ import { ResolutionContext } from './resolution_context.js'
 
 export const kScopeName = Symbol('@caffeinejs/di:scope.name')
 
-/**
- * Scopes is a collection of built-in scope identifiers.
- *
- * @example
- * ```ts
- * container.bind(key).toClass(MyClass).lifetime(Scopes.REFRESH)
- * ```
- *
- * ```ts
- * @Injectable()
- * @Lifetime(Scopes.REFRESH)
- * class MyClass { }
- * ```
- */
+/** The identifiers of the built-in scopes. */
 export const Scopes = {
   SINGLETON: token<Scope>(Symbol('@caffeinejs/di:scope.singleton')),
   TRANSIENT: token<Scope>(Symbol('@caffeinejs/di:scope.transient')),
@@ -32,18 +19,10 @@ export const Scopes = {
   REFRESH: token<Scope>(Symbol('@caffeinejs/di:scope.refresh')),
 } as const
 
-/**
- * ScopeFactory defines a factory function to create {@link Scope} instances.
- * Upon initialization, the {@link Container} uses the {@link ScopeFactory} to create a {@link Scope} instance for it.
- */
+/** Makes the {@link Scope} of one {@link Container}. */
 export type ScopeFactory = (container: Container) => Scope
 
-/**
- * A cached instance, paired with the order it was created in.
- *
- * The sequence is drawn from a counter shared by every scope, so entries collected from different scopes sort
- * against each other. Disposal walks them in descending order.
- */
+/** A cached instance, with its place in the creation order of every scope. */
 export interface ScopedInstance {
   binding: Binding
   instance: unknown
@@ -51,74 +30,37 @@ export interface ScopedInstance {
 }
 
 /**
- * Scope is a contract for a scope implementation.
- * A scope is responsible for providing instances of a {@link Binding} to the {@link Container}.
- * A single scope instance is responsible for managing all the bindings bound to it.
+ * Decides which instance of a {@link Binding} is given, and how long it is kept. Register one with {@link bindScope}.
  */
 export interface Scope {
-  /**
-   * Checks if the scope is lazy.
-   * A lazy scope is a scope that is not initialized until it is needed.
-   *
-   * @readonly
-   */
+  /** Whether the instances of this scope are built on first use, not during `init()`. */
   get lazy(): boolean
 
   /**
-   * Checks if the scope is durable.
-   * A durable scope should be used for durable types, like singleton.
-   *
-   * @readonly
+   * Whether an instance lives as long as the container, as a singleton does. The scope check then keeps it from holding
+   * a shorter-lived one.
    */
   get durable(): boolean
 
-  /**
-   * Provides an instance based on the given {@link ResolutionContext}.
-   *
-   * @param ctx - The resolution context.
-   * @param factory - The factory function needed to create the instance.
-   */
+  /** Returns the instance for `ctx`: the one the scope keeps, or a new one from `factory(ctx)`. */
   provide<T>(ctx: ResolutionContext, factory: Factory<T>): T
 
-  /**
-   * Returns the cached instance for the given {@link Binding}.
-   * Note that not all scopes support caching.
-   *
-   * @param binding - The binding to return the cached instance for.
-   */
+  /** The instance the scope keeps for the binding, `undefined` when it keeps none. */
   cachedInstance<T>(binding: Binding<T>): T | undefined
 
-  /**
-   * Resets the cached instance for the given {@link Binding}.
-   * Note that not all scopes support resetting.
-   *
-   * @param binding - The binding to reset the cached instance for.
-   */
+  /** Drops the instance the scope keeps for the binding. The container runs its destroy hook. */
   reset(binding: Binding): void | Promise<void>
 
   /**
-   * Returns every instance the scope holds, each with the sequence it was created in.
-   *
-   * A scope that caches nothing returns nothing. The {@link Container} collects these across all scopes to
-   * destroy components in reverse creation order, so a scope that caches must report the sequence it was
-   * given when the instance was stored, never the order it happens to iterate in.
+   * The instances the container has to destroy when it is disposed, each with its place in the creation order. Return
+   * none when the scope destroys its own.
    */
   instances(): Iterable<ScopedInstance>
 
-  /**
-   * Drops every cached instance without running any destruction hook.
-   *
-   * The {@link Container} calls this at the end of disposal, once the hooks it collected from
-   * {@link instances} have run.
-   */
+  /** Drops every instance, without running a destroy hook. */
   clear(): void
 
-  /**
-   * Configures the scope for the given {@link Binding}.
-   * The {@link Container} calls this method once during the container initialization.
-   *
-   * @param binding - The {@link Binding} to configure the scope for.
-   */
+  /** Called for each binding of the scope when the container compiles. */
   configure(binding: Binding): void
 }
 
@@ -136,17 +78,10 @@ const Registry = new Map<NamedToken<Scope>, ScopeFactory>()
 const BUILT_IN = new Set(Registry.keys())
 
 /**
- * Binds a {@link ScopeFactory} to the given scope identifier.
+ * Registers a scope for the containers constructed from now on.
  *
- * @param scopeID - The scope identifier to bind the factory to.
- * @param factory - A {@link ScopeFactory}.
- *
- * @example
- * ```ts
- * bindScope(customScopeID, container => new CustomScope(container))
- * ```
- *
- * @throws {@link ErrScopeAlreadyRegistered} if the scope identifier is already registered.
+ * @throws {@link ErrScopeAlreadyRegistered} when the scope is already registered.
+ * @throws {@link ErrIllegalScopeState} for `Scopes.REQUEST`, which each container builds itself.
  */
 export function bindScope(scopeID: NamedToken<Scope>, factory: ScopeFactory): void {
   notNil(scopeID)
@@ -172,10 +107,9 @@ export function bindScope(scopeID: NamedToken<Scope>, factory: ScopeFactory): vo
 }
 
 /**
- * Removes the {@link ScopeFactory} bound to the given scope identifier from the registry.
+ * Removes a registered scope. Containers already constructed keep it.
  *
- * @param scopeID - The scope identifier to unbind the factory from.
- * @throws {@link ErrIllegalScopeState} for a built-in scope: `Scopes.SINGLETON` or `Scopes.REFRESH`.
+ * @throws {@link ErrIllegalScopeState} for `Scopes.SINGLETON` and `Scopes.REFRESH`.
  */
 export function unbindScope(scopeID: NamedToken<Scope>): void {
   if (BUILT_IN.has(notNil(scopeID))) {
@@ -190,12 +124,7 @@ export function unbindScope(scopeID: NamedToken<Scope>): void {
   Registry.delete(scopeID)
 }
 
-/**
- * Checks if the given scope identifier exists in the registry. `Scopes.REQUEST` never does: each container builds its
- * own request scope on its context storage.
- *
- * @param scopeID - The scope identifier to check.
- */
+/** Whether a scope is registered. It is `false` for `Scopes.REQUEST`, which each container builds itself. */
 export function hasScope(scopeID: NamedToken<Scope>): boolean {
   return scopeID === Scopes.TRANSIENT || Registry.has(scopeID)
 }

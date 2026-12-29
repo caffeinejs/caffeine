@@ -19,8 +19,8 @@ symbol token and want a consumer to receive all of them at once.
 
 ## Array injection with `allOf`
 
-`allOf(key)` collects every binding registered under `key` and injects them as an array.
-The order of elements matches the registration order of the bindings.
+`allOf(key)` collects the bindings registered under `key` and injects them as an array.
+Use `$i.ordered(key)` when their order matters.
 
 ### Example: validation pipeline
 
@@ -73,7 +73,7 @@ class PluginHost {
 
 ## Map injection with `mapped`
 
-`mapped(key)` collects every binding registered under `key` and injects them as a
+`mapped(key)` collects the bindings registered under `key` and injects them as a
 `Map<string, T>`, where the map key is the binding's `@Named` value and the map value
 is the resolved instance.
 
@@ -184,11 +184,11 @@ const pipeline = di.get(ValidationPipeline)
 
 ## Summary
 
-| Goal                                           | Function                                                 |
-| ---------------------------------------------- | -------------------------------------------------------- |
-| Inject all implementations as an ordered array | `allOf(key)`                                             |
-| Inject all implementations keyed by name       | `mapped(key)`                                            |
-| Inject everything carrying a label             | `$i.labeled<T>(label)`                                   |
-| Inject every class carrying an annotation      | `$i.annotated<T>(annotation)`                            |
-| Inject a single implementation                 | plain key or `optional(key)`                             |
-| Inject across scope boundaries                 | `provide(key)` — see [Mixing Scopes](./mixing-scopes.md) |
+| Goal                                      | Function                                                 |
+| ----------------------------------------- | -------------------------------------------------------- |
+| Inject all implementations as an array    | `allOf(key)`                                             |
+| Inject all implementations keyed by name  | `mapped(key)`                                            |
+| Inject everything carrying a label        | `$i.labeled<T>(label)`                                   |
+| Inject every class carrying an annotation | `$i.annotated<T>(annotation)`                            |
+| Inject a single implementation            | plain key or `optional(key)`                             |
+| Inject across scope boundaries            | `provide(key)` — see [Mixing Scopes](./mixing-scopes.md) |

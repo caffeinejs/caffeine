@@ -32,6 +32,7 @@
 - [Ad-hoc Construction](#ad-hoc-construction)
   - [build](#build)
   - [builder](#builder)
+  - [resolver](#resolver)
 - [Testing](#testing)
   - [snapshot](#snapshot)
   - [restore](#restore)
@@ -269,7 +270,8 @@ container until `compile()` or `init()` has run.
 getBinding<T>(key: InjectionToken<T>): Binding<T> | undefined
 ```
 
-Returns the `Binding` descriptor for `key`, or `undefined` if not found.
+Returns the `Binding` descriptor for `key`, or `undefined` if not found. Throws
+`ErrNoUniqueInjectionForKey` when several are bound and none is primary.
 
 ### getBindings
 
@@ -310,7 +312,8 @@ const controllers = di.getBindingsByLabel(Symbol.for('controller'))
 has<T>(key: InjectionToken<T>): boolean
 ```
 
-Returns `true` if a binding is registered for `key`.
+Returns `true` if a binding answers to `key`: one registered under it, named after
+it or extending it.
 
 ### hasScopeInGraph
 
@@ -380,6 +383,10 @@ dependency graph and every injection, then eagerly instantiates non-lazy
 singletons. What `compile()` refuses fails `init()` before any instance is
 created.
 
+A container whose start-up failed stays failed: calling `init()` again rejects with
+the same error, and resolving a binding that was not created fails with it too.
+Construct a new container to try again.
+
 **Must be called before any resolution.** Calling `get()` before `init()`
 throws `ErrInvalidContainerState`.
 
@@ -430,6 +437,8 @@ Resets the bindings associated with the given key.
 
 > Note that async bindings are automatically reloaded after being disposed.
 
+`resetBinding(binding)` does the same for one `Binding`.
+
 ---
 
 ## Ad-hoc Construction
@@ -456,6 +465,24 @@ builder<T>(ctor: Ctor<T>, injections?: Injection[]): () => T
 
 Returns a compiled factory function that creates instances of `ctor` using
 dependencies from the container. Faster than calling `build()` in a hot path.
+Every instance shares the dependencies resolved by this call: see
+[Dependencies are resolved once](../guides/building-instances.md#dependencies-are-resolved-once).
+
+### resolver
+
+```ts
+resolver<I extends Injection>(injection: I): () => ResolveInjection<I>
+```
+
+Compiles one injection into a function that resolves it on every call: a singleton
+gives the same instance, a transient a new one, and a request-scoped binding the
+instance of the request open at the time. Unlike `builder()`, it keeps no dependency.
+
+```ts
+const deps = di.resolver($i.object({ svc: PetService, audit: $i.optional(Audit) }))
+
+deps().svc
+```
 
 ---
 
@@ -503,7 +530,7 @@ container has started compiling.
 | `size`                | `number`              | Number of bindings registered.                              |
 | `profiles`            | `ReadonlySet<string>` | Active profiles.                                            |
 | `hooks`               | `HookListener`        | Container lifecycle event emitter. See [Hooks](./hooks.md). |
-| `postProcessors`      | `Set<PostProcessor>`  | Post-init hooks run on every instance.                      |
+| `postProcessors`      | `Set<PostProcessor>`  | Hooks run on the instances built.                           |
 | `refresher`           | `Refresher`           | Controls `REFRESH` scope resets.                            |
 | `requestScopeManager` | `RequestScopeManager` | Controls `REQUEST` scope contexts.                          |
 | `values`              | `unknown`             | The values from `bindConfig()`. Throws if unset.            |

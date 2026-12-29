@@ -7,10 +7,7 @@ import { Configuration } from './configuration.js'
 import { extendMemberInjectableAttributes } from './registrar/index.js'
 import { normalizeInjections } from './util/index.js'
 
-/**
- * The body both `@Provides` and `@ProvidesAsync` run. They differ only in the factory signature they accept
- * and in whether the binding is awaited, so the argument handling lives here rather than in two copies.
- */
+/** The body of `@Provides` and `@ProvidesAsync`. */
 export function defineProvides(
   decoratorName: string,
   isAsync: boolean,

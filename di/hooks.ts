@@ -2,25 +2,15 @@ import { Binding } from './binding.js'
 import { notNil } from './internal/util/assert/index.js'
 import { InjectionToken } from './key.js'
 
-/**
- * Represents a set of hooks that can be used to listen to events within a {@link Container} instance.
- */
+/** The events of a {@link Container}, with what their listeners receive. */
 interface Hooks {
-  /**
-   * A decorated binding is about to be registered. Fires once per decorated binding when the container compiles,
-   * before its profiles and conditions are decided.
-   */
+  /** A decorated binding is about to be registered, before its profiles and conditions are decided. */
   onDecoratedBinding: { key: InjectionToken; binding: Binding }
 
-  /**
-   * A binding is registered once profiles, conditions and overrides are decided, however it was made. Fires when
-   * the container compiles.
-   */
+  /** A binding is registered, once profiles, conditions and overrides are decided. */
   onBindingRegistered: { key: InjectionToken; binding: Binding }
 
-  /**
-   * A binding was dropped by a profile, a condition or an override. Fires when the container compiles.
-   */
+  /** A binding was dropped by a profile, a condition or an override. */
   onBindingNotRegistered: { key: InjectionToken; binding: Binding }
 
   onModuleRegistered: { name: string; index: number }
@@ -34,9 +24,7 @@ interface Hooks {
   onBindingInitializationFailed: { key: InjectionToken; binding: Binding; error: unknown; async: boolean }
 }
 
-/**
- * HookListener allows listening to events within a {@link Container} instance.
- */
+/** Registers listeners for the events of a {@link Container}. */
 export class HookListener {
   private readonly _listeners = new Map<keyof Hooks, Map<Function, (args: any) => void>>()
 
@@ -44,14 +32,7 @@ export class HookListener {
     return HookListener.name
   }
 
-  /**
-   * Emits an event.
-   *
-   * @param event - The event to emit.
-   * @param args - The arguments to pass to the event listener.
-   *
-   * @returns `true` if the event was emitted, `false` otherwise.
-   */
+  /** Calls the listeners of an event. Returns `false` when it has none. */
   emit<E extends keyof Hooks>(event: E, args?: Hooks[E]): boolean {
     notNil(event, `Event name must not be null or undefined`)
 
@@ -68,14 +49,7 @@ export class HookListener {
     return false
   }
 
-  /**
-   * Registers a listener for an event.
-   *
-   * @param event - The event to listen to.
-   * @param listener - The listener function.
-   *
-   * @returns The {@link HookListener} instance.
-   */
+  /** Adds a listener. The same function cannot be added twice for one event. */
   on<E extends keyof Hooks>(event: E, listener: (args: Hooks[E]) => void): this {
     notNil(event, `Event name must not be null or undefined`)
     notNil(listener, `Listener function must not be null or undefined`)
@@ -97,14 +71,7 @@ export class HookListener {
     return this
   }
 
-  /**
-   * Registers a listener for an event that will be called only once.
-   *
-   * @param event - The event to listen to.
-   * @param listener - The listener function.
-   *
-   * @returns The {@link HookListener} instance.
-   */
+  /** Adds a listener for the next event only. */
   once<E extends keyof Hooks>(event: E, listener: (args: Hooks[E]) => void): this {
     notNil(event, `Event name must not be null or undefined`)
     notNil(listener, `Listener function must not be null or undefined`)
@@ -135,14 +102,6 @@ export class HookListener {
     return this
   }
 
-  /**
-   * Removes a listener for an event.
-   *
-   * @param event - The event to remove the listener from.
-   * @param listener - The listener function to remove.
-   *
-   * @returns The {@link HookListener} instance.
-   */
   off<E extends keyof Hooks>(event: E, listener: (args: Hooks[E]) => void): this {
     notNil(event, `Event name must not be null or undefined`)
     notNil(listener, `Listener function must not be null or undefined`)
@@ -157,13 +116,6 @@ export class HookListener {
     return this
   }
 
-  /**
-   * Removes all listeners for an event.
-   *
-   * @param event - The event to remove all listeners from.
-   *
-   * @returns The {@link HookListener} instance.
-   */
   removeAllListeners<E extends keyof Hooks>(event: E): this {
     this._listeners.delete(notNil(event, `Event name must not be null or undefined`))
     return this

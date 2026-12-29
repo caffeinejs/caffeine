@@ -1,16 +1,11 @@
 import { DeferredCtor } from './deferred_ctor.js'
 import { AbstractCtor, Ctor } from './types.js'
 
-/**
- * Represents a unique identifier within a component.
- */
 export type Identifier = string | symbol
 
 declare const kTokenType: unique symbol
 
-/**
- * Phantom brand that attaches a value type to a named token without a runtime object.
- */
+/** Attaches to a key the type it resolves to. */
 export interface TokenBrand<in out T> {
   readonly [kTokenType]: T
 }
@@ -23,15 +18,13 @@ export type NamedToken<T> = (string & TokenBrand<T>) | (symbol & TokenBrand<T>)
 type TokenKey<T, K> = [T] extends [never] ? never : unknown extends T ? never : object extends T ? never : K
 
 /**
- * Brands a string or symbol as a named injection token.
- * The return value is the same primitive; `T` exists only at the type level.
+ * Makes a key that resolves to `T`. Leaving `T` out is a type error, and so is `any`, `unknown`, `object` or a class
+ * without members.
  *
- * `T` is the resolved value type. Omitting it, or passing `any`, `unknown` or `object`, is a type error: a
- * token has to name what it resolves to.
- *
- * A class with no members is structurally `{}`, so it is rejected for the same reason — there is no type-level
- * way to tell one from `object`. Give the class a member, which is worth doing anyway: a member-less type is
- * satisfied by every value, so any assertion made against it passes vacuously.
+ * @example
+ * ```ts
+ * const kPort = token<number>('port')
+ * ```
  */
 export function token<T = never>(key: TokenKey<T, string>): string & TokenBrand<T>
 export function token<T = never>(key: TokenKey<T, symbol>): symbol & TokenBrand<T>
@@ -39,14 +32,10 @@ export function token<T>(key: string | symbol): NamedToken<T> {
   return key as NamedToken<T>
 }
 
-/**
- * Represents a key that is a class constructor.
- */
+/** A class used as a key, which may be abstract or deferred. */
 export type TypedKey<T> = Ctor<T> | DeferredCtor<T> | AbstractCtor<T>
 
-/**
- * Identifies a {@link Binding} within a {@link Container} instance.
- */
+/** What a {@link Binding} is registered and looked up by. */
 export type InjectionToken<T = unknown> = TypedKey<T> | NamedToken<T>
 
 /**
@@ -71,10 +60,8 @@ export function keyStr(key?: InjectionToken | Identifier): string {
 }
 
 /**
- * Whether `key` is a container key: a non-empty string, a symbol, a function or a {@link DeferredCtor}.
- *
- * What an API that takes either a component or the key to resolve it from asks to tell the two apart. A component
- * that is itself a function cannot be told from a class this way, so such an API takes only string and symbol keys.
+ * Whether `key` is a container key: a non-empty string, a symbol, a function or a {@link DeferredCtor}. A component
+ * that is itself a function reads as a key too.
  */
 export function isValidKey<T = unknown>(key: unknown): key is InjectionToken<T> {
   return (

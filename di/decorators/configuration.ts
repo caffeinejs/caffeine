@@ -10,20 +10,9 @@ import { DecoratedBindingConfig } from './registrar/spec.js'
 import { normalizeInjections } from './util/index.js'
 
 /**
- * Marks a class as a configuration source. Methods decorated with `@Provides` define factory bindings.
+ * Marks a class whose `@Provides` and `@ProvidesAsync` methods declare bindings.
  *
- * @param injections - Optional constructor injections.
- *
- * @example
- * ```ts
- * @Configuration()
- * class AppConfig {
- *   @Provides(DataSource)
- *   dataSource(): DataSource {
- *     return new DataSource()
- *   }
- * }
- * ```
+ * @param injections - One per constructor parameter, in order.
  */
 export function Configuration(): (target: Ctor<unknown, []>, context: ClassDecoratorContext) => void
 export function Configuration<A extends unknown[]>(

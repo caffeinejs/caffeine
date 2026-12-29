@@ -53,10 +53,7 @@ class Structural {
   constructor(readonly dep: NoMembers) {}
 }
 
-/**
- * Compile-time contract of the injection lists. Never called: the assertions are the
- * `@ts-expect-error` comments, which fail the build if the error they mark stops happening.
- */
+/** Compile-time contract of the injection lists, held by its `@ts-expect-error` comments. */
 function injectionTupleTypeChecks(di: CaffeineIoC): void {
   di.bind(Service, t => t.toClass(Service, [Repo, Logger]))
   di.bind(Service, t => t.toSelf([Repo, Logger]))

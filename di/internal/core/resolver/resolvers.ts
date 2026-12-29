@@ -14,12 +14,7 @@ import type { BuiltInResolverFactory } from './context.js'
 
 const byOrder = (a: Binding<unknown>, b: Binding<unknown>): number => (a.order ?? Infinity) - (b.order ?? Infinity)
 
-/**
- * Sorts the bindings by their configured order, ascending.
- *
- * Bindings without an order go last, keeping their registration order among themselves, which is what makes the
- * sort stable.
- */
+/** Sorts the bindings by order, those without one last. */
 export const sortResolver: BuiltInResolverFactory = (ctx, next) =>
   next({ ...ctx, bindings: [...ctx.bindings].sort(byOrder) })
 
@@ -33,9 +28,7 @@ export const providerResolver: BuiltInResolverFactory = (ctx, next) => {
   return () => provider
 }
 
-/**
- * Resolves every binding for the key into an array.
- */
+/** Resolves the bindings for the key into an array. */
 export const manyResolver: BuiltInResolverFactory = ctx => {
   const bindings = excludeSelf(ctx.bindings as Binding<unknown>[], ctx.key!, ctx.descriptor.key!, ctx.container)
 
@@ -50,9 +43,7 @@ export const manyResolver: BuiltInResolverFactory = ctx => {
   }
 }
 
-/**
- * Resolves every named binding for the key into a map keyed by the binding name.
- */
+/** Resolves the named bindings for the key into a map keyed by the binding name. */
 export const mapResolver: BuiltInResolverFactory = ctx => {
   // Distinct from the empty case below: a missing key is a mistake in the injection, not an empty container.
   if (!ctx.descriptor.key) {
@@ -149,14 +140,10 @@ export const configResolver: BuiltInResolverFactory = (ctx, _next, args) => {
 }
 
 /**
- * Resolves a {@link Provider} that selects out of what the provider bound with `bindScopedConfig()` answers, on
- * every `get()`.
- *
- * A provider is always delivered: with nothing bound, an optional injection's provider answers `undefined` and one
- * with a default answers the default.
+ * Resolves a {@link Provider} that selects from the scoped config on every `get()`.
  *
  * @throws {@link ErrNoValuesProvider} when no provider is bound, and the injection is neither optional nor has a
- * default.
+ *   default.
  */
 export const liveConfigResolver: BuiltInResolverFactory = (ctx, _next, args) => {
   const { access, defaultValue } = args as ConfigArgs
@@ -184,13 +171,7 @@ export const liveConfigResolver: BuiltInResolverFactory = (ctx, _next, args) => 
   return () => provider
 }
 
-/**
- * The terminal a chain gets when it names none: resolve the one binding for the key.
- *
- * A deferred key is checked like any other, but resolves through a proxy, because a genuine constructor cycle cannot
- * be resolved at the moment the consumer is built. An optional deferred key does not: the caller asked to be handed
- * `undefined` rather than a stand-in.
- */
+/** Resolves the one binding of the key, for a chain that names no terminal. */
 export const uniqueResolver: BuiltInResolverFactory = ctx => {
   const rawKey = ctx.descriptor.key
 
@@ -219,6 +200,8 @@ export const uniqueResolver: BuiltInResolverFactory = ctx => {
     )
   }
 
+  // A constructor cycle cannot be resolved while the consumer is built, so a deferred key gives a proxy. An optional
+  // one does not: its caller asked for `undefined` rather than a stand-in.
   if (rawKey instanceof DeferredCtor && !ctx.descriptor.optional) {
     return () => rawKey.createProxy(() => binding.factory(binding.ctx!))
   }

@@ -90,8 +90,8 @@ class Pipeline {
 }
 ```
 
-`allOf(Processor)` collects every binding registered under the `Processor` key.
-Order follows registration order unless you control it explicitly through modules.
+`allOf(Processor)` collects the bindings registered under the `Processor` key.
+Use `$i.ordered(Processor)` when their order matters.
 
 :::warning
 Injecting the abstract key directly — without `allOf` — when multiple implementations

@@ -224,6 +224,14 @@ class CustomScope implements Scope {
     this.store.delete(binding.id)
   }
 
+  instances() {
+    return []
+  }
+
+  clear() {
+    this.store.clear()
+  }
+
   configure(binding: Binding) {
     // Track managed bindings here if the scope needs that metadata.
   }
@@ -254,6 +262,8 @@ interface Scope {
   provide<T>(ctx: ResolutionContext, factory: Factory<T>): T
   cachedInstance<T>(binding: Binding<T>): T | undefined
   reset(binding: Binding): void | Promise<void>
+  instances(): Iterable<{ binding: Binding; instance: unknown; sequence: number }>
+  clear(): void
   configure(binding: Binding): void
 }
 ```
@@ -265,6 +275,8 @@ interface Scope {
 | `provide(ctx, factory)`   | Returns an instance for the resolution context. Call `factory(ctx)` to create an uncached instance, or cache the result by `ctx.binding.id`.            |
 | `cachedInstance(binding)` | Returns the cached instance for `binding`, or `undefined` if none exists or the scope does not cache instances.                                         |
 | `reset(binding)`          | Clears the cached instance for `binding` when the scope supports reset.                                                                                 |
+| `instances()`             | Returns the instances `dispose()` has to destroy, each with a `sequence`: its place in the creation order. Return `[]` when the scope destroys its own. |
+| `clear()`                 | Drops every instance at the end of `dispose()`, without running a destroy hook.                                                                         |
 | `configure(binding)`      | Runs once for each binding during container initialization so the scope can track managed bindings.                                                     |
 
 ---

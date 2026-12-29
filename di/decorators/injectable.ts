@@ -7,24 +7,17 @@ import { Extends } from './extends.js'
 import { defineInjectable } from './registrar/index.js'
 
 /**
- * Marks a class as an injectable component. A container registers it when it compiles, unless its `decorators`
- * option is off.
+ * Marks a class as a component the container registers.
  *
- * Pass a named token (`token<T>(...)`) to bind by name instead of type.
- * For abstract-type binding use `@Extends` instead.
- *
- * @param key - Optional named token.
- * @param dependencies - Optional constructor injections.
+ * @param key - A token the class also resolves by.
+ * @param dependencies - One injection per constructor parameter, in order.
  *
  * @example
  * ```ts
- * @Injectable()
- * class UserService {}
- *
- * const kUserService = token<UserService>('userService')
- *
- * @Injectable(kUserService)
- * class UserService {}
+ * @Injectable([UserRepository, $i.optional(Logger)])
+ * class UserService {
+ *   constructor(readonly users: UserRepository, readonly logger?: Logger) {}
+ * }
  * ```
  */
 export function Injectable(): (target: Ctor<unknown, []>, context: ClassDecoratorContext) => void

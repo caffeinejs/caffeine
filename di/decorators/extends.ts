@@ -3,22 +3,7 @@ import { errMessage } from '../internal/util/errutil/index.js'
 import { AbstractCtor, Ctor } from '../types.js'
 import { defineInjectable, getBindingConfiguration } from './registrar/index.js'
 
-/**
- * Binds a class to a base or abstract class so it can be resolved by that type.
- *
- * Omit `base` to use the direct superclass automatically.
- *
- * @param base - Abstract or base class to register as. Defaults to direct superclass.
- *
- * @example
- * ```ts
- * abstract class Logger {}
- *
- * @Extends(Logger)
- * @Injectable()
- * class ConsoleLogger extends Logger {}
- * ```
- */
+/** Makes a class resolve by a base class it extends, its direct superclass by default. */
 export function Extends<T>(
   base: Ctor<T> | AbstractCtor<T>,
 ): <TFunction extends Ctor>(target: TFunction, context: ClassDecoratorContext) => void

@@ -47,8 +47,7 @@ export interface BindingGraph {
 }
 
 /**
- * Renders the dependency graph as Markdown: a table of the bindings, then each binding's dependencies and the
- * groups of bindings sharing a name or a label.
+ * Renders the dependency graph as Markdown tables and lists.
  *
  * @param input - A container, its `entries()`, or a graph from {@link buildBindingGraph}.
  */
@@ -114,9 +113,6 @@ export function graphToMarkdown(input: Iterable<[InjectionToken, Binding]> | Bin
 /**
  * Renders the dependency graph as a Mermaid flowchart.
  *
- * Labels break lines with `\n`, which Mermaid reads as a line break when HTML labels are off, as the diagram's
- * directive sets them.
- *
  * @param input - A container, its `entries()`, or a graph from {@link buildBindingGraph}.
  */
 export function graphToMermaid(input: Iterable<[InjectionToken, Binding]> | BindingGraph): string {
@@ -127,6 +123,7 @@ export function graphToMermaid(input: Iterable<[InjectionToken, Binding]> | Bind
   }
 
   const deps = dependencyLabels(graph)
+  // Mermaid reads the `\n` in a caption as a line break only with HTML labels off.
   const lines: string[] = ['%%{init: {"flowchart": {"htmlLabels": false}}}%%', 'flowchart LR']
 
   for (const node of graph.nodes) {
@@ -222,18 +219,8 @@ export function graphToText(input: Iterable<[InjectionToken, Binding]> | Binding
 }
 
 /**
- * Builds the dependency graph of the given `[key, binding]` pairs: a node per pair, and an edge for every binding an
- * injection receives.
- *
- * The graph describes the pairs it is given, so pass an initialized container, or its `entries()`, for one that
- * matches resolution. A key's candidates are the given bindings registered under it, named after it or extending
- * it, and an injection receives what resolution picks: the only candidate or the primary among several, or, for
- * `allOf`, `ordered` and `mapped`, every candidate but the consumer's own. `$i.defer` targets and `$i.object` fields
- * are followed.
- *
- * What the pairs cannot show is left out: bindings the caller did not pass, bindings not yet settled before
- * `init()`, the replacement a `rebind` made for a key other bindings still name or extend, and dependencies wired
- * outside injections — `$i.config`, the configuration class behind a `@Provides` method, and aspects.
+ * Builds the dependency graph of the given bindings, with an edge for each binding an injection receives. Pass a
+ * container that has compiled, or its `entries()`: before that, nothing is registered.
  */
 export function buildBindingGraph(bindings: Iterable<[InjectionToken, Binding]>): BindingGraph {
   const entries = Array.from(bindings)

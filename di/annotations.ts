@@ -20,9 +20,9 @@ interface Targets {
 }
 
 interface Members<Static extends boolean, Private extends boolean> {
-  /** `false` refuses a static member; `true` takes static members only. Left out: both. */
+  /** `false` refuses a static member and `true` takes only those; left out, both are taken. */
   readonly static?: Static
-  /** `false` refuses a `#`-private member; `true` takes `#`-private members only. Left out: both. */
+  /** `false` refuses a `#`-private member and `true` takes only those; left out, both are taken. */
   readonly private?: Private
 }
 
@@ -185,12 +185,7 @@ function build(
   return factory
 }
 
-/**
- * Creates an annotation that applies only to `targets`.
- *
- * Applying it anywhere else is a type error. From plain JavaScript or through a cast it throws
- * `ErrInvalidDecorator` when the class is defined.
- */
+/** Creates an annotation that applies only to `targets`: anywhere else is a type error. */
 function on<const T extends readonly [AnnotationTarget, ...AnnotationTarget[]]>(
   ...targets: T
 ): AnnotationFactory<T[number]> {
@@ -203,51 +198,21 @@ interface CreateAnnotation extends AnnotationFactory<AnnotationTarget> {
 }
 
 /**
- * Creates an annotation: a decorator factory whose value {@link reflect} reads back, keyed by the
- * factory itself.
- *
- * `createAnnotation<V>()` applies to classes and to every kind of member, and
- * `createAnnotation.on(...targets)` restricts it. Without a value type the annotation is a marker:
- * `@Deprecated()` takes no argument and stores `true`. A transform turns the decorator's arguments
- * into the stored value. Applying an annotation twice to one target throws `ErrInvalidDecorator`;
- * created with `{ repeatable: true }`, it collects every application's value in source order
- * instead. A getter and a setter of the same name are one member, so an annotation goes on one of
- * them, repeatable or not.
- *
- * `static` and `private` restrict a member annotation further: `false` refuses a static or a
- * `#`-private member, `true` takes only those, and left out both are taken; a class application is
- * not affected. A refused member is a type error when the value type is inferred and the flag is a
- * literal, written inline or `as const`; with an explicit value type, as in `<string>`, or a flag
- * typed `boolean`, only the check when the class is defined applies. For a rule the targets and
- * these cannot express, such as async methods only, write the decorator by hand: see
- * {@link Annotation}.
- *
- * `inherit` decides how reads treat base classes: `'nearest'`, the default, takes the closest
- * declaration; `'own'` ignores base classes; `'accumulate'` folds every declaration, from the
- * farthest base to the class, with `combine`. `combine(outer, inner)` also joins a class value with
- * a member value in `reflect.effective`; without it the member value wins.
+ * Creates an annotation: a decorator factory whose value {@link reflect} reads back, with the factory as the key.
+ * Applying one twice to a target throws `ErrInvalidDecorator`, unless it is created with `{ repeatable: true }`.
  *
  * @example
  * ```ts
  * const Entity = createAnnotation.on('class')<{ table: string }>()
  * const Route = createAnnotation.on('method')((path: string) => ({ path }))
- * const Tags = createAnnotation<string>({ repeatable: true })
- * const Deprecated = createAnnotation()
- * const Command = createAnnotation.on('method')((name: string) => name, { static: false, private: false })
  *
  * @Entity({ table: 'users' })
- * @Tags('public')
- * @Tags('v2')
  * class Users {
  *   @Route('/users')
- *   @Deprecated()
  *   list() {}
  * }
  *
- * reflect.get(Users, Entity)             // { table: 'users' }
- * reflect.get(Users, Tags)               // ['public', 'v2']
- * reflect.get(Users, Route, 'list')      // { path: '/users' }
- * reflect.get(Users, Deprecated, 'list') // true
+ * reflect.get(Users, Route, 'list') // { path: '/users' }
  * ```
  */
 export const createAnnotation = Object.assign(

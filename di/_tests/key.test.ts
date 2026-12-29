@@ -165,10 +165,7 @@ function injectionTokenTypeChecks(di: CaffeineIoC): void {
 }
 void injectionTokenTypeChecks
 
-/**
- * A scope identifier is an ordinary token that resolves a {@link Scope}, so the invariant brand is what stops an
- * unrelated key being used as one. There is no separate scope-key type.
- */
+/** Compile-time contract of scope identifiers: a key that does not resolve a {@link Scope} is refused. */
 function scopeKeyTypeChecks(di: CaffeineIoC): void {
   class Svc {
     readonly kind = 'svc'
@@ -190,11 +187,7 @@ function scopeKeyTypeChecks(di: CaffeineIoC): void {
 }
 void scopeKeyTypeChecks
 
-/**
- * Labels, tags and metadata keys are arbitrary keys in a key/value store, not injection tokens. They stay plain
- * `symbol`, so a token still satisfies them structurally — nothing in the type system prevents that, and the
- * guarantee is the convention, not the compiler.
- */
+/** Labels, tags and metadata keys are plain symbols, which an injection token satisfies too. */
 function labelAndTagKeyTypeChecks(di: CaffeineIoC): void {
   class Svc {
     readonly kind = 'svc'

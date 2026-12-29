@@ -2,16 +2,7 @@ import { extendInjectableAttributes, extendMemberInjectableAttributes } from './
 import { defineClassOrMemberDecorator } from './util/index.js'
 
 /**
- * Defers instantiation of the component until it is first accessed.
- *
- * @param lazy - Pass `false` to disable lazy loading. Defaults to `true`.
- *
- * @example
- * ```ts
- * @Lazy()
- * @Injectable()
- * class HeavyService {}
- * ```
+ * Builds the component on first use instead of during `init()`. Pass `false` to override the container's `lazy` option.
  */
 export function Lazy(lazy = true) {
   return defineClassOrMemberDecorator(

@@ -24,15 +24,8 @@ export interface SnapshotState {
 }
 
 /**
- * What a {@link Container} was told to hold: the bindings declared by hand, its modules, its profiles, whether it
- * registers decorated bindings, the values bound with `bindConfig()` and the provider bound with
- * `bindScopedConfig()`.
- *
- * It is not the registry. Restored into another container, the declarations are replayed and that container
- * registers the decorated bindings, runs the modules and decides profiles and conditions itself, when it compiles.
- * So a snapshot taken before `init()` and one taken after restore to the same bindings.
- *
- * Designed for testing purposes.
+ * What a {@link Container} was told to hold, for a test to restore into another one. That container decides profiles
+ * and conditions itself.
  */
 export class Snapshot {
   readonly #state: SnapshotState

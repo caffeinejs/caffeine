@@ -16,14 +16,8 @@ import {
 const builtIn = (factory: BuiltInResolverFactory): InjectionResolverFactory =>
   factory as unknown as InjectionResolverFactory
 
-/**
- * The resolvers every container starts with, paired with the names they answer to and whether each one decides what
- * the injection resolves to.
- *
- * A table rather than a set of registrations, so the module has no side effect and the wiring is a real dependency
- * of whoever performs it — `container.ts`. Nothing under `internal/core/resolver/` may import this module: that
- * import is the cycle the registry module exists to avoid.
- */
+/** The resolvers every container starts with, by name. */
+// Nothing under `internal/core/resolver/` may import this module: that would close an import cycle.
 export const builtInResolvers: ReadonlyArray<readonly [symbol, InjectionResolverFactory, { terminal?: boolean }]> = [
   [BuiltInResolvers.CONFIG, builtIn(configResolver), { terminal: true }],
   [BuiltInResolvers.LIVE_CONFIG, builtIn(liveConfigResolver), { terminal: true }],

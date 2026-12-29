@@ -6,28 +6,8 @@ export const kModule = Symbol('@caffeinejs/di:module')
 export type ModuleFn = ((container: ContainerBindingOps) => void) | ((container: ContainerBindingOps) => Promise<void>)
 
 /**
- * Module organizes binding registrations for a {@link Container}.
- *
- * `needs` and `provides` are optional thunks. Omit them when there is nothing
- * to list. When present, they are called at collect time so circular ESM
- * imports do not read a sibling module while its file is still evaluating.
- *
- * @example
- * ```ts
- * import { userModule } from './user.mod.js'
- *
- * export const orderModule = mod({
- *   name: 'order',
- *   needs: () => [userModule],
- *   provides: () => [OrderController],
- *   fn: container => {
- *     container.bind(OrderProcessor, t => t.toSelf())
- *   },
- * })
- *
- * const container = new CaffeineIoC({ modules: [orderModule] })
- * await container.init()
- * ```
+ * A named group of bindings to load into a {@link Container}. `needs` and `provides` are functions so that module files
+ * may import each other.
  */
 export interface Module {
   name: string
@@ -37,15 +17,17 @@ export interface Module {
 }
 
 /**
- * Builds a {@link Module} object.
- *
- * `mod(name, fn)` wraps a registration function.
- * `mod(module)` stamps an existing object without calling `needs` or `provides`.
+ * Makes a {@link Module} from a name and a function, or from an object.
  *
  * @example
  * ```ts
- * const orderModule = mod('order', (container: ContainerBindingOps) => {
- *   container.bind(OrderProcessor, t => t.toSelf())
+ * const orderModule = mod({
+ *   name: 'order',
+ *   needs: () => [userModule],
+ *   provides: () => [OrderController],
+ *   fn: container => {
+ *     container.bind(OrderProcessor, t => t.toSelf())
+ *   },
  * })
  * ```
  */
