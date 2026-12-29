@@ -1,5 +1,6 @@
 import type { ParameterPickOptions } from '@caffeinejs/application/framework'
 
+import { adopt, follow } from '../lifecycle/lifecycle.js'
 import { buildPicker, compileArgsWith, compileHandlerWith } from '../routing/parameters.js'
 import type { IRouteCompilers } from '../routing/route.js'
 import type { Context } from './context.js'
@@ -23,12 +24,12 @@ export const engineCompilers: IRouteCompilers<Context> = {
       // One asynchronous argument settles alone: no list to gather.
       const pick = buildPicker<Context, unknown>(parameters[0], basePicker)
       return (req: Context, res: unknown) =>
-        Promise.resolve(pick(req, res)).then(value => (req.expired ? undefined : fn(value)))
+        follow(req, adopt(pick(req, res)), value => (req.expired ? undefined : fn(value)))
     }
 
     const args = compileArgsWith<Context, unknown>(parameters, basePicker)
     return (req: Context, res: unknown) =>
-      Promise.resolve(args(req, res)).then(list => (req.expired ? undefined : fn(...list)))
+      follow(req, adopt(args(req, res)), list => (req.expired ? undefined : fn(...list)))
   },
   args: parameters => {
     const args = compileArgsWith<Context, unknown>(parameters, basePicker) as (
@@ -41,7 +42,7 @@ export const engineCompilers: IRouteCompilers<Context> = {
 
     // As above, for a dispatch that calls the method itself: it is handed the reason the request ended, not arguments.
     return (req: Context, res: unknown) =>
-      Promise.resolve(args(req, res)).then(list => {
+      follow(req, adopt(args(req, res)), list => {
         if (req.expired) {
           throw req.signal.reason
         }

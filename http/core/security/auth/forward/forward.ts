@@ -1,6 +1,7 @@
 import { errMessage } from '@caffeinejs/std/err'
 
 import { IContext } from '../../../../context.js'
+import { callInside, follow, inside } from '../../../lifecycle/lifecycle.js'
 import { ErrAuthConfiguration, ErrAuthSchemeNotFound } from '../errors.js'
 import type { AuthenticationHandler } from '../handler.js'
 import { AuthenticationSchemeProvider } from '../scheme_provider.js'
@@ -37,31 +38,31 @@ export class ForwardAuthenticationHandler implements AuthenticationHandler {
   }
 
   authenticate(ctx: IContext): Promise<AuthenticateResult> {
-    return this.#select(ctx).then(({ scheme }) => this.#service.authenticate(ctx, scheme))
+    return follow(ctx, this.#select(ctx), ({ scheme }) => this.#service.authenticate(ctx, scheme))
   }
 
   challenge(ctx: IContext, properties?: AuthenticationProperties, previous?: AuthenticateResult): Promise<void> {
-    return this.#select(ctx).then(({ handler }) => handler.challenge(ctx, properties, previous))
+    return follow(ctx, this.#select(ctx), ({ handler }) => handler.challenge(ctx, properties, previous))
   }
 
   forbid(ctx: IContext, properties?: AuthenticationProperties): Promise<void> {
-    return this.#select(ctx).then(({ handler }) => handler.forbid(ctx, properties))
+    return follow(ctx, this.#select(ctx), ({ handler }) => handler.forbid(ctx, properties))
   }
 
   persist(ctx: IContext, ticket: AuthenticationTicket): Promise<void> {
-    return this.#select(ctx).then(({ handler }) => handler.persist(ctx, ticket))
+    return follow(ctx, this.#select(ctx), ({ handler }) => handler.persist(ctx, ticket))
   }
 
   revoke(ctx: IContext, properties?: AuthenticationProperties): Promise<void> {
-    return this.#select(ctx).then(({ handler }) => handler.revoke(ctx, properties))
+    return follow(ctx, this.#select(ctx), ({ handler }) => handler.revoke(ctx, properties))
   }
 
   signOut(ctx: IContext, properties?: AuthenticationProperties): Promise<void> {
-    return this.#select(ctx).then(({ handler }) => handler.signOut(ctx, properties))
+    return follow(ctx, this.#select(ctx), ({ handler }) => handler.signOut(ctx, properties))
   }
 
   async #select(ctx: IContext): Promise<{ scheme: string; handler: AuthenticationHandler }> {
-    const scheme = await this.#selector(ctx, this.#schemeProvider.defaultAuthenticateScheme)
+    const scheme = await callInside(ctx, () => this.#selector(ctx, this.#schemeProvider.defaultAuthenticateScheme))
     if (!scheme) {
       throw new ErrAuthConfiguration(
         errMessage('Cannot forward authentication: the selector returned no scheme')
@@ -70,7 +71,7 @@ export class ForwardAuthenticationHandler implements AuthenticationHandler {
       )
     }
 
-    const handler = this.#schemeProvider.schemeFor(scheme)?.get()
+    const handler = inside(ctx, () => this.#schemeProvider.schemeFor(scheme)?.get())
     if (!handler) {
       throw new ErrAuthSchemeNotFound(scheme, this.#schemeProvider.schemeNames)
     }

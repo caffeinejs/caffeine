@@ -1,6 +1,7 @@
 import { errors, type JWTPayload } from 'jose'
 
 import type { IContext } from '../../../../context.js'
+import { adopt, callInside, tryInside } from '../../../lifecycle/lifecycle.js'
 import { Claim, Identity, Principal } from '../../identity.js'
 import { parseAuthorizationHeader } from '../authorization_header.js'
 import { BaseAuthenticationHandler } from '../handler.js'
@@ -32,20 +33,28 @@ export class JWTAuthenticationHandler extends BaseAuthenticationHandler<JWTAuthe
       return AuthenticateResult.none()
     }
 
+    let payload: JWTPayload
     try {
-      const payload = await this.#jwt.verify(token, this.options.jwtOptions)
-
-      const claims = this.options.claimMapper ? this.options.claimMapper(payload) : mapClaims(payload)
-      const identity = new Identity(this.#name, true, claims, this.options.roleClaimType)
-      const principal = new Principal(true, identity)
-
-      await this.options.onTokenValidated?.(ctx, payload)
-
-      return AuthenticateResult.success(new AuthenticationTicket(principal, this.#name))
+      payload = await this.#jwt.verify(token, this.options.jwtOptions)
     } catch (e) {
-      await this.options.onFail?.(ctx, e as Error)
-      return AuthenticateResult.fail(e as Error)
+      return this.#refuse(ctx, e as Error)
     }
+
+    const validated = await tryInside(ctx, () => {
+      const claims = this.options.claimMapper ? this.options.claimMapper(payload) : mapClaims(payload)
+      const principal = new Principal(true, new Identity(this.#name, true, claims, this.options.roleClaimType))
+
+      return adopt(this.options.onTokenValidated?.(ctx, payload)).then(() => principal)
+    })
+
+    return 'failure' in validated
+      ? this.#refuse(ctx, validated.failure)
+      : AuthenticateResult.success(new AuthenticationTicket(validated.value, this.#name))
+  }
+
+  async #refuse(ctx: IContext, failure: Error): Promise<AuthenticateResult> {
+    await callInside(ctx, () => this.options.onFail?.(ctx, failure))
+    return AuthenticateResult.fail(failure)
   }
 
   /**
@@ -69,7 +78,7 @@ export class JWTAuthenticationHandler extends BaseAuthenticationHandler<JWTAuthe
     previous?: AuthenticateResult,
   ): Promise<void> {
     if (this.options.onChallenge) {
-      return this.options.onChallenge(ctx)
+      return callInside(ctx, () => this.options.onChallenge!(ctx))
     }
 
     ctx.status(401).header('WWW-Authenticate', this.#challengeHeader(previous?.error), { append: true })
@@ -90,7 +99,7 @@ export class JWTAuthenticationHandler extends BaseAuthenticationHandler<JWTAuthe
   /** Answers 403 with RFC 6750 §3.1 `insufficient_scope`: the token was good, and it is not enough. */
   override async forbid(ctx: IContext): Promise<void> {
     if (this.options.onForbid) {
-      return this.options.onForbid(ctx)
+      return callInside(ctx, () => this.options.onForbid!(ctx))
     }
 
     ctx.status(403).header('WWW-Authenticate', challenge('Bearer', { error: 'insufficient_scope' }), { append: true })

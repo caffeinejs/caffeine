@@ -54,7 +54,7 @@ export type VarsEntry = HookEntry<IContext>
 /** Calls `fn` for a request and keeps what it returns on `ctx.vars`. The context, returned, ends the request. */
 export function varsEntry(fn: VarsStep['fn'], deps: unknown): VarsEntry {
   return ctx =>
-    andThen(fn(ctx, deps), added => {
+    andThen(ctx, fn(ctx, deps), added => {
       if (added !== ctx) {
         Object.assign(ctx.vars, added)
       } else if (!ctx.sent) {

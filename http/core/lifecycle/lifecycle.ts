@@ -23,25 +23,20 @@ export type RequestHook<V = Record<never, never>, C = Record<never, never>> = (
 ) => void | Promise<void>
 
 /**
- * Runs `next` in a callback, such as that of `AsyncLocalStorage.run`: calls it once, before it returns, and returns what it
- * returned.
+ * Runs `next` in a context, such as that of `AsyncLocalStorage.run`: calls it once, before it returns, and returns what it
+ * returned. The server calls it each time it goes on with the request, so it only enters a context: time or count a request in
+ * `onRequest` and `onResponse`. See {@link ServerHooks.wrap}.
  */
 export type RequestWrapper = <T>(next: () => T) => T
 
 /**
  * Runs once the request is routed, and answers or fails as a {@link RequestHook} does. It may return a
- * {@link RequestWrapper}, at once or from a promise: the rest of the request then runs inside that function, from the
- * `onRequest` hooks after this one to `onRequestEnd`, with the handler, the answer and what answers an error of theirs.
+ * {@link RequestWrapper}, at once or from a promise: all the server runs for the request from then on is inside that function,
+ * from the `onRequest` hooks after this one to the end of the request scope. It is added inside those the request has, and
+ * covers what {@link ServerHooks.wrap} says. It is not called for a request answered or expired by then.
  *
- * These run outside it: the `onRequest` hooks before this one; the answer to a timeout; `onRequestAborted`, when the client
- * leaves; and, for a caller of `request()`, what a generator yields after its first chunk. Where an `onRequestEnd` that
- * follows an abort runs is not fixed. The function is not called for a request answered or expired by then. A plugin or an
- * application that must cover those too uses {@link ServerHooks.wrap}.
- *
- * On Node, the `onResponse` and `onRequestEnd` hooks of a streamed answer run outside it over HTTP/2, and inside that of
- * another request when a client pipelines its requests. Keep what they read on `ctx.vars`, which is always this request's.
- *
- * What the function throws is answered by the error handlers, outside it, or logged once the request is answered.
+ * What the function throws is answered by the error handlers, outside it, or logged once the request is answered. It is not
+ * called again. What it throws in a call of yours that answers, such as `ctx.body(...)`, reaches you first.
  *
  * @example
  * ```ts
@@ -177,22 +172,24 @@ export interface ServerHooks<C = unknown> {
    * request. That is where to read what was active when the request arrived, such as an instrumentation's span. Inject
    * nothing request-scoped here: use `ctx`.
    *
-   * The server calls the function it returned each time it enters the request, sometimes from inside the request itself: as it
-   * starts; for each read of a generator or another async iterable the handler returned, though not of a stream; for a
-   * trailer; for the answer to a timeout; for `onRequestAborted`, `onResponse` and `onRequestEnd`; and as the request scope
-   * ends. So it only enters a context: time or count a request in `onRequest` and `onResponse`. Give it a store of its own,
-   * since one that an `onRequest` hook also sets goes back to this value at the next of these calls.
+   * All the server runs for the request is inside the function it returned: guards, hooks, parsers, schemas, the handler,
+   * the error handlers, what writes the answer and what follows it, wherever the answer comes from, such as the listener of an
+   * event another request emits. The server calls that function each time it goes on with the request, after a promise or a
+   * timer for instance, and often from inside itself. So it only enters a context: time or count a request in `onRequest` and
+   * `onResponse`.
    *
-   * An answer given from outside the request, such as `ctx.body(...)` in the listener of an event another request emits,
-   * runs its `onBeforeSerialization` and `onSend` hooks where it was given. Keep what they read on `ctx.vars`.
+   * What the server does not call is beyond it: the rest of a function of yours, or of a plugin, once it has awaited
+   * something, and the reads of a stream the handler returned. A function that enters an `AsyncLocalStorage` covers these
+   * too, as the storage is carried along. One that sets a variable does not.
    *
-   * The first one added is the outermost, a server's around a router's.
+   * The first one added is the outermost, a server's around a router's, and what an `onRequest` hook returns is inside them
+   * all.
    *
    * Synchronous and cheap. A throw or an answer such as `ctx.body(...)` fails the request (`ErrConfiguration` for the
    * second); the other `wrap` hooks still run, the handler and the request hooks before it do not, and the error handler
-   * answers. So it does when the function returned throws before it calls `next` as the request starts, outside every such
-   * function. That function must not throw at any other time: nothing answers it. A server that has closed answers 503
-   * before any context exists, and runs none.
+   * answers. So it does when the function returned throws, outside that function, which is not called again. Once the request
+   * is answered, that is logged. What it throws in a call of yours that answers, such as `ctx.body(...)`, reaches you first.
+   * A server that has closed answers 503 before any context exists, and runs none.
    *
    * @example
    * ```ts
@@ -500,8 +497,8 @@ export type ErrorEntry<X> = (ctx: X, err: Error) => void | PromiseLike<void>
 export interface Answerable {
   readonly sent: boolean
   /**
-   * Whether its first pass is over: its timeout fired, a forced close cut it, its answer was taken back, or what an
-   * `onRequest` hook wrapped it in failed.
+   * Whether its first pass is over: its timeout fired, a forced close cut it, its answer was taken back, or what wraps it
+   * failed.
    */
   readonly expired?: boolean
 }
@@ -523,7 +520,7 @@ function runFrom<X extends Answerable>(entries: readonly HookEntry<X>[], ctx: X,
     const result = entries[i](ctx)
 
     if (isThenable(result)) {
-      return Promise.resolve(result).then(() => runFrom(entries, ctx, i + 1))
+      return follow(ctx, result, () => runFrom(entries, ctx, i + 1))
     }
   }
 }
@@ -542,7 +539,7 @@ export function runRequestHooks<X extends Answerable>(
     const result = entries[i](ctx)
 
     if (isThenable(result)) {
-      return Promise.resolve(result).then(wrap =>
+      return follow(ctx, result, wrap =>
         typeof wrap === 'function' ? { wrap, next: i + 1 } : runRequestHooks(entries, ctx, i + 1),
       )
     }
@@ -560,7 +557,7 @@ export function runRequestHooks<X extends Answerable>(
  * `after` is called once each entry has settled, before the next one runs, with whether it replaced the payload; not for
  * an entry that failed.
  */
-export function runSendHooks<X>(
+export function runSendHooks<X extends object>(
   entries: readonly SendEntry<X>[],
   ctx: X,
   payload: SendPayload,
@@ -569,7 +566,7 @@ export function runSendHooks<X>(
   return sendFrom(entries, ctx, payload, 0, payload, after)
 }
 
-function sendFrom<X>(
+function sendFrom<X extends object>(
   entries: readonly SendEntry<X>[],
   ctx: X,
   payload: SendPayload,
@@ -590,7 +587,9 @@ function sendFrom<X>(
 
     if (isThenable(result)) {
       const before = current
-      return Promise.resolve(result).then(
+      return follow(
+        ctx,
+        result,
         next => {
           const kept = next === undefined ? before : next
           after?.(ctx, kept !== before)
@@ -622,56 +621,59 @@ function abandon(current: SendPayload, origin: SendPayload, reason: unknown): vo
  * Runs `entries` in order, sync-first, whether or not the request is answered. A throw or rejection goes to `failed`,
  * and the next entry still runs: one observer that fails does not silence the others.
  */
-export function runErrorHooks<X>(
+export function runErrorHooks<X extends object>(
   entries: readonly ErrorEntry<X>[],
   ctx: X,
   err: Error,
   failed: (err: Error) => void,
 ): void | Promise<void> {
-  return runEach(entries as readonly ((ctx: X, arg: unknown) => void | PromiseLike<void>)[], ctx, err, failed)
+  return runEach(entries as readonly ((ctx: X, arg: unknown) => void | PromiseLike<void>)[], ctx, err, failed, ctx)
 }
 
 /**
  * Runs every entry in order, sync-first, whether or not the request is answered. A throw or rejection goes to
- * `failed`, and the next entry still runs.
+ * `failed`, and the next entry still runs. `by` runs what follows an entry that is asynchronous.
  */
-export function runAll<X>(
+export function runAll<X extends object>(
   entries: readonly HookEntry<X>[],
   ctx: X,
   failed: (err: Error) => void,
+  by: object = ctx,
 ): void | Promise<void> {
-  return runEach(entries, ctx, undefined, failed)
+  return runEach(entries, ctx, undefined, failed, by)
 }
 
 // The runners that never stop at an answered request, nor at a failure.
-function runEach<X>(
+function runEach<X extends object>(
   entries: readonly ((ctx: X, arg: unknown) => void | PromiseLike<void>)[],
   ctx: X,
   arg: unknown,
   failed: (err: Error) => void,
+  by: object,
   from = 0,
 ): void | Promise<void> {
   for (let i = from; i < entries.length; i++) {
     let result: void | PromiseLike<void>
-    let pending: boolean
 
     try {
       result = entries[i](ctx, arg)
-      pending = isThenable(result)
+      if (!isThenable(result)) {
+        continue
+      }
     } catch (failure) {
       failed(asError(failure))
       continue
     }
 
-    if (pending) {
-      return Promise.resolve(result).then(
-        () => runEach(entries, ctx, arg, failed, i + 1),
-        (failure: unknown) => {
-          failed(asError(failure))
-          return runEach(entries, ctx, arg, failed, i + 1)
-        },
-      )
-    }
+    return follow(
+      by,
+      result,
+      () => runEach(entries, ctx, arg, failed, by, i + 1),
+      failure => {
+        failed(asError(failure))
+        return runEach(entries, ctx, arg, failed, by, i + 1)
+      },
+    )
   }
 }
 
@@ -712,12 +714,107 @@ export function callbackEntry<X>(hook: (ctx: X, done: (err?: Error) => void) => 
   }
 }
 
+/** What runs a function inside a request. */
+export interface Runs {
+  run<R>(fn: () => R): R
+}
+
+/** Runs `fn` inside the request of `ctx`: in what its `wrap` hooks returned. As it is for a `ctx` that is no request's. */
+export function inside<R>(ctx: object, fn: () => R): R {
+  const runs = ctx as Partial<Runs>
+  return typeof runs.run === 'function' ? runs.run(fn) : fn()
+}
+
 /**
- * Hands `value` to `next` now, or once it settles: the sync-first step every runner chains with. Named so that this
- * module is not itself a thenable, which a `then` export would make it to `await import(...)`.
+ * `value` as a promise, subscribed to at once: one that starts its work when it is subscribed to, as a query builder does,
+ * starts here and not on a later tick.
  */
-export function andThen<T, U>(value: T | PromiseLike<T>, next: (value: T) => U | PromiseLike<U>): U | PromiseLike<U> {
-  return isThenable(value) ? Promise.resolve(value).then(next) : next(value)
+export function adopt<T>(value: T | PromiseLike<T>): Promise<Awaited<T>> {
+  // One of a class that extends `Promise` may start its work in its own `then`.
+  if (!isThenable(value) || (value instanceof Promise && value.constructor === Promise)) {
+    return Promise.resolve(value) as Promise<Awaited<T>>
+  }
+  return new Promise((resolve, reject) => void value.then(resolve as (value: T) => void, reject))
+}
+
+/**
+ * Goes on with `next` once `pending` settles, or with `failed` when it rejects, inside the request of `ctx`: a promise calls
+ * back outside of it. What they return is subscribed to there too, as {@link adopt} does. The one way this package goes on
+ * with a request after a promise.
+ */
+export function follow<T, U>(
+  ctx: object,
+  pending: PromiseLike<T>,
+  next: (value: Awaited<T>) => U | PromiseLike<U>,
+  failed?: (err: unknown) => U | PromiseLike<U>,
+): Promise<U> {
+  return adopt(pending).then(
+    value => inside(ctx, () => adopted(next(value))),
+    failed && ((err: unknown) => inside(ctx, () => adopted(failed(err)))),
+  )
+}
+
+function adopted<T>(value: T | PromiseLike<T>): T | PromiseLike<T> {
+  return isThenable(value) ? (adopt(value) as Promise<T>) : value
+}
+
+/**
+ * Calls `fn`, which is the application's, inside the request of `ctx`: for code of this package that has awaited something
+ * before, and so runs outside of it.
+ */
+export function callInside<T>(ctx: object, fn: () => T | PromiseLike<T>): Promise<Awaited<T>> {
+  return inside(ctx, () => adopt(fn()))
+}
+
+/**
+ * {@link callInside}, settling with what `fn` failed with as well: for a caller to which that failure is an answer, such as a
+ * refused credential. It rejects only when the request could not be entered, and `fn` was not called.
+ */
+export function tryInside<T>(
+  ctx: object,
+  fn: () => T | PromiseLike<T>,
+): Promise<{ readonly value: Awaited<T> } | { readonly failure: Error }> {
+  return inside(ctx, async () => {
+    try {
+      return { value: await adopt(fn()) }
+    } catch (failure) {
+      return { failure: failure as Error }
+    }
+  })
+}
+
+/**
+ * What `get` gives, a service of the application's, with each of its methods called inside the request of `ctx`, as
+ * {@link callInside} does, and `get` too, which may build it.
+ */
+export function insideOf<S extends object>(ctx: object, get: () => S): S {
+  const service = inside(ctx, get)
+  // Over an empty object: a proxy of a frozen service could not give another function in place of one of its own.
+  return new Proxy({} as S, {
+    get(_target, key) {
+      const value: unknown = Reflect.get(service, key, service)
+      if (typeof value !== 'function') {
+        return value
+      }
+      return (...args: unknown[]): unknown =>
+        inside(ctx, () => {
+          const result: unknown = Reflect.apply(value, service, args)
+          return isThenable(result) ? adopt(result) : result
+        })
+    },
+  })
+}
+
+/**
+ * Hands `value` to `next` now, or once it settles, inside the request of `ctx`: the sync-first step every runner chains
+ * with. Named so that this module is not itself a thenable, which a `then` export would make it to `await import(...)`.
+ */
+export function andThen<T, U>(
+  ctx: object,
+  value: T | PromiseLike<T>,
+  next: (value: T) => U | PromiseLike<U>,
+): U | PromiseLike<U> {
+  return isThenable(value) ? follow(ctx, value, next as (value: Awaited<T>) => U | PromiseLike<U>) : next(value)
 }
 
 /** Whether `value` is a promise or another thenable, which the sync-first runners wait on. */

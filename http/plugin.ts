@@ -53,7 +53,7 @@ export interface ScopedServer<C = unknown>
    * served, or one already answered while a `waitUntil` task it registered is still running. `undefined` once its
    * answer has gone, its end hooks and request scope are over and those tasks have settled, and in a continuation no
    * request started. A frame built with `with(server.contextKey, …)` holds its own value, which the server never
-   * empties.
+   * empties. A container with no context storage has no frames, and no use for it.
    */
   readonly contextKey: ContextKey<IContext>
 

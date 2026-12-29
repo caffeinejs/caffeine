@@ -118,6 +118,41 @@ describe('csrf() on the engine', () => {
     expect((await app.request('/hooks/y', post(CROSS_SITE))).status).toBe(403)
   })
 
+  it('runs each check and logs the refusal inside what wraps the request, after a check that waited', async () => {
+    // Set only while a call of the wrapper lasts, so nothing carries it across an `await`.
+    let inside = false
+    const seen: Array<[what: string, inside: boolean]> = []
+    const waits = (what: string) => async () => {
+      seen.push([what, inside])
+      await Promise.resolve()
+      return false
+    }
+    const built = createWebApplication()
+      .logger(b => b.use({ ...newNoopLogger(), warn: () => void seen.push(['log', inside]) }))
+      .wrap(() => next => {
+        const before = inside
+        inside = true
+        try {
+          return next()
+        } finally {
+          inside = before
+        }
+      })
+      .use(csrf(c => c.trustOrigin(waits('first')).trustOrigin(waits('second'))))
+      .mount(routes())
+    app = built
+    await built.bootstrap()
+
+    const res = await built.request('/form', post({ ...CROSS_SITE, origin: 'https://other.example.com' }))
+
+    expect(res.status).toBe(403)
+    expect(seen).toEqual([
+      ['first', true],
+      ['second', true],
+      ['log', true],
+    ])
+  })
+
   describe('a trustOrigin(...) check', () => {
     const partner = { origin: 'https://partner.example', ...CROSS_SITE }
 

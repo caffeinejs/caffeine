@@ -1,5 +1,7 @@
 import type { ParameterPickOptions } from '@caffeinejs/application/framework'
 
+import { adopt, follow } from '../lifecycle/lifecycle.js'
+
 type Picker<REQ, RES> = (req: REQ, res: RES) => unknown
 
 /** What one built-in pick reads off the request a route was compiled against. */
@@ -20,7 +22,7 @@ export function compileArgsWith<REQ, RES>(
   const a = params.map(p => buildPicker(p, base))
   const hasAsync = params.some(p => p.async === true)
 
-  return hasAsync ? (req, res) => Promise.all(collect(a, req, res)) : (req, res) => a.map(p => p(req, res))
+  return hasAsync ? (req, res) => Promise.all(collect(a, req, res).map(adopt)) : (req, res) => a.map(p => p(req, res))
 }
 
 // The picks' values in order. A pick that throws ends the list as a rejection: the picks after it never run, and
@@ -134,7 +136,7 @@ export function buildPicker<REQ, RES>(p: ParameterPickOptions<REQ>, base: BasePi
   // An async pick settles before the transform sees it, so a transform is written against the value and
   // never against a promise, whichever pick it was wrapped around.
   return p.async === true
-    ? (req, res) => Promise.resolve(picked(req, res)).then(transform)
+    ? (req, res) => follow(req as object, adopt(picked(req, res)), transform)
     : (req, res) => transform(picked(req, res))
 }
 

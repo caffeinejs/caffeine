@@ -6,6 +6,7 @@ import { errMessage } from '@caffeinejs/std/err'
 
 import type { IContext } from '../../../../context.js'
 import type { CookieSerializeOptions } from '../../../cookie/options.js'
+import { callInside, insideOf, tryInside } from '../../../lifecycle/lifecycle.js'
 import { Claim, Identity, Principal } from '../../identity.js'
 import { buildCredentialPrincipal, hasCurrentStamp, type UserProvider } from '../credentials/index.js'
 import { ErrAuthConfiguration, ErrAuthSessionStoreUnavailable } from '../errors.js'
@@ -133,7 +134,7 @@ export class CookieAuthenticationHandler
       // Only the reading is guarded. `validatePrincipal` runs outside it: when the application cannot tell
       // whether a session still stands — its store is down — that is an error to surface, not a reason to treat
       // a good cookie as a forged one and quietly sign the user out.
-      const read = await this.#read(raw)
+      const read = await this.#read(ctx, raw)
 
       if (read.status === 'opened') {
         const { opened } = read
@@ -160,7 +161,7 @@ export class CookieAuthenticationHandler
 
       // A store that cannot answer says nothing about the session: the request fails, and the cookie stays.
       if (read.status === 'outage') {
-        await this.options.onFail?.(ctx, read.error)
+        await callInside(ctx, () => this.options.onFail?.(ctx, read.error))
         return AuthenticateResult.fail(read.error)
       }
 
@@ -172,7 +173,7 @@ export class CookieAuthenticationHandler
       }
 
       refused = read.error
-      await this.options.onFail?.(ctx, refused)
+      await callInside(ctx, () => this.options.onFail?.(ctx, read.error))
     }
 
     if (this.#durable()) {
@@ -200,7 +201,7 @@ export class CookieAuthenticationHandler
    */
   async #validate(ctx: IContext, principal: Principal): Promise<Principal | null> {
     const validate = this.options.validatePrincipal
-    return validate === undefined ? principal : validate(ctx, principal)
+    return validate === undefined ? principal : callInside(ctx, () => validate(ctx, principal))
   }
 
   /**
@@ -240,7 +241,7 @@ export class CookieAuthenticationHandler
 
     if (this.#durable()) {
       // Proven before anything is written, so a refused sign-in leaves no session, no series and no cookie behind.
-      const remembered = rememberMe ? await this.#rememberedUser(ticket.principal) : undefined
+      const remembered = rememberMe ? await this.#rememberedUser(ctx, ticket.principal) : undefined
 
       // Session cookie is always short (dies with the browser); the remember cookie is the persistence.
       await this.#writeSessionCookie(
@@ -282,7 +283,7 @@ export class CookieAuthenticationHandler
     try {
       const key = await this.#storedKey(ctx)
       if (key !== undefined) {
-        await this.options.sessionStore!.remove(key)
+        await this.#sessions(ctx)!.remove(key)
       }
     } catch (e) {
       storeFailure = { error: e }
@@ -314,7 +315,7 @@ export class CookieAuthenticationHandler
     const location = this.options.loginPath === undefined ? undefined : this.#loginLocation(ctx, properties)
 
     if (this.options.onChallenge) {
-      return this.options.onChallenge(ctx, location)
+      return callInside(ctx, () => this.options.onChallenge!(ctx, location))
     }
 
     if (location === undefined) {
@@ -383,7 +384,7 @@ export class CookieAuthenticationHandler
       this.options.accessDeniedPath === undefined ? undefined : withBasePath(ctx, this.options.accessDeniedPath)
 
     if (this.options.onForbid) {
-      return this.options.onForbid(ctx, location)
+      return callInside(ctx, () => this.options.onForbid!(ctx, location))
     }
 
     if (
@@ -399,8 +400,14 @@ export class CookieAuthenticationHandler
 
   // --- session cookie -------------------------------------------------------
 
+  // The application's own, called inside the request: this scheme reaches it after its own waits.
+  #sessions(ctx: IContext): CookieAuthenticationOptions['sessionStore'] {
+    const store = this.options.sessionStore
+    return store === undefined ? undefined : insideOf(ctx, () => store)
+  }
+
   /** Reads the session the cookie carries: sealed in it, or kept in the session store under the key it seals. */
-  async #read(raw: string): Promise<SessionRead> {
+  async #read(ctx: IContext, raw: string): Promise<SessionRead> {
     const store = this.options.sessionStore
 
     if (store === undefined) {
@@ -422,13 +429,12 @@ export class CookieAuthenticationHandler
 
     // Every path out of here other than a live session refuses it, so a store that is down or answers nonsense is
     // never the reason someone is let in.
-    let stored: Awaited<ReturnType<typeof store.retrieve>>
-    try {
-      stored = await store.retrieve(ref.key)
-    } catch (e) {
-      return { status: 'outage', error: new ErrAuthSessionStoreUnavailable(this.#name, e) }
+    const retrieved = await tryInside(ctx, () => store.retrieve(ref.key))
+    if ('failure' in retrieved) {
+      return { status: 'outage', error: new ErrAuthSessionStoreUnavailable(this.#name, retrieved.failure) }
     }
 
+    const stored = retrieved.value
     if (stored === undefined) {
       return { status: 'missing', error: new Error('Cookie session was revoked or has expired') }
     }
@@ -506,7 +512,7 @@ export class CookieAuthenticationHandler
 
     // The token's `exp` and the cookie's `Max-Age` count whole seconds.
     const span = truncate(ttl, Second)
-    const store = this.options.sessionStore
+    const store = this.#sessions(ctx)
 
     if (store === undefined) {
       const exp = nowSeconds() + span / Second
@@ -631,7 +637,7 @@ export class CookieAuthenticationHandler
   async #discard(ctx: IContext, key: string | undefined): Promise<void> {
     try {
       if (key !== undefined) {
-        await this.options.sessionStore!.remove(key)
+        await this.#sessions(ctx)!.remove(key)
       }
     } finally {
       this.#clearSessionCookie(ctx)
@@ -645,7 +651,7 @@ export class CookieAuthenticationHandler
    * built from that user's current record. Answers with the values it checked, not the provider's record, which may
    * change while the sign-in is still being written.
    */
-  async #rememberedUser(principal: Principal): Promise<{ subject: string; securityStamp: string }> {
+  async #rememberedUser(ctx: IContext, principal: Principal): Promise<{ subject: string; securityStamp: string }> {
     // Coercing a missing `sub` to '' would mint a record no `findById` could ever resolve, and whose
     // `removeBySubject('')` would either revoke nothing or revoke every other subjectless record.
     const sub = principal.findFirst('sub')?.value
@@ -658,7 +664,7 @@ export class CookieAuthenticationHandler
       )
     }
 
-    const user = await this.#userProvider!.get().findById(sub)
+    const user = await insideOf(ctx, () => this.#userProvider!.get()).findById(sub)
     if (!user || !hasCurrentStamp(principal, user)) {
       throw new ErrAuthConfiguration(
         errMessage(
@@ -679,7 +685,7 @@ export class CookieAuthenticationHandler
 
   async #issueRemember(ctx: IContext, remembered: { subject: string; securityStamp: string }): Promise<void> {
     const { record, token } = newSeriesToken(remembered.subject, this.#rememberPolicy())
-    await this.#rememberStore!.get().create({ ...record, securityStamp: remembered.securityStamp })
+    await insideOf(ctx, () => this.#rememberStore!.get()).create({ ...record, securityStamp: remembered.securityStamp })
     this.#setRememberCookie(ctx, token)
   }
 
@@ -697,7 +703,7 @@ export class CookieAuthenticationHandler
       return AuthenticateResult.none()
     }
 
-    const store = this.#rememberStore!.get()
+    const store = insideOf(ctx, () => this.#rememberStore!.get())
     const policy = this.#rememberPolicy()
 
     const reading = await readSeriesToken(store, presented, policy)
@@ -713,7 +719,7 @@ export class CookieAuthenticationHandler
       return this.#rememberRefused(ctx, 'unstamped')
     }
 
-    const user = await this.#userProvider!.get().findById(reading.record.subject)
+    const user = await insideOf(ctx, () => this.#userProvider!.get()).findById(reading.record.subject)
     if (!user) {
       await store.remove(reading.record.series)
       return this.#rememberRefused(ctx, 'unknown')
@@ -759,7 +765,7 @@ export class CookieAuthenticationHandler
     this.#clearRememberCookie(ctx)
 
     const error = new Error(`Remember-me credential refused: ${reason}`)
-    await this.options.onFail?.(ctx, error)
+    await callInside(ctx, () => this.options.onFail?.(ctx, error))
 
     return AuthenticateResult.fail(error)
   }
@@ -797,7 +803,7 @@ export class CookieAuthenticationHandler
     const raw = ctx.req.cookie(this.options.rememberMeCookieName!)
     const parsed = raw ? parseToken(raw) : null
     if (parsed) {
-      await this.#rememberStore!.get().remove(parsed.series)
+      await insideOf(ctx, () => this.#rememberStore!.get()).remove(parsed.series)
     }
   }
 

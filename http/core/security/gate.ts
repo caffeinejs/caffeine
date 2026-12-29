@@ -5,6 +5,7 @@ import { errMessage } from '@caffeinejs/std/err'
 import type { IContext } from '../../context.js'
 import type { HTTPSetupContext } from '../../plugin.js'
 import { ErrConfiguration } from '../error/common.js'
+import { callInside } from '../lifecycle/lifecycle.js'
 import type { RouteDefinition } from '../lifecycle/route_definition.js'
 import type { Route } from '../routing/route.js'
 import { ErrAuthenticationGateRequired, ErrAuthSchemeNotFound } from './auth/errors.js'
@@ -194,7 +195,7 @@ export async function authenticateAndAuthorize(
     return true
   }
 
-  const result = await authorizer.authorize(ctx, ctx.user)
+  const result = await callInside(ctx, () => authorizer.authorize(ctx, ctx.user))
   if (result.ok) {
     return true
   }

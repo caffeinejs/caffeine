@@ -10,7 +10,7 @@ import type { VaryReply } from '../../vary.js'
 import { ErrCaffeineWebApplication } from '../error/common.js'
 import { withCharset } from '../error/encode.js'
 import { mediaTypeEssence } from '../error/serializer.js'
-import { andThen, isThenable, type SendPayload, type ValueEntry } from '../lifecycle/lifecycle.js'
+import { adopt, andThen, follow, isThenable, type SendPayload, type ValueEntry } from '../lifecycle/lifecycle.js'
 import type { IRoute } from '../routing/route.js'
 import { checkRouteResponse } from '../routing/spec.js'
 import type { CompiledSerializer, SchemaCompiler } from '../validation/validation.js'
@@ -430,7 +430,7 @@ export function shapeAnswer(
 export function answer(ctx: Context, result: unknown, unwrapped = false, firstPass = false): void | Promise<void> {
   // Waited on even once `ctx` has answered, so a handler that answered and then failed is seen failing.
   if (isThenable(result)) {
-    return Promise.resolve(result).then(settled => answer(ctx, settled, unwrapped, firstPass))
+    return follow(ctx, result, settled => answer(ctx, settled, unwrapped, firstPass))
   }
 
   // A late result of a first pass that is over: the timeout's or the error handlers' answer stands, and nobody reads
@@ -487,7 +487,7 @@ function runBeforeSerialization(
 
     if (isThenable(result)) {
       const before = current
-      return Promise.resolve(result).then(settled =>
+      return follow(ctx, result, settled =>
         runBeforeSerialization(ctx, entries, valueAfter(ctx, before, settled), expired, i + 1),
       )
     }
@@ -690,7 +690,7 @@ function serializeJSON(
     return Promise.reject(err)
   }
 
-  return andThen(left, value => {
+  return andThen(ctx, left, value => {
     // Nobody reads it, and `ctx` holds the other answer's status and type.
     if (superseded(ctx, expired)) {
       return null
@@ -721,7 +721,9 @@ export function asBytes(ctx: Context, stream: object): ReadableStream<Uint8Array
             .build(),
         )
         // The head may have left already: the log then is all that tells why the body was cut.
-        ctx.logger.error({ reqId: ctx.req.id, err }, 'Cannot finish the response body: a chunk was refused')
+        ctx.run(() =>
+          ctx.logger.error({ reqId: ctx.req.id, err }, 'Cannot finish the response body: a chunk was refused'),
+        )
         controller.error(err)
       }
     },
@@ -969,7 +971,7 @@ export function onStreamError(value: unknown, fn: (err: Error) => void): void {
 export function dropReporter(ctx: Context): (err: unknown) => void {
   return err => {
     try {
-      ctx.logger.error({ reqId: ctx.req.id, err }, 'Cannot cancel the stream of an answer')
+      ctx.run(() => ctx.logger.error({ reqId: ctx.req.id, err }, 'Cannot cancel the stream of an answer'))
     } catch {
       // A logger that throws loses the line: nobody waits for the cancel.
     }
@@ -1018,8 +1020,8 @@ export function discardChunk(value: unknown, failed: (err: unknown) => void): vo
 
 type BodyKind = 'text' | 'lines'
 
-/** Runs a call into a source in the frame of the request it answers. */
-type Enter = <R>(fn: () => R) => R
+/** Runs a call into a source in the frame of the request it answers: `anyway`, whatever a wrapper of the request throws. */
+type Enter = <R>(fn: () => R, anyway?: boolean) => R
 
 /**
  * A source and the sources spliced into it, read one chunk at a time from the innermost open one, as one body: of
@@ -1065,10 +1067,11 @@ class ChunkCursor {
         continue
       }
 
-      const value = isThenable(step.value) ? await step.value : step.value
+      const yielded: unknown = step.value
+      const value = isThenable(yielded) ? await this.#enter(() => adopt(yielded)) : yielded
       // Released while the read was pending: what it yielded is let go too, or a stream it holds stays open.
       if (this.#released) {
-        discardChunk(value, this.#failed)
+        this.#enter(() => discardChunk(value, this.#failed), true)
         return undefined
       }
 
@@ -1082,8 +1085,10 @@ class ChunkCursor {
         continue
       }
 
-      this.#fixKind(value, declared)
-      return this.#encode(value, writeFor, sent)
+      return this.#enter(() => {
+        this.#fixKind(value, declared)
+        return this.#encode(value, writeFor, sent)
+      })
     }
   }
 
@@ -1117,12 +1122,12 @@ class ChunkCursor {
     // Each entry on its own: one that fails to close must not keep the others, or its own iterator, from being released.
     for (const entry of this.#stack.splice(0).reverse()) {
       try {
-        this.#enter(() => entry.close?.(reason))
+        this.#enter(() => entry.close?.(reason), true)
       } catch {
         // The source is dropped; nothing can answer for it.
       }
 
-      void this.#enter(() => releaseChunks(entry.iterator, reason))
+      void this.#enter(() => releaseChunks(entry.iterator, reason), true)
     }
   }
 
@@ -1300,11 +1305,13 @@ export class ChunkBody {
       this.#ended = true
       if (cut) {
         // The head may have left already: the log then is all that tells why the body was cut.
-        ctx.logger.error(
-          { reqId: ctx.req.id, err },
-          err instanceof ErrInvalidPayloadType
-            ? 'Cannot finish the response body: a chunk was refused'
-            : 'Cannot finish the response body: its source failed',
+        enter(() =>
+          ctx.logger.error(
+            { reqId: ctx.req.id, err },
+            err instanceof ErrInvalidPayloadType
+              ? 'Cannot finish the response body: a chunk was refused'
+              : 'Cannot finish the response body: its source failed',
+          ),
         )
       }
       throw err
@@ -1406,7 +1413,12 @@ async function primeChunks(ctx: Context, source: ChunkSource): Promise<void> {
   }
 
   // A source that ended has no row left to write: no serializer is looked up for it.
-  ctx.body(ChunkBody.primed(cursor, first, cursor.text || first === undefined ? undefined : pick().write))
+  try {
+    ctx.body(ChunkBody.primed(cursor, first, cursor.text || first === undefined ? undefined : pick().write))
+  } catch (err) {
+    cursor.release(err)
+    throw err
+  }
 }
 
 /** `stream` with its first chunk read ahead: a stream that still sends it, and the read, which fails as `stream` does. */

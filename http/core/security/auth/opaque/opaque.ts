@@ -2,6 +2,7 @@ import type { Provider } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 
 import type { IContext } from '../../../../context.js'
+import { callInside, tryInside } from '../../../lifecycle/lifecycle.js'
 import { parseAuthorizationHeader } from '../authorization_header.js'
 import { ErrAuthConfiguration } from '../errors.js'
 import { BaseAuthenticationHandler } from '../handler.js'
@@ -53,23 +54,16 @@ export class OpaqueTokenAuthenticationHandler extends BaseAuthenticationHandler<
       return AuthenticateResult.none()
     }
 
-    // Outside the `try`: a store that cannot be resolved is a wiring error, not a refused token.
+    // On its own: a store that cannot be resolved is a wiring error, not a refused token.
     const store = this.#store.get()
 
-    let failure: Error
-    try {
-      const principal = await store.validate(token, ctx)
-      if (principal) {
-        return AuthenticateResult.success(new AuthenticationTicket(principal, this.#name))
-      }
-
-      failure = new Error('Invalid token')
-    } catch (e) {
-      failure = e as Error
+    const validated = await tryInside(ctx, () => store.validate(token, ctx))
+    if ('value' in validated && validated.value) {
+      return AuthenticateResult.success(new AuthenticationTicket(validated.value, this.#name))
     }
 
-    // Outside the `try`, so a hook that throws is not handed its own error to be called a second time with.
-    await this.options.onFail?.(ctx, failure)
+    const failure = 'failure' in validated ? validated.failure : new Error('Invalid token')
+    await callInside(ctx, () => this.options.onFail?.(ctx, failure))
 
     return AuthenticateResult.fail(failure)
   }
@@ -87,7 +81,7 @@ export class OpaqueTokenAuthenticationHandler extends BaseAuthenticationHandler<
     previous?: AuthenticateResult,
   ): Promise<void> {
     if (this.options.onChallenge) {
-      return this.options.onChallenge(ctx)
+      return callInside(ctx, () => this.options.onChallenge!(ctx))
     }
 
     const error = this.#isBearer && previous?.error !== undefined ? 'invalid_token' : undefined
@@ -100,7 +94,7 @@ export class OpaqueTokenAuthenticationHandler extends BaseAuthenticationHandler<
   /** Answers 403, under the `Bearer` keyword with RFC 6750 §3.1 `insufficient_scope`: a good token, not enough. */
   override async forbid(ctx: IContext): Promise<void> {
     if (this.options.onForbid) {
-      return this.options.onForbid(ctx)
+      return callInside(ctx, () => this.options.onForbid!(ctx))
     }
 
     ctx.status(403)

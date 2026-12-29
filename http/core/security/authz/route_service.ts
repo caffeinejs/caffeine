@@ -1,4 +1,5 @@
 import { IContext } from '../../../context.js'
+import { follow } from '../../lifecycle/lifecycle.js'
 import { Principal } from '../identity.js'
 import { AuthzResult, PolicyEvaluator } from './policy.js'
 
@@ -19,7 +20,7 @@ export class AuthzRouteService {
       const result = this.#evaluators[i](ctx, user, resource)
 
       if (result instanceof Promise) {
-        return result.then(settled => (settled.ok ? this.#authorize(ctx, user, resource, i + 1) : settled))
+        return follow(ctx, result, settled => (settled.ok ? this.#authorize(ctx, user, resource, i + 1) : settled))
       }
 
       if (!result.ok) {

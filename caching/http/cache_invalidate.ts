@@ -79,13 +79,14 @@ export function attachCacheInvalidateHook(route: RouteDefinition, opts: CacheInv
   }
 
   // Named before the handler runs: a function that throws then fails a request that has changed nothing yet, and a
-  // request a guard or validation refused has no tags, so it evicts nothing whatever its status.
-  const named = new WeakMap<IContext, readonly string[]>()
+  // request a guard or validation refused has no tags, so it evicts nothing whatever its status. Kept by `ctx.vars`: what
+  // answers a timeout is handed another object as its context.
+  const named = new WeakMap<IContext['vars'], readonly string[]>()
   route.onBeforeHandler(function cacheInvalidate(ctx) {
-    named.set(ctx, tagsOf(ctx.req))
+    named.set(ctx.vars, tagsOf(ctx.req))
   })
   route.onSend(function cacheInvalidate(ctx) {
-    const tags = named.get(ctx)
+    const tags = named.get(ctx.vars)
     return tags !== undefined && tags.length > 0 && evicts(ctx) ? evict(ctx, tags) : undefined
   })
 }

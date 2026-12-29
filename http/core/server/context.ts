@@ -1,6 +1,6 @@
 import type { ConfigSnapshot, ConfigStore } from '@caffeinejs/application/config'
 import type { Logger } from '@caffeinejs/application/logger'
-import { contextKey, type ContextStorage, ExecutionContext } from '@caffeinejs/di'
+import type { ContextKey, ContextStorage, ExecutionContext } from '@caffeinejs/di'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 
 import { resolveAppURL } from '../../base_path.js'
@@ -27,7 +27,14 @@ import type { ErrorHandlerProvider } from '../error/handler.js'
 import { ErrHTTPBadRequest } from '../error/http.js'
 import { newProblem } from '../error/problem.js'
 import type { ValidationSlot } from '../error/validation.js'
-import { asError, isThenable, type RequestWrapper, type SendPayload, type ValueEntry } from '../lifecycle/lifecycle.js'
+import {
+  adopt,
+  asError,
+  isThenable,
+  type RequestWrapper,
+  type SendPayload,
+  type ValueEntry,
+} from '../lifecycle/lifecycle.js'
 import { kNoRouteOptions, type RouteOptions } from '../routing/options.js'
 import type { Route } from '../routing/route.js'
 import type { AuthenticationState } from '../security/auth/authentication_state.js'
@@ -73,10 +80,6 @@ export interface BodyDecoder {
 /** The engine's `Set-Cookie` writer on a context: see {@link Context}. */
 export const kAppendCookies = Symbol('caffeine.http.cookies.append')
 
-// Marks the frame a request's timeout is answered in: what tells it from the handler that timed out, which writes to
-// the same context. The mark is never the context: a timer that captured the frame would keep the request.
-const kTimeoutAnswer = contextKey<object>('@caffeinejs/http:timeout-answer')
-
 /** What every context of one server shares. Built once per server by `HTTPServer`. */
 export interface ServerShared extends Pick<
   ResolvedServerSettings,
@@ -102,6 +105,8 @@ export interface ServerShared extends Pick<
   readonly cookies: ServerCookies<Context> | undefined
   /** `undefined` when the container has none: a request then has no scope to keep. */
   readonly storage: ContextStorage | undefined
+  /** The slot of a frame that holds the context of its request. */
+  readonly contextKey: ContextKey<Context>
   readonly responderKit: ResponderKit
   /** What the routes declared so far: the `Vary` entry the server runs after every `onSend` hook. */
   readonly constraints: Pick<CompiledConstraints, 'vary'>
@@ -109,8 +114,10 @@ export interface ServerShared extends Pick<
 
 type Params = Readonly<Record<string, string | undefined>>
 
-/** What keeps a request in its frame until a task `waitUntil` registered settles. */
+/** The request in flight: its frame, and what keeps it in there until a task `waitUntil` registered settles. */
 export interface WorkKeeper {
+  /** The frame its request scope opened in, `undefined` until then and with no context storage. */
+  readonly frame: ExecutionContext | undefined
   keep(observed: Promise<unknown>): void
 }
 
@@ -134,7 +141,15 @@ function serverView(
     waitUntil(work: Promise<unknown>): void {
       // A registration refused throws here, and is never kept. Kept through what observes the task: subscribing to the
       // task again would start a lazy one twice.
-      keeper.keep(trackWork(work, ctx.req.id, !ctx.responded && !ctx.expired, host))
+      keeper.keep(
+        trackWork(
+          // Started in the request: a task may start as it is subscribed to.
+          ctx.run(() => adopt(work)),
+          ctx.req.id,
+          !ctx.responded && !ctx.expired,
+          host,
+        ),
+      )
     },
   })
 }
@@ -184,8 +199,11 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   /** The controller instance a decorated group's `onRequest` resolved. */
   routeTarget: Record<string | symbol, (...args: unknown[]) => unknown> | null = null
 
-  /** What the `wrap` hooks returned, as one: the first added is the outermost. `undefined` for none. */
-  wrapper: RequestWrapper | undefined
+  /** What answers the request: it hears of a wrapper that threw once it had called `next`. */
+  pipeline: { wrapperFailed(err: unknown): void } | undefined
+
+  /** What the request runs in, as one function: the first added is the outermost. `undefined` for none. */
+  #wrapper: RequestWrapper | undefined
 
   readonly #shared: ServerShared
   readonly #platform: ServerPlatform<unknown, ContextPlatform, unknown>
@@ -218,8 +236,10 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   #responded = false
   #scopeEnded = false
   #expired = false
-  /** The mark of the frame the timeout is answered in, once it fired. */
-  #timeoutAnswer: object | undefined
+  /** What answers the timeout writes through, once it fired: see {@link openAnswer}. */
+  #view: this | undefined
+  /** Whether a call made on {@link #view} is running. */
+  #answering = false
   #onAnswered: (() => void) | undefined
   #connectionFields = false
   #trailers: Map<string, TrailerValue> | undefined
@@ -405,17 +425,105 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     return this.#returned
   }
 
-  /** Runs `fn` in `frame`, inside {@link wrapper}: every entry into the request after its start. */
-  enter<R>(frame: ExecutionContext, fn: () => R): R {
-    const storage = this.#shared.storage!
-    const wrapper = this.wrapper
-    return wrapper === undefined ? storage.run(frame, fn) : wrapper(() => storage.run(frame, fn))
+  /**
+   * Runs `fn` inside the request: in what its `wrap` hooks, and the `onRequest` hooks that wrap it, returned, whatever is
+   * running now. The server goes on with a request through this alone. Inside them, `fn` runs in `frame` or, when the
+   * code running now is in no frame of this request, in the request's own.
+   */
+  run<R>(fn: () => R, frame?: ExecutionContext): R {
+    const wrapper = this.#wrapper
+    return wrapper === undefined ? this.#inFrame(fn, frame) : wrapper(() => this.#inFrame(fn, frame))
   }
 
-  /** Runs `fn` in the request's frame as it is now: for what the answer runs after the handler, such as an iterable's reads. */
-  requestFrame(): <R>(fn: () => R) => R {
-    const frame = this.#shared.storage?.getStore()
-    return <R>(fn: () => R): R => (frame === undefined ? fn() : this.enter(frame, fn))
+  // The frame carries the request scope alone: with no context storage there is none, and nothing else needs one.
+  #inFrame<R>(fn: () => R, frame: ExecutionContext | undefined): R {
+    const own = frame ?? (this.#isInFrame() ? undefined : this.#keeper.frame)
+    return own === undefined ? fn() : this.#shared.storage!.run(own, fn)
+  }
+
+  #isInFrame(): boolean {
+    return this.#shared.storage?.getStore()?.get(this.#shared.contextKey) === this
+  }
+
+  /**
+   * Adds `wrap` inside the wrappers the request has: {@link run} calls it from now on. Returns it, as the request calls it.
+   *
+   * One that throws before it calls `next` is not called again: what was to run fails with what it threw. One that throws
+   * after is not either, and what `next` gave stands: {@link pipeline} hears of it.
+   */
+  addWrapper(wrap: RequestWrapper): RequestWrapper {
+    let off = false
+    const layer: RequestWrapper = <R>(next: () => R): R => {
+      if (off) {
+        return next()
+      }
+
+      let outcome: { readonly value: R } | { readonly thrown: unknown } | undefined
+      try {
+        const result = wrap(() => {
+          try {
+            const value = next()
+            outcome = { value }
+            return value
+          } catch (thrown) {
+            outcome = { thrown }
+            throw thrown
+          }
+        })
+        // It never called `next`: whatever answers the request in place of what it kept from running runs without it.
+        if (outcome === undefined) {
+          off = true
+        }
+        return result
+      } catch (err) {
+        if (outcome === undefined) {
+          off = true
+          throw err
+        }
+        if ('thrown' in outcome) {
+          throw outcome.thrown
+        }
+        // Once: the server calls it again from inside `next`, and that call has thrown already.
+        if (!off) {
+          off = true
+          this.pipeline?.wrapperFailed(err)
+        }
+        return outcome.value
+      }
+    }
+
+    const outer = this.#wrapper
+    this.#wrapper = outer === undefined ? layer : next => outer(() => layer(next))
+    return layer
+  }
+
+  /**
+   * {@link run}, for what must run whatever a wrapper throws, as what tells or lets go of something when the request ends:
+   * the failure of the wrapper is logged, and `fn` runs without it.
+   */
+  runAnyway<R>(fn: () => R, frame?: ExecutionContext): R {
+    let called = false
+    try {
+      return this.run(() => {
+        called = true
+        return fn()
+      }, frame)
+    } catch (err) {
+      if (called) {
+        throw err
+      }
+      logWrapperFailure(this.#shared.logger, this.req.id, err)
+      return this.runAnyway(fn, frame)
+    }
+  }
+
+  /**
+   * {@link run}, or {@link runAnyway} when `anyway`, in the frame running now when it is one of this request: for what runs
+   * after the handler, such as a read.
+   */
+  requestFrame(): <R>(fn: () => R, anyway?: boolean) => R {
+    const frame = this.#isInFrame() ? this.#shared.storage!.getStore() : undefined
+    return (fn, anyway = false) => (anyway ? this.runAnyway(fn, frame) : this.run(fn, frame))
   }
 
   /** See {@link IContext.signal}. Aborts when the client leaves and when the request's timeout fires. */
@@ -503,15 +611,17 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
       reason: reason === undefined ? new DOMException('This operation was aborted', 'AbortError') : reason,
     }
     this.#left = left
-    if (!this.#unlinked) {
-      this.#signal?.abort(left.reason)
-    }
     const listeners = this.#onLeave
     this.#onLeave = undefined
-    this.#stopWatchingIfIdle()
-    for (const listener of listeners ?? []) {
-      listener(left.reason)
-    }
+    this.runAnyway(() => {
+      if (!this.#unlinked) {
+        this.#signal?.abort(left.reason)
+      }
+      this.#stopWatchingIfIdle()
+      for (const listener of listeners ?? []) {
+        listener(left.reason)
+      }
+    })
   }
 
   /**
@@ -625,12 +735,9 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
         'Pass a function that returns the value once the body is sent, such as () => hash.digest("hex")',
       )
     }
-    // In the request's frame as it is now, or in none: the answer, and so the trailer, may be sent from another one.
-    const storage = this.#shared.storage
-    const frame = storage?.getStore() ?? ExecutionContext.ROOT
-    ;(this.#trailers ??= new Map<string, TrailerValue>()).set(lower, payload =>
-      storage === undefined ? value(payload) : this.enter(frame, () => value(payload)),
-    )
+    // In this request, wherever it was set, and wherever the answer is sent from.
+    const enter = this.requestFrame()
+    ;(this.#trailers ??= new Map<string, TrailerValue>()).set(lower, payload => enter(() => value(payload)))
     return this
   }
 
@@ -709,7 +816,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     this.status(status)
     this.header('location', resolveAppURL(url, this.#basePath))
     this.#payload = null
-    this.#markAnswered()
+    this.run(() => this.#markAnswered())
     return this
   }
 
@@ -788,7 +895,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
 
   /**
    * Whether the first pass is over: the timeout fired, a forced close cut the request, its answer was taken back, or what
-   * an `onRequest` hook wrapped it in failed.
+   * wraps it failed.
    * What its hooks and handler settle with later is dropped, and `waitUntil` is closed.
    */
   get expired(): boolean {
@@ -801,19 +908,42 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   }
 
   /**
-   * Runs `answer`, which answers the request's timeout, in a frame of its own made from `frame`. From then on a write
-   * from another frame, such as the handler's, is late. One from outside every frame is not: what answers the timeout
-   * may write from a callback that lost its own.
+   * This context, as another object, for what answers the request's timeout. The handler that timed out keeps the first
+   * one, and a write to that is late from now on: the object written to is what tells the two apart. They share the
+   * rest, `vars` and `req` among it.
    */
-  answerTimeout(frame: ExecutionContext | undefined, answer: () => void): void {
-    if (frame === undefined) {
-      answer()
-      return
-    }
+  openAnswer(): this {
+    const view: this = new Proxy(this, {
+      get: (ctx, key) => {
+        // Read on the context itself: a getter reads its private fields.
+        const value: unknown = Reflect.get(ctx, key, ctx)
+        if (typeof value !== 'function' || key === 'constructor') {
+          return value
+        }
+        // What runs inside the request is not a write.
+        if (key === 'run') {
+          return value.bind(ctx)
+        }
+        return (...args: unknown[]): unknown => {
+          const before = ctx.#answering
+          ctx.#answering = true
+          try {
+            const result: unknown = Reflect.apply(value, ctx, args)
+            return result === ctx ? view : result
+          } finally {
+            ctx.#answering = before
+          }
+        }
+      },
+      set: (ctx, key, value) => Reflect.set(ctx, key, value, ctx),
+    })
+    this.#view = view
+    return view
+  }
 
-    const mark = {}
-    this.#timeoutAnswer = mark
-    this.enter(frame.with(kTimeoutAnswer, mark), answer)
+  // What hooks and handlers are given: the object that may still write.
+  get #self(): this {
+    return this.#view ?? this
   }
 
   /**
@@ -877,7 +1007,8 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     if (this.#signal === undefined) {
       this.#abortReason ??= { reason }
     } else if (!this.#signal.signal.aborted) {
-      this.#signal.abort(reason)
+      const signal = this.#signal
+      this.runAnyway(() => signal.abort(reason))
     }
   }
 
@@ -917,15 +1048,9 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     callback?.()
   }
 
-  // Whether the timeout is being answered, and by another frame than this one.
+  // Whether the timeout is being answered, and this call is not one of what answers it.
   #overtaken(): boolean {
-    const mark = this.#timeoutAnswer
-    if (mark === undefined) {
-      return false
-    }
-
-    const frame = this.#shared.storage?.getStore()
-    return frame !== undefined && frame.get(kTimeoutAnswer) !== mark
+    return this.#view !== undefined && !this.#answering
   }
 
   // A write once the request is answered cannot reach the answer: it is final at `ctx.body`. Nor can one of a handler
@@ -961,7 +1086,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
       return this.#send(method, body, statusCode)
     }
 
-    sendProblem(this.#shared, this, newProblem({ status: statusCode, code }))
+    this.run(() => sendProblem(this.#shared, this.#self, newProblem({ status: statusCode, code })))
     return this
   }
 
@@ -986,7 +1111,11 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
       )
     }
 
-    return this.#answerWith(body, statusCode)
+    // Refused out here when it is late: only the object it was made on tells. Any other goes on inside the request, wherever
+    // the call came from, such as the listener of an event another request emits.
+    return this.#answered || this.#overtaken()
+      ? this.#answerWith(body, statusCode)
+      : this.run(() => this.#answerWith(body, statusCode))
   }
 
   // `#send` past its refusals.
@@ -1012,7 +1141,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
       if (hooked && statusCode !== undefined) {
         this.status(statusCode)
       }
-      payload = shapeAnswer(this, body, statusCode !== undefined, statusCode ?? this.#status)
+      payload = shapeAnswer(this.#self, body, statusCode !== undefined, statusCode ?? this.#status)
       if (!hooked && statusCode !== undefined) {
         this.status(statusCode)
       }
@@ -1048,6 +1177,15 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     // Heard here: the engine may start to wait only after it has failed.
     serializing.catch(noop)
     this.#serializing = serializing
+  }
+}
+
+/** Logs that a wrapper of the request `reqId` threw where nothing is left to answer it. */
+export function logWrapperFailure(logger: Logger, reqId: string, err: unknown): void {
+  try {
+    logger.error({ reqId, err }, 'Cannot run a request inside its wrapper: going on without it')
+  } catch {
+    // A logger that throws loses the line, never the rest of the request.
   }
 }
 

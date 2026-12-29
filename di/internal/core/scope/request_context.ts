@@ -45,9 +45,9 @@ export class RequestScopeContext {
    * surface together as an `AggregateError`.
    *
    * Returns `undefined`, having run nothing, when no hook was registered or the context is already destroyed; a
-   * promise otherwise.
+   * promise otherwise. `each` is handed each hook to call.
    */
-  destroy(): void | Promise<void> {
+  destroy(each: <R>(hook: () => R) => R = hook => hook()): void | Promise<void> {
     if (this._destroyed) {
       return
     }
@@ -60,10 +60,10 @@ export class RequestScopeContext {
       return
     }
 
-    return this.#runHooks(registered)
+    return this.#runHooks(registered, each)
   }
 
-  async #runHooks(registered: RegisteredDestroy[]): Promise<void> {
+  async #runHooks(registered: RegisteredDestroy[], each: <R>(hook: () => R) => R): Promise<void> {
     const seen = new Set<object>()
     const errors: unknown[] = []
 
@@ -80,7 +80,7 @@ export class RequestScopeContext {
         }
 
         try {
-          await destroy(instance as never)
+          await each(() => destroy(instance as never))
         } catch (error) {
           errors.push(error)
         }

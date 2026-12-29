@@ -1530,43 +1530,64 @@ describe('HTTPServer', () => {
     expect(Object.keys((await head.trailers?.values()) ?? {})).toEqual(['__proto__'])
   })
 
-  it("runs a trailer set outside every request's frame in none, though another request computes it", async () => {
-    class Session {}
-    const container = new CaffeineIoC()
-    container.bind(Session, t => t.toSelf().lifetime(Scopes.REQUEST))
-    const entered = latch()
-    let setTrailer!: () => void
-    let first: ResponseHead | undefined
-    const router = new Router('/s')
-    router.get('/a').handler(async ctx => {
-      await new Promise<void>(resolve => {
-        setTrailer = () => {
-          ctx.trailer('x-scope', () => {
-            try {
-              container.get(Session)
-              return 'request'
-            } catch {
-              return 'none'
-            }
-          })
-          resolve()
-        }
-        entered.release()
+  it.each(['another request', 'no request'])(
+    'runs a trailer set and computed from %s in its own request',
+    async from => {
+      class Session {}
+      const container = new CaffeineIoC()
+      container.bind(Session, t => t.toSelf().lifetime(Scopes.REQUEST))
+      const entered = latch()
+      let setTrailer!: () => void
+      let own: Session | undefined
+      let found: Session | undefined
+      // Runs a function in the async context of what sets the trailer.
+      let elsewhere = AsyncLocalStorage.snapshot()
+      const router = new Router('/s')
+      router.get('/a').handler(async ctx => {
+        own = container.get(Session)
+        await new Promise<void>(resolve => {
+          setTrailer = () => {
+            ctx.trailer('x-scope', () => {
+              found = container.get(Session)
+              return 'v'
+            })
+            resolve()
+          }
+          entered.release()
+        })
+        return 'a'
       })
-      return 'a'
-    })
-    router.get('/b').handler(async () => JSON.stringify(await first?.trailers?.values()))
-    const engine = await serveEngine(router, { container, logger: newNoopLogger() })
+      router.get('/b').handler(() => {
+        container.get(Session)
+        elsewhere = AsyncLocalStorage.snapshot()
+        setTrailer()
+        return 'b'
+      })
+      const engine = await serveEngine(router, { container, logger: newNoopLogger() })
+      // The trailers are computed as the head is handed over: the request scope ends once the answer has gone.
+      let computed: Promise<Record<string, string>> | undefined
+      const platform: typeof fetchPlatform = {
+        ...fetchPlatform,
+        respond: (native, head, payload, hooks) => {
+          computed ??= elsewhere(() => head.trailers?.values())
+          return fetchPlatform.respond(native, head, payload, hooks)
+        },
+      }
 
-    const answered = captured(engine, new Request('http://localhost/s/a'))
-    await entered.promise
-    // Called here, the trailer is set outside every request's frame.
-    setTrailer()
-    first = (await answered).head
-    const { res } = await captured(engine, new Request('http://localhost/s/b'))
+      const answered = engine.serve(platform, new Request('http://localhost/s/a'), [])
+      await entered.promise
+      if (from === 'another request') {
+        await engine.serve(fetchPlatform, new Request('http://localhost/s/b'), [])
+      } else {
+        setTrailer()
+      }
+      await answered
 
-    expect(await res.text()).toBe('{"x-scope":"none"}')
-  })
+      expect(await computed).toEqual({ 'x-scope': 'v' })
+      expect(own).toBeInstanceOf(Session)
+      expect(found).toBe(own)
+    },
+  )
 
   it.each<[string, (ctx: IContext) => unknown]>([
     ['trailer', ctx => ctx.trailer('x-late', () => 'v')],
@@ -6284,7 +6305,290 @@ describe('wrap', () => {
       expect(caught).toHaveLength(1)
       expect(caught[0]).toBe(thrown)
       expect(handler).not.toHaveBeenCalled()
-      expect(seen).toStrictEqual({ 'error handler': undefined, onRequestEnd: undefined })
+      expect(seen).toStrictEqual({ 'error handler': 'in', onRequestEnd: 'in' })
+    })
+
+    // A wrapper that throws `thrown` once: before `next` on the call that follows `arm()`, or `later` calls later, or after
+    // it, as the call that `arm()` was made in returns.
+    function breaking(when: 'before' | 'after', thrown: Error, later = 0) {
+      let left = -1
+      let threw = false
+      const wrap: HookFn<'wrap'> = () => next => {
+        if (when === 'before' && left >= 0 && left-- === 0) {
+          threw = true
+          throw thrown
+        }
+        const result = next()
+        if (when === 'after' && left === 0) {
+          left = -1
+          throw thrown
+        }
+        return result
+      }
+      return {
+        wrap,
+        threw: (): boolean => threw,
+        arm: (): void => {
+          left = later
+        },
+      }
+    }
+
+    it.each(['before', 'after'] as const)(
+      'answers through the error handlers when it throws %s the rest as the body arrives',
+      async when => {
+        const thrown = new Error('x')
+        const { caught, Handler } = noted()
+        const { wrap, arm } = breaking(when, thrown)
+        const handler = vi.fn(() => 'ok')
+        const served = await serve(new Router('/s').post('/').handler(handler), a =>
+          a
+            .errorHandling(e => e.globalHandlers(Handler))
+            .wrap(wrap)
+            [when === 'before' ? 'onRequest' : 'onBeforeValidation'](() => arm())
+            .onBeforeHandler(async () => {
+              await tick()
+            }),
+        )
+
+        const res = await served.request('/s', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: '{}',
+        })
+
+        expect(res.status).toBe(418)
+        expect(caught).toHaveLength(1)
+        expect(caught[0]).toBe(thrown)
+        expect(handler).not.toHaveBeenCalled()
+      },
+    )
+
+    it.each([
+      { when: 'before', handled: 0 },
+      { when: 'after', handled: 1 },
+    ] as const)(
+      'answers through the error handlers when it throws $when a handler that follows a hook that waited',
+      async ({ when, handled }) => {
+        const thrown = new Error('x')
+        const { caught, Handler } = noted()
+        const { wrap, arm } = breaking(when, thrown)
+        const held = latch()
+        // Set only while a call lasts, so nothing carries it to what the server runs later.
+        let inside = false
+        const seen: Array<[what: string, inside: boolean]> = []
+        const handler = vi.fn(async () => {
+          arm()
+          await held.promise
+          return 'late'
+        })
+        const served = await serve(new Router('/s').get('/').handler(handler), a =>
+          a
+            .errorHandling(e => e.globalHandlers(Handler))
+            .wrap(wrap)
+            .wrap(() => next => {
+              const before = inside
+              inside = true
+              try {
+                return next()
+              } finally {
+                inside = before
+              }
+            })
+            .onBeforeHandler(async () => {
+              await tick()
+              if (when === 'before') {
+                arm()
+              }
+            })
+            .onError(() => void seen.push(['onError', inside]))
+            .onSend(() => void seen.push(['onSend', inside])),
+        )
+
+        const res = await served.request('/s')
+        held.release()
+
+        expect(res.status).toBe(418)
+        expect(caught).toHaveLength(1)
+        expect(caught[0]).toBe(thrown)
+        expect(handler).toHaveBeenCalledTimes(handled)
+        // What the other hook returned is still around them.
+        expect(seen).toEqual([
+          ['onError', true],
+          ['onSend', true],
+        ])
+      },
+    )
+
+    it('answers a timeout through the error handlers when it throws as the timeout fires', async () => {
+      const thrown = new Error('x')
+      const { caught, Handler } = noted()
+      const { wrap, arm } = breaking('before', thrown)
+      const held = latch()
+      const served = await serve(
+        new Router('/s')
+          .get('/')
+          .timeout(50 * Millisecond)
+          .handler(async () => {
+            arm()
+            await held.promise
+            return 'late'
+          }),
+        a => a.errorHandling(e => e.globalHandlers(Handler)).wrap(wrap),
+      )
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+      const pending = fetchOn(served, '/s')
+      await vi.advanceTimersByTimeAsync(50)
+      const res = await pending
+      held.release()
+
+      expect(res.status).toBe(418)
+      expect(caught).toHaveLength(1)
+      expect(caught[0]).toBe(thrown)
+    })
+
+    // Whichever of its calls throws while the answer is prepared, the request is answered, what it threw is told once, and
+    // the source is let go. A number past its last call throws nothing.
+    it.each(
+      [
+        'the hooks that serialize it',
+        'its first chunk',
+        'a first chunk that is late',
+        'a late stream of its own',
+      ].flatMap(what => [0, 1, 2, 3, 4, 5].map(later => ({ what, later }))),
+    )('answers when it throws while the answer waits for $what, $later calls later', async ({ what, later }) => {
+      const thrown = new Error('x')
+      const logger = capturing()
+      const { caught, Handler } = noted()
+      const { wrap, arm, threw } = breaking('before', thrown, later)
+      const armed = latch()
+      const held = latch()
+      const letGo = vi.fn()
+      const late = what.includes('late')
+      const router = new Router('/s')
+      if (what === 'the hooks that serialize it') {
+        router
+          .get('/')
+          .onBeforeSerialization(async () => {
+            await tick()
+            arm()
+          })
+          .handler(() => ({ ok: true }))
+      } else {
+        router
+          .get('/')
+          .timeout(50 * Millisecond)
+          .handler(async function* () {
+            try {
+              await tick()
+              arm()
+              armed.release()
+              if (late) {
+                await held.promise
+              }
+              yield what === 'a late stream of its own'
+                ? new ReadableStream({ cancel: () => letGo('stream') }, { highWaterMark: 0 })
+                : 'chunk'
+            } finally {
+              letGo('source')
+            }
+          })
+      }
+      const engine = await serveEngine(router, {
+        logger,
+        configure: a => a.errorHandling(e => e.globalHandlers(Handler)).wrap(wrap),
+      })
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+      const answering = engine.serve(fetchPlatform, new Request('http://localhost/s'), [])
+      if (late) {
+        await armed.promise
+        await vi.advanceTimersByTimeAsync(50)
+      }
+      const res = await answering
+      await res.text().catch(() => undefined)
+      held.release()
+      await tick()
+      vi.useRealTimers()
+      await engine.close()
+
+      const logged = logger.error.mock.calls.map(([fields]) => (fields as { err: unknown }).err)
+      expect([...caught, ...logged].filter(err => err === thrown)).toHaveLength(threw() ? 1 : 0)
+      expect(res.status).toBe(caught.length === 0 ? 200 : 418)
+      expect(letGo.mock.calls.flat().toSorted()).toEqual(
+        {
+          'the hooks that serialize it': [],
+          'a late stream of its own': ['source', 'stream'],
+        }[what] ?? ['source'],
+      )
+    })
+
+    it.each(['before', 'after'] as const)(
+      'is logged once when it throws %s the rest once the request is answered, and the request ends',
+      async when => {
+        const thrown = new Error('x')
+        const logger = capturing()
+        const ends = vi.fn()
+        const { wrap, arm } = breaking(when, thrown)
+        const engine = await serveEngine(
+          new Router('/s').get('/').handler(() => 'ok'),
+          {
+            logger,
+            configure: a =>
+              a
+                .wrap(wrap)
+                [when === 'before' ? 'onSend' : 'onResponse'](() => arm())
+                .onResponse(ends)
+                .onRequestEnd(ends),
+          },
+        )
+
+        const res = await engine.serve(fetchPlatform, new Request('http://localhost/s'), [])
+        await engine.close()
+
+        expect(await res.text()).toBe('ok')
+        expect(ends).toHaveBeenCalledTimes(2)
+        expect(logger.error).toHaveBeenCalledTimes(1)
+        expect((logger.error.mock.calls[0]![0] as { err: unknown }).err).toBe(thrown)
+      },
+    )
+
+    // The handler's answer calls it inside its first call, which returns before the request goes on.
+    it('is not called again once it threw inside a call of its own', async () => {
+      const thrown = new Error('x')
+      const { caught, Handler } = noted()
+      let running = false
+      let threw = false
+      const after = vi.fn()
+      const served = await serve(
+        new Router('/s').get('/').handler(ctx => ctx.body('ok')),
+        a =>
+          a
+            .errorHandling(e => e.globalHandlers(Handler))
+            .onSend(async () => {
+              await tick()
+            })
+            .wrap(() => next => {
+              if (threw) {
+                after()
+              } else if (running) {
+                threw = true
+                throw thrown
+              }
+              running = true
+              try {
+                return next()
+              } finally {
+                running = false
+              }
+            }),
+      )
+
+      expect((await served.request('/s')).status).toBe(418)
+      expect(caught).toHaveLength(1)
+      expect(caught[0]).toBe(thrown)
+      expect(after).not.toHaveBeenCalled()
     })
 
     it('answers a hook that threw inside what the others returned', async () => {
@@ -6475,7 +6779,9 @@ describe('an onRequest hook that wraps the request', () => {
 
     expect(await (await served.request('/s')).text()).toBe('ok')
 
-    expect(order).toEqual(['a in', 'b in', 'handler', 'b out', 'a out'])
+    // The server calls them again for what follows, such as the end hooks.
+    expect(order.slice(0, 3)).toEqual(['a in', 'b in', 'handler'])
+    expect(order.slice(-2)).toEqual(['b out', 'a out'])
   })
 
   it.each(both)('runs what answers a failing handler inside it, when it is %s', async form => {
@@ -6660,7 +6966,7 @@ describe('an onRequest hook that wraps the request', () => {
   })
 
   // On the runtime's own timer: a faked one runs in the context of the test, wherever it was started.
-  it.each(both)('answers a timeout outside the wrapper, when it is %s', async form => {
+  it.each(both)('answers a timeout inside the wrapper, when it is %s', async form => {
     const held = latch()
     const ended = latch()
     const seen: Record<string, string | undefined> = {}
@@ -6693,10 +6999,10 @@ describe('an onRequest hook that wraps the request', () => {
 
     expect(res.status).toBe(503)
     expect(seen).toStrictEqual({
-      onError: undefined,
-      onSend: undefined,
-      onResponse: undefined,
-      onRequestEnd: undefined,
+      onError: 'in',
+      onSend: 'in',
+      onResponse: 'in',
+      onRequestEnd: 'in',
     })
   })
 

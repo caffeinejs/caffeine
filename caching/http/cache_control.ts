@@ -458,11 +458,11 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
   const statusHeaderName = statusHeader.toLowerCase()
 
   // One request's state, from its read hook to its store hook. Created on the first write: a request the read hook
-  // leaves alone allocates nothing.
-  const states = new WeakMap<IContext, CacheRequestState>()
+  // leaves alone allocates nothing. Kept by `ctx.vars`: what answers a timeout is handed another object as its context.
+  const states = new WeakMap<IContext['vars'], CacheRequestState>()
 
   function stateOf(ctx: IContext): CacheRequestState {
-    let state = states.get(ctx)
+    let state = states.get(ctx.vars)
     if (state === undefined) {
       state = {
         cached: false,
@@ -475,7 +475,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
         followed: false,
         copying: false,
       }
-      states.set(ctx, state)
+      states.set(ctx.vars, state)
     }
     return state
   }
@@ -996,7 +996,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
     ctx: IContext,
     payload: SendPayload,
   ): SendPayload | void | Promise<SendPayload | void> {
-    const state = states.get(ctx)
+    const state = states.get(ctx.vars)
     if (state?.cached) {
       return
     }
@@ -1279,7 +1279,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
   // copied stream may outlast a request whose client left: its lease goes back with the flight.
   if (lock !== undefined && lockable) {
     route.onRequestEnd(function cacheControl(ctx) {
-      const state = states.get(ctx)
+      const state = states.get(ctx.vars)
       if (state?.copying !== true) {
         giveBack(ctx, state)
       }

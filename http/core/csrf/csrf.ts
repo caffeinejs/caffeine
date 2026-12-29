@@ -1,4 +1,5 @@
 import type { HTTPPlugin, HTTPPluginConfigurer } from '../../plugin.js'
+import { callInside, inside } from '../lifecycle/lifecycle.js'
 import type { Route } from '../routing/route.js'
 import { ErrCSRFCrossOrigin } from './errors.js'
 import {
@@ -228,12 +229,12 @@ function csrfProtection(name: string, options: CSRFOptions): HTTPPlugin {
       // Only `true` lets the request through; a throw or a rejection fails it.
       return (async () => {
         for (const question of questions) {
-          if ((await question()) === true) {
+          if ((await callInside(ctx, question)) === true) {
             return
           }
         }
 
-        throw refuse()
+        throw inside(ctx, refuse)
       })()
     })
   }

@@ -104,7 +104,7 @@ class SSEResult extends Responder {
       ctx.header('x-accel-buffering', 'no')
     }
     const context = ctx as unknown as Context
-    return new SSEBody(this.events, this.keepAlive, kit.closing, listener => context[kOnClientLeave](listener))
+    return new SSEBody(this.events, this.keepAlive, kit.closing, context)
   }
 }
 
@@ -114,7 +114,7 @@ class SSEBody implements AsyncIterableIterator<string> {
   readonly #events: SSESourceOf
   readonly #keepAlive: Duration
   readonly #closing: AbortSignal
-  readonly #onClientLeave: (listener: () => void) => () => void
+  readonly #ctx: Context
   #unwatchClient: (() => void) | undefined
   readonly #stream = new AbortController()
   #iterator: AsyncIterator<SSEEvent | string> | undefined
@@ -126,7 +126,7 @@ class SSEBody implements AsyncIterableIterator<string> {
   #released = false
   #wrote = false
   // The server began closing: the source is told, and the stream goes on until the source ends.
-  readonly #onClosing = (): void => this.#stream.abort()
+  readonly #onClosing = (): void => this.#ctx.runAnyway(() => this.#stream.abort())
   #left = false
   // The client left, whether or not its body is cancelled: the source is told, no comment is sent to nobody, and a
   // waiting pull wakes to let go of the source.
@@ -137,16 +137,11 @@ class SSEBody implements AsyncIterableIterator<string> {
     this.#wake?.()
   }
 
-  constructor(
-    events: SSESourceOf,
-    keepAlive: Duration,
-    closing: AbortSignal,
-    onClientLeave: (listener: () => void) => () => void,
-  ) {
+  constructor(events: SSESourceOf, keepAlive: Duration, closing: AbortSignal, ctx: Context) {
     this.#events = events
     this.#keepAlive = keepAlive
     this.#closing = closing
-    this.#onClientLeave = onClientLeave
+    this.#ctx = ctx
   }
 
   [Symbol.asyncIterator](): this {
@@ -174,7 +169,7 @@ class SSEBody implements AsyncIterableIterator<string> {
     }
 
     try {
-      // Opened and read before any await, so both run in the request frame this call was made in. Called unbound: the
+      // Opened and read before any await, so both run in the request this call was made in. Called unbound: the
       // function's `this` is never this body.
       const events = this.#events
       this.#iterator ??= events(this.#stream.signal)[Symbol.asyncIterator]()
@@ -192,11 +187,16 @@ class SSEBody implements AsyncIterableIterator<string> {
       })
       this.#wake = undefined
     }
+    // Back in the request, which the wait left.
+    return this.#ctx.run(() => this.#take())
+  }
+
+  // What the source settled with, as a chunk.
+  #take(): IteratorResult<string> {
     if (this.#released) {
       return DONE
     }
     if (this.#left) {
-      // Released here, in the frame of the request this pull serves.
       this.#release()
       return DONE
     }
@@ -235,7 +235,7 @@ class SSEBody implements AsyncIterableIterator<string> {
   #start(): void {
     this.#listen(this.#closing, this.#onClosing)
     // Called at once for a client already gone.
-    this.#unwatchClient = this.#onClientLeave(this.#onClientLeft)
+    this.#unwatchClient = this.#ctx[kOnClientLeave](this.#onClientLeft)
     if (!this.#left) {
       this.#arm()
     }
@@ -276,7 +276,7 @@ class SSEBody implements AsyncIterableIterator<string> {
     }, Math.ceil(this.#keepAlive))
   }
 
-  // Ends the stream and lets go of the source. Called from `next()` and `return()` only: in the request frame.
+  // Ends the stream and lets go of the source. Called from `next()` and `return()` only: inside the request.
   #release(reason?: unknown): void {
     if (this.#released) {
       return

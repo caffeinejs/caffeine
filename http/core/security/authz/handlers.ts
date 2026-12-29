@@ -1,4 +1,5 @@
 import { IContext } from '../../../context.js'
+import { callInside } from '../../lifecycle/lifecycle.js'
 import { Principal } from '../identity.js'
 import { AuthzPolicyResult, AuthzRequirementHandler } from './policy.js'
 import type {
@@ -70,7 +71,7 @@ export class AssertionHandler extends AuthzRequirementHandler<AssertionRequireme
   }
 
   async handle(ctx: IContext, user: Principal, requirement: AssertionRequirement): Promise<AuthzPolicyResult> {
-    const passed = await requirement.assertion(ctx)
+    const passed = await callInside(ctx, () => requirement.assertion(ctx))
     if (passed) {
       return { ok: true }
     }
@@ -89,7 +90,7 @@ export class ResourceHandler extends AuthzRequirementHandler<ResourceRequirement
     requirement: ResourceRequirement,
     resource?: unknown,
   ): Promise<AuthzPolicyResult> {
-    const passed = await requirement.authorize(user, resource, ctx)
+    const passed = await callInside(ctx, () => requirement.authorize(user, resource, ctx))
     if (passed) {
       return { ok: true }
     }

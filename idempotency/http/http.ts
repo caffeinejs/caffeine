@@ -113,6 +113,9 @@ export interface HTTPIdempotentExecution {
  * Registered by its decorator in a container that binds {@link IContext}, as an HTTP application does. A container
  * built with `decorators: false` binds it with
  * `container.bind(HTTPIdempotencyContext, t => t.toSelf([IContext]).lifetime(Scopes.REQUEST))`.
+ *
+ * With no context storage, a container has no request scope and does not bind this: build it from the request's own
+ * context, `new HTTPIdempotencyContext(ctx).execution`.
  */
 @Conditional(c => c.present(IContext))
 @Injectable([IContext])

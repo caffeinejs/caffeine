@@ -165,12 +165,13 @@ export interface IContext<
    * Whether the request's first pass is over: the route's handler timeout fired, a forced close cut the request, or its
    * answer was taken back because an `onSend` hook failed, its cookies could not be signed, its stream failed before
    * its first chunk or, for one given through the context, an `onBeforeSerialization` hook failed, or the
-   * function an `onRequest` hook returned to run the request in failed while the request ran. Another answer is on its way, and what the handler settles with later is not sent. Unlike
+   * function a `wrap` or an `onRequest` hook returned to run the request in failed while the request ran. Another answer is on its way, and what the handler settles with later is not sent. Unlike
    * {@link signal}, a client that left does not set it.
    *
-   * From when the error handlers start to answer the timeout, what the handler still writes to the response is refused,
-   * as it is after the answer. A callback that lost the request's async context is not recognized: check this there
-   * before writing.
+   * From when a timeout is being answered, the hooks and the error handlers are handed another object as their context, and a
+   * write to the one the handler holds is refused, as it is after the answer. So is one through an injected
+   * {@link IContext}: write through the context you are handed. The two share the rest, such as `vars` and `req`: keep what
+   * is yours of a request on `vars`, not in a map keyed by its context.
    */
   get expired(): boolean
 
@@ -250,8 +251,8 @@ export interface IContext<
    */
   removeHeader(key: string): this
   /**
-   * Sends a trailer field after the body: `value` runs once the whole body has been written to the response, in the
-   * request's frame as it is at this call, and what it returns or resolves to is the field's value. The `Trailer` field
+   * Sends a trailer field after the body: `value` runs once the whole body has been written to the response, inside this
+   * request wherever this is called, and what it returns or resolves to is the field's value. The `Trailer` field
    * announces it; a second call with the same name, in any case, replaces the first. Once the answer's head is sent the
    * call changes nothing: the trailer could no longer be announced.
    *

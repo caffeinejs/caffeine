@@ -1,4 +1,5 @@
 import { IContext } from '../../../context.js'
+import { follow } from '../../lifecycle/lifecycle.js'
 import type { RouteAuthz } from '../../routing/spec.js'
 import { Principal } from '../identity.js'
 import { AuthorizationOptions } from './authz.js'
@@ -76,7 +77,7 @@ export function newPolicyEvaluator(
       const result = handler.handle(ctx, user, requirement, resource)
 
       if (result instanceof Promise) {
-        return result.then(settled =>
+        return follow(ctx, result, settled =>
           settled.ok ? evaluate(ctx, user, resource, i + 1) : failed(requirement, settled),
         )
       }

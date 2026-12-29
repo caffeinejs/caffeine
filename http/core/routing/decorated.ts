@@ -4,7 +4,7 @@ import { errMessage } from '@caffeinejs/std/err'
 import { getRouteGroup, hookDecoratorName } from '../../decorators/registrar/registrar.js'
 import { Keys } from '../../symbols.js'
 import { ErrCaffeineWebApplication, ErrConfiguration, resolveByErrorChain } from '../error/index.js'
-import { isThenable, REQUEST_HOOK_NAMES } from '../lifecycle/lifecycle.js'
+import { follow, isThenable, REQUEST_HOOK_NAMES } from '../lifecycle/lifecycle.js'
 import type { AuthoredHooks } from '../lifecycle/route_definition.js'
 import type { RouteGroupMeta } from './compile.js'
 import { kErrorUnhandled, type RouteDispatch, type RouteGroupErrorHandler } from './route.js'
@@ -162,7 +162,9 @@ function sharedTargetDispatch<R>(route: RouteSpec<R>): RouteDispatch<R, unknown>
       const args = pickArgs(req, res)
 
       return isThenable(args)
-        ? args.then(list => (instance[handlerKey] as (...args: unknown[]) => unknown).apply(instance, list))
+        ? follow(req as object, args, list =>
+            (instance[handlerKey] as (...args: unknown[]) => unknown).apply(instance, list),
+          )
         : (instance[handlerKey] as (...args: unknown[]) => unknown).apply(instance, args)
     }
   }

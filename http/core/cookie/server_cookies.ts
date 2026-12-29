@@ -2,6 +2,7 @@ import { isValidKey, type Container } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 
 import type { UnsignedCookie } from '../../request.js'
+import { callInside, inside } from '../lifecycle/lifecycle.js'
 import { ErrCookieConfiguration, ErrCookiesDisabled, ErrCookieTooLate } from './errors.js'
 import type { CookiePluginOptions } from './keys.js'
 import type { CookieSerializeOptions } from './options.js'
@@ -222,7 +223,7 @@ export class ServerCookies<J extends CookieJar> {
       return
     }
 
-    return this.#sign(pending).then(
+    return this.#sign(jar, pending).then(
       () => this.#writePending(jar, pending),
       (err: unknown) => {
         // The batch goes with the response it was for. A cookie the error handler sets is queued afresh and
@@ -242,7 +243,8 @@ export class ServerCookies<J extends CookieJar> {
   }
 
   // Until none is left unsigned: a cookie queued while these were signing is signed by the next round.
-  async #sign(pending: Map<string, PendingCookie>): Promise<void> {
+  // `jar` is the request's context: the signer and `encode` may be the application's, and are called inside its request.
+  async #sign(jar: J, pending: Map<string, PendingCookie>): Promise<void> {
     const unsigned = [...pending.values()].filter(cookie => cookie.line === undefined)
     if (unsigned.length === 0) {
       return
@@ -250,12 +252,12 @@ export class ServerCookies<J extends CookieJar> {
 
     await Promise.all(
       unsigned.map(async cookie => {
-        const signed = await this.#signer.sign(cookie.value, cookie.prepared.secret)
-        cookie.line = serializeCookie(cookie.op, cookie.prepared, signed)
+        const signed = await callInside(jar, () => this.#signer.sign(cookie.value, cookie.prepared.secret))
+        cookie.line = inside(jar, () => serializeCookie(cookie.op, cookie.prepared, signed))
       }),
     )
 
-    return this.#sign(pending)
+    return this.#sign(jar, pending)
   }
 
   #writePending(jar: J, pending: Map<string, PendingCookie>): void {

@@ -8,6 +8,7 @@ import { resolveAppURL } from '../../../../../base_path.js'
 import type { IContext } from '../../../../../context.js'
 import type { CookiePriority, CookieSerializeOptions } from '../../../../cookie/options.js'
 import type { CookieSecret } from '../../../../cookie/signer.js'
+import { callInside, inside, insideOf } from '../../../../lifecycle/lifecycle.js'
 import { type Claim, Identity, Principal } from '../../../identity.js'
 import { buildCredentialPrincipal } from '../../credentials/credentials.js'
 import type { CredentialUser, UserProvider } from '../../credentials/user_provider.js'
@@ -339,7 +340,7 @@ export abstract class RemoteAuthenticationHandler<
       const loginURL = this.#loginURL(returnTo)
 
       if (this.options.onChallenge) {
-        return this.options.onChallenge(ctx, loginURL)
+        return callInside(ctx, () => this.options.onChallenge!(ctx, loginURL))
       }
 
       // No `WWW-Authenticate`: the credential is a cookie, not an HTTP authentication scheme, so there is no
@@ -361,7 +362,7 @@ export abstract class RemoteAuthenticationHandler<
     // The hook runs only after state, PKCE and the state cookie are in place, so overriding
     // the response can never bypass the flow's security machinery.
     if (this.options.onChallenge) {
-      return this.options.onChallenge(ctx, authorizationURL)
+      return callInside(ctx, () => this.options.onChallenge!(ctx, authorizationURL))
     }
 
     ctx.redirect(authorizationURL, 302)
@@ -525,7 +526,7 @@ export abstract class RemoteAuthenticationHandler<
     }
 
     const draft = new URL(url.toString())
-    await this.options.onRedirectToProvider(ctx, draft)
+    await callInside(ctx, () => this.options.onRedirectToProvider!(ctx, draft))
 
     const guarded = new Set(this.guardedAuthorizationParams())
     const merged = new URLSearchParams()
@@ -552,7 +553,7 @@ export abstract class RemoteAuthenticationHandler<
 
   override async forbid(ctx: IContext, _properties?: AuthenticationProperties): Promise<void> {
     if (this.options.onForbid) {
-      return this.options.onForbid(ctx)
+      return callInside(ctx, () => this.options.onForbid!(ctx))
     }
 
     ctx.status(403)
@@ -580,7 +581,7 @@ export abstract class RemoteAuthenticationHandler<
     try {
       await this.#processCallback(ctx)
     } catch (e) {
-      await this.options.onFail?.(ctx, e as Error)
+      await callInside(ctx, () => this.options.onFail?.(ctx, e as Error))
       throw e
     }
   }
@@ -694,15 +695,15 @@ export abstract class RemoteAuthenticationHandler<
    * the provider's subject as its login subject, and carries the tokens only with `saveTokens`.
    */
   async #signInTicket(ctx: IContext, identity: RemoteAuthenticationIdentity): Promise<void> {
-    const { service, scheme } = this.signIn()
-    const user = this.options.localUsers ? await this.#linkedUser(identity.subject) : undefined
+    const { service, scheme } = inside(ctx, () => this.signIn())
+    const user = this.options.localUsers ? await this.#linkedUser(ctx, identity.subject) : undefined
     // A linked user signs in as the application's own, with nothing the provider said about them.
     const principal = user
       ? buildCredentialPrincipal(user, { scheme: this.name, roleClaimType: this.#localRoleClaimType })
       : new Principal(true, new Identity(this.name, true, identity.claims, this.options.roleClaimType))
     const ticket = new AuthenticationTicket(principal, this.name)
 
-    const returned = await this.options.onTicketReceived?.(ctx, ticket, identity.tokens, user)
+    const returned = await callInside(ctx, () => this.options.onTicketReceived?.(ctx, ticket, identity.tokens, user))
     const chosen: unknown = returned === undefined ? ticket : returned
     if (!(chosen instanceof AuthenticationTicket)) {
       throw this.callbackFailure('onTicketReceived returned something other than an AuthenticationTicket')
@@ -729,7 +730,7 @@ export abstract class RemoteAuthenticationHandler<
    *
    * @throws ErrAuthConfiguration when `localUsers` is on but no `UserProvider` was given to the strategy.
    */
-  async #linkedUser(subject: string): Promise<CredentialUser | null> {
+  async #linkedUser(ctx: IContext, subject: string): Promise<CredentialUser | null> {
     if (this.#users === undefined) {
       throw new ErrAuthConfiguration(
         errMessage(
@@ -741,7 +742,7 @@ export abstract class RemoteAuthenticationHandler<
       )
     }
 
-    return this.#users.get().findByLogin(this.name, subject)
+    return insideOf(ctx, () => this.#users!.get()).findByLogin(this.name, subject)
   }
 
   // Every attribute is the strategy's own, one it leaves unset written as `undefined`: that clears whatever the

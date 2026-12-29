@@ -4,6 +4,7 @@ import { createRemoteJWKSet, jwtVerify } from 'jose'
 import type { JWTVerifyGetKey } from 'jose'
 
 import type { IContext } from '../../../../context.js'
+import { callInside, inside } from '../../../lifecycle/lifecycle.js'
 import { Claim } from '../../identity.js'
 import { ErrAuthSessionStoreUnavailable } from '../errors.js'
 import { basicAuthHeader, type TokenEndpointAuthMethod } from '../internal/remote/client_auth.js'
@@ -165,8 +166,9 @@ export class OIDCAuthenticationHandler extends RemoteAuthenticationHandler<Resol
     let payload: Record<string, unknown>
     let alg: string
     try {
-      const jwks = this.#resolveJwks(discovery.jwks_uri)
-      const { payload: p, protectedHeader } = await jwtVerify(tokens.idToken, jwks, {
+      const jwks = inside(ctx, () => this.#resolveJwks(discovery.jwks_uri))
+      const keyOf: JWTVerifyGetKey = (header, token) => callInside(ctx, () => jwks(header, token))
+      const { payload: p, protectedHeader } = await jwtVerify(tokens.idToken, keyOf, {
         issuer: discovery.issuer,
         audience: this.options.clientID,
         algorithms: ID_TOKEN_ALGORITHMS,
@@ -236,7 +238,7 @@ export class OIDCAuthenticationHandler extends RemoteAuthenticationHandler<Resol
 
     // Fires with the id_token payload alone, before any UserInfo merge — the parameter is
     // documented as the id_token's claims and must not quietly become something broader.
-    await this.options.onTokenValidated?.(ctx, payload, tokens)
+    await callInside(ctx, () => this.options.onTokenValidated?.(ctx, payload, tokens))
 
     const merged = this.options.getClaimsFromUserInfoEndpoint
       ? await this.#mergeUserInfo(payload, tokens, discovery, ctx.signal)
@@ -247,7 +249,7 @@ export class OIDCAuthenticationHandler extends RemoteAuthenticationHandler<Resol
     // Registered claims are left alone here — `claimMapper` is documented as the full
     // override, so a mapper that deliberately emits `sid` or `azp` gets to keep it.
     const claims = removeClaims(
-      this.options.claimMapper ? this.options.claimMapper(merged) : mapClaims(merged),
+      inside(ctx, () => (this.options.claimMapper ? this.options.claimMapper(merged) : mapClaims(merged))),
       this.options.claimActions?.remove,
     )
 

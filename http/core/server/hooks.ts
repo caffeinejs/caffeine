@@ -3,7 +3,10 @@ import { runGuards, type CompiledGuard } from '@caffeinejs/application/framework
 import { httpGuardDenial, type Guard, type GuardTarget } from '../guards/guard.js'
 import type { HookBatch } from '../lifecycle/batch.js'
 import {
+  adopt,
   callbackEntry,
+  inside,
+  isThenable,
   REQUEST_HOOK_NAMES,
   type ErrorEntry,
   type HookEntry,
@@ -94,7 +97,7 @@ export function composeRouteHooks(input: {
   const guards = input.guards
   if (guards !== undefined && guards.length > 0) {
     const target = input.target
-    const chain = trace === undefined ? guards : guards.map(guard => tracedGuard(guard, target, trace))
+    const chain = guards.map(guard => boundGuard(guard, target, trace))
 
     hooks.onBeforeValidation.push(
       callbackEntry<Context>((ctx, done) =>
@@ -122,19 +125,27 @@ export function composeRouteHooks(input: {
   return hooks
 }
 
-// Resolved as it runs, as the chain does: a guard of the request's scope has no instance before.
-function tracedGuard(
+// `guard`, called inside the request, and in `trace` when there is one: the chain, which knows no request, goes on after an
+// asynchronous one outside of it. Resolved as it runs, as the chain does: a guard of the request's scope has no instance
+// before.
+function boundGuard(
   guard: CompiledGuard<Guard>,
   target: GuardTarget,
-  trace: NonNullable<RouteDefinition['trace']>,
+  trace: RouteDefinition['trace'],
 ): CompiledGuard<Guard> {
-  const run = trace('guard', guard.name || ANONYMOUS, ctx =>
-    (guard.kind === 'instance' ? guard.instance : guard.provider.get()).guard({ kind: 'http', context: ctx, target }),
-  )
+  const call: HookRun = ctx =>
+    (guard.kind === 'instance' ? guard.instance : guard.provider.get()).guard({ kind: 'http', context: ctx, target })
+  const run = trace === undefined ? call : trace('guard', guard.name || ANONYMOUS, call)
   return {
     kind: 'instance',
     name: guard.name,
-    instance: { guard: input => run(input.context) as ReturnType<Guard['guard']> },
+    instance: {
+      guard: input =>
+        inside(input.context, () => {
+          const result = run(input.context, undefined) as ReturnType<Guard['guard']>
+          return isThenable(result) ? adopt(result) : result
+        }),
+    },
   }
 }
 

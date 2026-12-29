@@ -1,5 +1,8 @@
 import type { ExecutionContext } from './context.js'
 
+/** Ends a request scope opened with {@link RequestScopeManager.enter}. */
+export type EndRequestScope = (each?: <R>(hook: () => R) => R) => void | Promise<void>
+
 /**
  * RequestScopeManager is a manager for request-scoped instances.
  */
@@ -33,11 +36,12 @@ export interface RequestScopeManager {
    *
    * `end` destroys what the scope produced, in reverse order, inside the scope's frame. It returns `undefined` when no
    * destroy hook was registered; otherwise a promise, rejecting with an `AggregateError` of the hooks that failed,
-   * which the caller must handle. A second call returns what the first did.
+   * which the caller must handle. A second call returns what the first did. A function given to `end` is handed each
+   * destroy hook to call: it calls it at once and returns what it returned, so a caller can set up what the hook runs in.
    *
    * @throws ErrIllegalScopeState when a request scope is already open in the current frame.
    * @throws ErrInvalidContainerState when the container has not initialized.
    * @throws ErrNoContextStorage when the container has no context storage.
    */
-  enter<T>(fn: (end: () => void | Promise<void>) => T, context?: ExecutionContext): T
+  enter<T>(fn: (end: EndRequestScope) => T, context?: ExecutionContext): T
 }

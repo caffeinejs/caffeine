@@ -2,6 +2,7 @@ import { Second } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
 import type { IContext } from '../../../../context.js'
+import { callInside, inside } from '../../../lifecycle/lifecycle.js'
 import { Claim } from '../../identity.js'
 import { basicAuthHeader } from '../internal/remote/client_auth.js'
 import { ErrOAuthCallback } from '../internal/remote/errors.js'
@@ -70,10 +71,10 @@ export class OAuth2AuthenticationHandler extends RemoteAuthenticationHandler<Res
 
     let userInfo = await this.#fetchUserInfo(tokens.accessToken, ctx.signal)
     if (this.options.enrichUserInfo) {
-      userInfo = await this.options.enrichUserInfo(userInfo, tokens, ctx.signal)
+      userInfo = await callInside(ctx, () => this.options.enrichUserInfo!(userInfo, tokens, ctx.signal))
     }
 
-    await this.options.onTokenValidated?.(ctx, userInfo, tokens)
+    await callInside(ctx, () => this.options.onTokenValidated?.(ctx, userInfo, tokens))
 
     const subject = userInfo[this.options.subjectClaim]
     if (subject === undefined || subject === null || String(subject).length === 0) {
@@ -91,7 +92,7 @@ export class OAuth2AuthenticationHandler extends RemoteAuthenticationHandler<Res
       )
     }
 
-    return { claims: this.#mapClaims(userInfo), subject: String(subject), tokens }
+    return { claims: inside(ctx, () => this.#mapClaims(userInfo)), subject: String(subject), tokens }
   }
 
   async #exchangeCode(

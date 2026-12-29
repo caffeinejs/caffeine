@@ -20,13 +20,17 @@ import { newProblem } from '../error/problem.js'
 import type { GuardTarget } from '../guards/guard.js'
 import type { HookBatch } from '../lifecycle/batch.js'
 import {
+  adopt,
   asError,
+  follow,
+  inside,
   isThenable,
   runAll,
   runErrorHooks,
   runHooks,
   runRequestHooks,
   runSendHooks,
+  type Runs,
   type SendPayload,
   type ServerHooks,
   type Wrapping,
@@ -54,7 +58,15 @@ import {
 } from './answer.js'
 import { BODY_METHODS } from './body.js'
 import { BodyParserTable, compileBodyParser } from './body_parser.js'
-import { Context, decodedPath, kAppendCookies, pathEnd, type ServerShared, type WorkKeeper } from './context.js'
+import {
+  Context,
+  decodedPath,
+  kAppendCookies,
+  logWrapperFailure,
+  pathEnd,
+  type ServerShared,
+  type WorkKeeper,
+} from './context.js'
 import { Drain, type Drainable } from './drain.js'
 import { answerError, configurationError, defaultProblem, globalStage, sendProblem } from './error.js'
 import { compileLevel, composeRouteHooks, type StoreHooks } from './hooks.js'
@@ -184,6 +196,7 @@ export class HTTPServer {
       bodyLimit: settings.bodyLimit,
       cookies: cookieSettings.enabled ? ServerCookies.resolve(cookieSettings, container, writeCookies) : undefined,
       storage,
+      contextKey: input.contextKey,
       responderKit: Object.freeze({ container, closing: this.#drain.signal }),
       constraints: this.#constraints,
     }
@@ -305,46 +318,55 @@ export class HTTPServer {
       }
 
       const pipeline = new Pipeline<N, R>(this.#shared, platform, native, current, store, flight, method === 'HEAD')
+      current.pipeline = pipeline
 
-      const wrapper = current.wrapper
-      if (wrapper === undefined) {
+      if (store.wrap.length === 0) {
         return this.#open(pipeline, flight, current, failure)
       }
 
-      let entered = false
-      try {
-        return wrapper(() => {
-          entered = true
-          return this.#open(pipeline, flight, current, failure)
-        })
-      } catch (err) {
-        if (entered) {
-          throw err
+      // A wrapper that throws fails the request, which runs without that one: each turn leaves one out.
+      let opened = false
+      for (;;) {
+        try {
+          return current.run(() => {
+            opened = true
+            return this.#open(pipeline, flight, current, failure)
+          })
+        } catch (err) {
+          if (opened) {
+            throw err
+          }
+          failure ??= asError(err)
         }
-
-        // Outside from here on: it would throw at each entry.
-        current.wrapper = undefined
-        return this.#open(pipeline, flight, current, failure ?? asError(err))
       }
     } catch (err) {
-      failed(this.#shared, flight, err)
+      flight.run(() => failed(this.#shared, flight, err))
       throw err
     }
   }
 
-  // One frame per request, holding its context and its request scope, built from the root so no slot of the caller
+  // With a context storage, one frame per request, holding its context and its request scope, built from the root so no slot of the caller
   // leaks into it. A request served inside an open request scope is still refused. The scope ends in `sent`, once
   // the answer has left, and the request is emptied from the frame once it is over.
   // A promise only when the work turned asynchronous: the pipeline's completion, which a forced close rejects.
   #open<N, R>(pipeline: Pipeline<N, R>, flight: InFlight, ctx: Context, failure: Error | undefined): R | Promise<R> {
+    const start = (): R | Promise<R> => {
+      flight.started = true
+      if (flight.hooks!.onRequestAborted.length > 0) {
+        flight.watch(ctx)
+      }
+      return pipeline.run(failure)
+    }
+
+    const storage = this.#storage
+    if (storage === undefined) {
+      return start()
+    }
     return this.#container.requestScopeManager.enter(
       end => {
         flight.scope = end
-        flight.frame = this.#storage?.getStore()
-        if (flight.hooks!.onRequestAborted.length > 0) {
-          flight.watch(ctx)
-        }
-        return pipeline.run(failure)
+        flight.frame = storage.getStore()
+        return start()
       },
       ExecutionContext.ROOT.with(this.#contextKey, ctx),
     )
@@ -441,11 +463,9 @@ export class HTTPServer {
   // What observes `work`, the one subscription to it: settles once `work` has, and never rejects.
   #trackWork(work: Promise<unknown>, reqId: string, open: boolean, host?: ServerContext['waitUntil']): Promise<void> {
     const release = open ? this.#drain.holdWork() : undefined
-    // Subscribed to here, in the frame that registered it: a task that starts as it is subscribed to finds its request.
-    const task = Promise.resolve(work)
     const observed = this.#outsideRequest(async () => {
       try {
-        await task
+        await work
       } catch (err) {
         this.#logBackgroundError({ reqId, err }, 'Background work failed')
       } finally {
@@ -694,7 +714,9 @@ function failed(shared: ServerShared, flight: InFlight, err: unknown): void {
 class InFlight implements SendHooks, WorkKeeper, Drainable {
   ctx: Context | undefined
   /** Ends the request scope: set as the request enters it. */
-  scope: (() => void | Promise<void>) | undefined
+  scope: ((each: Runs['run']) => void | Promise<void>) | undefined
+  /** Whether its pipeline has started. */
+  started = false
   /**
    * The request's frame, set as the request enters its scope: the hooks of its end run in it, and the request is
    * emptied from it once it is over.
@@ -733,21 +755,31 @@ class InFlight implements SendHooks, WorkKeeper, Drainable {
    * once. An arrow: a platform may call it detached.
    */
   readonly sent = (whole: boolean, failure?: unknown): void => {
-    if (this.#finished) {
-      return
+    if (!this.#finished) {
+      this.#finished = true
+      this.run(() => this.#end(whole, failure))
     }
+  }
 
-    this.#finished = true
+  /**
+   * Runs `fn` inside the request. By now it is answered, or cut: a wrapper that throws is logged, and the request ends
+   * without it.
+   */
+  run<R>(fn: () => R): R {
+    return this.ctx === undefined ? fn() : this.ctx.runAnyway(fn)
+  }
+
+  #end(whole: boolean, failure: unknown): void {
     this.#unwatch?.()
     this.ctx?.[kUnlinkClient]()
     this.ctx?.markResponded()
 
     const gone = !whole || this.#leaving !== undefined || this.#cutReason !== undefined
     const first = gone ? this.#leave(this.#cutReason ?? failure) : this.#run('onResponse')
-    const ran = isThenable(first) ? first.then(() => this.#run('onRequestEnd')) : this.#run('onRequestEnd')
+    const ran = isThenable(first) ? follow(this, first, () => this.#run('onRequestEnd')) : this.#run('onRequestEnd')
     if (isThenable(ran)) {
       const release = (): void => this.#release()
-      void Promise.resolve(ran).then(release, release)
+      void follow(this, ran, release, release)
     } else {
       this.#release()
     }
@@ -766,10 +798,10 @@ class InFlight implements SendHooks, WorkKeeper, Drainable {
         why = client === undefined ? new DOMException('This operation was aborted', 'AbortError') : client.reason
       }
       this.ctx?.abort(why)
-      const ran = this.#run('onRequestAborted')
+      const ran = this.run(() => this.#run('onRequestAborted'))
       if (isThenable(ran)) {
         const settle = (): void => resolve()
-        void Promise.resolve(ran).then(settle, settle)
+        void ran.then(settle, settle)
       } else {
         resolve()
       }
@@ -778,25 +810,23 @@ class InFlight implements SendHooks, WorkKeeper, Drainable {
     return this.#leaving
   }
 
-  // In the request's frame, re-entered: a stream's end fires outside it. A request whose scope never opened has none.
+  // Called inside the request. One that never started, as a scope that cannot open leaves it, runs none.
   #run(point: 'onResponse' | 'onRequestAborted' | 'onRequestEnd'): void | Promise<void> {
     const ctx = this.ctx
-    const frame = this.frame
     const hooks = this.hooks
 
-    if (ctx === undefined || frame === undefined || hooks === undefined || hooks[point].length === 0) {
+    if (ctx === undefined || !this.started || hooks === undefined || hooks[point].length === 0) {
       return
     }
 
-    return ctx.enter(frame, () =>
-      runAll(hooks[point], ctx, err => {
-        try {
-          ctx.logger.error({ reqId: ctx.req.id, err }, `${point} hook failed`)
-        } catch {
-          // A logger that throws loses the line, never the hooks after it nor the end of the request.
-        }
-      }),
-    )
+    const failed = (err: Error): void => {
+      try {
+        ctx.logger.error({ reqId: ctx.req.id, err }, `${point} hook failed`)
+      } catch {
+        // A logger that throws loses the line, never the hooks after it nor the end of the request.
+      }
+    }
+    return runAll(hooks[point], ctx, failed, this)
   }
 
   #release(): void {
@@ -806,7 +836,7 @@ class InFlight implements SendHooks, WorkKeeper, Drainable {
     // Once the scope's teardown is over, so its destroy hooks still find the request.
     if (isThenable(ended)) {
       const over = (): void => this.#over()
-      void Promise.resolve(ended).then(over, over)
+      void ended.then(over, over)
     } else {
       this.#over()
     }
@@ -883,21 +913,24 @@ class InFlight implements SendHooks, WorkKeeper, Drainable {
 
   // A destroy hook that fails is logged: the answer has left by now. What it returns never rejects.
   #endScope(): void | Promise<void> {
-    const end = this.scope
-    const wrapper = this.ctx?.wrapper
-    const ending = end === undefined || wrapper === undefined ? end?.() : wrapper(end)
+    const ending = this.scope?.(hook => this.run(hook))
     if (!isThenable(ending)) {
       return
     }
 
     const ctx = this.ctx!
-    return Promise.resolve(ending).then(undefined, (err: unknown) => {
-      try {
-        ctx.logger.error({ reqId: ctx.req.id, err }, 'Cannot tear down the request scope')
-      } catch {
-        // A logger that throws loses the line, never the release of the request.
-      }
-    })
+    return follow(
+      this,
+      ending,
+      () => undefined,
+      (err: unknown) => {
+        try {
+          ctx.logger.error({ reqId: ctx.req.id, err }, 'Cannot tear down the request scope')
+        } catch {
+          // A logger that throws loses the line, never the release of the request.
+        }
+      },
+    )
   }
 }
 
@@ -906,7 +939,8 @@ class Pipeline<N, R> {
   readonly #shared: ServerShared
   readonly #platform: ServerPlatform<N, ContextPlatform, R>
   readonly #native: N
-  readonly #ctx: Context
+  /** What hooks and handlers are given: another view of the same context once the timeout is being answered. */
+  #ctx: Context
   readonly #store: RouteStore
   readonly #hooks: InFlight
   readonly #head: boolean
@@ -978,6 +1012,56 @@ class Pipeline<N, R> {
       : this.#rejectable(this.#respond())
   }
 
+  /**
+   * A wrapper of the request threw once it had called `next`: the error handlers answer, unless something has. What it
+   * had started is dropped.
+   */
+  wrapperFailed(err: unknown): void {
+    if (this.#done || this.#answeringError || this.#ctx.sent) {
+      logWrapperFailure(this.#shared.logger, this.#ctx.req.id, err)
+      return
+    }
+    this.#ctx.expire()
+    // Entered again: it is told as the wrapper returns, outside those it was around.
+    this.#enter(() => this.#workFailed(err))
+  }
+
+  // Runs `step`, which never throws, inside the request: every callback of the runtime comes in through here. A wrapper
+  // that throws fails the request, through `failed`, outside that wrapper.
+  #enter(step: () => void, failed: (err: unknown) => void = err => this.#workFailed(err)): void {
+    try {
+      this.#ctx.run(step)
+    } catch (err) {
+      this.#enter(() => failed(err), failed)
+    }
+  }
+
+  // Goes on with `next` once `pending` settles, or with `failed` when it rejects or a wrapper throws, inside the request.
+  #after<T, U>(
+    pending: PromiseLike<T>,
+    next: (value: Awaited<T>) => U | Promise<U>,
+    failed: (err: unknown) => U | Promise<U>,
+  ): Promise<U> {
+    const enter = (step: () => U | Promise<U>): U | Promise<U> => {
+      let called = false
+      try {
+        return this.#ctx.run(() => {
+          called = true
+          return step()
+        })
+      } catch (err) {
+        if (called) {
+          throw err
+        }
+        return enter(() => failed(err))
+      }
+    }
+    return adopt(pending).then(
+      value => enter(() => next(value)),
+      (err: unknown) => enter(() => failed(err)),
+    )
+  }
+
   // Work that turned asynchronous after the handler, such as an async `onSend` hook or error handler: the request's
   // completion, which a forced close fails.
   #rejectable(result: R | Promise<R>): R | Promise<R> {
@@ -1003,7 +1087,7 @@ class Pipeline<N, R> {
   #follow(result: Promise<R>): void {
     result.then(
       answer => this.#succeed(answer),
-      (err: unknown) => this.fail(err),
+      (err: unknown) => this.#hooks.run(() => this.fail(err)),
     )
   }
 
@@ -1027,9 +1111,9 @@ class Pipeline<N, R> {
 
   // Goes on with `next` once `pending` settles. A step returns whether the request waits, as this does.
   #wait<T>(pending: PromiseLike<T>, next: (value: T) => boolean): boolean {
-    Promise.resolve(pending).then(
-      value => this.#resume(next, value),
-      (err: unknown) => this.#workFailed(err),
+    adopt(pending).then(
+      value => this.#enter(() => this.#resume(next, value as T)),
+      (err: unknown) => this.#enter(() => this.#workFailed(err)),
     )
     return true
   }
@@ -1070,22 +1154,13 @@ class Pipeline<N, R> {
       return this.#afterOnRequest()
     }
 
-    let started = false
-    try {
-      wrapping.wrap(() => {
-        started = true
-        this.#resume(() => {
-          const ran = runRequestHooks(this.#store.hooks.onRequest, this.#ctx, wrapping.next)
-          return isThenable(ran) ? this.#wait(ran, next => this.#goOn(next)) : this.#goOn(ran)
-        }, undefined)
-      })
-    } catch (err) {
-      // The error handlers answer from here on: what the rest still settles with is dropped.
-      if (started && !this.#done && !this.#ctx.sent) {
-        this.#ctx.expire()
-      }
-      throw err
-    }
+    // Called at once around the rest, and again each time the server goes on with the request.
+    this.#ctx.addWrapper(wrapping.wrap)(() =>
+      this.#resume(() => {
+        const ran = runRequestHooks(this.#store.hooks.onRequest, this.#ctx, wrapping.next)
+        return isThenable(ran) ? this.#wait(ran, next => this.#goOn(next)) : this.#goOn(ran)
+      }, undefined),
+    )
     return true
   }
 
@@ -1105,13 +1180,15 @@ class Pipeline<N, R> {
     // Asked here, so a request with no body to read makes no callback.
     const waits =
       BODY_METHODS.has(this.#ctx.req.method) &&
-      readBody(this.#ctx, input, err => {
-        if (err === undefined) {
-          this.#resume(() => this.#beforeValidation(input), undefined)
-        } else {
-          this.#workFailed(err)
-        }
-      })
+      readBody(this.#ctx, input, err =>
+        this.#enter(() => {
+          if (err === undefined) {
+            this.#resume(() => this.#beforeValidation(input), undefined)
+          } else {
+            this.#workFailed(err)
+          }
+        }),
+      )
     return waits || this.#beforeValidation(input)
   }
 
@@ -1198,7 +1275,11 @@ class Pipeline<N, R> {
         ctx.abort(err)
         // An `abort` listener may have answered just now: what its `onSend` hooks still write is then not late.
         if (!this.#done && ctx.sent === late) {
-          ctx.answerTimeout(this.#hooks.frame, () => this.#finish(true, err))
+          this.#ctx = this.#hooks.ctx = ctx.openAnswer()
+          this.#enter(
+            () => this.#finish(true, err),
+            thrown => this.#finish(true, thrown),
+          )
         }
       }, Math.ceil(left))
     }
@@ -1217,9 +1298,18 @@ class Pipeline<N, R> {
     if (ready === undefined) {
       this.#finish(false)
     } else {
+      // The answer has yet to go out: it gives way to what a wrapper throws.
       ready.then(
-        () => this.#finish(false),
-        (err: unknown) => this.#finish(true, err),
+        () =>
+          this.#enter(
+            () => this.#finish(false),
+            thrown => this.#finish(true, thrown),
+          ),
+        (err: unknown) =>
+          this.#enter(
+            () => this.#finish(true, err),
+            thrown => this.#finish(true, thrown),
+          ),
       )
     }
   }
@@ -1235,7 +1325,9 @@ class Pipeline<N, R> {
 
     // A timeout or a server close may end the first pass meanwhile: what the hooks settle with is then late.
     const firstPass = !this.#answeringError
-    return serializing.then(
+    return follow(
+      this.#ctx,
+      serializing,
       () => {
         if (firstPass && this.#done && this.#timedOut) {
           this.#late()
@@ -1320,16 +1412,21 @@ class Pipeline<N, R> {
   // What the error handlers answered goes out, a streamed body once it has its first chunk.
   #respondHandled(handled: void | Promise<void>): R | Promise<R> {
     if (isThenable(handled)) {
-      return Promise.resolve(handled).then(() => this.#respondHandled())
+      return this.#after(
+        handled,
+        () => this.#respondHandled(),
+        err => this.#respondHandled(this.#resolveError(asError(err), true)),
+      )
     }
 
     const ready = this.#unready()
     if (ready === undefined) {
       return this.#respond()
     }
-    return ready.then(
+    return this.#after(
+      ready,
       () => this.#respond(),
-      (err: unknown) => this.#bodyFailed(err),
+      err => this.#bodyFailed(err),
     )
   }
 
@@ -1344,7 +1441,11 @@ class Pipeline<N, R> {
 
     const observed = this.#runOnError(err)
     return isThenable(observed)
-      ? Promise.resolve(observed).then(() => this.#resolveError(err))
+      ? this.#after(
+          observed,
+          () => this.#resolveError(err),
+          failure => this.#resolveError(asError(failure)),
+        )
       : this.#resolveError(err)
   }
 
@@ -1368,7 +1469,8 @@ class Pipeline<N, R> {
         ? globalStage(this.#shared, this.#ctx, err)
         : answerError(this.#shared, this.#ctx, this.#store, err)
       if (isThenable(handled)) {
-        return Promise.resolve(handled).then(
+        return this.#after<void | true, void>(
+          handled,
           by => {
             this.#scoped = by === true
           },
@@ -1424,9 +1526,10 @@ class Pipeline<N, R> {
     }
 
     if (isThenable(flushed)) {
-      return Promise.resolve(flushed).then(
+      return this.#after(
+        flushed,
         () => this.#runSend(),
-        (err: unknown) => this.#flushFailed(err),
+        err => this.#flushFailed(err),
       )
     }
 
@@ -1467,9 +1570,10 @@ class Pipeline<N, R> {
     }
 
     if (isThenable(sent)) {
-      return Promise.resolve(sent).then(
+      return this.#after(
+        sent,
         payload => this.#sendWith(payload, origin),
-        (err: unknown) => this.#sendFailed(err),
+        err => this.#sendFailed(err),
       )
     }
 
@@ -1644,7 +1748,9 @@ class Pipeline<N, R> {
       if (head) {
         // The answer says 200 where the GET fails: only the log tells.
         const held = ctx.heldStream
-        held?.onFailure(err => this.#logLate({ reqId: ctx.req.id, err }, 'The body of a HEAD answer failed'))
+        held?.onFailure(err =>
+          this.#hooks.run(() => this.#logLate({ reqId: ctx.req.id, err }, 'The body of a HEAD answer failed')),
+        )
         // The source itself: cancelled as web bytes, one that works fails with an `AbortError`.
         payload = dropped(held ?? payload)
       }
@@ -1671,7 +1777,7 @@ class Pipeline<N, R> {
         // Checked by internal slot: bytes an onSend hook made in another realm are bytes too.
         const body =
           typeof payload === 'string' || ArrayBuffer.isView(payload) ? (payload as string | Uint8Array) : null
-        trailers = { names, values: () => trailerValues(names, set, body, this.#shared.logger, ctx.req.id) }
+        trailers = { names, values: () => trailerValues(names, set, body, this.#shared.logger, ctx) }
       }
     }
 
@@ -1715,24 +1821,32 @@ async function trailerValues(
   set: ReadonlyMap<string, TrailerValue>,
   payload: string | Uint8Array | null,
   logger: Logger,
-  reqId: string,
+  ctx: Context,
 ): Promise<Record<string, string>> {
   const values: Record<string, string> = Object.create(null)
   await Promise.all(
     names.map(async name => {
       try {
-        const value: unknown = await set.get(name)!(payload)
+        const value: unknown = await adopt(set.get(name)!(payload))
         if (typeof value === 'string' && TRAILER_VALUE.test(value)) {
           values[name] = value
         } else {
-          dropping(
-            logger,
-            { reqId, trailer: name },
-            'Cannot send a trailer: its value is not a field value: dropping it',
+          inside(ctx, () =>
+            dropping(
+              logger,
+              { reqId: ctx.req.id, trailer: name },
+              'Cannot send a trailer: its value is not a field value: dropping it',
+            ),
           )
         }
       } catch (err) {
-        dropping(logger, { reqId, err, trailer: name }, 'Cannot send a trailer: its function failed: dropping it')
+        inside(ctx, () =>
+          dropping(
+            logger,
+            { reqId: ctx.req.id, err, trailer: name },
+            'Cannot send a trailer: its function failed: dropping it',
+          ),
+        )
       }
     }),
   )
@@ -1790,9 +1904,7 @@ function runWraps(hooks: readonly WrapHook[], ctx: Context, failure: Error | und
   for (const { fn, kit } of hooks) {
     let refused: Error | undefined
     try {
-      const inner = fn(ctx, kit)
-      const outer = ctx.wrapper
-      ctx.wrapper = outer === undefined ? inner : next => outer(() => inner(next))
+      ctx.addWrapper(fn(ctx, kit))
     } catch (err) {
       refused = asError(err)
     }

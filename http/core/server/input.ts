@@ -5,14 +5,14 @@ import type { StandardSchemaV1 } from '@standard-schema/spec'
 import { ErrHTTPBadRequest, ErrHTTPUnsupportedMediaType } from '../error/http.js'
 import { mediaTypeEssence } from '../error/serializer.js'
 import { ErrRequestValidation, type ValidationSlot } from '../error/validation.js'
-import { andThen, asError, isThenable, type ValueEntry } from '../lifecycle/lifecycle.js'
+import { adopt, andThen, asError, follow, isThenable, type ValueEntry } from '../lifecycle/lifecycle.js'
 import type { MultipartLimits } from '../multipart/body.js'
 import type { IRoute } from '../routing/route.js'
 import type { BodyMode } from '../routing/spec.js'
 import { applySlotPolicy, lowerCaseHeaders } from '../validation/slots.js'
 import { BODY_METHODS, isBodyLimit } from './body.js'
 import type { BodyParserEntry, BodyParserTable } from './body_parser.js'
-import { kDecodeBody, kMultipartBody, type Context, type ContextRequest } from './context.js'
+import { kDecodeBody, kMultipartBody, type Context } from './context.js'
 import { configurationError } from './error.js'
 import type { ResolvedServerSettings } from './settings.js'
 
@@ -168,7 +168,7 @@ export function readBody(ctx: Context, input: RouteInput, done: (err?: Error) =>
       if (declared) {
         throw new ErrHTTPUnsupportedMediaType('The request has a body but no Content-Type')
       }
-      return readBytes(req, done, bytes => {
+      return readBytes(ctx, done, bytes => {
         if (bytes.byteLength > 0) {
           throw new ErrHTTPUnsupportedMediaType('The request has a body but no Content-Type')
         }
@@ -181,7 +181,7 @@ export function readBody(ctx: Context, input: RouteInput, done: (err?: Error) =>
       req.setSlot('body', req.bodyStream())
       return false
     case 'buffer':
-      return readBytes(req, done, bytes => req.setSlot('body', bytes))
+      return readBytes(ctx, done, bytes => req.setSlot('body', bytes))
     case 'parse': {
       const essence = mediaTypeEssence(type!)
       // Read by `multipartBody(ctx)`, from the handler or `multipart()`'s onBeforeHandler hook.
@@ -201,13 +201,14 @@ export function readBody(ctx: Context, input: RouteInput, done: (err?: Error) =>
   }
 }
 
-// Reads the body whole and hands it to `store`, whose throw or rejection is a failure of the body too.
+// Reads the body whole and hands it to `store`, inside the request: its bytes arrive outside of it. A throw or a rejection of
+// `store`, and a wrapper that throws, is a failure of the body too.
 function readBytes(
-  req: ContextRequest,
+  ctx: Context,
   done: (err?: Error) => void,
   store: (bytes: Uint8Array) => void | PromiseLike<void>,
 ): true {
-  req.readBodyBytes((err, bytes) => {
+  ctx.req.readBodyBytes((err, bytes) => {
     if (err !== undefined) {
       done(err)
       return
@@ -215,7 +216,7 @@ function readBytes(
 
     let stored: void | PromiseLike<void>
     try {
-      stored = store(bytes)
+      stored = ctx.run(() => store(bytes))
     } catch (failure) {
       done(asError(failure))
       return
@@ -225,10 +226,10 @@ function readBytes(
   return true
 }
 
-// Calls `done` once `stored` has settled: at once when it is no promise.
+// Calls `done` once `stored` has settled: at once when it is no promise. `done` goes back into the request on its own.
 function whenStored(stored: void | PromiseLike<void>, done: (err?: Error) => void): void {
   if (isThenable(stored)) {
-    Promise.resolve(stored).then(
+    adopt(stored).then(
       () => done(),
       (failure: unknown) => done(asError(failure)),
     )
@@ -249,7 +250,7 @@ function parseWith(ctx: Context, entry: BodyParserEntry, done: (err?: Error) => 
   }
 
   if (entry.body === 'stream') {
-    const kept = andThen(entry.parse(ctx, req.bodyStream()), keep)
+    const kept = andThen(ctx, entry.parse(ctx, req.bodyStream()), keep)
     if (!isThenable(kept)) {
       return false
     }
@@ -257,8 +258,8 @@ function parseWith(ctx: Context, entry: BodyParserEntry, done: (err?: Error) => 
     return true
   }
 
-  return readBytes(req, done, bytes =>
-    ctx.expired || (unlessEmpty && bytes.byteLength === 0) ? undefined : andThen(entry.parse(ctx, bytes), keep),
+  return readBytes(ctx, done, bytes =>
+    ctx.expired || (unlessEmpty && bytes.byteLength === 0) ? undefined : andThen(ctx, entry.parse(ctx, bytes), keep),
   )
 }
 
@@ -283,7 +284,7 @@ export function runBeforeValidation(
     const result = entries[i](ctx, ctx.req.body())
 
     if (isThenable(result)) {
-      return andThen(result, settled => {
+      return follow(ctx, result, settled => {
         replaceBody(ctx, settled)
         return runBeforeValidation(ctx, entries, i + 1)
       })
@@ -319,7 +320,7 @@ export function validate(ctx: Context, input: RouteInput, from = 0): void | Prom
     const result = schema['~standard'].validate(slotValue(ctx, slot))
 
     if (isThenable(result)) {
-      return andThen(result, settled => {
+      return follow(ctx, result, settled => {
         settle(ctx, input, slot, settled)
         return validate(ctx, input, i + 1)
       })

@@ -1,4 +1,5 @@
 import type { IContext } from '../../../../context.js'
+import { callInside, tryInside } from '../../../lifecycle/lifecycle.js'
 import { parseAuthorizationHeader } from '../authorization_header.js'
 import { BaseAuthenticationHandler } from '../handler.js'
 import { challenge } from '../internal/challenge.js'
@@ -30,27 +31,20 @@ export class BasicAuthenticationHandler extends BaseAuthenticationHandler<BasicA
     const username = decoded.slice(0, sep)
     const password = decoded.slice(sep + 1)
 
-    let failure: Error
-    try {
-      const principal = await this.options.validate(ctx, username, password)
-      if (principal) {
-        return AuthenticateResult.success(new AuthenticationTicket(principal, this.#name))
-      }
-
-      failure = new Error('Invalid credentials')
-    } catch (e) {
-      failure = e as Error
+    const validated = await tryInside(ctx, () => this.options.validate(ctx, username, password))
+    if ('value' in validated && validated.value) {
+      return AuthenticateResult.success(new AuthenticationTicket(validated.value, this.#name))
     }
 
-    // Outside the `try`, so a hook that throws is not handed its own error to be called a second time with.
-    await this.options.onFail?.(ctx, failure)
+    const failure = 'failure' in validated ? validated.failure : new Error('Invalid credentials')
+    await callInside(ctx, () => this.options.onFail?.(ctx, failure))
 
     return AuthenticateResult.fail(failure)
   }
 
   override async challenge(ctx: IContext): Promise<void> {
     if (this.options.onChallenge) {
-      return this.options.onChallenge(ctx)
+      return callInside(ctx, () => this.options.onChallenge!(ctx))
     }
 
     // RFC 7617 §2 requires the realm, so an unset one is sent empty. §2.1: credentials are decoded as UTF-8 above,
@@ -64,7 +58,7 @@ export class BasicAuthenticationHandler extends BaseAuthenticationHandler<BasicA
 
   override async forbid(ctx: IContext): Promise<void> {
     if (this.options.onForbid) {
-      return this.options.onForbid(ctx)
+      return callInside(ctx, () => this.options.onForbid!(ctx))
     }
 
     ctx.status(403)

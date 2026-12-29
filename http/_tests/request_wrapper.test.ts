@@ -96,7 +96,7 @@ describe('an onRequest hook that wraps a request over a socket', () => {
       onRequestEnd: 'in',
     })
   })
-  it('runs onRequestAborted outside the wrapper when the client leaves', async () => {
+  it('runs onRequestAborted inside the wrapper when the client leaves', async () => {
     const storageSeen = Promise.withResolvers<string | undefined>()
     const started = Promise.withResolvers<void>()
     const held = Promise.withResolvers<void>()
@@ -120,7 +120,7 @@ describe('an onRequest hook that wraps a request over a socket', () => {
     const seen = await storageSeen.promise
     held.resolve()
 
-    expect(seen).toBe(undefined)
+    expect(seen).toBe('in')
   })
 
   it('answers a body that goes over its limit late inside the wrapper', async () => {

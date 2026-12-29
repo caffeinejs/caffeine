@@ -2,6 +2,7 @@ import { errMessage } from '@caffeinejs/std/err'
 
 import { stripBasePath } from '../../../../base_path.js'
 import type { HTTPSetupContext } from '../../../../plugin.js'
+import { inside } from '../../../lifecycle/lifecycle.js'
 import { Router } from '../../../routing/programmatic/programmatic.js'
 import { ErrAuthConfiguration } from '../errors.js'
 import { isRemoteAuthenticationError } from '../internal/remote/errors.js'
@@ -113,7 +114,7 @@ export function mountOIDCRoutes(context: HTTPSetupContext, oidc: OIDCMeta): void
         await handler.processCallback(ctx)
         return undefined
       } catch (e) {
-        context.logger.error({ reqId: ctx.req.id, err: e }, 'OIDC callback failed')
+        inside(ctx, () => context.logger.error({ reqId: ctx.req.id, err: e }, 'OIDC callback failed'))
 
         // The strategy's `onFail` has run by now and may have answered, usually by sending the user to a page that
         // says the sign-in did not work. What it answered stands, whether it sent it or left a redirect to be sent.

@@ -200,6 +200,8 @@ export function bindContext(container: Container): ContextKey<Context> {
         },
         [ContextStorage],
       )
+      // The request scope needs one, and an application runs without: nothing in it can inject the context then.
+      .conditional(c => c.present(ContextStorage))
       .lifetime(Scopes.REQUEST)
       .byPassPostProcessors()
       .internal(),

@@ -13,7 +13,7 @@ import {
   standardIssue,
   validationMessage,
 } from '../error/validation.js'
-import { andThen, asError, isThenable } from '../lifecycle/lifecycle.js'
+import { andThen, asError, follow, isThenable } from '../lifecycle/lifecycle.js'
 import { kErrorUnhandled, type CatchByMap } from '../routing/route.js'
 import { answer } from './answer.js'
 import type { Context, ServerShared } from './context.js'
@@ -46,7 +46,9 @@ export function answerError(
   }
 
   if (isThenable(handled)) {
-    return Promise.resolve(handled).then(
+    return follow(
+      ctx,
+      handled,
       done => (done ? true : globalStage(shared, ctx, err)),
       (failure: unknown) => scopedFailed(shared, ctx, failure),
     )
@@ -60,7 +62,7 @@ function scoped(ctx: Context, store: RouteStore, err: Error): boolean | PromiseL
   const handler = catchBy(store.route?.catchBy, err) ?? catchBy(store.group?.catchBy, err)
 
   if (handler !== undefined) {
-    return andThen(answer(ctx, handler.get().handle(ctx, err)), () => true)
+    return andThen(ctx, answer(ctx, handler.get().handle(ctx, err)), () => true)
   }
 
   const groupHandler = store.group?.handleError
@@ -69,8 +71,8 @@ function scoped(ctx: Context, store: RouteStore, err: Error): boolean | PromiseL
     return false
   }
 
-  return andThen(groupHandler(ctx, ctx, err), result =>
-    result === kErrorUnhandled ? false : andThen(answer(ctx, result), () => true),
+  return andThen(ctx, groupHandler(ctx, ctx, err), result =>
+    result === kErrorUnhandled ? false : andThen(ctx, answer(ctx, result), () => true),
   )
 }
 
@@ -202,7 +204,7 @@ export function globalStage(shared: ServerShared, ctx: Context, err: Error): voi
 
   try {
     const result = global(shared, ctx, err)
-    return isThenable(result) ? Promise.resolve(result).then(undefined, fallBack) : result
+    return isThenable(result) ? follow(ctx, result, () => undefined, fallBack) : result
   } catch (failure) {
     fallBack(failure)
   }
