@@ -12,9 +12,8 @@ import { clampDelay, type Clock } from '../timers.js'
 import { sleep } from './_sleep.js'
 
 /**
- * A call ended on a result the retry was told to retry, and the retry was told to fail rather than hand the last one
- * back, or that result already went to `discard`. The call ends so when every attempt was used, and also when the
- * next attempt was refused or the retry was disposed while the call waited. The last result is in `result`.
+ * A call ended on a result `retryOnResult` asked to retry, which is in `result`. Thrown with `failAfterMaxAttempts`,
+ * and when `discard` already released that result.
  */
 export class ErrMaxRetriesExceeded extends ErrResilience {
   readonly attempts: number
@@ -55,8 +54,8 @@ function endingReason(attempts: number, ending: 'exhausted' | 'refused' | 'dispo
 }
 
 /**
- * The delay before the next attempt. `attempt` is the attempt that just failed, starting at 1; `error` is what it
- * threw, or `result` what it returned when `retryOnResult` asked for another try. A `Backoff` fits.
+ * The delay before the next attempt. `attempt` is the one that just failed, starting at 1; `error` is what it threw, or
+ * `result` what it returned.
  */
 export type RetryBackoff = (attempt: number, error: unknown, result: unknown) => Duration
 
@@ -65,39 +64,25 @@ export interface RetryOptions {
   name: string
   /** Attempts in total, the first call included. Defaults to 3. */
   maxAttempts?: number
-  /**
-   * The wait between attempts, or a function of the failed attempt. Defaults to `exponential()`: 500 milliseconds,
-   * doubling per attempt up to 30 seconds, each wait spread by half of it either way.
-   */
+  /** The wait between attempts, or a function of the failed attempt. Defaults to `exponential()`. */
   backoff?: Duration | RetryBackoff
   /**
-   * Which errors are worth another attempt: a predicate of the error and the attempt that failed, or a list of error
-   * classes. Defaults to every error.
-   *
-   * A refusal ({@link ErrCallRefused}: an open circuit breaker, a full bulkhead, a spent rate limit), a failure
-   * after the caller aborted and a client error (`CallContext.isClientError`) are never retried, whatever this says.
-   * A refusal after an attempt that reached the operation ends the call with that attempt's outcome, as if it had been
-   * the last. A predicate must return a boolean; anything else rejects the call with {@link ErrInvalidOption}.
+   * Which errors are worth another attempt: a predicate that returns a boolean, or a list of error classes. Defaults to
+   * every error; a refusal, a client error and a failure after the caller aborted are never retried.
    */
   retryOn?: ((error: unknown, attempt: number) => boolean) | readonly ErrorClass[]
   /**
-   * Whether a returned value is worth another attempt, such as a response with status 503. It must return a
-   * boolean; anything else rejects the call with {@link ErrInvalidOption}.
+   * Whether a returned value is worth another attempt, such as a response with status 503. It must return a boolean.
    */
   retryOnResult?: (result: unknown) => boolean
   /**
-   * What happens when the last attempt still returns a retryable value: `false`, the default, hands that value to
-   * the caller; `true` rejects with {@link ErrMaxRetriesExceeded}. Either way the call counts as failed.
+   * Whether a call whose last attempt still returns a retryable value rejects with {@link ErrMaxRetriesExceeded}
+   * instead of resolving with it. Defaults to `false`.
    */
   failAfterMaxAttempts?: boolean
   /**
-   * Releases a result the retry tries again, such as a 503 response whose body would otherwise hold its connection
-   * while the retry waits: `discard: response => response.body?.cancel()`. It runs before the wait, after the `retry`
-   * event. The call never waits for it, and what it throws or rejects with is dropped.
-   *
-   * A result it released never reaches the caller. When a later attempt is refused, or the retry is disposed while the
-   * call waits, the call rejects with {@link ErrMaxRetriesExceeded}, which carries the result, instead of resolving
-   * with it.
+   * Releases a result the retry tries again, such as by cancelling the body of a 503 response, which would hold its
+   * connection. The call never resolves with a result it released.
    */
   discard?: (result: unknown) => unknown
   /** Where the retry sets the timers it waits on. Defaults to the runtime's. */
@@ -126,14 +111,12 @@ export interface RetryEvents {
   }
   success: { readonly name: string; readonly attempts: number }
   /**
-   * Every attempt was used. `result` is set instead of `error` when the last attempt still returned a retryable
-   * value, whether the caller got that value back or {@link ErrMaxRetriesExceeded}.
+   * Every attempt was used. `result` is set instead of `error` when the last attempt still returned a retryable value.
    */
   failure: { readonly name: string; readonly attempts: number; readonly error?: unknown; readonly result?: unknown }
   /**
-   * The call ended without using every attempt: the error was not retryable, the caller aborted, `retryOn`,
-   * `retryOnResult` or `backoff` threw, in which case `error` is what it threw, or the retry was disposed, in which
-   * case `error` or `result` is the last attempt's outcome.
+   * The call ended for another reason than running out of attempts: an error that is not retryable, an abort, a
+   * predicate or a backoff that threw, or a disposed retry.
    */
   ignored: { readonly name: string; readonly attempts: number; readonly error?: unknown; readonly result?: unknown }
 }
@@ -157,10 +140,8 @@ interface RetriedCall<T, I> {
 }
 
 /**
- * Runs the rest of the chain again when it fails, waiting between attempts.
- *
- * Once every attempt is used, the caller gets the last error unchanged. The caller's signal stops it: an abort
- * during a wait rejects at once with the abort reason, and a failure after an abort is not retried.
+ * Runs the rest of the chain again when it fails, waiting between attempts. Once every attempt is used, the caller gets
+ * the last error unchanged.
  */
 export class Retry implements Wrapper {
   declare [Symbol.dispose]: () => void
@@ -202,8 +183,8 @@ export class Retry implements Wrapper {
   }
 
   /**
-   * Listens to one kind of event. Listeners run synchronously; one that throws, or returns a promise that
-   * rejects, never changes the call's outcome, and its error resurfaces as uncaught on the next microtask.
+   * Listens to one kind of event, and returns the function that stops it. A listener must not throw: its error never
+   * changes the call's outcome, but surfaces as uncaught.
    */
   on<K extends keyof RetryEvents>(type: K, listener: (event: RetryEvents[K]) => unknown): () => void {
     return this.#emitter.on(type, listener)
@@ -219,8 +200,8 @@ export class Retry implements Wrapper {
   }
 
   /**
-   * Ends every call waiting for its next attempt now, with that call's last outcome, and from then on ends a call at
-   * once where it would wait, so no backoff holds a shutdown. The `[Symbol.dispose]` alias does the same.
+   * Ends every call waiting for its next attempt now, with its last outcome, and from then on ends a call at once where
+   * it would wait.
    */
   dispose(): void {
     this.#disposed = true

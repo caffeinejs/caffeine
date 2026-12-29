@@ -201,12 +201,11 @@ export function written(source: StageSource): string {
 }
 
 /**
- * Resolves the policies of `cls.member`, kind by kind, from the first of these that names a preset or `false`: the
- * method's stage annotation, the method's `@Resilient`, the class's stage annotation, the class's `@Resilient`. A
- * `@Resilient` speaks only for the kinds its preset defines, and the class only for a method it reaches.
+ * Resolves the policies of `cls.member`, kind by kind. A method's own annotation wins over its class's, and at each
+ * level a stage annotation wins over `@Resilient`.
  *
  * @throws {@link ErrInvalidOption} when an annotation names a preset nothing defines, or a stage annotation names a
- * preset that defines no policy of its kind.
+ *   preset that defines no policy of its kind.
  */
 export function stagesOf(cls: AnyClass, member: Member, registry: ResilienceRegistry): MethodStages {
   const where = `${cls.name}.${String(member)}`

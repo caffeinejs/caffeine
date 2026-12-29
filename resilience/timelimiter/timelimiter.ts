@@ -9,10 +9,7 @@ import type { Operation, Wrapper } from '../policy.js'
 import { clampDelay, type Clock } from '../timers.js'
 import { type Waiter, Waiters } from '../waiters.js'
 
-/**
- * The rest of the chain ran past the time limit. The operation was told through its signal, which aborted with
- * this error as its reason; whether it stopped is up to the operation.
- */
+/** The rest of the chain ran past the time limit. The operation may still be running, and its outcome is unknown. */
 export class ErrTimeLimitExceeded extends ErrResilience {
   /** The name of the time limiter whose limit was exceeded. */
   readonly timeLimiter: string
@@ -37,12 +34,7 @@ export interface TimeLimiterOptions {
   /** How long the rest of the chain may run. Required. */
   timeoutDuration: Duration
   /**
-   * Releases a value that arrives after the call ended, by the time limit or by the caller, such as a response whose
-   * body nobody will read: `discard: response => response.body?.cancel()`. Without it, the late value is dropped as
-   * it is. What it throws or rejects with is dropped too.
-   *
-   * The value was made under a signal that has already aborted, so a body tied to that signal has already failed and
-   * let go of its connection, and `cancel()` on it rejects.
+   * Releases a value that arrives after the call ended, such as by cancelling the body of a response nobody will read.
    */
   discard?: (value: unknown) => unknown
   /** Where the time limiter reads the time and sets its timer. Defaults to the runtime's. */
@@ -72,21 +64,8 @@ interface TimedCall extends Waiter {
 }
 
 /**
- * Bounds how long the rest of the chain may run.
- *
- * The rest of the chain gets a signal of its own, which aborts with an {@link ErrTimeLimitExceeded} when the limit
- * passes, and with the caller's reason when the caller's signal aborts. Either way the call rejects at once, even if
- * the operation ignores its signal and never settles. The signal stays linked to the caller's after the call settles,
- * so a body the operation streams still learns that the caller left. An outcome that arrives after the call settled
- * is dropped, a value through `discard` when one is given.
- *
- * The limit counts from the call: time the operation spends before it returns, such as work before its first
- * `await`, counts too. A timer cannot interrupt that work, so a call that outruns the limit before it returns times
- * out as soon as it does. An outcome that arrives after the limit times out even when the timer has not fired yet, as
- * when the event loop was busy.
- *
- * Its place in the chain decides what it bounds: inside a retry, each attempt; outside it, every attempt and every
- * wait between them.
+ * Bounds how long the rest of the chain may run: inside a retry, each attempt; outside it, every attempt and every
+ * wait. A call past the limit rejects, but only work that listens to its signal stops.
  */
 export class TimeLimiter implements Wrapper {
   readonly #name: string
@@ -132,8 +111,8 @@ export class TimeLimiter implements Wrapper {
   }
 
   /**
-   * Listens to one kind of event. Listeners run synchronously; one that throws, or returns a promise that
-   * rejects, never changes the call's outcome, and its error resurfaces as uncaught on the next microtask.
+   * Listens to one kind of event, and returns the function that stops it. A listener must not throw: its error never
+   * changes the call's outcome, but surfaces as uncaught.
    */
   on<K extends keyof TimeLimiterEvents>(type: K, listener: (event: TimeLimiterEvents[K]) => unknown): () => void {
     return this.#emitter.on(type, listener)

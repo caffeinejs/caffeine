@@ -12,22 +12,8 @@ export class Attempt {
 export const kResilienceAttempt = contextKey<Attempt>('@caffeinejs/resilience:attempt')
 
 /**
- * The attempt of the annotated method the current code runs in, for code anywhere below it: a service the method
- * calls reads the attempt's signal without the method passing it down. Inside nested annotated methods, the
- * innermost attempt is the one read; outside every attempt, both fields are `undefined`.
- *
- * `Resilience()` binds it; it reads the attempt wherever the container has a context storage, as in an application.
- *
- * ```ts
- * @Injectable([ResilienceContext])
- * class InventoryHTTP {
- *   constructor(private readonly context: ResilienceContext) {}
- *
- *   get(path: string): Promise<Response> {
- *     return fetch(base + path, { signal: this.context.signal })
- *   }
- * }
- * ```
+ * The attempt of the annotated method the current code runs in. Inject it below the method to read the attempt's signal
+ * without passing it down; outside every attempt, both fields are `undefined`.
  */
 export class ResilienceContext {
   readonly #storage: ContextStorage | undefined
@@ -37,9 +23,7 @@ export class ResilienceContext {
   }
 
   /**
-   * The attempt's signal, aborted at its time limit or when the caller aborts, or the caller's signal when no time
-   * limiter gives the attempt one of its own. A method called with no signal inside another attempt takes that
-   * attempt's signal as its caller's.
+   * The attempt's signal, which aborts at its time limit or when the caller aborts.
    *
    * @throws {@link ErrNoContextStorage} when the container has no context storage.
    */

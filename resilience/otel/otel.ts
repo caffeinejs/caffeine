@@ -38,19 +38,7 @@ function guarded<A extends unknown[]>(what: string, fn: (...args: A) => void): (
   }
 }
 
-/**
- * Records OpenTelemetry metrics for one circuit breaker. Returns the function that stops it.
- *
- * `resilience.circuit_breaker.call.duration` (histogram, seconds, by `resilience.circuit_breaker.kind`, with
- * `error.type` on failures), `resilience.circuit_breaker.not_permitted_calls` (counter),
- * `resilience.circuit_breaker.state` (1 for the current state, 0 for the others),
- * `resilience.circuit_breaker.buffered_calls` and `resilience.circuit_breaker.slow_calls` (by kind), and
- * `resilience.circuit_breaker.failure_rate` and `resilience.circuit_breaker.slow_call_rate` (0 to 1, absent below
- * the minimum number of calls). Every series carries `resilience.circuit_breaker.name`.
- *
- * Calling it twice for one breaker records everything twice. A failure inside the instrumentation is reported to
- * `diag.error` and never reaches the call.
- */
+/** Records OpenTelemetry metrics for one circuit breaker, and returns the function that stops it. */
 export function instrumentCircuitBreaker(
   breaker: CircuitBreaker,
   options: ResilienceInstrumentationOptions = {},
@@ -142,15 +130,7 @@ export function instrumentCircuitBreaker(
   }
 }
 
-/**
- * Records OpenTelemetry metrics for one retry. Returns the function that stops it.
- *
- * `resilience.retry.calls` (counter) counts each call once by `resilience.retry.kind`: `successful_without_retry`,
- * `successful_with_retry`, `failed_without_retry` or `failed_with_retry`. Every series carries
- * `resilience.retry.name`.
- *
- * A failure inside the instrumentation is reported to `diag.error` and never reaches the call.
- */
+/** Records OpenTelemetry metrics for one retry, and returns the function that stops it. */
 export function instrumentRetry(retries: Retry, options: ResilienceInstrumentationOptions = {}): () => void {
   return instrumentCalls(
     options,
@@ -200,15 +180,7 @@ function instrumentCalls(
   }
 }
 
-/**
- * Records OpenTelemetry metrics for one time limiter. Returns the function that stops it.
- *
- * `resilience.time_limiter.calls` (counter) counts each call once by `resilience.time_limiter.kind`: `successful`,
- * `failed` or `timeout`. A call the caller aborted is in none of them. Every series carries
- * `resilience.time_limiter.name`.
- *
- * A failure inside the instrumentation is reported to `diag.error` and never reaches the call.
- */
+/** Records OpenTelemetry metrics for one time limiter, and returns the function that stops it. */
 export function instrumentTimeLimiter(
   limiter: TimeLimiter,
   options: ResilienceInstrumentationOptions = {},
@@ -226,14 +198,7 @@ export function instrumentTimeLimiter(
   )
 }
 
-/**
- * Records OpenTelemetry metrics for one fallback. Returns the function that stops it.
- *
- * `resilience.fallback.calls` (counter) counts each call once by `resilience.fallback.kind`: `successful`,
- * `recovered`, `failed` or `ignored`. Every series carries `resilience.fallback.name`.
- *
- * A failure inside the instrumentation is reported to `diag.error` and never reaches the call.
- */
+/** Records OpenTelemetry metrics for one fallback, and returns the function that stops it. */
 export function instrumentFallback(stale: Fallback, options: ResilienceInstrumentationOptions = {}): () => void {
   return instrumentCalls(
     options,
@@ -253,15 +218,7 @@ export function instrumentFallback(stale: Fallback, options: ResilienceInstrumen
   )
 }
 
-/**
- * Records OpenTelemetry metrics for one bulkhead. Returns the function that stops it.
- *
- * `resilience.bulkhead.available_concurrent_calls`, `resilience.bulkhead.max_allowed_concurrent_calls` and
- * `resilience.bulkhead.queued_calls` (up-down counters), and `resilience.bulkhead.rejected_calls` (counter). Every
- * series carries `resilience.bulkhead.name`.
- *
- * A failure inside the instrumentation is reported to `diag.error` and never reaches the call.
- */
+/** Records OpenTelemetry metrics for one bulkhead, and returns the function that stops it. */
 export function instrumentBulkhead(pool: Bulkhead, options: ResilienceInstrumentationOptions = {}): () => void {
   const meter = (options.meterProvider ?? metrics.getMeterProvider()).getMeter(SCOPE)
 
@@ -298,14 +255,7 @@ export function instrumentBulkhead(pool: Bulkhead, options: ResilienceInstrument
   }
 }
 
-/**
- * Records OpenTelemetry metrics for one rate limiter. Returns the function that stops it.
- *
- * `resilience.rate_limiter.available_permissions` and `resilience.rate_limiter.waiting_calls` (up-down counters),
- * and `resilience.rate_limiter.rejected_calls` (counter). Every series carries `resilience.rate_limiter.name`.
- *
- * A failure inside the instrumentation is reported to `diag.error` and never reaches the call.
- */
+/** Records OpenTelemetry metrics for one rate limiter, and returns the function that stops it. */
 export function instrumentRateLimiter(quota: RateLimiter, options: ResilienceInstrumentationOptions = {}): () => void {
   const meter = (options.meterProvider ?? metrics.getMeterProvider()).getMeter(SCOPE)
 
@@ -338,11 +288,8 @@ export function instrumentRateLimiter(quota: RateLimiter, options: ResilienceIns
 }
 
 /**
- * Records OpenTelemetry metrics for every instance a registry holds, with the `instrument*` function of its kind,
- * and the fallback of every `@Fallback` method. Returns the function that stops them all.
- *
- * Call it once the application has started: a fallback is in the registry once its method's class was prepared, and
- * one added later is not instrumented.
+ * Records OpenTelemetry metrics for every instance a registry holds, and returns the function that stops them all. Call
+ * it once the application has started: a fallback added later is not instrumented.
  */
 export function instrumentRegistry(
   registry: ResilienceRegistry,

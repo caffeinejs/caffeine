@@ -6,10 +6,7 @@ import { ErrInvalidOption } from './errors.js'
 // The largest delay `setTimeout` honours; above it, runtimes fire after 1 ms instead.
 const MAX_TIMER_MS = 2_147_483_647
 
-/**
- * Where an instance reads the time and schedules its timers. Every factory takes one as `clock`; the default is the
- * runtime's `performance.now()` and timers. Pass one to drive time in a test, or to run on a clock of your own.
- */
+/** Where a policy reads the time and sets its timers. Pass one as `clock` to drive time in a test. */
 export interface Clock {
   /** Milliseconds on a clock that never goes back, such as `performance.now()`. */
   now(): number
