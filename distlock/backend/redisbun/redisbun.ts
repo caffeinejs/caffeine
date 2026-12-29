@@ -14,20 +14,8 @@ import {
 } from '../redis/protocol.js'
 
 /**
- * A backend that locks on keys of one Redis or Valkey server, through Bun's own client.
- *
- * The client is the caller's, a `RedisClient` from `bun`: it is expected connected, and this backend never connects,
- * closes, or reconnects it. Closing it is the application's job, after the lock service has been disposed.
- *
- * Construct the client with `{ enableOfflineQueue: false, maxRetries: 2 ** 31 - 1 }`. By default it queues commands
- * while the server is away, so a call waits instead of rejecting, and it stops reconnecting after 20 attempts, about
- * half a minute: from then on every call rejects, even once the server is back, until something calls the client's
- * `connect()`.
- *
- * It is a single-instance lock. A server that fails over to a replica which had not yet received a key can
- * hand that key to a second holder while the first still believes it holds it. The fencing counter is lost the
- * same ways a key is: a failover to a replica that missed an increment, or a crash of a server that had not yet
- * written it to disk, hands a number out again.
+ * Locks on the keys of one Redis or Valkey server through Bun's client, connected and closed by the caller. Build it
+ * with `{ enableOfflineQueue: false, maxRetries: 2 ** 31 - 1 }`, or calls can keep failing after an outage.
  */
 export class BunRedisLockBackend implements DistLockBackend {
   readonly #client: RedisClient

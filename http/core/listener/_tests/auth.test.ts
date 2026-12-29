@@ -18,13 +18,7 @@ import { adapter } from '../../../platform/adapter.testkit.js'
 import { healthProbes } from '../../health/index.js'
 import { authentication } from '../../security/security.js'
 
-/**
- * Scenario: a listener with authentication and authorization.
- *
- * What a route on a listener requires is what its router declares, exactly as on the application's own server,
- * and only a gate registered on that server authenticates it: the application's own server neither protects its
- * routes nor exposes them. Every request goes over a real socket, to the port the server it targets listens on.
- */
+/** What a listener's routes require, and which gate authenticates them, over real sockets. */
 
 const listener = { host: '127.0.0.1', port: 0 }
 

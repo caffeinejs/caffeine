@@ -3,22 +3,19 @@ import { InjectionToken, NamedToken } from '../key.js'
 import { defineProvides } from './_provides.js'
 
 /**
- * Marks a method inside a `@Configuration` class as a factory that provides a binding.
+ * Registers what a method of a `@Configuration` class returns. The method must be synchronous: `@ProvidesAsync` takes
+ * one that returns a promise.
  *
- * The factory is synchronous: a method returning a promise does not compile here, because the container
- * would cache the promise itself and every dependant would receive it unresolved. Declare such a factory
- * with `@ProvidesAsync`, which awaits it before anything is injected.
- *
- * @param key - The binding key to register.
+ * @param name - Registers under this token in place of `key`.
  * @param dependencies - One injection per method parameter, in order.
  *
  * @example
  * ```ts
  * @Configuration()
  * class AppConfig {
- *   @Provides(HTTPClient)
- *   httpClient(): HTTPClient {
- *     return new HTTPClient({ timeout: 5000 })
+ *   @Provides(HTTPClient, [Settings])
+ *   httpClient(settings: Settings): HTTPClient {
+ *     return new HTTPClient(settings.baseURL)
  *   }
  * }
  * ```

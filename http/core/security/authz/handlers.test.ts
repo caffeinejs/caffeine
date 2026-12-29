@@ -10,12 +10,7 @@ import type {
   RoleRequirement,
 } from './policy_requirement.js'
 
-/**
- * The requirement handlers, one branch at a time.
- *
- * `AssertionHandler` had no coverage at all — `PolicyBuilder.assert()` is not called anywhere in the suite —
- * and `ClaimHandler`'s deny, presence-only and multi-value branches were equally untouched.
- */
+/** The requirement handlers, one branch at a time. */
 
 const ctx = {} as IContext
 

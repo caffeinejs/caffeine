@@ -3753,10 +3753,8 @@ describe('the request body on Node', () => {
   }
 
   /**
-   * Sends `size` bytes chunked to `path` with `node:http`, each write waiting for the socket to drain, until the server
-   * answers; then ends the body, as a client that read the answer does. Its status and body, the socket's close, and
-   * what failed on the client after the answer: a reset shows there. Rejects when the client fails before it reads the
-   * answer. `onHead` runs once the head has arrived, before the body is read; `headers` go with the request.
+   * Sends `size` bytes chunked to `path` until the server answers, then resolves with the answer and what failed on the
+   * client after it.
    */
   async function sendUntilAnswered(
     port: number,

@@ -57,11 +57,7 @@ async function configure(build: (b: AuthenticationBuilder) => void): Promise<voi
 }
 
 /**
- * T-MULTI-05: the isolation guarantee, stated on defaults alone.
- *
- * Two strategies configured with nothing but their own client details — the same
- * `sessionSecret`, because in practice it comes from one environment variable — must not be
- * able to touch each other's cookies.
+ * Two strategies that share a `sessionSecret` and set only their client details must not touch each other's cookies.
  */
 describe('two OIDC strategies on default configuration', () => {
   const google = new OIDCAuthenticationHandler('Google', optionsFor(GOOGLE))
@@ -309,14 +305,6 @@ describe('startup validation', () => {
     ).resolves.toBeUndefined()
   })
 
-  /**
-   * T-MULTI-09, the inverse of a rule the original brief wanted.
-   *
-   * One provider with two client registrations — separate audiences, separate consent
-   * screens — is a normal deployment. It is safe here precisely because cookies, callback
-   * paths and derived keys are all distinct, so rejecting it would cost a real use case and
-   * buy nothing.
-   */
   it('T-MULTI-09: allows two strategies against the same issuer', async () => {
     await expect(
       configure(b => {
@@ -347,13 +335,6 @@ describe('startup validation', () => {
   })
 })
 
-/**
- * T-FWD-01. `forward()` was dead code: `[kConfigure]` looked for a
- * `ForwardAuthenticationHandler` while iterating the wrapped providers, so the `instanceof`
- * never matched, `setSchemeProvider` never ran, and the first request through a forwarded
- * scheme threw on an undefined provider. Nothing exercised it end to end, so it stayed broken
- * — and requiring Forward as the multi-OIDC default depends on it working.
- */
 describe('Forward wiring through configure', () => {
   it('T-FWD-01: routes to the selected scheme with no manual setSchemeProvider', async () => {
     const target = {

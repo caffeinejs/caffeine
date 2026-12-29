@@ -17,12 +17,7 @@ function slowSend(onRun: () => void, ms: number): HTTPPlugin {
   }
 }
 
-/**
- * The global error handler is asynchronous and, on the default path, sends the reply itself. An `onSend` hook
- * that is asynchronous too — a cache, a compressor — holds that first send open a while, and the runner must not
- * take the handler's resolution as a request to send again: the second send wrote headers over headers already
- * out, an unhandled rejection that ends the process. Two requests interleave the timing that one request hides.
- */
+/** An error handler's answer goes out once, also while an asynchronous `onSend` hook holds it open. */
 describe('the global error handler under an asynchronous onSend hook', () => {
   let close: (() => Promise<unknown>) | undefined
 

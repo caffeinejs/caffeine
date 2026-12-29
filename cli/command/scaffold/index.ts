@@ -14,7 +14,7 @@ export interface ScaffoldOptions {
   flavor?: string
   arch?: string
   name?: string
-  /** When false, skip AGENTS.md / CLAUDE.md / `.agents/skills/`. Defaults to true. */
+  /** Whether to write AGENTS.md, CLAUDE.md and `.agents/skills/`, `true` by default. */
   agentsMd?: boolean
 }
 

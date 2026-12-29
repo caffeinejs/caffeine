@@ -6,11 +6,7 @@ import { Router } from '../../../index.js'
 import type { RouteResponse } from '../spec.js'
 import type { JoinGroupPath, JoinPath, OutputOf, ResponsesOf, RoutesOf } from './types.js'
 
-/**
- * A route's descriptor is what a typed client sends and receives, so a codec is the text on the wire there, while
- * the handler works with the value it decodes to. Nothing at run time checks either, so `npm run test:typecheck` is
- * the test.
- */
+/** In a route's descriptor a codec is the text on the wire, while the handler works with the value it decodes to. */
 
 const jobs = new Router('/jobs')
   .post('/')

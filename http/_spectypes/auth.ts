@@ -26,18 +26,7 @@ const refreshConfigSchema = $t.Object({
 
 type _RefreshSatisfies = SchemaSatisfies<RefreshTokenConfig, InferConfig<typeof refreshConfigSchema>>
 
-/**
- * The schema of the authentication configuration block, satisfying {@link AuthConfig}. Hand the node to
- * `Authentication((a, { config }) => a.config(...))`.
- *
- * A scheme's kind is known only to its `addX(...)` call, so each entry under `schemes` accepts every kind's keys
- * and the scheme reads its own. A key no kind declares is dropped when the configuration loads. Declaring the
- * schemes precisely checks each one against its kind instead:
- *
- * ```ts
- * $t.Object({ ...AuthConfigSchema.properties, schemes: $t.Object({ jwt: JWTSchemeConfigSchema }) })
- * ```
- */
+/** The schema of the authentication configuration block, satisfying {@link AuthConfig}. */
 export const AuthConfigSchema = $t.Object({
   defaultAuthenticateScheme: $t.Optional($t.String()),
   defaultChallengeScheme: $t.Optional($t.String()),

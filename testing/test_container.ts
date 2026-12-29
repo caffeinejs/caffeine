@@ -18,19 +18,8 @@ interface IsolationEntry {
 }
 
 /**
- * TestContainer is a fluent builder that takes a {@link Container} or {@link Snapshot},
- * or starts from an empty container when called with no arguments, and produces an
- * uninitialized {@link Container} suitable for use in tests.
- *
- * The new container holds what the source was told: its bindings made by hand, its modules,
- * its profiles and its decorated bindings. The filters and replacements run when it
- * initializes, once all of those are registered, so they reach every binding however it was
- * made.
- *
- * The empty constructor lets a test import a single feature module instead of the whole
- * application graph.
- *
- * By default, the resulting container will be lazy.
+ * Builds a {@link Container} for a test from a container or a {@link Snapshot}, with bindings added, replaced or
+ * removed.
  */
 export class TestContainer {
   readonly #snap: Snapshot
@@ -60,19 +49,13 @@ export class TestContainer {
     this.#snap = source instanceof CaffeineIoC ? source.snapshot() : (source as Snapshot)
   }
 
-  /**
-   * Sets the lazy loading behavior for the test container.
-   */
+  /** Whether bindings that do not say so themselves are created on first use, `true` by default. */
   lazy(value: boolean): this {
     this.#lazy = value
     return this
   }
 
-  /**
-   * Activates the given profiles in the test container, in place of the source's.
-   *
-   * May be called multiple times — profiles accumulate across calls.
-   */
+  /** Activates the given profiles in place of the source's. Each call adds to the others. */
   profiles(profile: string, ...rest: string[]): this {
     if (this.#profiles == null) {
       this.#profiles = []
@@ -81,91 +64,27 @@ export class TestContainer {
     return this
   }
 
-  /**
-   * Adds modules to the test container.
-   *
-   * They run after the source's modules, during {@link Container.init}, and can register
-   * bindings imperatively. The filters and replacements reach what they register.
-   * May be called multiple times — modules accumulate across calls and run in insertion order.
-   *
-   * @example
-   * ```ts
-   * new TestContainer(source)
-   *   .modules(infraModule, testOverridesModule)
-   *   .build()
-   * ```
-   */
+  /** Adds modules, which run after the source's. Each call adds to the others. */
   modules(module: Module | ModuleFn, ...rest: Array<Module | ModuleFn>): this {
     this.#modules.push(module, ...rest)
     return this
   }
 
-  /**
-   * Replaces the binding for `key` in the test container.
-   *
-   * The binding it replaces may be decorated, bound by hand or bound by a module. The
-   * `configure` callback receives a {@link BindingSpec} pre-linked to `key`, so the full
-   * binding DSL is available: `.toValue()`, `.toClass()`, `.toFactory()`, `.toFunction()`,
-   * and all its modifiers (`.lifetime()`, `.lazy()`, `.names()`, etc.).
-   *
-   * Overriding a key that was removed by {@link skipAsyncBindings} re-adds it — the override
-   * is always exempt from async filters.
-   *
-   * Calls chain: each `.override()` returns `this`.
-   *
-   * @example
-   * ```ts
-   * new TestContainer(source)
-   *   .override(Repository, b => b.toValue(mockRepo))
-   *   .override(Cache, b => b.toClass(InMemoryCache).lifetime(Scopes.SINGLETON))
-   *   .build()
-   * ```
-   */
+  /** Replaces the binding for `key`, or adds it when the container has none. */
   override<K extends InjectionToken<any>>(key: K, configure: (spec: BindingSpec<TokenValue<K>, K>) => void): this {
     this.#overrides.set(key, configure as (spec: BindingSpec<any, any>) => void)
     return this
   }
 
-  /**
-   * Replaces the binding for `key` in the test container with a mock or ready-made value.
-   *
-   * `mock` is typed as `T | object` so a vitest mock or a duck-typed fake can be passed
-   * without a double assertion (`as unknown as T`).
-   *
-   * @example
-   * ```ts
-   * new TestContainer(source)
-   *   .overrideWithMock(Repository, mockRepo)
-   *   .build()
-   * ```
-   */
+  /** Replaces the binding for `key` with a ready-made value. A partial fake is accepted. */
   overrideWithMock<T>(key: InjectionToken<T>, mock: T | object): this {
     return this.override(key, b => b.toValue(mock as T))
   }
 
   /**
-   * Replaces the binding for `key` in the test container and prunes its dependencies.
+   * Replaces the binding for `key` and removes the dependencies that only it uses.
    *
-   * When `pruneSharedDependencies` is `false`, only dependencies that are **exclusive**
-   * to `key` (not referenced by any other binding) are pruned. Dependencies shared with
-   * other bindings are preserved.
-   *
-   * When `pruneSharedDependencies` is `true`, **all** transitive dependencies of `key`
-   * are pruned, regardless of whether other bindings reference them.
-   *
-   * The `configure` callback receives a {@link BindingSpec} pre-linked to `key`, giving access
-   * to the full binding DSL: `.toValue()`, `.toClass()`, `.toFactory()`, `.toFunction()`,
-   * and all its modifiers.
-   *
-   * Keys registered via `isolate` are always exempt from {@link skipAsyncBindings} filters.
-   *
-   * @example
-   * ```ts
-   * new TestContainer(source)
-   *   .isolate(Repository, false, b => b.toValue(mockRepo))
-   *   .isolate(Cache, true, b => b.toClass(InMemoryCache).lifetime(Scopes.SINGLETON))
-   *   .build()
-   * ```
+   * @param pruneSharedDependencies - `true` removes all its dependencies, the ones other bindings use included.
    */
   isolate<K extends InjectionToken<any>>(
     key: K,
@@ -180,44 +99,16 @@ export class TestContainer {
   }
 
   /**
-   * Replaces the binding for `key` with a mock or ready-made value and prunes its dependencies.
-   *
-   * Shorthand for `.isolate(key, pruneSharedDependencies, b => b.toValue(mock))`.
-   *
-   * `mock` is typed as `T | object` so a vitest mock or a duck-typed fake can be passed
-   * without a double assertion (`as unknown as T`).
-   *
-   * When `pruneSharedDependencies` is `false`, only dependencies exclusive to `key`
-   * are pruned. When `true`, all transitive dependencies are pruned.
-   *
-   * @example
-   * ```ts
-   * new TestContainer(source)
-   *   .isolateWithMock(Repository, false, mockRepo)
-   *   .build()
-   * ```
+   * Replaces the binding for `key` with a ready-made value and removes its dependencies, as {@link isolate} does. A
+   * partial fake is accepted.
    */
   isolateWithMock<T>(key: InjectionToken<T>, pruneSharedDependencies: boolean, mock: T | object): this {
     return this.isolate(key, pruneSharedDependencies, b => b.toValue(mock as T))
   }
 
   /**
-   * Removes all async bindings from the test container,
-   * keeping only the specified exceptions.
-   *
-   * Keys registered via {@link override} or {@link isolate} are always exempt.
-   * May be called multiple times — exceptions accumulate across calls.
-   *
-   * @param exceptions - Async binding keys to keep. Omit to drop all async bindings.
-   *
-   * @example
-   * ```ts
-   * // drop all async bindings
-   * new TestContainer(source).skipAsyncBindings().build()
-   *
-   * // drop all async except kConn and kDb (two calls — same as skipAsyncBindings(kConn, kDb))
-   * new TestContainer(source).skipAsyncBindings(kConn).skipAsyncBindings(kDb).build()
-   * ```
+   * Removes every async binding, except `exceptions` and the keys given to {@link override} or {@link isolate}. Each
+   * call adds exceptions.
    */
   skipAsyncBindings(...exceptions: InjectionToken[]): this {
     if (this.#asyncPolicy == null) {
@@ -240,34 +131,7 @@ export class TestContainer {
     return this
   }
 
-  /**
-   * Restricts the test container to only the bindings reachable from the given root keys.
-   *
-   * The container will include each root key and all of its transitive dependencies.
-   * Any binding not in that set is dropped. When multiple roots are provided, the
-   * container keeps the union of all their dependency trees.
-   *
-   * May be called multiple times — roots accumulate across calls.
-   *
-   * Composes with {@link override} and {@link isolate}. Use `override` to replace one of the
-   * focused deps with a mock while keeping the rest of the tree real. Use `isolate` for pruning
-   * — dep analysis runs against the already-focused snapshot, so pruning reflects the narrowed scope.
-   *
-   * @example
-   * ```ts
-   * // single root — keeps Controller and its deps, drops everything else
-   * new TestContainer(source).focus(Controller).build()
-   *
-   * // multiple roots — keeps union of both trees
-   * new TestContainer(source).focus(Controller, UnrelatedService).build()
-   *
-   * // mock one dep of the focused tree
-   * new TestContainer(source)
-   *   .focus(Controller)
-   *   .overrideWithMock(Repository, mockRepo)
-   *   .build()
-   * ```
-   */
+  /** Keeps only the given keys and everything they depend on. Each call adds to the others. */
   focus(root: InjectionToken, ...rest: InjectionToken[]): this {
     if (this.#focusRoots == null) {
       this.#focusRoots = new Set()
@@ -279,9 +143,7 @@ export class TestContainer {
     return this
   }
 
-  /**
-   * Builds a new, uninitialized {@link Container} based on the test container configuration.
-   */
+  /** Builds the {@link Container}, not yet initialized. */
   build(): Container {
     const snap =
       this.#profiles == null
@@ -399,36 +261,14 @@ function focusedKeys(entries: [InjectionToken, Binding][], roots: Set<InjectionT
 }
 
 /**
- * Creates a new test container with an empty internal container.
- * Use {@link TestContainer.modules} to load a feature module without importing the
- * whole application graph.
+ * Creates a test container with no source: it holds the decorated classes the test imports and what
+ * {@link TestContainer.modules} adds.
  */
 export function newTestContainer(): TestContainer
-/**
- * Creates a new test container using the given {@link Container} as the base.
- * The new container holds what the base was told: its bindings made by hand, its modules, its profiles, its decorated
- * bindings, the values bound with `bindConfig()` and the provider bound with `bindScopedConfig()`.
- * You can use the test container to override, filter, isolate, and focus on specific bindings.
- *
- * @param container - The base container to use as the foundation for the test container.
- */
+/** Creates a test container from the bindings, modules, profiles and configuration of `container`. */
 export function newTestContainer(container: Container): TestContainer
-/**
- * Creates a new test container using the given {@link Snapshot} as the base.
- * The new container holds what the snapshot carries: bindings made by hand, modules, profiles, decorated bindings,
- * values and the scoped config.
- * You can use the test container to override, filter, isolate, and focus on specific bindings.
- *
- * @param snap - The snapshot to use as the foundation for the test container.
- */
+/** Creates a test container from the bindings, modules, profiles and configuration of a {@link Snapshot}. */
 export function newTestContainer(snap: Snapshot): TestContainer
-/**
- * Creates a new test container using the given {@link Container} or {@link Snapshot} as the base,
- * or an empty internal container when called with no arguments.
- * You can use the test container to override, filter, isolate, and focus on specific bindings.
- *
- * @param source - The container or snapshot to use as the foundation for the test container.
- */
 export function newTestContainer(source?: Container | Snapshot): TestContainer {
   if (source === undefined) {
     return new TestContainer()

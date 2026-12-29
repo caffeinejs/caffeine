@@ -5,11 +5,7 @@ import { $p } from '../core/routing/picker.js'
 import type { Context } from '../core/server/context.js'
 import { engineCompilers } from '../core/server/parameters.js'
 
-/**
- * Resolved the way a route resolves it, rather than by reaching for `pick.picker`. A built-in carries no
- * picker at all — the adapter reads it by `type` — so anything asserted against that field alone would be
- * blind to exactly the case `$p.map` was unable to handle.
- */
+/** What `pick` resolves to, resolved the way a route does: a built-in carries no `picker` to call. */
 async function argOf(pick: ParameterPickOptions<never>, ctx: object): Promise<unknown> {
   return (await engineCompilers.args([pick] as never)(ctx as Context, undefined))[0]
 }

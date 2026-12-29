@@ -18,10 +18,7 @@ export type ContentCoding = 'zstd' | 'br' | 'gzip' | 'deflate'
 export interface CompressionConfig {
   /** The codings offered, in the order the server prefers them. Default `['zstd', 'br', 'gzip', 'deflate']`. */
   encodings?: readonly ContentCoding[]
-  /**
-   * The smallest body compressed when its size is known, such as `1 * KiB`, the default. A stream of unknown size is
-   * always compressed.
-   */
+  /** The smallest body compressed when its size is known. Default `1 * KiB`. */
   threshold?: ByteSize
   /** gzip's level, 1 to 9; default 6. */
   gzip?: { level?: number }
@@ -29,7 +26,7 @@ export interface CompressionConfig {
   deflate?: { level?: number }
   /** Brotli's quality, 0 to 11; default 4. */
   br?: { quality?: number }
-  /** zstd's level, 1 to 19; default 3. Above 19 the window would pass the 8 MiB a client must accept (RFC 9659). */
+  /** zstd's level, 1 to 19; default 3. */
   zstd?: { level?: number }
   /** Whether a `Content-Type` is worth compressing; default {@link isCompressible}. */
   compressible?: (type: string) => boolean
@@ -38,8 +35,8 @@ export interface CompressionConfig {
 declare module '../routing/options.js' {
   interface RouteOptions {
     /**
-     * Read by `compression()`: this route's settings over the plugin's, member by member; `true` keeps the plugin's
-     * settings and `false` turns compression off for it.
+     * This route's settings over `compression()`'s, member by member; `true` keeps the plugin's and `false` turns
+     * compression off.
      */
     compression?: CompressionConfig | boolean
   }
@@ -47,7 +44,7 @@ declare module '../routing/options.js' {
 
 export const kBuild: unique symbol = Symbol('caffeine.http.compression.build')
 
-/** What `_codec.ts` compresses with, every member set. */
+/** One policy's codec settings, every member set. */
 export interface ResolvedCodecs {
   readonly gzip: { readonly level: number }
   readonly deflate: { readonly level: number }
@@ -56,11 +53,8 @@ export interface ResolvedCodecs {
 }
 
 /**
- * Authors one `compression()`'s settings. The callback runs while the plugin registers, handed the same
- * `HTTPSetupContext` the plugin gets, so a setting can come from the configuration.
- *
- * A list method adds to its list; called with nothing, it sets the list empty. What a fluent method sets replaces the
- * same member of what {@link CompressionBuilder.config} handed over.
+ * Builds the settings of one {@link compression}. A member a fluent method sets replaces the one
+ * {@link CompressionBuilder.config} gave.
  */
 export class CompressionBuilder {
   #config: CompressionConfig | undefined
@@ -77,10 +71,7 @@ export class CompressionBuilder {
     return this
   }
 
-  /**
-   * The codings offered, in the order the server prefers them. Each call adds to the list; called with nothing, it
-   * sets the list empty.
-   */
+  /** The codings offered, in the order the server prefers them. */
   encodings(...encodings: ContentCoding[]): this {
     this.#set.encodings = encodings.length === 0 ? [] : [...(this.#set.encodings ?? []), ...encodings]
     return this
@@ -128,31 +119,10 @@ export class CompressionBuilder {
 }
 
 /**
- * HTTP compression: `.use(compression())`, imported from `@caffeinejs/http/compress`.
+ * Compresses answers in a coding the client accepts. Set `compression: false` on a route whose answer holds a secret
+ * beside input the request reflects: the compressed size lets an attacker guess the secret (BREACH).
  *
- * It compresses an answer in the coding the client prefers among those offered (RFC 9110 §12.5.3). An answer is
- * compressed when its `Content-Type` is compressible and its size, when known, is at least the threshold; it then
- * varies on `Accept-Encoding`, whichever coding goes out. An answer that is already coded, or one that says
- * `Cache-Control: no-transform`, goes out as it is. A 206 and a 304 are never coded, and vary on `Accept-Encoding`
- * unless their type is one it never compresses. A 304 whose 200 would be coded carries no `Content-Length`. A
- * compressed answer keeps its `ETag`, and its `Accept-Ranges`,
- * `Content-Digest`, `Repr-Digest` and `Content-MD5` are dropped: they describe the identity bytes. No acceptable
- * coding, `identity;q=0` included, sends identity rather than a 406, since the handler has run.
- *
- * Its hooks run on each route after the server's, the scopes', the group's and the route's own, and after the hooks
- * that plugins in outer scopes, or registered before it in its scope, add to the route. So it compresses what
- * `HTTPCaching` stores only when caching is registered before it in the same scope, or in an outer one; registered
- * after it, caching stores none of the answers it coded, unless the route's key varies on `Accept-Encoding`. Only the
- * routes of its scope are covered: a 404 for a path no route matches is not compressed. Register it once, where it
- * covers the routes it should, and tune a route with `.config({ compression: { ... } })`: two over one route both
- * run, and the inner one finds the answer already coded.
- *
- * Compressing a secret beside input the request reflects lets an attacker who sees the sizes guess the secret
- * (BREACH): turn such a route off with `.config({ compression: false })`.
- *
- * @throws ErrConfiguration at start-up for a setting that is not one, an unknown or repeated coding, an empty
- * `encodings`, a threshold that is not a size, a level out of its range, and a route's `compression` option that is
- * neither an object nor a boolean.
+ * @throws ErrConfiguration at start-up for a setting that is not valid.
  */
 export function compression<C = unknown>(configure?: HTTPPluginConfigurer<CompressionBuilder, C>): HTTPPlugin<C> {
   return context => {
@@ -239,9 +209,7 @@ function routePolicy(
   return resolve(overlay(options, value), where, true)
 }
 
-/**
- * Compresses the answer when it is eligible and the client accepts a coding offered. `undefined` keeps the payload.
- */
+/** Compresses an eligible answer in a coding the client accepts; `undefined` keeps the payload. */
 function encode(
   ctx: IContext,
   payload: SendPayload,
@@ -338,9 +306,8 @@ function isCoding(selected: ContentCoding | 'identity' | undefined): selected is
 }
 
 /**
- * Whether the head lets the answer be compressed: no coding of its own, no `no-transform`, and a compressible type.
- * For a `part`, a 206 or a 304, whether the whole representation would be: its type, when it states one, may be the
- * envelope of several ranges, and a missing or multipart type counts as compressible.
+ * Whether the head lets the answer be compressed; for a `part`, a 206 or a 304, whether the whole representation would
+ * be.
  */
 function eligible(ctx: IContext, policy: ResolvedCompression, part = false): boolean {
   const coded = ctx.getHeader('content-encoding')
@@ -386,13 +353,10 @@ function noTransform(cacheControl: string | undefined): boolean {
 const NO_TRANSFORM = /no-transform/i
 const QUOTED = /"(?:[^"\\]|\\.)*"/g
 
-/**
- * Whether the body is known to be under `threshold`. Text is bounded by its length before it is measured: its UTF-8
- * bytes are at least its length and at most three times it. A stream, or a HEAD that answered with no body, is
- * measured by the length its head declares.
- */
+/** Whether the body is known to be under `threshold`. */
 function belowThreshold(ctx: IContext, payload: SendPayload, threshold: ByteSize): boolean {
   if (typeof payload === 'string') {
+    // UTF-8 takes one to three bytes for each unit of a string's length.
     if (payload.length >= threshold) {
       return false
     }
@@ -536,10 +500,8 @@ const COMPRESSIBLE = /^(?:text\/|application\/(?:json|xml|javascript)\b|[^;]*\+(
 const EVENT_STREAM = /^text\/event-stream\b/i
 
 /**
- * Whether a body of `type`, a `Content-Type` value, is worth compressing: text, JSON, XML and JavaScript.
- *
- * Never `text/event-stream`, whose events a client must get as they are sent, nor `application/octet-stream`, which is
- * as often bytes already compressed.
+ * Whether a body of `type`, a `Content-Type` value, is worth compressing: text, JSON, XML and JavaScript, but not
+ * `text/event-stream`.
  */
 export function isCompressible(type: string): boolean {
   return COMPRESSIBLE.test(type) && !EVENT_STREAM.test(type)

@@ -25,10 +25,7 @@ function signToken(payload: Record<string, unknown>): Promise<string> {
     .sign(new TextEncoder().encode(TEST_SECRET))
 }
 
-/**
- * Stands in for what a package outside http does: bind its own controller and register its routes during
- * `configure()`, before `buildRouting` runs.
- */
+/** Stands in for a package outside http that binds its own controller and registers its routes during `configure()`. */
 class ProgrammaticService implements Feature {
   readonly #authz: RouteAuthzOptions | undefined
   // A fresh class per service, not a module-level one. `registerRouteGroup` is get-or-create and `routes()` appends,

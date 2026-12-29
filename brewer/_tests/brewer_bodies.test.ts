@@ -9,12 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { brewer } from '../index.js'
 import { formOf } from './_forms.js'
 
-/**
- * What a call sends, by content type, as the server reads it back; and what a call reads back from the server.
- *
- * Every route answers with what reached it, so each test asserts on the request the server saw rather than on what
- * the client meant to send.
- */
+/** What a call sends, by content type, as the server reads it back, and what a call reads back from the server. */
 
 type Part = { field: string; value: string } | { field: string; name: string; type: string; bytes: number[] }
 

@@ -2,7 +2,7 @@ import type { Job } from 'bullmq'
 
 import { OnWorkerEvent } from './index.js'
 
-/** A method takes what its event carries. Only the types check it, so `npm run test:typecheck` is the test. */
+/** A method takes what its event carries, which only `npm run test:typecheck` checks. */
 
 class Events {
   @OnWorkerEvent('completed')

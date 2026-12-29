@@ -4,12 +4,8 @@ import { type WebApplication, createWebApplication } from './application.js'
 import { type ActionResult, Controller, Get, type HTTPPlugin, Router, Use } from './index.js'
 import { adapter } from './platform/adapter.testkit.js'
 
-/**
- * Start-up runs each listener's callback first, since it describes a server, then each server's plugins: its own, its
- * routers', then its controllers'.
- *
- * Isolated: a `@Controller` registers into the process-wide registry, so every application in this file serves it.
- */
+// In a file of its own: every application here serves its controllers.
+/** The order plugins register in at start-up. */
 
 const order: string[] = []
 

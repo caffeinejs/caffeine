@@ -224,10 +224,14 @@ the annotation's types. Declare the intersection as above.
 - `reflect.get(target, key)` returns the class value. `reflect.get(target, key, member)` returns that
   member's value, without falling back to the class value.
 - `reflect.effective(target, key, member)` returns the member value, otherwise the class value, joined by
-  the annotation's `combine` rule.
-- `reflect.merge(target, key, member)` concatenates the class array and the member array.
+  the annotation's `combine` rule. A member value declared on a base class wins over a class value declared on
+  the subclass.
+- `reflect.merge(target, key, member)` concatenates the class array and the member array. Each is read as
+  `reflect.get` reads it: by default, an array on a subclass replaces the one of its base class.
 - `reflect.members(target, key)` lists every member that carries the annotation, by name, base class
-  members included.
+  members included, in no promised order.
+
+A value of `undefined` counts as absent.
 
 ```ts
 class Row {
@@ -263,7 +267,8 @@ const Controller = () => (_target: AnyClass, context: ClassDecoratorContext) => 
 ## Write outside a decorator
 
 `reflect.set(target, key, value, member?)` writes without a decorator: on a class configured in code, on a
-function, or on any other object.
+function, or on any other object. It replaces the value that was there, and does not check where the
+annotation applies.
 
 ```ts
 const router = {}

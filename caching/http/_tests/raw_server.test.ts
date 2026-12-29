@@ -40,10 +40,7 @@ function response(): Streamed {
   return { body: new Response(body as ReadableStream), closed }
 }
 
-/**
- * `cachePlugin` is a plain plugin: given its dependencies it runs on an application, with routes that declare
- * caching in their `config`. No observer is required there, and none is assumed.
- */
+/** `cachePlugin` is a plain plugin: given its dependencies, it runs without an observer. */
 describe('cachePlugin given its dependencies, with nobody observing', () => {
   let close: (() => Promise<unknown>) | undefined
 

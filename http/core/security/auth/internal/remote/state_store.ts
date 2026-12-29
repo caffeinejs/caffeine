@@ -8,13 +8,7 @@ export interface RemoteAuthenticationState {
   codeVerifier: string
   pkceMethod: 'S256' | 'plain'
   returnTo: string
-  /**
-   * The strategy that issued this state, and the issuer it was issued against.
-   *
-   * Bound into the payload as well as the key, so a callback delivered to the wrong handler
-   * — or against a provider reconfigured mid-flight — is rejected rather than completed with
-   * another strategy's credentials.
-   */
+  /** The strategy that issued this state, checked on the callback so that another one never completes it. */
   scheme: string
   issuer: string
 }

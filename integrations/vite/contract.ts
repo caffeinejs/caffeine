@@ -6,12 +6,12 @@ export const FRONT_END_PLUGIN = 'caffeine:front-end'
 export const CLIENT_DIRECTORY = 'client'
 /** Under the build folder: the code that renders. */
 export const SERVER_DIRECTORY = 'server'
-/** Under the client directory: what the build recorded for the application. A dotfile, so it is never served. */
+/** Under the client directory: what the build recorded for the application, a dotfile so that it is never served. */
 export const BUILD_FILE = '.vite/caffeine.json'
 /** Under the server directory. */
 export const SERVER_FILE = 'entry.mjs'
 
-/** What `caffeine()` was given. Paths are relative to Vite's root, but `outDir`. */
+/** What `caffeine()` was given, its paths but `outDir` relative to Vite's root. */
 export interface FrontEndEntries {
   readonly client: string
   readonly server: string

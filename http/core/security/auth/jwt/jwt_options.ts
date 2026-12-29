@@ -11,14 +11,7 @@ export interface JWTAuthenticationOptions {
   secret?: string | Uint8Array | CryptoKey
   jwtOptions?: JWTServiceVerifyOptions
   roleClaimType?: string
-  /**
-   * Includes the validation failure's description in the `WWW-Authenticate` challenge.
-   *
-   * RFC 6750 §3 `error_description`. On by default: the text
-   * describes the *token* the caller presented ("exp claim timestamp check failed"), which they are
-   * already in a position to know, and without it a client cannot tell a expired token from a malformed
-   * one. Turn it off where even that is more than an unauthenticated caller should learn.
-   */
+  /** Whether the 401 challenge says why the token was rejected, such as an expired one. On by default. */
   includeErrorDetails?: boolean
   claimMapper?: (payload: JWTPayload) => Claim[]
   onTokenValidated?: (ctx: IContext, payload: Record<string, unknown>) => Promise<void> | void
@@ -116,7 +109,7 @@ export class JWTAuthenticationOptionsBuilder {
     return this
   }
 
-  /** Whether the 401 challenge names why the token was rejected (RFC 6750 `error_description`). Default on. */
+  /** Whether the 401 challenge says why the token was rejected. */
   includeErrorDetails(include: boolean): this {
     this.#options.includeErrorDetails = include
     return this
@@ -147,19 +140,13 @@ export class JWTAuthenticationOptionsBuilder {
     return this
   }
 
-  /**
-   * Accepts a token from any issuer.
-   *
-   * The waiver exists so that turning the check off is a decision on the record rather than the
-   * consequence of not having configured one. Reach for it only where the signing key is genuinely
-   * single-purpose and single-tenant.
-   */
+  /** Accepts a token from any issuer. Use it only when the key signs tokens for this application alone. */
   allowAnyIssuer(): this {
     this.#anyIssuer = true
     return this
   }
 
-  /** Accepts a token minted for any audience. See {@link allowAnyIssuer} for when that is defensible. */
+  /** Accepts a token minted for any audience. Use it only when the key signs tokens for this application alone. */
   allowAnyAudience(): this {
     this.#anyAudience = true
     return this

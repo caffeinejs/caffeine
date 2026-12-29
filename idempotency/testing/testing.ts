@@ -31,11 +31,8 @@ const newOwner = (): string => randomUUID()
 class RollbackMarker extends Error {}
 
 /**
- * Returns the checks every {@link IdempotencyStore} must pass, for the runner to register.
- *
- * Each case calls `harness` for a store of its own and closes it when it ends, so cases share nothing. A case that
- * needs a transaction passes without checking anything on a harness that has none, and the case that refuses a
- * transaction passes on a harness that has one.
+ * The checks every {@link IdempotencyStore} must pass, for the test runner to register. Each case calls `harness` for a
+ * store of its own.
  *
  * @example
  * ```ts

@@ -5,32 +5,20 @@ import type { SourceState } from './store.js'
 /** How long a watched source stays quiet before it is reloaded: a burst of events becomes one reload. */
 export const WATCH_DEBOUNCE_MS = 250
 
-/** How long before a watcher that could not start is started again. Doubled per failure, up to 8 times. */
+/** The pause before a watcher that could not start is first started again, in milliseconds. */
 export const WATCH_RETRY_MS = 1_000
 
-/**
- * The delay before the next poll: the interval, doubled per consecutive failure up to 8 times, with 10 percent of
- * jitter either way so that many processes polling one server spread apart. Never longer than a timer can wait.
- */
+/** The delay before the next poll: {@link pollBackoff}, with 10 percent of jitter either way. */
 export function pollDelay(intervalMs: number, consecutiveFailures: number, random: () => number = Math.random): number {
   return Math.min(pollBackoff(intervalMs, consecutiveFailures) * (0.9 + random() * 0.2), MAX_TIMER_DELAY)
 }
 
-/**
- * The delay {@link pollDelay} centres on, without jitter, never longer than a timer can wait. What a log reports as
- * the next attempt.
- */
+/** The interval doubled per consecutive failure, up to 8 times and never longer than a timer can wait. */
 export function pollBackoff(intervalMs: number, consecutiveFailures: number): number {
   return Math.min(intervalMs * Math.min(2 ** consecutiveFailures, 8), MAX_TIMER_DELAY)
 }
 
-/**
- * Arms the poll timers and the watchers of a set of sources, and disarms them.
- *
- * Every timer is unreferenced, so a trigger never keeps a process alive. A poll is scheduled when the previous
- * reload request settles, so two polls of one source never overlap. A watcher that cannot start is reported once
- * and started again, backing off as a failing poll does, and the source is reloaded once it starts.
- */
+/** Arms and disarms the poll timers and the watchers of a set of sources, on timers that keep no process alive. */
 export class TriggerScheduler {
   readonly #request: (state: SourceState, trigger: 'poll' | 'watch') => Promise<unknown>
   readonly #onWatchError: (state: SourceState, error: unknown) => void

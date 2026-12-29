@@ -3,11 +3,7 @@ import { CaffeineIoC } from '../container.js'
 import { Conditional } from '../decorators/conditional.js'
 import { Injectable } from '../decorators/injectable.js'
 
-/**
- * `@Conditional` and `.conditional()` take conditions, or a callback handed `$cond`, and nothing else: the predicates
- * they used to take must stop compiling, and a `config` test is typed by the configuration it reads. Nothing at run
- * time can fail when those types drift, so this file is what holds them: `npm run test:typecheck` is the test.
- */
+/** What `@Conditional` and `.conditional()` accept, and what types a `config` test. */
 
 type AppConfig = { cache: { enabled: boolean; ttl: number } }
 

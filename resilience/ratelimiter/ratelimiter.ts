@@ -11,8 +11,8 @@ import { clampDelay, type Clock } from '../timers.js'
 import { type Waiter, Waiters } from '../waiters.js'
 
 /**
- * A rate limiter refused the call: no permit was left in this period, and the next one it could have had was further
- * away than it was allowed to wait. The operation did not run; `retryAfter` is how long until that permit.
+ * A rate limiter refused the call, and the operation did not run. `retryAfter` is how long until the permit the call
+ * could have had.
  */
 export class ErrRateLimitExceeded extends ErrCallRefused {
   /** The name of the rate limiter that refused the call. */
@@ -95,20 +95,8 @@ interface WaitingCall<T, I> extends Waiter {
 }
 
 /**
- * Limits how often calls start: at most `limitForPeriod` in each period of `limitRefreshPeriod`, periods counted
- * from when the rate limiter was created.
- *
- * A call that finds no permit left reserves one of a later period when it would get it within `maxWaitDuration`,
- * and waits for it; calls are served in the order they reserved. Otherwise it is refused with
- * {@link ErrRateLimitExceeded}, whose `retryAfter` says when its permit would have come. A waiting call whose signal
- * aborts leaves the line and rejects with the abort reason; the last call in line gives its permit back, any other
- * spends it.
- *
- * Permits are counted per period reserved. On an event loop too busy to start a waiting call in its period, the call
- * starts later on the permit it reserved, ahead of any call that arrived after it.
- *
- * The limit holds in this process only: replicas that each allow 100 calls a second allow 100 times as many between
- * them.
+ * Limits how often calls start: at most `limitForPeriod` in each period of `limitRefreshPeriod`. The limit holds in
+ * this process only: replicas each allow as many.
  */
 export class RateLimiter implements Wrapper {
   declare [Symbol.dispose]: () => void
@@ -160,8 +148,8 @@ export class RateLimiter implements Wrapper {
   }
 
   /**
-   * Listens to one kind of event. Listeners run synchronously; one that throws, or returns a promise that
-   * rejects, never changes the call's outcome, and its error resurfaces as uncaught on the next microtask.
+   * Listens to one kind of event, and returns the function that stops it. A listener must not throw: its error never
+   * changes the call's outcome, but surfaces as uncaught.
    */
   on<K extends keyof RateLimiterEvents>(type: K, listener: (event: RateLimiterEvents[K]) => unknown): () => void {
     return this.#emitter.on(type, listener)
@@ -177,9 +165,8 @@ export class RateLimiter implements Wrapper {
   }
 
   /**
-   * Changes how many calls may start in each period, from the next period on: the current one keeps the permits it
-   * has left. The calls waiting for a permit line up again under the new limit, in the order they came, and one whose
-   * permit now lies further away than it may wait is refused with {@link ErrRateLimitExceeded}.
+   * Changes how many calls may start in each period, from the next period on. A waiting call that would now wait past
+   * `maxWaitDuration` is refused with {@link ErrRateLimitExceeded}.
    *
    * @throws {@link ErrInvalidOption} when `limitForPeriod` is not an integer of at least 1.
    */
@@ -224,11 +211,8 @@ export class RateLimiter implements Wrapper {
   }
 
   /**
-   * Changes how long a call may wait for a permit. It applies to the calls that arrive from now on: a call already
-   * waiting keeps the permit it reserved.
-   *
-   * The annotations compare the wait with a time limiter around the rate limiter once, at start-up. Raised to that
-   * limit or past it, a waiting call times out instead of being refused.
+   * Changes how long a call may wait for a permit, for the calls that arrive from now on. Keep it below the limit of a
+   * time limiter around it, or a waiting call times out instead of being refused.
    *
    * @throws {@link ErrInvalidOption} when `maxWaitDuration` is not a finite Duration of at least 0s.
    */
@@ -241,9 +225,8 @@ export class RateLimiter implements Wrapper {
   }
 
   /**
-   * Refuses every call waiting for a permit now, with {@link ErrRateLimitExceeded}, and from then on refuses a call at
-   * once where it would wait, so no wait holds a shutdown. A call that finds a permit left still starts. The
-   * `[Symbol.dispose]` alias does the same.
+   * Refuses the calls waiting for a permit with {@link ErrRateLimitExceeded}, and from then on any call that would have
+   * to wait. A call that finds a permit left still starts.
    */
   dispose(): void {
     this.#disposed = true

@@ -155,7 +155,7 @@ interface Exchange {
   readonly body: Body
 }
 
-/** Sends one request and resolves once its response head arrived. A fresh connection, so a close cannot wait on it. */
+/** Sends one request on a connection of its own and resolves once its response head arrived. */
 function send(origin: string, path: string, method = 'GET'): Promise<Exchange> {
   return new Promise((resolve, reject) => {
     const req = request(`${origin}${path}`, { method, agent: false })

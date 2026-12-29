@@ -5,7 +5,6 @@ import type { SASLOptions } from '@platformatic/kafka'
 
 import { ErrKafkaInvalidTLS } from './errors.js'
 
-/** The SASL mechanisms the integration authenticates with. */
 export type KafkaSASLMechanism = 'PLAIN' | 'SCRAM-SHA-256' | 'SCRAM-SHA-512'
 
 /**
@@ -26,9 +25,8 @@ export interface KafkaTLSFiles {
 }
 
 /**
- * TLS settings a configuration block can carry: PEM text or files, and the key's passphrase.
- * A certificate is always verified: `rejectUnauthorized` and the other Node options are taken from code only, through
- * `k.tls(...)`.
+ * TLS settings a configuration block can carry. Node's other options, such as `rejectUnauthorized`, are taken from code
+ * only, through `k.tls(...)`.
  */
 export interface KafkaTLSConfig extends KafkaTLSFiles {
   ca?: string
@@ -51,9 +49,8 @@ export interface KafkaConnectionOptions {
 }
 
 /**
- * Holds the library's `sasl`, `tls` and `tlsServerName` options in a private field, so printing the resolved
- * configuration, with `JSON.stringify` or `util.inspect`, shows no password, key or passphrase. The options themselves
- * hold none as text either: the library keeps them on every client it builds, where `console.dir` prints them.
+ * Holds the library's connection options, so that printing the resolved configuration shows no password, key or
+ * passphrase.
  */
 export class KafkaConnection {
   readonly #options: KafkaConnectionOptions
@@ -82,9 +79,7 @@ const FILES = [
 ] as const
 
 /**
- * The `tls` of a configuration block, keeping only the fields {@link KafkaTLSConfig} names. A block read from the
- * environment or a file can carry any key; a Node option such as `rejectUnauthorized` must never reach the socket that
- * way.
+ * Keeps only the fields {@link KafkaTLSConfig} names, so that no configuration block can turn certificate checks off.
  */
 export function tlsFromConfig(tls: boolean | KafkaTLSConfig | undefined): boolean | KafkaTLSConfig | undefined {
   if (tls === undefined || typeof tls === 'boolean') {
@@ -100,9 +95,8 @@ export function tlsFromConfig(tls: boolean | KafkaTLSConfig | undefined): boolea
 }
 
 /**
- * Builds the library's `sasl`, `tls` and `tlsServerName` options, reading each PEM file once. The password goes to the
- * library as a function it calls, and a key, its passphrase or a `pfx` are loaded into a secure context here, so no
- * secret stays in the options as text.
+ * Builds the library's connection options, reading each PEM file once, with no password, key or passphrase left in them
+ * as text.
  *
  * @throws ErrKafkaInvalidTLS when a value and its file are both set, a file cannot be read, or the key cannot be
  *   loaded.

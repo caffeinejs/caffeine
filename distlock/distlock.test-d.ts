@@ -2,7 +2,7 @@ import { Injectable } from '@caffeinejs/di'
 
 import { IDistLock } from './distlock.js'
 
-/** The key injects into a parameter of its own type. Only the types check it, so `tsc` is the test. */
+/** The key injects into a parameter of its own type, which only `tsc` checks. */
 
 @Injectable([IDistLock(), IDistLock('reports')])
 class Jobs {

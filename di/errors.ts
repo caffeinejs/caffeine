@@ -2,9 +2,7 @@ import { errMessage } from './internal/util/errutil/index.js'
 import { keyStr, InjectionToken, Identifier } from './key.js'
 import { Ctor } from './types.js'
 
-/**
- * CaffeineIoCError is the base error class for all errors thrown by the CaffeineIoC library.
- */
+/** The base class of the `Err*` classes of this package. */
 export class CaffeineIoCError extends Error {
   readonly code: string
 
@@ -14,10 +12,7 @@ export class CaffeineIoCError extends Error {
   }
 }
 
-/**
- * ErrNoUniqueInjectionForKey is an error that is thrown when requesting a single instance of a key
- * that has more than one injectable bound to it, without a disambiguation strategy.
- */
+/** Thrown when one instance of a key is asked for, several are bound and none is primary. */
 export class ErrNoUniqueInjectionForKey extends CaffeineIoCError {
   constructor(key: InjectionToken, message?: string) {
     super(
@@ -38,9 +33,7 @@ export class ErrNoUniqueInjectionForKey extends CaffeineIoCError {
   }
 }
 
-/**
- * ErrNoResolutionForKey is an error that is thrown when no resolution is found for a key.
- */
+/** Thrown when nothing is bound to the key asked for. */
 export class ErrNoResolutionForKey extends CaffeineIoCError {
   constructor(message: string) {
     super(message, 'ERR_NO_RESOLUTION_FOR_KEY')
@@ -48,10 +41,7 @@ export class ErrNoResolutionForKey extends CaffeineIoCError {
   }
 }
 
-/**
- * Thrown when a binding names a scope the container does not have: when the binding registers, while the container
- * initializes, or when its instance is destroyed.
- */
+/** Thrown when a binding names a scope the container does not have. */
 export class ErrScopeNotRegistered extends CaffeineIoCError {
   /**
    * @param scope - The scope's label, such as `Request`.
@@ -69,9 +59,7 @@ export class ErrScopeNotRegistered extends CaffeineIoCError {
   }
 }
 
-/**
- * ErrScopeAlreadyRegistered is an error that is thrown when binding to a scope that is already registered.
- */
+/** Thrown by `bindScope()` for a scope that is already registered. */
 export class ErrScopeAlreadyRegistered extends CaffeineIoCError {
   constructor(scopeID: Identifier) {
     super(
@@ -84,9 +72,7 @@ export class ErrScopeAlreadyRegistered extends CaffeineIoCError {
   }
 }
 
-/**
- * ErrRepeatedInjectableConfiguration is an error that is thrown when a key is configured with multiple injectables.
- */
+/** Thrown when decorators give a component the same name twice. */
 export class ErrRepeatedInjectableConfiguration extends CaffeineIoCError {
   constructor(message: string) {
     super(message, 'ERR_REPEATED_INJECTABLE')
@@ -94,10 +80,7 @@ export class ErrRepeatedInjectableConfiguration extends CaffeineIoCError {
   }
 }
 
-/**
- * ErrDuplicateBinding is thrown when a second binding is registered under a key that already has one, whatever made
- * either of them: a decorator, `bind()` or a module.
- */
+/** Thrown when a key ends up with a second binding, whatever made either of them. */
 export class ErrDuplicateBinding extends CaffeineIoCError {
   constructor(key: InjectionToken) {
     super(
@@ -115,9 +98,7 @@ export class ErrDuplicateBinding extends CaffeineIoCError {
   }
 }
 
-/**
- * ErrInvalidBinding is an error that is thrown when a binding configuration is invalid.
- */
+/** Thrown when a binding or one of its conditions is invalid. */
 export class ErrInvalidBinding extends CaffeineIoCError {
   constructor(message: string, options?: ErrorOptions) {
     super(message, 'ERR_INVALID_BINDING', options)
@@ -125,9 +106,7 @@ export class ErrInvalidBinding extends CaffeineIoCError {
   }
 }
 
-/**
- * ErrInvalidDecorator is an error that is thrown when a binding decorator is invalid.
- */
+/** Thrown when a decorator is given a value it does not accept, or put where it does not apply. */
 export class ErrInvalidDecorator extends CaffeineIoCError {
   constructor(message: string, options?: ErrorOptions) {
     super(message, 'ERR_INVALID_DECORATOR', options)
@@ -135,9 +114,7 @@ export class ErrInvalidDecorator extends CaffeineIoCError {
   }
 }
 
-/**
- * ErrInvalidAspect is an error that is thrown when an aspect is misconfigured at compile time.
- */
+/** Thrown when an aspect has no pointcut or is not a singleton, and when a method it selects cannot be replaced. */
 export class ErrInvalidAspect extends CaffeineIoCError {
   constructor(message: string) {
     super(message, 'ERR_INVALID_ASPECT')
@@ -145,9 +122,7 @@ export class ErrInvalidAspect extends CaffeineIoCError {
   }
 }
 
-/**
- * ErrInjectableBase is thrown when a class decorated with `@Injectable` is used as an extension base by another `@Injectable` class.
- */
+/** Thrown when a component extends a class that is itself registered as a component. */
 export class ErrInjectableBase extends CaffeineIoCError {
   static readonly code = 'ERR_INJECTABLE_BASE'
   override readonly code = ErrInjectableBase.code
@@ -167,7 +142,7 @@ export class ErrInjectableBase extends CaffeineIoCError {
 }
 
 /**
- * ErrOrphanedBindingConfig is an error that is thrown when a binding configuration is found for a key that is not decorated with an {@link Injectable} decorator.
+ * Thrown when a class carries binding decorators, such as `@Named`, but none that registers it, such as `@Injectable`.
  */
 export class ErrOrphanedBindingConfig extends CaffeineIoCError {
   constructor(key: InjectionToken) {
@@ -183,9 +158,7 @@ export class ErrOrphanedBindingConfig extends CaffeineIoCError {
   }
 }
 
-/**
- * ErrMultiplePrimary is an error that is thrown when a key has multiple primary bindings.
- */
+/** Thrown when several bindings of one key are primary. */
 export class ErrMultiplePrimary extends CaffeineIoCError {
   constructor(key: InjectionToken | Identifier) {
     super(
@@ -204,9 +177,7 @@ export class ErrMultiplePrimary extends CaffeineIoCError {
   }
 }
 
-/**
- * ErrIllegalScopeState is an error that is thrown when a scope state is illegal/invalid.
- */
+/** Thrown when a scope cannot do what it is asked, such as opening a request scope inside another. */
 export class ErrIllegalScopeState extends CaffeineIoCError {
   constructor(message: string) {
     super(message, 'ERR_ILLEGAL_SCOPE_STATE')
@@ -214,10 +185,7 @@ export class ErrIllegalScopeState extends CaffeineIoCError {
   }
 }
 
-/**
- * ErrNotRefreshable is thrown when a binding handed to `refresher.refresh(binding)` is not refresh-scoped: a refresh
- * never reaches it.
- */
+/** Thrown when `refresher.refresh(binding)` is given a binding that is not refresh scoped. */
 export class ErrNotRefreshable extends CaffeineIoCError {
   constructor(name: string) {
     super(
@@ -231,10 +199,7 @@ export class ErrNotRefreshable extends CaffeineIoCError {
   }
 }
 
-/**
- * ErrOutOfScope is an error that is thrown when a scope is out of scope.
- * Normally this error is thrown when a {@link RequestScope} is used outside of a run() call.
- */
+/** Thrown when a component is resolved outside of its scope, such as a request-scoped one with no request open. */
 export class ErrOutOfScope extends CaffeineIoCError {
   constructor(message: string) {
     super(message, 'ERR_OUT_OF_SCOPE')
@@ -242,10 +207,7 @@ export class ErrOutOfScope extends CaffeineIoCError {
   }
 }
 
-/**
- * ErrScopeMismatchInConfiguration is an error that is thrown when a {@link Provides} injectable is declared
- * with a different scope than the {@link Configuration} class.
- */
+/** Thrown when a `@Configuration` class and one of its `@Provides` methods name different scopes. */
 export class ErrScopeMismatchInConfiguration extends CaffeineIoCError {
   constructor(className: string, methodName: string, configScopeID: Identifier, methodScopeID: Identifier) {
     super(
@@ -264,9 +226,7 @@ export class ErrScopeMismatchInConfiguration extends CaffeineIoCError {
   }
 }
 
-/**
- * ErrUnknownResolver is an error that is thrown when a resolver for a component dependency is not registered.
- */
+/** Thrown when an injection names a resolver that is not registered. */
 export class ErrUnknownResolver extends CaffeineIoCError {
   constructor(name: symbol) {
     super(
@@ -281,9 +241,7 @@ export class ErrUnknownResolver extends CaffeineIoCError {
   }
 }
 
-/**
- * ErrResolverAlreadyRegistered is an error that is thrown when a resolver is already registered.
- */
+/** Thrown by `bindResolver()` for a name that is already registered. */
 export class ErrResolverAlreadyRegistered extends CaffeineIoCError {
   constructor(name: symbol) {
     super(
@@ -296,12 +254,7 @@ export class ErrResolverAlreadyRegistered extends CaffeineIoCError {
   }
 }
 
-/**
- * ErrConflictingResolvers is thrown when an injection names two resolvers that both produce the value.
- *
- * Only one resolver of an injection may be terminal, because a terminal one decides what the injection resolves to. Two of
- * them means the injection asks for two different results, e.g. `allOf(mapped(key))` asks for an array and a map.
- */
+/** Thrown when an injection names two resolvers that both decide its value, such as an array and a map. */
 export class ErrConflictingResolvers extends CaffeineIoCError {
   constructor(first: symbol, second: symbol) {
     super(
@@ -320,9 +273,7 @@ export class ErrConflictingResolvers extends CaffeineIoCError {
   }
 }
 
-/**
- * ErrMissingInjectionKey is an error that is thrown when a component dependency is missing a key.
- */
+/** Thrown when an injection has no key, often because a circular import left it `undefined`. */
 export class ErrMissingInjectionKey extends CaffeineIoCError {
   constructor(message: string) {
     super(message, 'ERR_MISSING_INJECTION_KEY')
@@ -330,12 +281,7 @@ export class ErrMissingInjectionKey extends CaffeineIoCError {
   }
 }
 
-/**
- * ErrNoValuesProvider is thrown when the values are read but `bindConfig()` was never called: by the container's
- * `values` getter, and when a `$i.config` injection that is neither optional nor has a default is compiled, which
- * `init()` does for every component. Likewise for `bindScopedConfig()`: by the `scopedConfig` getter, and for a
- * `$i.liveConfig` injection.
- */
+/** Thrown when values are read but none were bound with `bindConfig()` or `bindScopedConfig()`. */
 export class ErrNoValuesProvider extends CaffeineIoCError {
   constructor(context?: string, binder: 'bindConfig' | 'bindScopedConfig' = 'bindConfig') {
     super(
@@ -351,10 +297,7 @@ export class ErrNoValuesProvider extends CaffeineIoCError {
   }
 }
 
-/**
- * ErrInvalidContainerState is an error that is thrown when an operation is not permitted
- * given the container's current initialization state.
- */
+/** Thrown when the container's state does not permit an operation, such as `get()` before `init()`. */
 export class ErrInvalidContainerState extends CaffeineIoCError {
   constructor(message: string) {
     super(message, 'ERR_INVALID_CONTAINER_STATE')
@@ -362,11 +305,7 @@ export class ErrInvalidContainerState extends CaffeineIoCError {
   }
 }
 
-/**
- * ErrUnresolvableDependencies is thrown when the container compiles, which `init()` does, and injections cannot be
- * resolved. It reports all of them at once, and is thrown for a single one too. An `$i.object` counts as one
- * injection, reported by its first field that cannot be resolved.
- */
+/** Thrown when the container compiles and injections cannot be resolved, reporting all of them at once. */
 export class ErrUnresolvableDependencies extends CaffeineIoCError {
   /**
    * @param issues - One line for each injection, naming what is missing and the component that requires it.
@@ -390,10 +329,7 @@ export class ErrUnresolvableDependencies extends CaffeineIoCError {
   }
 }
 
-/**
- * ErrConfigurationBindingNotFound is an error that is thrown when a configuration binding is not found.
- * Normally this error is thrown when using {@link Provides} decorators without decorating the holding class with {@link Configuration}.
- */
+/** Thrown when the `@Configuration` class of a provided component is not registered. */
 export class ErrConfigurationBindingNotFound extends CaffeineIoCError {
   constructor(target: Ctor) {
     super(
@@ -406,9 +342,7 @@ export class ErrConfigurationBindingNotFound extends CaffeineIoCError {
   }
 }
 
-/**
- * ErrCircularDependency is an error that is thrown when a circular dependency is detected.
- */
+/** Thrown when components depend on each other in a cycle. */
 export class ErrCircularDependency extends CaffeineIoCError {
   constructor(cycle: string) {
     super(
@@ -421,11 +355,7 @@ export class ErrCircularDependency extends CaffeineIoCError {
   }
 }
 
-/**
- * ErrCircularCondition is thrown when the container compiles and bindings wait for each other to be decided: each has a
- * `present()` or `missing()` condition on a key another one answers to, as two defaults of one key nothing else binds
- * do. Which one should register is not decidable, so none is picked.
- */
+/** Thrown when the `present()` or `missing()` conditions of several bindings wait for each other. */
 export class ErrCircularCondition extends CaffeineIoCError {
   constructor(waits: string[]) {
     super(
@@ -442,9 +372,7 @@ export class ErrCircularCondition extends CaffeineIoCError {
   }
 }
 
-/**
- * ErrScopeMismatch is an error that is thrown when a component dependency graph is mixing different scopes.
- */
+/** Thrown when a component depends on one whose scope the `checks.scopes` option refuses. */
 export class ErrScopeMismatch extends CaffeineIoCError {
   constructor(readonly violations: string[]) {
     super(
@@ -464,11 +392,7 @@ export class ErrScopeMismatch extends CaffeineIoCError {
   }
 }
 
-/**
- * Thrown where a context storage is needed and the container has none: no `ContextStorageFactory` was registered
- * when it was constructed, and none was bound before it initialized. It is thrown when a request scope opens, and by
- * code that reads the storage where the container has none.
- */
+/** Thrown when something needs the container's context storage, such as a request scope, and it has none. */
 export class ErrNoContextStorage extends CaffeineIoCError {
   /** @param action - What could not be done, such as `open a request scope`. */
   constructor(action: string) {

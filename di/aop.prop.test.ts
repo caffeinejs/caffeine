@@ -13,13 +13,12 @@ type Instance = Record<Key, any>
 interface Member {
   readonly key: Key
   readonly kind: Kind
-  /** Declared on the base class rather than the class itself. Own members (`arrow`) ignore it. */
+  /** Declared on the base class rather than the class itself; own members (`arrow`) ignore it. */
   readonly onBase: boolean
   /** A getter or an accessor that hands out a function rather than a value. */
   readonly returnsFunction: boolean
   /**
    * A member of the base class under the same key, which this one shadows when it sits on the class or the instance.
-   * Weaving must go by the nearest declaration, not by the first function it finds up the chain.
    */
   readonly shadows: Kind | null
 }

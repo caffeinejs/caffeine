@@ -28,10 +28,7 @@ const MAX_NAME_VALUE_OCTETS = 4096
 const EPOCH = new Date(0)
 const encoder = new TextEncoder()
 
-/**
- * The options every cookie of a server starts from, and the decoder its reads use: `Path=/` and `SameSite=Lax`, under
- * whatever `parseOptions` set. Computed once, when the plugin registers.
- */
+/** The options every cookie of a server starts from, and the decoder its reads use. */
 export function cookieDefaults(parseOptions: CookieParseOptions | undefined): {
   defaults: CookieSerializeOptions
   decode: ((value: string) => string | undefined) | undefined
@@ -101,9 +98,6 @@ export function prepareCookie(
 /**
  * The `Set-Cookie` line for a prepared cookie.
  *
- * A value that cannot be carried is reported without being repeated: cookie@2 names it in its own message, and an
- * error's cause can reach a client.
- *
  * @throws ErrInvalidCookie when an attribute or the encoded value cannot be written, or the cookie is too large.
  */
 export function serializeCookie(op: CookieOperation, prepared: PreparedCookie, value: string): string {
@@ -131,6 +125,7 @@ export function serializeCookie(op: CookieOperation, prepared: PreparedCookie, v
       throw err
     }
 
+    // Without `err` as its cause: cookie@2 names the value in its message, and an error's cause can reach a client.
     throw new ErrInvalidCookie(
       errMessage(`Cannot ${op} ${describeCookie(prepared.name)}: ${reasonOf(err)}`)
         .reference('@caffeinejs/http', ErrInvalidCookie)
@@ -157,9 +152,8 @@ export function serializeCookie(op: CookieOperation, prepared: PreparedCookie, v
 }
 
 /**
- * Checks a cookie whose line cannot be written yet — one waiting to be signed — so a bad option or value fails where
- * it was written rather than when the response goes out. `value` stands in for what will be written: the value with a
- * signature of the signer's length when that length is known, or nothing.
+ * Checks a cookie waiting to be signed, so a bad option or value fails where it was written; `value` stands in for what
+ * will be written.
  *
  * @throws ErrInvalidCookie when an attribute or the value cannot be written, or the cookie is too large.
  */
@@ -167,10 +161,7 @@ export function assertWritable(op: CookieOperation, prepared: PreparedCookie, va
   serializeCookie(op, prepared, value)
 }
 
-/**
- * The cookies a `Cookie` header carries. The first of two cookies sharing a name wins, as a browser sends the more
- * specific first, and one `decode` answers `undefined` for is left out without the next of its name taking its place.
- */
+/** The cookies a `Cookie` header carries; of two that share a name, the first wins. */
 export function parseCookies(
   header: string | undefined,
   decode: ((value: string) => string | undefined) | undefined,
@@ -233,7 +224,7 @@ function normalizedDomain(domain: string | undefined): string {
   return lower.startsWith('.') ? lower.slice(1) : lower
 }
 
-/** How an error names a cookie. A name a header cannot carry is not repeated: it may hold anything, a line break included. */
+/** How an error names a cookie, without repeating a name a header cannot carry. */
 export function describeCookie(name: string): string {
   return isCookieName(name) ? `cookie "${name}"` : 'a cookie with an invalid name'
 }

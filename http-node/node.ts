@@ -13,17 +13,13 @@ import { resolveNodeServerSettings, type NodeServerSettings } from './settings.j
 export type NodeAdapter = ServerAdapter<NodeServerSettings, NodeHTTPServer, ListenOptions>
 
 /**
- * Serves the application on node:http, node:https or node:http2, as `.server(...)` says, listening once `run()` is
- * called:
+ * Serves the application on node:http, node:https or node:http2, listening once `run()` is called. Narrow
+ * `ctx.platform` on `name === 'node'` to reach Node's request and response.
  *
+ * @example
  * ```ts
- * const app = createWebApplication({ config, adapter: node() }).server(() => ({ listen: { port: 3000 } })).mount(pets)
- * const { address } = await app.run()
+ * createWebApplication({ adapter: node() }).server(() => ({ listen: { port: 3000 } }))
  * ```
- *
- * `ctx.req.raw` is a `Request` whose URL follows the socket and the `Host` header, while `ctx.req.host` and
- * `ctx.req.protocol` follow `trustProxy`. Narrow `ctx.platform` on `name === 'node'` to reach Node's request and
- * response. A request `app.request()` sends runs on the fetch platform instead, with no Node request or response.
  */
 export function node(): NodeAdapter {
   return {

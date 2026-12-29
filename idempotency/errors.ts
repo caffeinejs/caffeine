@@ -25,7 +25,7 @@ export class ErrIdempotencyConfiguration extends ErrIdempotency {
   }
 }
 
-/** Thrown before any store call when the key is not 1 to 255 printable ASCII characters. */
+/** Thrown when the key is not 1 to 255 printable ASCII characters. */
 export class ErrIdempotencyKeyInvalid extends ErrIdempotency {
   constructor(reason: string) {
     super(

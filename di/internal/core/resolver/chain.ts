@@ -19,13 +19,9 @@ const noNext = (): never => {
 }
 
 /**
- * Folds a descriptor's resolvers into the single {@link InjectionResolver} the resolution path calls.
+ * Folds the resolvers of a descriptor into one function, with the terminal last wherever it was declared.
  *
- * The fold happens once, while the container compiles. Resolvers keep the order they were declared in, except that
- * the terminal always runs last — which is what makes `provide(ordered(key))` and `ordered(provide(key))` the
- * same chain, since one transforms bindings on the way down and the other wraps the resolver on the way back up.
- *
- * @throws {@link ErrConflictingResolvers} if two resolvers both decide what the injection resolves to.
+ * @throws {@link ErrConflictingResolvers} when two resolvers both decide what the injection resolves to.
  */
 export function compileChain(base: InjectionSite): InjectionResolver {
   // `seed` always hands the chain the whole context, which is what the default terminal reads.
@@ -68,12 +64,7 @@ function seed(base: InjectionSite): BuiltInResolverContext {
   return { ...base, bindings: selectedBindings(base.container, base.descriptor, base.key) }
 }
 
-/**
- * Resolves a bag whose properties are each their own chain.
- *
- * Properties are lazy getters, so one bag can hold dependencies of differing scopes: each resolves through its
- * own binding when it is read, not when the bag is built.
- */
+/** Resolves an object whose properties each resolve through their own binding when they are read. */
 export const objectResolver: BuiltInResolverFactory = (ctx, _next, args) =>
   compileObjectNode(ctx.container, ctx.key!, args as ObjectInjections, '')
 

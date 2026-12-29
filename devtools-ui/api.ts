@@ -15,8 +15,7 @@ interface Answer {
 type OK<R> = R extends { readonly status: 200; json(): Promise<infer B> } ? B : never
 
 /**
- * The devtools resources the UI reads. Each is a call of a client typed by the devtools' own routes,
- * `DevToolsRoutes`, so a resource the devtools rename or re-type fails to compile here rather than to render.
+ * The devtools resources the UI reads, through a client typed by the devtools' own routes.
  *
  * @throws ErrDevToolsAnswered from every method when the devtools answer anything but `200`.
  */

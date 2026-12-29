@@ -6,10 +6,7 @@ import type { ConfigLayer, ConfigLoadContext, ConfigSource } from '../../types.j
 export type EnvAccessor = Record<string, string | undefined> | (() => Record<string, string | undefined>)
 
 export interface EnvConfigSourceOptions {
-  /**
-   * Where the variables are read from. Defaults to `process.env`. Pass the runtime's own accessor and nothing
-   * reaches for a global; it is also what a test supplies instead of changing the real environment.
-   */
+  /** Where the variables are read from. Defaults to `process.env`; in a test, pass a record. */
   env?: EnvAccessor
   /** Only variables starting with this are read, and the prefix is removed from the key. */
   prefix?: string
@@ -20,23 +17,8 @@ export interface EnvConfigSourceOptions {
 }
 
 /**
- * Configuration from environment variables: `SHUTDOWN__DRAIN_DELAY` becomes `shutdown.drainDelay`. The separator splits
- * path segments, and underscores within a segment fold into camelCase, so a single-word segment stays as it is.
- *
- * Values stay text. The schema converts them to the types it declares, so `VERSION=1` is `'1'` for a string field
- * and `1` for a number field. A Standard Schema must convert for itself, as `z.coerce.number()` does.
- *
- * An acronym does not survive the folding, `CACHE_TTL` becomes `cacheTtl`: nothing in an upper-case name says
- * where an acronym starts. Reach such a key from the command line, or from a file whose value reads the variable:
- * `TTL: '${env:CACHE_TTL}'`.
- *
- * Without a prefix every variable of the process is read, and only the schema decides which ones count. A variable
- * whose name maps to no path, such as `_` or `__CF_USER_TEXT_ENCODING`, is skipped. So is one whose path another
- * variable uses as a parent, `OTEL__RESOURCE` beside `OTEL__RESOURCE__ATTRIBUTES`, with a warning: the parent wins,
- * and a variable that belongs to some other tool cannot stop the application from starting.
- *
- * Values are never interpolated: one that looks like a placeholder is data. The configuration's dotenv files are
- * expanded as they load, before this source reads what they set.
+ * Configuration from environment variables: `DATABASE__POOL_SIZE` becomes `database.poolSize`. Values stay text for the
+ * schema to convert, and an acronym is not kept: `CACHE_TTL` becomes `cacheTtl`.
  */
 export class EnvConfigSource implements ConfigSource {
   readonly name: string

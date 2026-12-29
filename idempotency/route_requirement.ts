@@ -1,7 +1,4 @@
-/**
- * Written by the `idempotency()` plugin on each route it serves. Registered, so this module, which the feature imports,
- * never imports the plugin or http itself.
- */
+/** Written by the `idempotency()` plugin on each route it serves. */
 export const kIdempotencyClaimed: unique symbol = Symbol.for('@caffeinejs/idempotency:claimed')
 
 // The part of http's `RouteDefinition` the check reads: the package's root never imports http, an optional peer.
@@ -10,8 +7,8 @@ interface DeclaringRoute {
 }
 
 /**
- * What `Idempotency()` binds for http to check once every `onRoute` hook has run: a route that declares idempotency and
- * that no `idempotency()` plugin serves would otherwise boot and run unprotected. Shaped as http's `RouteRequirement`.
+ * What `Idempotency()` binds for http to refuse, at start-up, a route that declares idempotency and that no
+ * `idempotency()` plugin serves.
  */
 export const idempotencyRouteRequirement = {
   declares: 'idempotency',

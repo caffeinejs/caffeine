@@ -18,10 +18,7 @@ import {
 
 /** What `@Counted` takes; `A` is the decorated method's parameters. */
 export interface CountedOptions<A extends unknown[] = unknown[]> {
-  /**
-   * The counter's name, such as `shop.orders`. Methods that share a name add to one counter, as long as they give the
-   * same `unit` and `description`.
-   */
+  /** The counter's name, such as `shop.orders`. Methods that share one must give the same `unit` and `description`. */
   readonly name: string
   readonly description?: string
   /** What is counted, as OpenTelemetry writes it: `{order}`. Unset, the counter has no unit. */
@@ -29,8 +26,8 @@ export interface CountedOptions<A extends unknown[] = unknown[]> {
   /** Counts only the calls that throw or reject. Defaults to `false`. */
   readonly errorsOnly?: boolean
   /**
-   * Added to each measurement: fixed, or computed from the call's arguments. Each distinct set of values is a series of
-   * its own, so a value with no bound, such as a user id, makes a series per user.
+   * Added to each measurement: fixed, or computed from the call's arguments. Leave out a value with no bound, such as a
+   * user id: each distinct set of values is a series of its own.
    */
   readonly attributes?: Attributes | ((...args: A) => Attributes)
   /** How much one call adds, computed from its arguments: a finite number of 0 or more. Defaults to 1. */
@@ -49,32 +46,11 @@ interface CountedFactory {
 }
 
 /**
- * Adds to an OpenTelemetry counter each time a call of the method completes: when it returns or throws, or, for a
- * promise, when it settles. A call that throws or rejects is counted too, and its error reaches the caller unchanged.
+ * Counts calls of the method in an OpenTelemetry counter. It reaches methods of classes the container builds, with the
+ * `O11y` feature installed.
  *
- * Each measurement carries `code.function.name`, as `ClassName.methodName`, or the method's name alone when the class has
- * none that can be read, and on a failure `error.type`, the error's name. Both are its own: an attribute of either name
- * in the options is dropped.
- *
- * `attributes` and `value` are called when the call completes, with its arguments as the method left them, and only for
- * a call that is counted. When `attributes` throws, the call is counted without what it would have added; when `value`
- * throws or gives a negative or non-finite number, nothing is added. Either failure, and any other failure to record,
- * goes to the OpenTelemetry diagnostics logger and never reaches the caller.
- *
- * What the method returns is observed as `@Traced` observes it: a `Promise` subclass is returned as it is, and
- * subscribed to, which starts one that is lazy; any other thenable is never subscribed to, and counts as a success when
- * the method returns it.
- *
- * Beside a decorator of `@caffeinejs/resilience`, each attempt is counted, not each call: a retried call adds once per
- * attempt, one a circuit breaker refuses adds nothing, and one a fallback recovers counts as a failure.
- *
- * A decorator kept in a constant goes on any number of methods, each with its own `code.function.name`. A callback names
- * its parameters there, and the decorator goes on methods whose arguments every callback can take.
- *
- * It reaches methods of classes the container builds, with the `O11y` feature installed.
- *
- * @throws ErrInvalidDecorator when the class is defined, on a static or a private method, on a name OpenTelemetry does
- * not accept, and on a method that already carries `@Counted`.
+ * @throws ErrInvalidDecorator when the class is defined, on a static or a private method, an invalid `name` or a second
+ *   `@Counted`.
  *
  * @example
  * ```ts
@@ -113,7 +89,7 @@ interface Counting {
   readonly counter: () => Counter
 }
 
-/** The aspect behind `@Counted`: one measurement for each completed call of an annotated method. */
+/** The aspect behind `@Counted`. */
 export class CountedAspect implements MethodAspect {
   readonly #telemetry: Telemetry
 

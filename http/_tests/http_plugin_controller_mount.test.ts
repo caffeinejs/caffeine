@@ -18,11 +18,8 @@ import {
 } from '../index.js'
 import { adapter } from '../platform/adapter.testkit.js'
 
-/**
- * Scenario: a controller's plugins — mounting routers, which nest under the controller as a router nested in a router
- * does under its parent, and answering preflights. In a file of its own: every application built here picks up these
- * classes.
- */
+// In a file of its own: every application here serves its controllers.
+/** A controller's plugins mounting routers and answering preflights. */
 
 const mounting: HTTPPlugin = ({ server }) => {
   server.mount(new Router('/x').get('/', () => ({ mounted: true })))

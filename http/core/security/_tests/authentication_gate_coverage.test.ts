@@ -18,15 +18,8 @@ import { healthProbes } from '../../health/index.js'
 import { Router } from '../../routing/programmatic/programmatic.js'
 import { authentication } from '../security.js'
 
-/**
- * Which routes start-up refuses for want of an authentication gate. Installing `Authentication(...)` binds what
- * a gate runs on, but only a gate authenticates a request, so a route it would authorize — declared protected, or
- * reached by the fallback policy — must have one over it. A gate covers the context it installed on and every
- * context beneath it, whatever order they were created in, so where it sits among the plugins never decides.
- *
- * Programmatic routers only: a `@Controller` registers into the process-global registry
- * and would leak into every application this file builds after it.
- */
+// Routers only: a controller registers globally.
+/** Which routes start-up refuses for want of an authentication gate. */
 
 class HeaderScheme extends BaseAuthenticationHandler<object> {
   constructor() {

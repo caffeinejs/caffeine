@@ -1,6 +1,6 @@
 import { $t, type InferSchema } from '@caffeinejs/application/schema'
 
-/** An injectable a refresh re-creates, or refreshes in place when it is self-refreshable. */
+/** A refresh-scoped injectable. */
 export const RefreshableSchema = $t.Object({
   id: $t.Integer(),
   key: $t.String(),

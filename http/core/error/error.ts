@@ -21,10 +21,7 @@ const kGlobalCatchBy = token<CatchByMap>(Symbol('caffeine:http:global-catch-by')
 
 /**
  * Rewrites one entry of a validation problem before it is sent, such as to rename its code or translate its detail.
- *
- * Called on the error path, so it is synchronous, and only for the entries sent, at most `maxErrors` of them. It
- * cannot drop an entry. One that throws is logged once, and that entry and every later one go out as the framework
- * built them.
+ * When one throws, that entry and the later ones go out as the framework built them.
  */
 export type ProblemIssueMapper = (ctx: IContext, issue: ProblemIssue) => ProblemIssue
 
@@ -45,15 +42,13 @@ export interface ValidationProblemOptions {
 /** What the error-handling feature settled on, for the server's error handler. */
 export interface GlobalErrorHandlerOptions {
   /**
-   * Sends the stack, and the chain of causes behind it, as `stacktrace` on every problem the error handler renders.
-   *
-   * Off by default. A body this package did not render — one an `ErrHTTP` carried, anything a `@Catch` handler
-   * returned — is left alone either way.
+   * Sends the stack and the causes behind it as `stacktrace` on every problem the error handler renders. Off by
+   * default.
    */
   exposeStacktrace?: boolean
   /**
-   * The formats a problem is negotiated among, keyed by their media type's essence. The first is the one a
-   * request that names none gets.
+   * The formats a problem is offered in, keyed by {@link mediaTypeEssence}. The first is the one a request that names
+   * none gets.
    */
   formats?: ReadonlyMap<string, ProblemFormat>
   /** The problem a request that fails its schema answers with, its defaults applied. */
@@ -61,35 +56,8 @@ export interface GlobalErrorHandlerOptions {
 }
 
 /**
- * Configures the error handling every application gets.
- *
- * The feature is registered unconditionally and installs ahead of everything `.use(...)` installs, so every
- * route and hook registered afterwards is covered by it whether or not this is ever called. An application that
- * never calls it renders every error as an RFC 9457 problem, in the format the request's `Accept` asks for:
- * `application/problem+json`, `text/markdown`, or `application/json` when it names neither.
- *
- * Of the errors no handler takes, only one made to be answered sets the status: an `ErrHTTP`, a request that failed its
- * schema, or an error with a `publicMessage`, a `code` and a `statusCode`, which sends that message. Failing those, one
- * with a 4xx and `expose: true`, the `http-errors` convention, sends its own message and `headers`. Any other answers
- * 500, whatever `status` or `statusCode` it carries: on the error of an HTTP client, that is the upstream's. The body
- * says nothing of its cause unless `exposeStacktrace` is on. Throw an `ErrHTTP`, or enrol a handler, to answer it
- * otherwise.
- *
- * What a call adds is enrolment: which `@Catch` handler classes render errors for the whole application.
- * Declaring a class is no longer enough — a handler nobody named here is still reachable through `@CatchWith`
- * on a controller or route, and nowhere else.
- *
- * ```ts
- * .errorHandling(e => e.globalHandlers(HTTPErrorHandler, FallbackErrorHandler))
- * ```
- *
- * A handler that only applies to some deployments is enrolled by the callback that knows, rather than by a
- * condition on the class — the callback is handed the resolved configuration, which is also how the stack
- * trace is turned on for a development deployment and nowhere else:
- *
- * ```ts
- * .errorHandling((e, { config }) => e.exposeStacktrace(config.app.debug))
- * ```
+ * Configures how the application answers errors: `.errorHandling(e => e.globalHandlers(HTTPErrorHandler))`. By default,
+ * an unexpected error answers 500 and says nothing of its cause.
  */
 export class ErrorHandlingBuilder<C = unknown> extends FeatureBuilder<C> {
   readonly [kFeatureName] = 'error-handling'
@@ -102,14 +70,11 @@ export class ErrorHandlingBuilder<C = unknown> extends FeatureBuilder<C> {
   #validation: ValidationProblemOptions = {}
 
   /**
-   * Enrols handler classes as the application's global error handlers, each rendering the error types its own
-   * `@Catch(...)` declares.
+   * Enrols `@Catch` handler classes to render their errors for the whole application. A handler not enrolled here
+   * renders only where `@CatchWith` names it.
    *
-   * Accumulates across calls, so several are the same as one. A handler is named by its class, or by the
-   * identifier `@Named` gave it.
-   *
-   * @throws ErrConfiguration at start-up when a handler has no binding, is not decorated with `@Catch`, or
-   * handles an error type another enrolled handler already handles.
+   * @throws ErrConfiguration at start-up when a handler has no binding, is not decorated with `@Catch`, or handles an
+   *   error type another enrolled handler already handles.
    */
   globalHandlers(...handlers: ErrorHandlerRef[]): this {
     this.#handlers.push(...handlers)
@@ -117,15 +82,8 @@ export class ErrorHandlingBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Sends the stack, and the chain of causes behind it, as `stacktrace` on every error body this package
-   * renders — the generic 5xx an unexpected failure answers with, a thrown `ErrHTTP`, and an error naming a
-   * public message.
-   *
-   * Off by default, and meant for a development deployment: a stack names source paths, and a cause names the
-   * hosts and driver detail the generic body exists to withhold. A body an `ErrHTTP` carried and anything a
-   * `@Catch` handler returned are left alone either way.
-   *
-   * Turning it on is logged as a warning at start-up, so a deployment that enabled it by accident says so.
+   * Sends the stack and the causes behind it as `stacktrace` on every problem the error handler renders. Turn it on in
+   * development only: a stack names source paths, and a cause can name hosts and driver detail.
    */
   exposeStacktrace(enabled = true): this {
     this.#exposeStacktrace = enabled
@@ -133,21 +91,11 @@ export class ErrorHandlingBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Renders problems as `mediaType` for a client whose `Accept` asks for it, such as an HTML page for a browser.
+   * Renders problems as `mediaType` for a client whose `Accept` asks for it, such as an HTML page for a browser. Escape
+   * what you write into HTML: a problem can hold text the client sent.
    *
-   * ```ts
-   * .errorHandling(e => e.serializer('text/html', (ctx, problem) => errorPage(problem)))
-   * ```
-   *
-   * Negotiation compares the media type without its parameters, and in any case; the response is sent under
-   * `mediaType` as written. A media type already offered, such as `text/markdown`, is replaced. A request whose
-   * `Accept` names no format offered still gets `application/json`, so a client never goes without the error.
-   *
-   * The string a serializer returns is sent as UTF-8, and `charset=utf-8` is added unless `mediaType` names it. A
-   * serializer that throws is logged, and that problem is sent as `application/json` instead.
-   *
-   * @throws ErrConfiguration when `mediaType` is not a `type/subtype` pair, holds a wildcard, or names a charset
-   * other than UTF-8.
+   * @throws ErrConfiguration when `mediaType` is not a `type/subtype` pair, holds a wildcard, or names a charset other
+   *   than UTF-8.
    */
   serializer(mediaType: string, serialize: ProblemSerializer): this {
     const essence = mediaTypeEssence(mediaType)
@@ -178,21 +126,8 @@ export class ErrorHandlingBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Configures the problem a request that fails its schema answers with: 422 for the body, 400 for path parameters,
-   * the query string and headers, each error the validator reported an entry of `errors`.
-   *
-   * ```ts
-   * .errorHandling(e => e.validation({
-   *   type: 'https://api.example.com/problems/validation-error',
-   *   title: 'Request validation failed',
-   *   issue: (ctx, issue) => ({ ...issue, detail: translate(ctx.req.header('accept-language'), issue) }),
-   * }))
-   * ```
-   *
-   * Merges over earlier calls key by key. Unset, `type` is `about:blank`, `title` the status phrase, `code`
-   * `ERR_VALIDATION`, and a problem lists at most 25 entries, its `detail` saying how many there were.
-   *
-   * The default schema compiler reports the first issue of a TypeBox slot only.
+   * Configures the problem a request that fails its schema answers with. A later call replaces only the options it
+   * names.
    *
    * @throws ErrConfiguration when `maxErrors` is not an integer of at least 1.
    */

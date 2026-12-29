@@ -27,9 +27,8 @@ import {
 declare module '../routing/options.js' {
   interface RouteOptions {
     /**
-     * Read by `helmet()`: this route's security headers over the policy's, member by member, or `false` to write none
-     * on its answers. A `contentSecurityPolicy` object here overlays the policy's, directive by directive, unless it
-     * sets `useDefaults: false`. Under `global(false)`, `true` or an object is what opts the route in.
+     * This route's security headers over `helmet()`'s, member by member, or `false` to write none on its answers. Under
+     * `global(false)`, `true` or an object opts the route in.
      */
     helmet?: HelmetConfig | boolean
     /** Written by `helmet()`: the headers this route's answers carry, `null` where it writes none. */
@@ -71,11 +70,14 @@ export type ReferrerPolicy =
 export type XFrameOptions = 'deny' | 'sameorigin'
 export type XPermittedCrossDomainPolicies = 'none' | 'master-only' | 'by-content-type' | 'all'
 
-/** `Strict-Transport-Security`, which `helmet()` writes on HTTPS answers only. */
+/**
+ * `Strict-Transport-Security`, which `helmet()` writes on HTTPS answers only. Behind a proxy that ends TLS, an answer
+ * counts as HTTPS only with `trustProxy`.
+ */
 export interface StrictTransportSecurityConfig {
   /**
-   * How long a browser keeps to HTTPS for this host, in whole seconds: a `Duration`, such as `365 * Day`, or duration
-   * text, such as `'365d'` or `'10s'`. `0` tells it to forget. Defaults to `365 * Day`.
+   * How long a browser keeps to HTTPS for this host, as a `Duration` or text such as `'365d'`; `0` tells it to forget.
+   * Defaults to `365 * Day`.
    */
   maxAge?: Duration | string
   /** Covers every subdomain too. Defaults to `true`. */
@@ -124,17 +126,15 @@ export interface HelmetConfig {
 /** One `helmet()`'s settings: its headers, and where it writes them. */
 export interface HelmetPluginConfig extends HelmetConfig {
   /**
-   * Writes the headers on every route it covers and, installed on the server, on a request no route matched. `false`
-   * writes them only on a route whose `helmet` option is `true` or an object. Defaults to `true`.
+   * Writes the headers on every route it covers, the default. `false` writes them only on a route whose `helmet` option
+   * is `true` or an object.
    */
   global?: boolean
 }
 
 /**
- * Authors one `helmet()`'s headers. The callback runs while the plugin registers, handed the same `HTTPSetupContext`
- * the plugin gets, so a setting can come from the configuration.
- *
- * What a fluent method sets replaces the same member of what {@link HelmetBuilder.config} handed over.
+ * Builds the settings of one {@link helmet}. A member a fluent method sets replaces the one
+ * {@link HelmetBuilder.config} gave.
  */
 export class HelmetBuilder {
   #config: HelmetPluginConfig | undefined
@@ -147,99 +147,86 @@ export class HelmetBuilder {
   }
 
   /**
-   * Writes the headers on every route the plugin covers, the default, and, installed on the server, on a request no
-   * route matched. `false` writes them only on a route whose `helmet` option is `true` or an object.
+   * Writes the headers on every route the plugin covers, or with `false` only on a route whose `helmet` option is
+   * `true` or an object.
    */
   global(apply = true): this {
     this.#set.global = apply
     return this
   }
 
-  /** `Content-Security-Policy`, on by default with helmet's directives. */
   contentSecurityPolicy(csp: ContentSecurityPolicyConfig | boolean): this {
     this.#set.contentSecurityPolicy = csp
     return this
   }
 
-  /** `Cross-Origin-Embedder-Policy`, off by default; `true` writes `require-corp`. */
   crossOriginEmbedderPolicy(policy: CrossOriginEmbedderPolicy | boolean): this {
     this.#set.crossOriginEmbedderPolicy = policy
     return this
   }
 
-  /** `Cross-Origin-Opener-Policy`, `same-origin` by default. */
   crossOriginOpenerPolicy(policy: CrossOriginOpenerPolicy | boolean): this {
     this.#set.crossOriginOpenerPolicy = policy
     return this
   }
 
-  /** `Cross-Origin-Resource-Policy`, `same-origin` by default. */
   crossOriginResourcePolicy(policy: CrossOriginResourcePolicy | boolean): this {
     this.#set.crossOriginResourcePolicy = policy
     return this
   }
 
-  /** `Origin-Agent-Cluster: ?1`, on by default. */
   originAgentCluster(send: boolean): this {
     this.#set.originAgentCluster = send
     return this
   }
 
-  /** `Referrer-Policy`, `no-referrer` by default. */
   referrerPolicy(policy: ReferrerPolicy | readonly ReferrerPolicy[] | boolean): this {
     this.#set.referrerPolicy = policy
     return this
   }
 
-  /** `Strict-Transport-Security` on HTTPS answers, a year with `includeSubDomains` by default. */
+  /** `Strict-Transport-Security`, written on HTTPS answers only. */
   strictTransportSecurity(hsts: StrictTransportSecurityConfig | boolean): this {
     this.#set.strictTransportSecurity = hsts
     return this
   }
 
-  /** `X-Content-Type-Options: nosniff`, on by default. */
   xContentTypeOptions(send: boolean): this {
     this.#set.xContentTypeOptions = send
     return this
   }
 
-  /** `X-DNS-Prefetch-Control`, `off` by default. */
   xDNSPrefetchControl(value: 'on' | 'off' | boolean): this {
     this.#set.xDnsPrefetchControl = value
     return this
   }
 
-  /** `X-Download-Options: noopen`, on by default. */
   xDownloadOptions(send: boolean): this {
     this.#set.xDownloadOptions = send
     return this
   }
 
-  /** `X-Frame-Options`, `SAMEORIGIN` by default. */
   xFrameOptions(action: XFrameOptions | boolean): this {
     this.#set.xFrameOptions = action
     return this
   }
 
-  /** `X-Permitted-Cross-Domain-Policies`, `none` by default. */
   xPermittedCrossDomainPolicies(policy: XPermittedCrossDomainPolicies | boolean): this {
     this.#set.xPermittedCrossDomainPolicies = policy
     return this
   }
 
-  /** `X-XSS-Protection: 0`, on by default. */
+  /** Sends `X-XSS-Protection: 0`, which turns off the filter of old browsers. */
   xXSSProtection(send: boolean): this {
     this.#set.xXssProtection = send
     return this
   }
 
-  /** `Permissions-Policy`, not written unless set. */
   permissionsPolicy(features: PermissionsPolicyConfig | false): this {
     this.#set.permissionsPolicy = features
     return this
   }
 
-  /** `Reporting-Endpoints`, not written unless set. */
   reportingEndpoints(endpoints: ReportingEndpointsConfig | false): this {
     this.#set.reportingEndpoints = endpoints
     return this
@@ -251,36 +238,10 @@ export class HelmetBuilder {
 }
 
 /**
- * Security response headers: `.use(helmet())`, or `.use(helmet(h => h.contentSecurityPolicy({ ... })))`.
+ * Writes security headers on the answers of its scope: `.use(helmet())`. {@link HelmetConfig} gives each header's
+ * default, and a route's `helmet` option overrides it.
  *
- * By default every answer it covers carries helmet's headers: `Content-Security-Policy` with helmet's directives,
- * `Cross-Origin-Opener-Policy` and `Cross-Origin-Resource-Policy` `same-origin`, `Origin-Agent-Cluster`,
- * `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `X-DNS-Prefetch-Control: off`,
- * `X-Download-Options`, `X-Frame-Options: SAMEORIGIN`, `X-Permitted-Cross-Domain-Policies: none` and
- * `X-XSS-Protection: 0`. `Strict-Transport-Security` goes out on HTTPS answers only, as RFC 6797 requires: those whose
- * `ctx.req.protocol` is `https`, which behind a proxy that ends TLS takes `trustProxy`. A cleartext answer carries one
- * only when something else wrote it.
- *
- * The headers are written as an answer goes out, a refusal or an error included, from a send hook at position `'last'`:
- * after the route's own hooks and a response cache's, and before the `'last'` hooks of plugins registered after it, so
- * register it after any plugin whose `'last'` hook changes the status or renders the body. A header the answer
- * already carries is left as it is. The plain 500 the server falls back to once no error handler is left carries none.
- * On a server it covers every answer, a 404 included; on a router or a controller, the answers of its routes. With
- * `global(false)` it writes only on routes whose `helmet` option is `true` or an object, and leaves the others to any
- * other `helmet()` over them. A route's `helmet` option or `@Helmet(...)` overrides the plugin's members one by one,
- * and `false` writes nothing; a `contentSecurityPolicy` object there overlays the plugin's, directive by directive,
- * unless it sets `useDefaults: false`. Across levels, a route's `helmet` value replaces its router's or controller's
- * whole value, as route options do.
- *
- * A request that calls `cspNonce(ctx)` gets its nonce in the directives `nonceDirectives` names, and `Cache-Control:
- * no-store` unless the answer sets its own, so no cache hands the nonce to another visitor. A 304 on such a route
- * carries no CSP, so a cache keeps the one it stored with the page. A page carrying a nonce cannot be replayed by
- * `idempotency()`, which stores the body, nor revalidated when its answer sets a `Cache-Control` that allows it.
- *
- * @throws ErrConfiguration at start-up for a member, a token or a directive it does not know, a CSP without
- * `default-src` or with a source that is not one, an HSTS `maxAge` that is not a duration or not whole seconds or a
- * `preload` the preload list refuses, a route covered by two `helmet()` policies, and a `global` that is not true or
- * false.
+ * @throws ErrConfiguration at start-up for a setting it does not know, or a route two `helmet()` policies cover.
  */
 export function helmet<C = unknown>(configure?: HTTPPluginConfigurer<HelmetBuilder, C>): HTTPPlugin<C> {
   return context => {
@@ -372,12 +333,10 @@ export function helmet<C = unknown>(configure?: HTTPPluginConfigurer<HelmetBuild
 }
 
 /**
- * This request's CSP nonce, for `<script nonce="…">` and `<style nonce="…">`: 16 random bytes in base64, made on the
- * first call and the same for the rest of the request. The answer's CSP carries it in the directives the policy's
- * `nonceDirectives` names.
+ * This request's CSP nonce, for `<script nonce="…">` and `<style nonce="…">`. Let no cache keep the page: a nonce sent
+ * to two visitors protects neither.
  *
- * @throws ErrConfiguration on a route no `helmet()` policy with `nonceDirectives` covers, or a request no route matched
- * when the server's has none, or the request was refused before the server's hooks ran, as a malformed path is.
+ * @throws ErrConfiguration when no `helmet()` policy with `nonceDirectives` covers the request.
  */
 export function cspNonce(ctx: IContext<object, object, object, object, object, unknown>): string {
   const policy = policyOf(ctx)

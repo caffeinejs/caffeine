@@ -6,7 +6,7 @@ import { job, queue } from './contract.js'
 import { BullMQ } from './feature.js'
 import { otel } from './otel/index.js'
 
-/** What the builder refuses. Only the types check it, so `npm run test:typecheck` is the test. */
+/** What the builder refuses, which only `npm run test:typecheck` checks. */
 
 interface AppConfig {
   bullmq: { prefix: string }

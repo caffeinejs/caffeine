@@ -5,26 +5,25 @@ import type { Duration } from '@caffeinejs/std/duration'
 export interface HTTPCacheEntry {
   /** Bytes come back as bytes; a store may hand back a `Buffer`. */
   payload: string | Uint8Array
-  /** Status code of the stored response, replayed as is on a hit. */
   statusCode: number
   etag?: string
   lastModified?: string
-  /** Epoch milliseconds when the entry was stored; the `Age` header and every freshness decision read it. */
+  /** Epoch milliseconds when the entry was stored. */
   storedAt?: number
   headers: Record<string, string | string[]>
 }
 
 export interface HTTPCacheCallOptions {
   /**
-   * Aborted, the call stops what it can and rejects. A store that cannot stop the work it started may ignore
-   * it, except that a call made with a signal already aborted rejects without doing anything.
+   * Aborted, the call stops what it can and rejects. A call made with a signal already aborted rejects without doing
+   * anything.
    */
   signal?: AbortSignal
 }
 
 /**
- * The version of each tag a read named, as the store held it. Opaque: handed back to {@link HTTPCacheStore.put} as is.
- * `undefined` for a tag the store holds no version of yet.
+ * The version of each tag a read named, to hand back to {@link HTTPCacheStore.put} as is. `undefined` for a tag the
+ * store holds no version of yet.
  */
 export type HTTPCacheTagVersions = ReadonlyMap<string, string | undefined>
 
@@ -53,15 +52,7 @@ export interface HTTPCachePutOptions extends HTTPCacheCallOptions {
   tags?: HTTPCacheTagVersions
 }
 
-/**
- * The store behind the HTTP cache.
- *
- * Pass an instance to `HTTPCaching`, or bind one under the token of the same name and pass it — then any
- * service can inject the store and evict by tag itself.
- *
- * A rejection never fails a request: the HTTP cache treats a failed `get` as a miss and skips a failed `put` or
- * eviction, reporting it to `CacheObserver.onError`.
- */
+/** What a cache store implements. A rejection does not fail the request: the HTTP cache goes on without the store. */
 export interface HTTPCacheStore {
   /** Gives no tag a version: one that has none stays without until a `put` or an eviction. */
   get(key: string, options?: HTTPCacheGetOptions): Promise<HTTPCacheRead>
@@ -70,15 +61,14 @@ export interface HTTPCacheStore {
   put(key: string, entry: HTTPCacheEntry, options: HTTPCachePutOptions): Promise<void>
 
   /**
-   * Hides every entry stored with any of `tags`, and every one put later under versions read before this call, save for
-   * the cases a store documents. A tag nothing was stored under is not an error.
+   * Hides every entry stored with any of `tags`, and every one put later under versions read before this call. A tag
+   * nothing was stored under is not an error.
    */
   evictByTag(tags: string | readonly string[], options?: HTTPCacheCallOptions): Promise<void>
 }
 
 /**
- * DI key for the {@link HTTPCacheStore}, for an application that binds its store and hands the token to
- * `.use(HTTPCaching(b => b.store(HTTPCacheStore)))`. Bound that way, a service injects the store and evicts
- * by tag itself. `HTTPCaching` never binds this key.
+ * A key to bind an {@link HTTPCacheStore} under, so that a service can inject it and evict by tag. Hand it to
+ * `HTTPCaching(b => b.store(HTTPCacheStore))`, which never binds it.
  */
 export const HTTPCacheStore = token<HTTPCacheStore>(Symbol.for('@caffeinejs/caching:http_cache_store'))

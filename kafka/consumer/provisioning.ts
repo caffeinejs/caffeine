@@ -14,12 +14,8 @@ export interface DeclaredTopics {
 }
 
 /**
- * Asks the admin client to create the retry and dead-letter topics the listeners declare, unless provisioning is
- * turned off or the client factory has no admin client.
- *
- * A topic's partition count comes from the strategy, then the instance's `topicProvisioning.partitions`, then the
- * source topic's partition count, then `1`. Only the sources a topic inherits from are read. A failure rejects, with
- * the admin client closed.
+ * Creates the retry and dead-letter topics the listeners declare, unless provisioning is off or the clients have no
+ * admin client.
  *
  * @throws ErrKafkaInvalidOption when a strategy's retry topic asks for a partition count no topic can have.
  */

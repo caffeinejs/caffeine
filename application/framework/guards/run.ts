@@ -2,24 +2,15 @@ import type { CompiledGuard } from './compile.js'
 import type { BaseGuard, GuardOutcome } from './guard.js'
 
 /**
- * Builds the error a transport answers a denial with: its forbidden status, or its unauthenticated one.
- *
- * Must not throw: it runs in the continuation of an asynchronous guard, where nothing would catch it.
+ * Builds the error a transport answers a denial with. It must not throw.
  *
  * @param reason - What the guard gave, or `''` when it gave nothing, a bare `false` included.
  */
 export type GuardDenial = (outcome: 'forbidden' | 'unauthenticated', reason: string) => Error
 
 /**
- * Runs `chain` in order against `input` and calls `done` exactly once: with no error when every guard allowed,
- * with `deny`'s error for the first denial, or with what a guard threw or rejected with. Nothing after a denial
- * runs.
- *
- * `proceed`, when given, is asked before each guard: once it answers `false`, no further guard runs and `done` is
- * called with no error. A transport passes it when a request can end while a guard is out, such as an HTTP route
- * past its timeout, and does not read that `done()` as an allow.
- *
- * Not `async`: a chain of synchronous guards reaches `done()` without a microtask.
+ * Runs `chain` in order and calls `done` once, with an error when a guard denies or fails. Once `proceed` answers
+ * `false`, `done` is called with no error: never read that as an allow.
  */
 export function runGuards<I>(
   chain: readonly CompiledGuard<BaseGuard<I>>[],

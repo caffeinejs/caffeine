@@ -10,13 +10,9 @@ import { AuthenticateResult, type AuthenticationProperties, AuthenticationTicket
 export type AuthenticationHandlerSelector = (ctx: IContext, scheme: string) => Promise<string> | string
 
 /**
- * A scheme that does nothing but pick another one, per request.
+ * Authenticates each request with another scheme, the one the selector names.
  *
- * The scheme it picks is authenticated through {@link AuthenticationService}, so it runs once for a request however
- * often the request reaches it — through this one, by name from a route, or from a handler asking again.
- *
- * @throws ErrAuthConfiguration when the selector names no scheme, or one that forwards as well. A selector often
- * reads the request, and one that could be talked into naming this scheme would otherwise go round for ever.
+ * @throws ErrAuthConfiguration when the selector names no scheme, or one that forwards as well.
  * @throws ErrAuthSchemeNotFound when the selector names a scheme that is not registered.
  */
 export class ForwardAuthenticationHandler implements AuthenticationHandler {

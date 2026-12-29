@@ -538,6 +538,28 @@ describe('pausing a consumer group', () => {
     expect(await journal.received(1)).toEqual(['a'])
   })
 
+  it('holds through a rebalance of the consumer protocol, which resumed the stream before the new assignment', async context => {
+    const { broker, engine, produce, fetched } = await run(context, 'pr-main', k =>
+      k.consumer({ groupProtocol: 'consumer' }),
+    )
+    engine.pause('pr-main')
+
+    broker.streams.find(s => s.groupID === 'pr-main')!.resume()
+    // 0 is what the fake stream stamps on its records.
+    broker.fireEvent('assignments', 'pr-main', {
+      generationId: 0,
+      assignments: [{ topic: 'pr-main', partitions: [0] }],
+    })
+    produce('pr-main', 'a')
+    await flush()
+
+    expect(fetched('pr-main')).toEqual([])
+
+    engine.resume('pr-main')
+
+    expect(await journal.received(1)).toEqual(['a'])
+  })
+
   it('keeps the retry topics of a paused group paused through a rebalance of theirs', async context => {
     const { broker, engine, fetched } = await run(context, 'pr-retry')
     const retryGroup = `pr-retry.${RETRY_TOPIC}`
@@ -545,6 +567,26 @@ describe('pausing a consumer group', () => {
 
     broker.streams.find(s => s.groupID === retryGroup)!.resume()
     broker.fireEvent('consumer:group:rebalance', retryGroup)
+    broker.produce({ topic: RETRY_TOPIC, value: 'r1', headers: { [RetryHeaders.ATTEMPT]: '2' } })
+    await flush()
+
+    expect(fetched(RETRY_TOPIC)).toEqual([])
+
+    engine.resume('pr-retry')
+
+    expect(await journal.received(1)).toEqual(['r1#2'])
+  })
+
+  it('keeps the retry topics of a paused group paused through a rebalance of the consumer protocol', async context => {
+    const { broker, engine, fetched } = await run(context, 'pr-retry', k => k.consumer({ groupProtocol: 'consumer' }))
+    const retryGroup = `pr-retry.${RETRY_TOPIC}`
+    engine.pause('pr-retry')
+
+    broker.streams.find(s => s.groupID === retryGroup)!.resume()
+    broker.fireEvent('assignments', retryGroup, {
+      generationId: 0,
+      assignments: [{ topic: RETRY_TOPIC, partitions: [0] }],
+    })
     broker.produce({ topic: RETRY_TOPIC, value: 'r1', headers: { [RetryHeaders.ATTEMPT]: '2' } })
     await flush()
 
@@ -574,6 +616,25 @@ describe('pausing a consumer group', () => {
     const stopping = engine.stop()
     stream.resume()
     broker.fireEvent('consumer:group:rebalance', 'pr-main')
+
+    expect(stream.isPaused).toBe(true)
+    a.release()
+    await stopping
+  })
+
+  it('reads nothing more while the container stops, though the consumer protocol resumed the stream', async context => {
+    const { broker, engine, produce } = await run(context, 'pr-main', k => k.consumer({ groupProtocol: 'consumer' }))
+    const a = journal.hold('a', context)
+    produce('pr-main', 'a')
+    await a.started
+    const stream = broker.streams.find(s => s.groupID === 'pr-main')!
+
+    const stopping = engine.stop()
+    stream.resume()
+    broker.fireEvent('assignments', 'pr-main', {
+      generationId: 0,
+      assignments: [{ topic: 'pr-main', partitions: [0] }],
+    })
 
     expect(stream.isPaused).toBe(true)
     a.release()

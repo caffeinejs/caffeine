@@ -4,12 +4,7 @@ import { describe, expect } from 'vitest'
 import { normalizeBasePath, resolveAppURL, stripBasePath } from './base_path.js'
 import { ErrConfiguration } from './core/error/common.js'
 
-/**
- * The invariants of taking a base path off a request, over bases, paths and queries no one wrote down.
- *
- * Segments are drawn from characters that are legal in a path and include the ones that could confuse a naive
- * prefix check — `.`, `-`, `%`, and letters that share a start with the base.
- */
+/** The invariants of taking a base path off a request, over bases, paths and queries no one wrote down. */
 const segment = fc.stringMatching(/^[A-Za-z0-9._~%-]{1,8}$/)
 const base = fc.array(segment, { minLength: 1, maxLength: 3 }).map(segments => `/${segments.join('/')}`)
 const path = fc.array(segment, { maxLength: 4 }).map(segments => `/${segments.join('/')}`)

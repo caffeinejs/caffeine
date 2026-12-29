@@ -1518,10 +1518,7 @@ describe('usage: static and private members', function () {
 
 // ─── usage: what does not compile ────────────────────────────────────────────
 
-/**
- * Compile-time contract of annotation placement and typing. Never called: the assertions are the
- * `@ts-expect-error` comments, which fail the build if the error they mark stops happening.
- */
+/** Compile-time contract of annotation placement and typing, held by its `@ts-expect-error` comments. */
 function annotationUsageTypeChecks(): void {
   @Entity({ table: 'ok' })
   class Placement {

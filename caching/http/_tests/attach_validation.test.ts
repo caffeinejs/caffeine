@@ -89,8 +89,8 @@ describe('what a route may ask of the cache, checked while it registers', () => 
 })
 
 /**
- * Two routes on one URL under different constraints have the same default key, so the second version was served
- * the first one's response. The cache cannot tell them apart on its own; it refuses to guess.
+ * Two routes on one URL under different constraints have the same default key, so caching one is refused until its key
+ * tells them apart.
  */
 describe('constrained routes that share a URL', () => {
   let close: (() => Promise<unknown>) | undefined

@@ -14,20 +14,8 @@ import type {
 } from '../../store.js'
 
 /**
- * An {@link IdempotencyStore} that seals every stored outcome with AES-256-GCM before another store keeps it.
- *
- * The first secret seals and every secret opens: to rotate, put the new one first and keep the old one until its
- * records expire. Each is at least 32 characters or 32 bytes. A sealed outcome is bound to its record key. A record
- * stored in plain text is refused rather than trusted: a key completed before this store was put in place cannot be
- * replayed, and runs again only once its `ttl` ends.
- *
- * ```ts
- * const records = new PostgresIdempotencyStore(pool)
- * app.install(Idempotency(i => i.store(new EncryptedIdempotencyStore(records, [secret, previousSecret]))))
- * ```
- *
- * Keep the inner store for what the wrapper does not have, such as `records.prune()`. For `.store(key)`, build the
- * wrapper inside the binding of that key. `maxOutcomeSize` counts the bytes before sealing, which adds 29.
+ * Seals every stored outcome with AES-256-GCM before another store keeps it. The first secret seals and every secret
+ * opens: to rotate, put the new one first and keep the old one until its records expire.
  */
 export class EncryptedIdempotencyStore implements IdempotencyStore {
   readonly #store: IdempotencyStore

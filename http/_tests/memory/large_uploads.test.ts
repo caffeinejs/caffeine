@@ -28,15 +28,12 @@ import { Router } from '../../index.js'
 import { adapter } from '../../platform/adapter.testkit.js'
 
 /**
- * That an upload read with `parts()` is streamed rather than held: the server's buffer memory stays under one bound
- * whatever the upload, a 1 GiB file to disk, several files, concurrent uploads, a slow sink, HTTP/2, a gzip-coded
- * body, and 5 GiB alike, and uploads refused or abandoned part-way leave nothing behind. A body still arriving after a
- * timeout has answered it is not held either.
- *
- * The client runs in the same process, so it sends the same few chunks again and again: its own buffers never count
- * as the server's. The bound is a quarter of a 1 GiB body, as for a large download, and stays that for 5 GiB.
+ * An upload read with `parts()` is streamed rather than held in memory, whatever its size, and one refused or abandoned
+ * part-way leaves nothing behind.
  */
 
+// The client runs in this process: it sends the same chunks again and again, so its buffers never count as the
+// server's.
 const CHUNK = 64 * KiB
 const SIZE = 1 * GiB
 // Constant whatever the body: a quarter of 1 GiB, a twentieth of 5 GiB. Memory must not grow with the upload.
@@ -122,9 +119,8 @@ function body(parts: readonly UploadPart[]): Body {
 }
 
 /**
- * A body of one file of `size` bytes of `TEXT`, coded with gzip as several members (RFC 1952 §2.2): one for the part's
- * head, one for 1 MiB of rows sent again and again, one for the end. The client sends the same buffer each time, so
- * coding allocates nothing as it is sent. The file's SHA-256 is of the decoded rows.
+ * A body of one file of `size` bytes of `TEXT`, coded with gzip as several members, and the SHA-256 of the decoded
+ * file.
  */
 function gzipBody(name: string, filename: string, size: number): { chunks: Iterator<Uint8Array>; sha256: string } {
   const head = gzipSync(
@@ -225,9 +221,8 @@ function slowSink(): WritableStream<Uint8Array> {
 }
 
 /**
- * Hashes and counts `stream`, sampling `meter` once a MiB. To `path` when given: the hash and the size are then of the
- * file read back from disk, which is removed, as is a partial file when the read fails. Into a sink paced to 2 ms per
- * MiB when `slow`, otherwise into nothing.
+ * Hashes and counts `stream`, sampling `meter`, as it writes it to `path` when given, to a paced sink when `slow`, or
+ * to nothing.
  */
 async function consume(
   stream: ReadableStream<Uint8Array>,
@@ -449,9 +444,8 @@ function writable(req: ClientRequest, answered: Promise<unknown>): Promise<void>
 }
 
 /**
- * Posts `chunks` chunked with `node:http`, each write waiting for the socket to drain, until the server answers; then
- * ends the body, as a client that read the answer does. The answer, the bytes written when it came, the socket's
- * close, and what failed on the client after the answer: a reset shows there.
+ * Posts `chunks` until the server answers, then ends the body: the answer, the bytes written by then, the socket's
+ * close and what failed on the client after the answer.
  */
 async function postUntilAnswered(
   origin: string,

@@ -3,10 +3,8 @@ import type { Duration } from '@caffeinejs/std/duration'
 
 export interface TestCookieSessionStoreOptions {
   /**
-   * Time source for session expiry, in milliseconds.
-   *
-   * Defaults to a monotonic clock, so a wall-clock adjustment cannot extend a session. Pass
-   * a counter to drive expiry deterministically — fake timers do not reach a monotonic clock.
+   * Time source for session expiry, in milliseconds. Defaults to a monotonic clock, which fake timers do not reach:
+   * pass one of your own to drive expiry.
    */
   clock?: { now: () => number }
 }
@@ -17,17 +15,8 @@ interface StoredEntry {
 }
 
 /**
- * In-process cookie session store for tests.
- *
- * Not a production store, and named so that using it as one is visible at the call site. It
- * keeps everything in a `Map` belonging to a single process: behind more than one instance a
- * session created on one node is unknown to the rest, and `removeBySubject` revokes only
- * where it was called — a "sign out everywhere" that silently misses nodes. Back a real
- * deployment with something shared, such as Redis.
- *
- * `removeBySubject` scans rather than maintaining an index. At the scale a test creates that
- * is the right trade: an index has to be kept in step with expiry and eviction, and an index
- * that drifts is worse than no index in exactly the operation that exists for erasure.
+ * In-process cookie session store for tests, never for production: each process keeps its own sessions, so
+ * `removeBySubject` leaves a user signed in on every other process.
  */
 export class TestCookieSessionStore implements CookieSessionStore {
   readonly #sessions = new Map<string, StoredEntry>()
@@ -73,13 +62,12 @@ export class TestCookieSessionStore implements CookieSessionStore {
     return Promise.resolve()
   }
 
-  /** Live session count, expired entries dropped. For assertions. */
+  /** How many sessions are stored and not expired. */
   get size(): number {
     this.#purgeExpired()
     return this.#sessions.size
   }
 
-  /** Forgets every session. Use between test cases sharing one store. */
   clear(): void {
     this.#sessions.clear()
   }

@@ -62,7 +62,7 @@ export interface FileWork {
   readonly file: string | URL
 }
 
-/** What one worker runs. `owner` names it in a message: a class, or the builder call that declared it. */
+/** What one worker runs, declared by the class or the builder call that `owner` names. */
 export interface WorkerPlan {
   readonly queue: QueueRef
   readonly owner: string
@@ -209,7 +209,7 @@ export class InstancePlan {
   }
 }
 
-/** Plans the one worker each queue may have. A class of another instance's queue is left to that instance. */
+/** Plans the one worker each queue of this instance may have. */
 function planWorkers(
   settings: InstanceSettings,
   processors: readonly ClassSource[],

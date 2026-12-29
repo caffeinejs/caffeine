@@ -4,12 +4,10 @@ import { errMessage } from '@caffeinejs/std/err'
 import type { CacheInvalidateOptions } from '../cache_invalidate.js'
 
 /**
- * Evicts every entry stored under any of `tags` after a mutating request on the decorated route, answered with a `2xx`
- * or a `3xx`, and after a failed one as {@link CacheInvalidateOptions.evictOnError} says.
+ * Evicts every entry stored under any of `tags` once the decorated route answers with a `2xx` or a `3xx`. It is the
+ * decorator form of `.config({ cacheInvalidate: { tags: [...] } })`.
  *
- * It is the decorator form of `.config({ cacheInvalidate: { tags: [...] } })`.
- *
- * @throws ErrConfiguration on a class: every route of the controller would evict, its reads included.
+ * @throws ErrConfiguration on a class.
  */
 export function CacheInvalidate(
   options: CacheInvalidateOptions,

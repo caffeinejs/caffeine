@@ -3,13 +3,7 @@ import { isValidKey, type AbstractCtor, type Container, type NamedToken } from '
 import type { IContext } from '../../context.js'
 
 /**
- * Gives each request its correlation ID: what `ctx.req.id` returns, and what the framework's log lines about the
- * request and its problems carry. The class a custom provider extends, and the container key it is bound under:
- * `.correlationID(CorrelationIDProvider)`.
- *
- * One provider serves every server of the application. It is called on the first read of `ctx.req.id`, so it is
- * synchronous, and the ID it returns is kept for the request. One that throws is called again on the next read, and
- * what it throws reaches each read. It never reads `ctx.req.id`: that read would call it again.
+ * Generates the correlation IDs that `ctx.req.id` returns. `get` must not read `ctx.req.id`, which would call it again.
  */
 export abstract class CorrelationIDProvider {
   /** Only a subclass is a provider. */
@@ -34,7 +28,7 @@ class FunctionCorrelationIDProvider extends CorrelationIDProvider {
 }
 
 /**
- * The provider `source` names: one that gives a random UUID when there is none.
+ * The provider `source` names, or the default one.
  *
  * @throws ErrNoResolutionForKey when `source` is a key nothing is bound to.
  */

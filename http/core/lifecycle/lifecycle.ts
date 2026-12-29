@@ -29,27 +29,12 @@ export type RequestHook<V = Record<never, never>, C = Record<never, never>> = (
 export type RequestWrapper = <T>(next: () => T) => T
 
 /**
- * Runs once the request is routed, and answers or fails as a {@link RequestHook} does. It may return a
- * {@link RequestWrapper}, at once or from a promise: the rest of the request then runs inside that function, from the
- * `onRequest` hooks after this one to `onRequestEnd`, with the handler, the answer and what answers an error of theirs.
- *
- * These run outside it: the `onRequest` hooks before this one; the answer to a timeout; `onRequestAborted`, when the client
- * leaves; and, for a caller of `request()`, what a generator yields after its first chunk. Where an `onRequestEnd` that
- * follows an abort runs is not fixed. The function is not called for a request answered or expired by then.
- *
- * On Node, the `onResponse` and `onRequestEnd` hooks of a streamed answer run outside it over HTTP/2, and inside that of
- * another request when a client pipelines its requests. Keep what they read on `ctx.vars`, which is always this request's.
- *
- * What the function throws is answered by the error handlers, outside it, or logged once the request is answered.
+ * Runs once the request is routed, ahead of every guard: what it answers goes to a caller no guard has checked. It may
+ * return a {@link RequestWrapper}, which the rest of the request then runs inside.
  *
  * @example
  * ```ts
  * app.onRequest(ctx => next => tenancy.run(ctx.req.header('x-tenant'), next))
- *
- * app.onRequest(async ctx => {
- *   const tenant = await tenants.find(ctx.req.header('x-tenant'))
- *   return next => tenancy.run(tenant, next)
- * })
  * ```
  */
 export type OnRequestHook<V = Record<never, never>, C = Record<never, never>> = (
@@ -57,49 +42,23 @@ export type OnRequestHook<V = Record<never, never>, C = Record<never, never>> = 
 ) => void | RequestWrapper | Promise<void | RequestWrapper>
 
 /**
- * Runs once the request is answered, before the answer goes out: may write the status and headers, and replace the
- * body. Returning `undefined` keeps the payload; returning `null` sends no body.
- *
- * It is handed a stream once that has its first chunk, or has ended, unless the answer sends no body, such as one to a
- * `HEAD`. A stream that fails before that is answered as an error, and the hooks run over that answer alone.
- *
- * The header a route's constraint adds to `Vary`, such as `Accept-Version`, is written after these hooks: one that
- * reads `Vary` does not see it.
- *
- * A hook that replaces the body drops the `Content-Length` written so far. One that answers with a stream of a known
- * length sets it in the same call.
- *
- * When the hooks answer with a value that is not a stream, the stream the first hook was handed is cancelled, unless a
- * hook locked it by piping it or taking a reader. Any other stream a hook is handed and answers in place of, and one it
- * locked, is the hook's to cancel or read.
- * A throw over the route's own answer is answered by the error handlers, and the hooks run again over theirs. A throw
- * over the answer of a route's or a controller's error handler goes on to the global ones; over any other answer to an
- * error, it is answered with a plain 500. An answer whose headers the runtime refuses to send is answered the same way,
- * and that plain 500 carries none of them.
+ * Runs before the answer goes out: it may write the status and headers, and replace the body. Returning `undefined`
+ * keeps the payload, and returning `null` sends no body.
  */
 export type OnSendHook<V = Record<never, never>, C = Record<never, never>> = (
   ctx: IContext<V, C>,
   payload: SendPayload,
 ) => SendPayload | void | Promise<SendPayload | void>
 
-/**
- * Runs when the request fails, before the error handlers answer it. It observes: it cannot handle the error, and a
- * throw from it is logged while the error goes on to the handlers.
- */
+/** Observes a request that failed, and cannot handle the error. What it throws is logged. */
 export type OnErrorHook<V = Record<never, never>, C = Record<never, never>> = (
   ctx: IContext<V, C>,
   err: Error,
 ) => void | Promise<void>
 
 /**
- * Runs once the body is read, before the request is validated: it is handed the body as the route read it, or as
- * the hook before it left it, and what it returns becomes the body the route's schema validates. The handler reads
- * what validation leaves of it, or that body itself on a route with no body schema. Returning `undefined` keeps the
- * body, and so does returning the context, which its chained methods return; `null` is a body.
- *
- * The body is parsed, or the bytes or the stream of a route that reads it raw, and `undefined` for a request with
- * none. A form that `multipart()` leaves unread is handed as `undefined`, and what the hook returns for it is not
- * used.
+ * Runs once the body is read, before the request is validated, and returns the body to validate. Returning `undefined`
+ * or the context keeps the body, and `null` is a body.
  */
 export type OnBeforeValidationHook<V = Record<never, never>, C = Record<never, never>> = (
   ctx: IContext<V, C>,
@@ -107,29 +66,8 @@ export type OnBeforeValidationHook<V = Record<never, never>, C = Record<never, n
 ) => unknown
 
 /**
- * Runs right before a value is written as JSON, whoever answered with it: the handler, by returning it or through
- * `ctx.body(...)` or an error helper such as `ctx.badRequest(...)`, a hook, a guard or an error handler. It is handed that
- * value, or what the hook before it left of it, and what it returns is written in its place. Returning `undefined` keeps
- * the value, and so does returning the context, which its chained methods return; `null` is a value.
- *
- * It does not run for what goes out as it is: text, bytes, a `Blob`, a stream, a `Response`, or no body at all. The rows of
- * a generator, of a stream or of `NDJSON(...)` do not go through it either. A `Responder` is not handed to it, but the
- * object its `respond()` returns is. The problem that answers an error by default, or an error helper given no value, is
- * text already.
- *
- * It may write the status and headers, and a route's response schema for that status writes what it leaves. It answers
- * with what it returns: `ctx.sent` is `true` in it, and `ctx.body(...)` changes nothing.
- *
- * A hook that throws or rejects is answered by the error handlers, and its failure is never thrown to the code that
- * answered. Over an answer given through the context, it ends the request's first pass: see {@link IContext.expired}. What
- * the hooks leave and JSON or the response schema refuses is thrown from `ctx.body(...)`, as it is with no hook; once a hook
- * is asynchronous that call has returned, and the error handlers answer it too.
- *
- * A controller's method decorated as this hook runs once the request has reached the controller, so not over the answer
- * of a hook before that.
- *
- * A route's declared output, which a typed client reads, stays its handler's or its response schema's: it does not follow
- * what the hook returns.
+ * Runs right before a value is written as JSON, and returns the value to write. Returning `undefined` or the context
+ * keeps the value, and `null` is a value.
  */
 export type OnBeforeSerializationHook<V = Record<never, never>, C = Record<never, never>> = (
   ctx: IContext<V, C>,
@@ -137,23 +75,8 @@ export type OnBeforeSerializationHook<V = Record<never, never>, C = Record<never
 ) => unknown
 
 /**
- * The request lifecycle, in the order a request meets it: `onRequest` once the request is routed,
- * `onBeforeValidation` once its body is read, `onBeforeHandler` right before the handler, `onBeforeSerialization` before
- * the answer is written as JSON, when it is, `onSend` before the answer goes out, and `onResponse` once it has left. `onError` runs when the
- * request fails at any point up to `onSend`, or when an answer that is not an error's cannot go out: an `onSend` hook
- * fails over it, the runtime refuses its headers, or it is a stream that fails before its first chunk.
- *
- * The `.vars(...)` functions, then the guards, run at `onBeforeValidation`: after the hooks the server and its plugins
- * added there, and before those of the router, the controller and the route. Every `onRequest` hook runs before them, so
- * one that answers a request answers it for a caller no guard has checked.
- *
- * Exactly one of `onResponse` and `onRequestAborted` runs, the second when the request ends before its answer has left
- * whole: `ctx.signal.reason` tells a streamed answer that failed from a client that left. `onRequestEnd` runs last, after
- * either.
- *
- * `V` is what `ctx.vars` holds once the route's `.vars(...)` functions have run. `H` is what it holds at the points that
- * also run for a request they did not run for: `onRequest`, `onBeforeSerialization`, `onSend`, `onResponse`, `onError`, `onRequestAborted` and
- * `onRequestEnd`.
+ * The function of each request hook point. `V` is what `ctx.vars` holds once the `.vars(...)` functions have run, and
+ * `H` what it holds at the points that also run for a request they did not run for.
  */
 export interface RequestHooks<V = Record<never, never>, C = Record<never, never>, H = V> {
   onRequest: OnRequestHook<H, C>
@@ -170,25 +93,13 @@ export interface RequestHooks<V = Record<never, never>, C = Record<never, never>
 /** The server lifecycle, handed the context of the plugin or application that added the hook. */
 export interface ServerHooks<C = unknown> {
   /**
-   * Runs for every request to the scope's routes, and on the server for requests no route matched too, as soon as its
-   * context exists: before guards, and before the request's frame and request scope open, in the continuation that
-   * handed the server the request. That is where to read what was active when the request arrived, such as an
-   * instrumentation's span, and keep it on `ctx.vars`. Inject nothing request-scoped here: use `ctx`.
-   *
-   * Synchronous and cheap. A throw, a returned promise or an answer such as `ctx.body(...)` fails the request
-   * (`ErrConfiguration` for the last two); the other `onContext` hooks still run, the handler and the request hooks
-   * before it do not, and the error handler answers. Work a returned promise goes on to do is not awaited, and must not
-   * answer the request. A server that has closed answers 503 before any context exists, and runs none.
+   * Runs for every request the plugin covers, as soon as its context exists and before the request scope opens. It must
+   * be synchronous and must not answer; inject nothing request-scoped, and use `ctx`.
    */
   onContext: (ctx: IContext<Record<never, never>, C>, kit: HTTPSetupContext<C>) => void
   /**
-   * Runs once for each route, after every plugin has registered and before the server reads the route. It reads the
-   * route, writes the fields of {@link RouteDefinition} the server reads afterwards, and may add hooks to it with its
-   * `on…` methods, such as `route.onRequest(...)`. Synchronous; what it returns is ignored.
-   *
-   * `kit.server` is the route's own scope: `kit.server.mount(...)` registers routers at once, under the route's place.
-   * A hook sees what the `onRoute` hooks that ran before it wrote, so a hook that rewrites routes is registered before
-   * the plugins that read them.
+   * Runs once for each route, before the server reads it: it may write the route's fields and add hooks to it. It must
+   * be synchronous.
    */
   onRoute: (
     route: RouteDefinition,
@@ -197,28 +108,16 @@ export interface ServerHooks<C = unknown> {
   /** Runs once the server is built, before it serves a request. */
   onReady: (kit: HTTPSetupContext<C>) => void | Promise<void>
   /**
-   * Runs once every server of the application listens, so `server.address` is set, one hook after another. It runs in
-   * the background: `run()` does not wait for it, requests may be served meanwhile, and a failure is logged. `close()`
-   * does not wait for one still running: a hook that opens something awaits it in `onClose`.
-   *
-   * It does not run on a server that never listens: after `bootstrap()` alone, under no adapter, or when a host does the
-   * listening.
+   * Runs in the background once every server of the application listens, so `server.address` is set. A failure is
+   * logged, and a server that never listens does not run it.
    */
   onListen: (kit: HTTPSetupContext<C>) => void | Promise<void>
   /**
-   * Runs once when the server begins to close, one hook after another, while the requests in flight still run. Until
-   * the last one ends, a new request is answered as `return503OnClosing` says. That is where a plugin ends the
-   * answers it holds open, such as a stream or a long poll, so the close does not wait for them until the shutdown
-   * budget cuts them. `onClose` runs once every `onBeforeClose` has ended and every request in flight has been
-   * answered.
-   *
-   * A failure is logged, the next hook still runs, and `close()` reports it as it does a failing `onClose`.
+   * Runs once the server begins to close, while the requests in flight still run. End the answers the plugin holds open
+   * here, such as a stream, so that the close does not wait for them.
    */
   onBeforeClose: (kit: HTTPSetupContext<C>) => void | Promise<void>
-  /**
-   * Runs once every `onBeforeClose` has ended, the server has stopped serving and every request in flight has been
-   * answered.
-   */
+  /** Runs once the server has stopped serving and every request in flight has been answered. */
   onClose: (kit: HTTPSetupContext<C>) => void | Promise<void>
 }
 
@@ -229,11 +128,11 @@ export type HookName = RequestHookName | keyof ServerHooks
 /** The function a hook at `K` takes. */
 export type HookFn<K extends HookName, C = unknown> = (RequestHooks<Record<never, never>, C> & ServerHooks<C>)[K]
 
-/** One method per request hook point: each adds `fn` at the point it is named after, after the hooks already there. */
+/** One method per request hook point: each adds `fn` at the point it is named after. */
 export interface RequestHookMethods<V = Record<never, never>, C = Record<never, never>, H = V> {
   /**
-   * Adds a hook that runs once the request is routed. A hook added to a server runs for a request no route matched too,
-   * with `ctx.route` undefined. It may return a function the rest of the request runs in: see {@link OnRequestHook}.
+   * Adds a hook that runs once the request is routed, ahead of every guard: see {@link OnRequestHook}. On a server, it
+   * also runs for a request no route matched, with `ctx.route` undefined.
    */
   onRequest(fn: OnRequestHook<H, C>): this
   /**
@@ -255,14 +154,11 @@ export interface RequestHookMethods<V = Record<never, never>, C = Record<never, 
   /** Adds a hook that observes a failure, and cannot handle it: see {@link OnErrorHook}. */
   onError(fn: OnErrorHook<H, C>): this
   /**
-   * Adds a hook that runs when a request ends before its answer has left whole, in place of `onResponse`. It runs at
-   * once, while the handler or an `onRequest` hook may still run: release what a request holds in `onRequestEnd`.
+   * Adds a hook that runs when a request ends before its answer has left whole, in place of `onResponse`. The handler
+   * may still be running: release what a request holds in `onRequestEnd`.
    */
   onRequestAborted(fn: RequestHook<H, C>): this
-  /**
-   * Adds a hook that runs last for every request, after `onResponse` or `onRequestAborted`. A handler that timed out,
-   * answered early or was cut may still be running.
-   */
+  /** Adds a hook that runs last, for a request answered or aborted. The handler may still be running. */
   onRequestEnd(fn: RequestHook<H, C>): this
 }
 
@@ -453,7 +349,7 @@ export function assertHookName<K extends string>(name: string, names: readonly K
   )
 }
 
-/** One entry of a request hook point: answers with nothing, or a thenable the runner waits on. Fails by throwing. */
+/** One entry of a request hook point, which answers with nothing or a thenable, and fails by throwing. */
 export type HookEntry<X> = (ctx: X) => void | PromiseLike<void>
 
 /** One entry of `onRequest`: as a {@link HookEntry}, or answers with what the rest of the request runs in. */
@@ -477,17 +373,11 @@ export type ErrorEntry<X> = (ctx: X, err: Error) => void | PromiseLike<void>
 /** What a runner stops at: a request already answered, or whose first pass is over. */
 export interface Answerable {
   readonly sent: boolean
-  /**
-   * Whether its first pass is over: its timeout fired, a forced close cut it, its answer was taken back, or what an
-   * `onRequest` hook wrapped it in failed.
-   */
+  /** Whether its first pass is over, as when its timeout fired or a forced close cut it. */
   readonly expired?: boolean
 }
 
-/**
- * Runs `entries` in order, staying synchronous until an entry returns a thenable, and running none once the request
- * is answered, or its first pass is over. A throw or a rejection is left to the caller.
- */
+/** Runs `entries` in order until the request is answered or its first pass is over, waiting for each thenable. */
 export function runHooks<X extends Answerable>(entries: readonly HookEntry<X>[], ctx: X): void | Promise<void> {
   return runFrom(entries, ctx, 0)
 }
@@ -531,12 +421,9 @@ export function runRequestHooks<X extends Answerable>(
 }
 
 /**
- * Hands `payload` through `entries` in order, sync-first: an entry returning `undefined` keeps it. A throw or a
- * rejection is left to the caller, which holds `payload` alone: a stream an earlier entry returned in its place, often
- * piped from it, is cancelled first, so its source is released.
+ * Hands `payload` through `entries` in order, and cancels the stream an entry returned when a later one fails.
  *
- * `after` is called once each entry has settled, before the next one runs, with whether it replaced the payload; not for
- * an entry that failed.
+ * @param after - Called once each entry has settled without failing, with whether it replaced the payload.
  */
 export function runSendHooks<X>(
   entries: readonly SendEntry<X>[],
@@ -597,8 +484,7 @@ function abandon(current: SendPayload, origin: SendPayload, reason: unknown): vo
 }
 
 /**
- * Runs `entries` in order, sync-first, whether or not the request is answered. A throw or rejection goes to `failed`,
- * and the next entry still runs: one observer that fails does not silence the others.
+ * Runs every `onError` entry in order, whether or not the request is answered, and hands what one throws to `failed`.
  */
 export function runErrorHooks<X>(
   entries: readonly ErrorEntry<X>[],
@@ -609,10 +495,7 @@ export function runErrorHooks<X>(
   return runEach(entries as readonly ((ctx: X, arg: unknown) => void | PromiseLike<void>)[], ctx, err, failed)
 }
 
-/**
- * Runs every entry in order, sync-first, whether or not the request is answered. A throw or rejection goes to
- * `failed`, and the next entry still runs.
- */
+/** Runs every entry in order, whether or not the request is answered, and hands what one throws to `failed`. */
 export function runAll<X>(
   entries: readonly HookEntry<X>[],
   ctx: X,
@@ -690,10 +573,8 @@ export function callbackEntry<X>(hook: (ctx: X, done: (err?: Error) => void) => 
   }
 }
 
-/**
- * Hands `value` to `next` now, or once it settles: the sync-first step every runner chains with. Named so that this
- * module is not itself a thenable, which a `then` export would make it to `await import(...)`.
- */
+/** Hands `value` to `next` now, or once it settles. */
+// Not named `then`: that export would make the module a thenable, which `await import(...)` would call.
 export function andThen<T, U>(value: T | PromiseLike<T>, next: (value: T) => U | PromiseLike<U>): U | PromiseLike<U> {
   return isThenable(value) ? Promise.resolve(value).then(next) : next(value)
 }
@@ -703,10 +584,7 @@ export function isThenable<T>(value: T | PromiseLike<T>): value is PromiseLike<T
   return typeof (value as PromiseLike<T> | null | undefined)?.then === 'function'
 }
 
-/**
- * What was thrown, as an `Error`: an `Error` comes back as it is, anything else is wrapped in one. Never throws: a value
- * with no string form is named by its type.
- */
+/** What was thrown, as an `Error`: an `Error` comes back as it is, and anything else is wrapped in one. */
 export function asError(value: unknown): Error {
   try {
     if (value instanceof Error) {

@@ -2,13 +2,8 @@ import type { CookieSecret } from '../../../../cookie/signer.js'
 import { sealJWT, sealingKey, unsealJWT } from '../sealed_jwt.js'
 
 /**
- * What a cookie of the OAuth-family strategies is for, carried as the token's `typ` and folded into its key: the
- * state of a sign-in under way, the only cookie a strategy writes.
- *
- * The purpose keeps a state token apart from every other sealed token, even one sealed under the same secret: the
- * wrong purpose fails at the key before the claim check runs. The strategy name keeps two handlers sharing one
- * `sessionSecret` from reading each other's state. The builder refuses two schemes under one name, which is what keeps
- * this namespace unique across protocols without the protocol appearing in it.
+ * What a sealed cookie of the OAuth-family strategies is for, carried as the token's `typ` and folded into its key, so
+ * that no token of another purpose opens in its place.
  */
 export type OIDCTokenPurpose = 'oidc-state+jwt'
 

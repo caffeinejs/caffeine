@@ -32,11 +32,7 @@ function entrySize(entry: HTTPCacheEntry): number {
 export interface MemoryHTTPCacheStoreOptions {
   /** Maximum number of entries kept. Defaults to 500. */
   max?: number
-  /**
-   * Optional cap on the total size of stored entries, such as `64 * MiB`. When set, the store evicts
-   * least-recently-used entries once the summed size of stored payloads (plus their headers) exceeds this budget.
-   * The constructor throws a `TypeError` for one that is not a whole number of bytes above zero.
-   */
+  /** A cap on the summed size of the stored payloads and headers, such as `64 * MiB`. Unset, only `max` applies. */
   maxSize?: ByteSize
 }
 
@@ -47,20 +43,14 @@ export interface MemoryHTTPCacheRecord {
 }
 
 /**
- * An {@link HTTPCacheStore} in this process, on an `lru-cache`.
- *
- * A tag is a generation counter: an entry records the one each of its tags had when its versions were read, and
- * reads as absent once any of them has moved on. `evictByTag` moves the counter and touches no entry; the entry
- * goes when it is next read, overwritten, or expired. One small counter stays for each tag ever evicted.
+ * Keeps the HTTP cache in this process, so an eviction does not reach other replicas. A small counter stays for each
+ * tag ever evicted: name tags from a bounded set.
  */
 export class MemoryHTTPCacheStore implements HTTPCacheStore {
   readonly #cache: LRUCache<string, MemoryHTTPCacheRecord>
   readonly #generations = new Map<string, number>()
 
-  /**
-   * Takes either {@link MemoryHTTPCacheStoreOptions}, or a pre-built `LRUCache` to use as-is — for eviction
-   * settings the options do not expose (`ttlAutopurge`, a custom `dispose`, and the rest of `lru-cache`'s own).
-   */
+  /** Takes the options, or a pre-built `LRUCache` for the settings they do not cover. */
   constructor(options?: MemoryHTTPCacheStoreOptions | LRUCache<string, MemoryHTTPCacheRecord>) {
     if (options instanceof LRUCache) {
       this.#cache = options

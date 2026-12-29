@@ -70,7 +70,7 @@ export class BullMQRuntime {
     return [...this.#producers]
   }
 
-  /** A new queue each time. The container keeps it, and closes it. */
+  /** A new queue each time, which the container keeps and closes. */
   createQueue(ref: QueueRef): Queue {
     const queue = new this.#settings.classes.Queue(ref.name, this.#plan.queueOptions(ref)) as Queue
     queue.on('error', err => this.#log.error({ err, queue: ref.name }, 'A BullMQ queue reported an error'))
@@ -79,7 +79,7 @@ export class BullMQRuntime {
     return queue
   }
 
-  /** A new queue events object each time, running at once. The container keeps it, and closes it. */
+  /** A new queue events object each time, already running, which the container keeps and closes. */
   createQueueEvents(ref: QueueRef): QueueEvents {
     const events = new this.#settings.classes.QueueEvents(ref.name, this.#plan.eventsOptions(ref)) as QueueEvents
     events.on('error', err => this.#log.error({ err, queue: ref.name }, 'BullMQ queue events reported an error'))
@@ -88,7 +88,7 @@ export class BullMQRuntime {
     return events
   }
 
-  /** A new queue events producer each time. The container keeps it, and closes it. */
+  /** A new queue events producer each time, which the container keeps and closes. */
   createQueueEventsProducer(ref: QueueRef): QueueEventsProducer {
     const producer = new this.#settings.classes.QueueEventsProducer(
       ref.name,
@@ -102,10 +102,7 @@ export class BullMQRuntime {
     return producer
   }
 
-  /**
-   * A new flow producer each time, which gives each node of a queue of this instance the queue's job options. The
-   * container keeps it, and closes it.
-   */
+  /** A new flow producer each time, which gives each node of a queue of this instance the queue's job options. */
   createFlowProducer(): FlowProducer {
     const defaults = new Map(
       [...this.#plan.queues.keys()]
@@ -125,7 +122,7 @@ export class BullMQRuntime {
     return this.#host(ref).worker
   }
 
-  /** Starts taking in work. It does not wait for the connection: BullMQ keeps trying until the server answers. */
+  /** Starts taking in work, without waiting for the connection. */
   async start(): Promise<void> {
     const queues = [...this.#plan.queues.values()]
 
@@ -146,15 +143,10 @@ export class BullMQRuntime {
     }
   }
 
-  /**
-   * Stops every worker, then every event listener, so the listeners still report what the workers finish. The container
-   * closes the queues after it.
-   *
-   * `timeLeft` is what the application has left to close, `Infinity` when it has no limit: workers abort their jobs in
-   * time to put them back, and no listener waits past it.
-   */
+  /** Stops every worker and every event listener, where `timeLeft` is what the application has left to close. */
   async stop(timeLeft: Duration = Infinity): Promise<void> {
     const deadline = performance.now() + timeLeft
+    // The workers first, so the listeners still report what they finish.
     await Promise.all([...this.#hosts.values()].map(host => host.stop(timeLeft)))
     await Promise.all(
       this.#listeners.map(

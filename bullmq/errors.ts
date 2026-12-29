@@ -12,7 +12,7 @@ export class ErrBullMQ extends Error {
   }
 }
 
-/** Thrown at start-up when an instance, a queue or a processor is set up in a way that cannot work. */
+/** Thrown when an instance, a queue or a processor is set up in a way that cannot work. */
 export class ErrBullMQConfiguration extends ErrBullMQ {
   constructor(message: string, options?: ErrorOptions) {
     super(message, 'ERR_BULLMQ_CONFIGURATION', options)
@@ -20,10 +20,7 @@ export class ErrBullMQConfiguration extends ErrBullMQ {
   }
 }
 
-/**
- * Fails a job whose name its queue's contract does not declare, such as one added by a newer deployment. The job uses
- * its attempts like any failed one.
- */
+/** Fails a job whose name its queue's contract does not declare, such as one added by a newer deployment. */
 export class ErrBullMQUnknownJob extends ErrBullMQ {
   constructor(queue: string, job: string) {
     super(
@@ -40,12 +37,12 @@ export class ErrBullMQUnknownJob extends ErrBullMQ {
   }
 }
 
-/** Fails a job whose data its schema refuses, before the handler runs. The job uses its attempts like any failed one. */
+/** Fails a job whose data its schema refuses. */
 export class ErrBullMQInvalidJobData extends ErrBullMQ {
   constructor(
     queue: string,
     job: string,
-    /** What the schema refused. A message comes from the schema's library. */
+    /** What the schema refused. */
     readonly issues: readonly SchemaIssue[],
   ) {
     const [first] = issues

@@ -28,12 +28,8 @@ interface SentCommand {
 }
 
 /**
- * The two commands `RedisHTTPCacheStore` sends, over one map, shaped like a single-server client (a view with
- * `withAbortSignal`) or like a cluster client (without it). Records every command with the signal it was bound
- * to and the batch it was issued in. `hold()` makes the server stop answering, as a paused one would; a held
- * command settles only through its signal. Like a node-redis client, it answers bulk replies as Buffers only to
- * a view made with the Buffer type mapping, and as text otherwise. Faithful to a server for these commands and
- * nothing else.
+ * A fake server for the two commands `RedisHTTPCacheStore` sends, shaped like a single-server client or a cluster
+ * client, that records each command with its signal and its batch.
  */
 function fakeHTTPServer(shape: 'client' | 'cluster' = 'client', replyAs: (value: Buffer) => unknown = value => value) {
   const strings = new Map<string, { value: Buffer; expiresAt: number | undefined }>()

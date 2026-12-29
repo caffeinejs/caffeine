@@ -126,6 +126,16 @@ class RejoinPair {
   onPlain(): void {}
 }
 
+@KafkaHandler()
+@Profile('cs-protocol')
+class ProtocolPair {
+  @KafkaListener({ topics: 'cs-protocol-own', groupID: 'cs-protocol-own', consumer: { groupProtocol: 'consumer' } })
+  onOwn(): void {}
+
+  @KafkaListener({ topics: 'cs-protocol-plain', groupID: 'cs-protocol-plain' })
+  onPlain(): void {}
+}
+
 // The second group is the one the engine reads the first listener's retry topic in.
 @KafkaHandler()
 @Profile('cs-static-retry')
@@ -354,6 +364,25 @@ describe("a listener's consumer settings", () => {
 
     expect(broker.closed).toEqual(['cs-rejoin-plain'])
 
+    await app.close()
+  })
+
+  it('reopens only the listener that sets the consumer protocol, whose lost membership no library rejoins', async () => {
+    const { broker, app } = await boot('cs-protocol', k => k.consumer({ groupLostRejoinDelay: 5 * Second }))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    broker.loseGroup('cs-protocol-own', new Error('removed'))
+    broker.loseGroup('cs-protocol-plain', new Error('group lost'))
+    await new Promise(resolve => setImmediate(resolve))
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    await broker.consumesOf('cs-protocol-own', 2)
+
+    expect(broker.closed).toEqual(['cs-protocol-own'])
+    const protocolsOf = (groupID: string) => settingsOf(broker, groupID).map(settings => settings.groupProtocol)
+    expect(protocolsOf('cs-protocol-own')).toEqual(['consumer', 'consumer'])
+    expect(protocolsOf('cs-protocol-plain')).toEqual([undefined])
+
+    vi.useRealTimers()
     await app.close()
   })
 })

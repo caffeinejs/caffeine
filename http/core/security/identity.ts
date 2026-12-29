@@ -3,10 +3,8 @@ import { token } from '@caffeinejs/di'
 import type { IContext } from '../../context.js'
 
 /**
- * One set of claims about a caller, as one scheme established them.
- *
- * Immutable: {@link withClaims} and {@link withoutClaims} answer with another identity. A store may therefore hand
- * the same identity to every request that presents the same credential.
+ * One set of claims about a caller, as one scheme established them. It never changes: {@link withClaims} and
+ * {@link withoutClaims} return another identity.
  */
 export class Identity {
   readonly #authenticationType: string
@@ -72,11 +70,8 @@ export class Identity {
 }
 
 /**
- * One statement about a caller: its `type`, its `value`, and the `issuer` that made it.
- *
- * A list handed over as the value is copied, and the copy is read-only: the roles a claim carries cannot be added
- * to once it sits on an {@link Identity}, not even through the array it was made from. Any other value is kept as
- * it is.
+ * One statement about a caller: its `type`, its `value`, and the `issuer` that made it. A list handed over as the value
+ * is copied and made read-only.
  */
 export class Claim {
   readonly type: string
@@ -128,10 +123,8 @@ export class Principal {
   }
 
   /**
-   * Whether any identity holds a claim of `type` — and, given a `value`, one whose value is it.
-   *
-   * A claim whose value is a list holds each of its members: a token carries `groups: ['eng', 'on-call']` as one
-   * claim, and `hasClaim('groups', 'on-call')` is true of it.
+   * Whether any identity holds a claim of `type`, with `value` when one is given. A claim whose value is a list holds
+   * each of its members.
    */
   hasClaim(type: string, value?: unknown): boolean {
     return this.#identities.some(i => i.claims.some(c => c.type === type && (value === undefined || holds(c, value))))
@@ -160,15 +153,8 @@ function holds(claim: Claim, value: unknown): boolean {
 }
 
 /**
- * Folds a newly authenticated principal into whatever a route has accumulated so far.
- *
- * A route naming several schemes authenticates against every one of them, and each that succeeds
- * contributes its identities to a single principal — so a policy can require a claim asserted by one
- * scheme and a role asserted by another. Taking only the first success instead would make the outcome
- * depend on declaration order and put the two identities permanently out of reach of each other.
- *
- * The first principal is the one that survives as the container, and identities are appended in the order
- * their schemes were named, so `findFirst` resolves ties towards the earlier scheme.
+ * Joins the identities of two principals, so that a policy can require a claim one scheme asserts and a role another
+ * does.
  */
 export function mergePrincipals(into: Principal | undefined, from: Principal): Principal {
   if (into === undefined) {
@@ -180,7 +166,7 @@ export function mergePrincipals(into: Principal | undefined, from: Principal): P
 
 const ANONYMOUS = new Principal(false, [])
 
-/** The unauthenticated principal: no identity, no claim. One instance stands for every such caller. */
+/** The unauthenticated principal, with no identity and no claim. */
 export function anonymousUser(): Principal {
   return ANONYMOUS
 }

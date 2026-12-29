@@ -3,10 +3,7 @@ import type { Duration } from '@caffeinejs/std/duration'
 import { $t } from '../../schema/t.js'
 import type { InferConfig, SchemaSatisfies } from '../types.js'
 
-/**
- * A feature's configuration schema asserts that what it decodes can be handed to the feature's `config(...)`.
- * Nothing at run time compares the two, so this file is what holds it: `npm run test:typecheck` is the test.
- */
+/** The options of a feature, whose configuration schema must decode to what its `config(...)` takes. */
 
 interface ThingOptions {
   size: number

@@ -42,42 +42,15 @@ interface TracedFactory {
 }
 
 /**
- * Runs the method in a span that is a child of the span active when it is called, named `name` or
- * `ClassName.methodName`, or the method's name alone when the class has none that can be read. What the method throws,
- * or rejects with, is recorded on the span as an exception with status `ERROR`, and reaches the caller unchanged.
+ * Runs the method in a span of its own, a child of the active one, which records what the method throws or rejects
+ * with. It reaches methods of classes the container builds, with the `O11y` feature installed.
  *
- * What the method returns reaches the caller as follows:
- * - a value ends the span;
- * - a `Promise` ends it when it settles;
- * - a `Promise` subclass, or a promise of another realm such as a `node:vm` context, is returned as it is, its own
- *   methods included, and ends the span when it settles. Observing it calls its `then`, which starts a subclass that is
- *   lazy, and counts as handling its rejection;
- * - any other thenable is returned untouched and never subscribed to, so lazy work does not start: its span covers the
- *   call alone.
- *
- * The span carries `code.function.name`, as `ClassName.methodName`, or the method's name alone when the class has none
- * that can be read, and on a failure `error.type`, the error's name. Both are its own: an attribute of either name in
- * the options is dropped.
- *
- * `attributes` is called before the method runs, with the arguments of the call, and for a span that is then not
- * sampled too. When it throws, the span starts without what it would have added.
- *
- * A decorator kept in a constant goes on any number of methods, each with its own `code.function.name`. A callback
- * names its parameters there, and the decorator goes on methods whose arguments it can take.
- *
- * An override without `@Traced` is traced with the options of the method it overrides. It needs a `@Traced` of its own
- * when it accepts arguments the inherited `attributes` callback cannot take.
- *
- * A failure to record the span goes to the OpenTelemetry diagnostics logger and never reaches the caller.
- *
- * It reaches methods of classes the container builds, with the `O11y` feature installed.
- *
- * @throws ErrInvalidDecorator when the class is defined, on a static or a private method, on an empty name, and on a
- * method that already carries `@Traced`.
+ * @throws ErrInvalidDecorator when the class is defined, on a static or a private method, an empty `name` or a second
+ *   `@Traced`.
  *
  * @example
  * ```ts
- * @Traced({ name: 'orders.place', kind: SpanKind.CLIENT, attributes: order => ({ 'shop.order.channel': order.channel }) })
+ * @Traced({ name: 'orders.place', attributes: order => ({ 'shop.order.channel': order.channel }) })
  * async place(order: Order): Promise<void> {}
  * ```
  */

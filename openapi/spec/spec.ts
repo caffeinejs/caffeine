@@ -1,23 +1,14 @@
 /**
- * The OpenAPI document model, covering 3.1.1 and the 3.2.0 additions this package can source.
- *
- * Hand-written rather than taken from a dependency: the shape is a stable published specification, the subset
- * that matters here is small, and owning it keeps the generator's output typed end to end without pinning the
- * package to someone else's release cadence.
+ * The OpenAPI document model: 3.1.1, and the 3.2.0 additions this package uses.
  *
  * @see https://spec.openapis.org/oas/v3.1.1
  * @see https://spec.openapis.org/oas/v3.2.0
  */
 
-/** A JSON Schema object. Under OAS 3.1+ this is JSON Schema 2020-12, which is what `$t` already emits. */
+/** A JSON Schema 2020-12 object. */
 export type SchemaObject = Record<string, unknown>
 
-/**
- * A reference to a component, in place of the object itself.
- *
- * Every `components` section may be referenced this way, which is what makes a shared `ErrorResponse` or a
- * reusable `page` parameter worth declaring once.
- */
+/** A reference to a component, in place of the object itself. */
 export interface ReferenceObject {
   $ref: string
   summary?: string
@@ -115,10 +106,7 @@ export interface PathItemObject extends Extensions {
   head?: OperationObject
   patch?: OperationObject
   trace?: OperationObject
-  /**
-   * 3.2.0 only: operations keyed by any other HTTP method, uppercase — `QUERY`, `LOCK`. A 3.1 PathItem has no
-   * place for these at all, which is why a `@Query` route is dropped from a 3.1 document.
-   */
+  /** 3.2.0 only: operations keyed by any other HTTP method, uppercase, such as `QUERY`. */
   additionalOperations?: Record<string, OperationObject>
 }
 
@@ -221,10 +209,7 @@ export interface ComponentsObject extends Extensions {
   pathItems?: Record<string, PathItemObject>
 }
 
-/**
- * A scheme name mapped to the scopes it requires. An empty object requires nothing of the caller and is how a
- * route opts out of the document-level requirement entirely.
- */
+/** A scheme name mapped to the scopes it requires. An empty object requires nothing of the caller. */
 export type SecurityRequirementObject = Record<string, string[]>
 
 export type SecuritySchemeObject =

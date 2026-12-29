@@ -66,10 +66,7 @@ describe('mergeLayers', () => {
   })
 })
 
-/**
- * Arrays are replaced, never complemented. A later layer that names a list owns it whole, so a list can be
- * shortened or cleared from the environment, and the old tail never survives.
- */
+/** Arrays are replaced, never complemented: a later layer that names a list owns it whole. */
 describe('array merging across layers', () => {
   it('replaces the whole list from the latest layer that mentions it', () => {
     expect(merged({ tags: ['a', 'b', 'c'] }, { tags: ['x', 'y'] }).tags).toEqual(['x', 'y'])

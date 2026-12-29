@@ -8,13 +8,8 @@ export const kRecordServer: unique symbol = Symbol('@caffeinejs/http:registry.re
 export const kCompleteRegistry: unique symbol = Symbol('@caffeinejs/http:registry.complete')
 
 /**
- * Every route of every server the application runs: the application's own and each listener's, the routes plugins
- * mounted included. It is read-only: a route is added by mounting it.
- *
- * Readable once the application has bootstrapped. An entry is not plain data: it holds the route's schemas and guards.
- * Pick the fields to show before serializing one.
- *
- * Resolve it from the container: `container.get(RouteRegistry)`.
+ * Every route of every server the application runs, readable once it has bootstrapped: `container.get(RouteRegistry)`.
+ * An entry holds the route's schemas and guards, so pick the fields to show before serializing one.
  */
 export class RouteRegistry {
   readonly #servers: ServerRoutes[] = []
@@ -42,7 +37,6 @@ export class RouteRegistry {
   }
 }
 
-/** One server's routes. */
 export interface ServerRoutes {
   /** The listener's name; `undefined` for the application's own server. */
   readonly server: string | undefined

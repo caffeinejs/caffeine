@@ -11,13 +11,8 @@ import {
 } from '../../../index.js'
 import { adapter } from '../../../platform/adapter.testkit.js'
 
-/**
- * The whole-table scheme check: a route naming a scheme the feature never registered is a start-up failure,
- * with or without a gate — it used to fire only from the gate's own `onRoute` hook.
- *
- * Its own file: the `@Authorize({ schemes })` controller registers into the process-global registry, and every
- * application built after it in the same module would have to know the ghost scheme.
- */
+// Kept in its own file: a controller registers globally.
+/** A route naming a scheme that is not registered fails start-up, with or without a gate. */
 
 class AlwaysAnonymous extends BaseAuthenticationHandler<object> {
   constructor() {

@@ -5,12 +5,8 @@ import type { EventRef } from '../contract.js'
 import type { OnMethod } from './on_method.js'
 
 /**
- * Marks the method of a `@QueueEventsHandler` that listens to one of BullMQ's `QueueEvents`. What it throws is logged.
- *
- * `failed` fires once, when the job has no attempt left. `@OnWorkerEvent('failed')` sees every attempt.
- *
- * It also takes a contract's event, whose method receives the event's fields and its id. An event of another contract
- * fails start-up.
+ * Marks the method of a `@QueueEventsHandler` that listens to one of BullMQ's queue events, or to a custom event of the
+ * queue's contract. What it throws is logged.
  *
  * @example
  * ```ts

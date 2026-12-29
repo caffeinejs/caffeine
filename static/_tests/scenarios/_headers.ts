@@ -73,12 +73,7 @@ export const CURL: Record<string, string> = {
   'user-agent': 'curl/8.7.1',
 }
 
-/**
- * An application that routes only what is mounted on it.
- *
- * The container has decorators off, so a `@Controller` declared anywhere in the module graph is not routed and each
- * scenario's routers are its whole surface.
- */
+/** An application that routes only what is mounted on it, never a `@Controller` declared elsewhere. */
 export function isolated() {
   return createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
 }
@@ -100,10 +95,7 @@ export function principal(subject: string, roles: readonly string[] = [], scheme
   return new Principal(true, [new Identity(scheme, true, claims)])
 }
 
-/**
- * A strategy that trusts `x-user` and `x-roles` request headers, for scenarios about authorization rather than
- * about where an identity comes from. No header, no identity.
- */
+/** A strategy that trusts the `x-user` and `x-roles` request headers. */
 export class HeaderAuthenticationHandler extends BaseAuthenticationHandler<{}> {
   constructor() {
     super({})
@@ -147,12 +139,12 @@ export function notFound(ctx: IContext): never {
   throw new ErrHTTPNotFound(`Route ${ctx.req.method}:${ctx.req.url} not found`)
 }
 
-/** Sends `root`'s shell document. For a path the application declared, which answers any client. */
+/** Sends `root`'s shell document to any client. */
 export function shellOf(root: string) {
   return (ctx: IContext) => sendFile(ctx, 'index.html', root)
 }
 
-/** Sends `root`'s shell document to a document request, and refuses anything else. For a wildcard. */
+/** Sends `root`'s shell document to a document request, and refuses anything else. */
 export function clientRouteOf(root: string) {
   const shell = shellOf(root)
 

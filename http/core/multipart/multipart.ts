@@ -21,18 +21,17 @@ export interface MultipartConfig {
   maxFileSize?: ByteSize
   /** The largest field value. `multipart()`'s default is `1 * MiB`. */
   maxFieldSize?: ByteSize
-  /** The most files in one body. `multipart()`'s default is 100. `0` refuses every file. */
+  /** The most files in one body, 100 by default. `0` refuses every file. */
   maxFiles?: number
-  /** The most fields in one body. `multipart()`'s default is 1000. `0` refuses every field. */
+  /** The most fields in one body, 1000 by default. `0` refuses every field. */
   maxFields?: number
 }
 
 declare module '../routing/options.js' {
   interface RouteOptions {
     /**
-     * Read by `multipart()`: this route's settings over the plugin's, member by member, a member left `undefined`
-     * keeping the plugin's. Start-up fails where a route that carries a body sets it, and a `multipart()` over the
-     * route does not cover it. A route outside every `multipart()` is not read.
+     * This route's settings over `multipart()`'s, member by member. Start-up fails on a route that carries a body and
+     * that the `multipart()` over it does not cover.
      */
     multipart?: MultipartConfig
   }
@@ -45,10 +44,8 @@ const SETTINGS: ReadonlySet<string> = new Set(['maxFileSize', 'maxFieldSize', 'm
 const MULTIPART = 'multipart/form-data'
 
 /**
- * Authors one `multipart()`'s settings. The callback runs while the plugin registers, handed the same
- * `HTTPSetupContext` the plugin gets, so a setting can come from the configuration.
- *
- * What a fluent method sets replaces the same member of what {@link MultipartBuilder.config} handed over.
+ * Builds the settings of one {@link multipart}. A member a fluent method sets replaces the one
+ * {@link MultipartBuilder.config} gave.
  */
 export class MultipartBuilder {
   #config: MultipartConfig | undefined
@@ -90,28 +87,11 @@ export class MultipartBuilder {
 }
 
 /**
- * `multipart/form-data` request bodies: `.use(multipart())`, imported from `@caffeinejs/http/multipart`.
+ * Lets handlers read `multipart/form-data` bodies with {@link multipartBody} or `$multipart`: `.use(multipart())`. Such
+ * a body is not validated against the route's body schema, and the route's `bodyLimit` caps the whole of it.
  *
- * It covers the routes of its scope that carry a body, do not read it with `@Body(...)` or `.body(...)`, and
- * declare no body schema or one that holds `$t.File()` or `$t.Files()`: only those mark a body schema as an upload, and
- * a Standard Schema body never does. On a covered route a `multipart/form-data` body is left unread for
- * {@link multipartBody} and `$multipart`: `ctx.req.body()` stays `undefined`, and the body schema is not validated
- * against it. On a route that reads a parsed body, outside its scope or with a body schema that describes a parsed
- * body, such a body goes to the route's body parsers, and answers 415 when none takes it.
- *
- * The route's `bodyLimit`, else the server's, holds the whole body: raise it on an upload route. A bad boundary is a
- * 400 and a declared `Content-Length` over the limit a 413, both before the handler runs. They come after the route's
- * params, query and headers are validated, and after the `onBeforeHandler` hooks the application, its routers and the
- * route declare. A route's `multipart` option, set with `.config({ multipart: ... })` or `@Multipart(...)`, is laid
- * over these settings member by member. Over a route two `multipart()` cover, the innermost one's settings hold, the
- * route's over them.
- *
- * @throws ErrConfiguration at start-up for a setting that is not one, a size that is not a whole number of bytes above
- *   0, and a count that is not a whole number of 0 or more, on the builder or in a route's `multipart` option. Also for
- *   a route's `multipart` option that is not an object, and for one set on a route in its scope that carries a body
- *   and that it does not cover. Also for the handler of a route it covers that takes `$multipart.stream()` or
- *   `$multipart.streams()` beside `$multipart.file()`, `files()` or `formData()`, or that takes two
- *   `$multipart.stream()` picks.
+ * @throws ErrConfiguration at start-up for a setting that is not valid, a route setting it cannot apply, or
+ *   `$multipart` picks that cannot be combined.
  */
 export function multipart<C = unknown>(configure?: HTTPPluginConfigurer<MultipartBuilder, C>): HTTPPlugin<C> {
   return context => {
@@ -165,14 +145,12 @@ export function multipart<C = unknown>(configure?: HTTPPluginConfigurer<Multipar
 
 /**
  * The request's multipart body, on a route {@link multipart} covers. Call it from the handler or an `onBeforeHandler`
- * hook: called from an `onRequest` hook, it can read the body before `decompression()` decodes it. Any route's context
- * is taken, whatever its schema makes of its params, query and headers.
+ * hook: from an `onRequest` hook, it can read the body before `decompression()` decodes it.
  *
  * @throws ErrMultipartNotEnabled on a route `multipart()` does not cover.
  * @throws ErrHTTPUnsupportedMediaType for a request whose body is not `multipart/form-data`.
- * @throws ErrMultipartMalformed for a bad boundary, and ErrHTTPContentTooLarge for a declared `Content-Length` over the
- *   limit, on the call that builds the body: by default `multipart()`'s `onBeforeHandler` hook, before the handler
- *   runs.
+ * @throws ErrMultipartMalformed for a bad boundary.
+ * @throws ErrHTTPContentTooLarge for a declared `Content-Length` over the limit.
  */
 export function multipartBody(ctx: IContext<object, object, object, object, object, unknown>): MultipartBody {
   const limits = ctx.options[kMultipart]

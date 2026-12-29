@@ -16,40 +16,30 @@ import { checkRouteResponse } from '../routing/spec.js'
 import type { CompiledSerializer, SchemaCompiler } from '../validation/validation.js'
 import type { Context } from './context.js'
 
-/** The server's `ResponderKit`, on `Context`: what `answer()` hands a `Responder`. */
+/** On `Context`: the server's `ResponderKit`. */
 export const kResponderKit = Symbol('caffeine.http.responder.kit')
 
-/**
- * On `Context`: answers with what `answer()` resolved, which is neither a thenable nor a `Responder`, as `ctx.body`
- * does without testing that again.
- */
+/** On `Context`: answers with a value that is neither a thenable nor a `Responder`. */
 export const kAnswer = Symbol('caffeine.http.answer')
 
-/**
- * On `Context`: why the client left, `undefined` while it has not. Readers share one active watch of the platform; asking
- * once the request is over may open one again. Only the client leaving counts, never a timeout or a server close.
- */
+/** On `Context`: why the client left, never a timeout or a server close; `undefined` while it has not. */
 export const kClientLeft = Symbol('caffeine.http.client.left')
 
 /**
- * On `Context`: calls a listener once when the client leaves or a server close cuts the request, at once if either
- * happened. A listener still waiting keeps the client watched after the request is over. Returns what removes it.
+ * On `Context`: calls a listener once when the client leaves or a server close cuts the request, and returns what
+ * removes it.
  */
 export const kOnClientLeave = Symbol('caffeine.http.client.on-leave')
 
-/** On `Context`, once it is answered with a chunked body: that body, asked what a stream it reads has failed with. */
+/** On `Context`: the chunked body it was answered with, if any. */
 export const kChunkBody = Symbol('caffeine.http.answer.chunk-body')
 
 /**
- * On `Context`: a server close cut the request before it was answered: what waits for its client to leave is called
- * now, and what is added later at once.
+ * On `Context`: tells what waits for the client to leave that a server close cut the request before it was answered.
  */
 export const kAbandon = Symbol('caffeine.http.client.abandon')
 
-/**
- * On `Context`: the request is over, so its client no longer aborts `ctx.signal`; the listeners still waiting keep
- * theirs.
- */
+/** On `Context`: stops the client leaving from aborting `ctx.signal`, once the request is over. */
 export const kUnlinkClient = Symbol('caffeine.http.client.unlink')
 
 // RFC 9110 §7.6.1: fields that describe one connection, never forwarded. A Node server writes its own, and HTTP/2
@@ -86,13 +76,13 @@ export const REPRESENTATION_HEADERS: readonly string[] = [
   'content-md5',
 ]
 
-/** What answer shaping writes to: the engine's Context. `header` replaces a value, except `set-cookie`, which gains one. */
+/** What answer shaping writes to: `header` replaces a value, except `set-cookie`, which gains one. */
 export interface AnswerTarget extends VaryReply {
   status(code: number): unknown
   hasHeader(name: string): boolean
 }
 
-/** A `Response` whose body was read cannot be sent: there is nothing left to send. */
+/** Thrown when an answer is a `Response` whose body was already read. */
 export class ErrResponseBodyConsumed extends ErrCaffeineWebApplication {
   constructor() {
     super(
@@ -107,17 +97,8 @@ export class ErrResponseBodyConsumed extends ErrCaffeineWebApplication {
 }
 
 /**
- * What a server sends for an answer, before it serializes — a handler's, a `Responder`'s, a catch handler's,
- * `ctx.body(...)`'s, an `ErrHTTP`'s body: the same answer, in a shape that goes out as the bytes it holds, with
- * the headers the answer carries written to the reply. `undefined` when the answer has no body.
- *
- * A stream, a typed array and a string go out as they are; anything else goes out as JSON, under a JSON type only.
- * A `Blob`, a `File` and an `ArrayBuffer` would go out as `{}`, so an `ArrayBuffer` goes out as a view of its bytes
- * and a `Blob` as it is, never read into memory, since one can be a file on disk. A stream is labelled
- * `application/octet-stream`, as a typed array is, unless the route or the handler named a type. A `Response` is
- * taken apart here rather than handed on: its status and headers reach the reply before the `onSend` hooks run, so
- * they see what goes out, and a HEAD route, which cannot measure a `Response`, gets a body it can drop. An async
- * iterable or a generator is sent chunk by chunk.
+ * Writes the headers `value` carries, and its status unless `keepStatus`, to `reply`, and returns its body in a shape a
+ * server can send.
  */
 export function payloadOf(reply: AnswerTarget, value: unknown, keepStatus = false): unknown {
   if (typeof value !== 'object' || value === null) {
@@ -172,7 +153,7 @@ function isPlainJSON(value: object): boolean {
   )
 }
 
-/** Takes a `Response` apart onto `target` and returns its body, or `undefined` for none. Private: `payloadOf` is its only caller. */
+/** Takes a `Response` apart onto `target` and returns its body, or `undefined` for none. */
 function unwrap(target: AnswerTarget, response: Response, keepStatus: boolean): ReadableStream<Uint8Array> | undefined {
   // Refused before the reply is touched, so whatever answers instead does not inherit half of this one.
   if (response.bodyUsed) {
@@ -214,8 +195,8 @@ export function isHopByHop(name: string): boolean {
 }
 
 /**
- * Whether a field of `headers` describes the one connection it came over, and so is never forwarded: a field RFC 9110
- * §7.6.1 names, or one the `Connection` field lists.
+ * Returns a test for the header names, in lower case, that describe one connection and are never forwarded: those RFC
+ * 9110 §7.6.1 names and those the `Connection` field of `headers` lists.
  */
 export function connectionFields(headers: Pick<Headers, 'get'>): (name: string) => boolean {
   const connection = headers.get('connection')
@@ -224,7 +205,7 @@ export function connectionFields(headers: Pick<Headers, 'get'>): (name: string) 
   return name => HOP_BY_HOP.has(name) || named?.has(name) === true
 }
 
-/** Whether every coding `contentEncoding` lists is one `fetch` decoded: it decodes all of them or none. */
+/** Whether `fetch` decoded a body sent with `contentEncoding`. */
 function decodedByFetch(contentEncoding: string | null): boolean {
   if (contentEncoding === null) {
     return false
@@ -261,7 +242,7 @@ function isWebStream(value: object): boolean {
   return typeof (value as { getReader?: unknown }).getReader === 'function'
 }
 
-/** Told apart by its brand, so a `Response` from another realm is one too. */
+/** Whether `value` is a `Response`, one from another realm included. */
 function isResponse(value: object): boolean {
   return Object.prototype.toString.call(value) === '[object Response]'
 }
@@ -272,7 +253,7 @@ function isJSONType(type: string): boolean {
 
 type Bytes = ArrayBufferView | ArrayBuffer | SharedArrayBuffer
 
-/** Checked by internal slot, so a buffer from another realm, which `instanceof` misses, is bytes too, whatever its tag. */
+/** Whether `chunk` is bytes, a buffer from another realm included. */
 export function isBytes(chunk: unknown): chunk is Bytes {
   return ArrayBuffer.isView(chunk) || types.isAnyArrayBuffer(chunk)
 }
@@ -283,7 +264,7 @@ function toBytes(chunk: Bytes): Uint8Array {
     : new Uint8Array(chunk as ArrayBufferLike)
 }
 
-/** What a server cannot send under the content type the answer carries. Answers as a 500. */
+/** Thrown when an answer cannot be sent under its content type, such as an object under `text/html`. */
 export class ErrInvalidPayloadType extends ErrCaffeineWebApplication {
   constructor(message: string) {
     super(message, 'ERR_INVALID_PAYLOAD_TYPE')
@@ -302,7 +283,7 @@ export const noop = (): void => undefined
 /** The serializer for a status and the answer's media type, `'application/json'` by default. */
 export type SerializerLookup = (status: number, type?: string) => CompiledSerializer | undefined
 
-/** The serializer lookup of a route that declares no response schema, and of a request no route matched. */
+/** The serializer lookup that finds none. */
 export const NO_SERIALIZER: SerializerLookup = () => undefined
 
 /** A response entry: a bare schema's serializer, a response object without content, or one with media types. */
@@ -316,10 +297,7 @@ type SerializerEntry =
     }
 
 /**
- * The serializer each answer of `route` is written with, by status and media type: the exact status, then its class
- * (`2xx`, in any case), then `default`; in a response object, the answer's media type without parameters, then `*\/*`.
- * `undefined` when none applies. The lookup throws `ErrInvalidPayloadType` for a media type a response object does
- * not list, when its content declares a schema.
+ * The lookup of the serializer an answer of `route` is written with, by status and media type.
  *
  * @param context - The route in failures, e.g. `POST /pets`.
  * @throws ErrConfiguration for a response schema `compiler` cannot compile, or a malformed response object.
@@ -400,10 +378,8 @@ export function compileSerializers(
 }
 
 /**
- * What `value` goes out as on the engine, with the headers it carries written to `ctx`: {@link payloadOf}, then text,
- * bytes and a stream as they are, and JSON written by the route's serializer for `status`, once the
- * `onBeforeSerialization` hooks have run over the value: a promise when one of them answers with one, or fails. `null` for
- * no body.
+ * What `value` goes out as, with the headers it carries written to `ctx`: a promise when an `onBeforeSerialization`
+ * hook answers with one or fails, `null` for no body.
  *
  * @throws ErrInvalidPayloadType for a value that is not text, bytes or a stream under a type that is not JSON.
  * @throws ErrResponseBodyConsumed for a `Response` whose body was read.
@@ -424,8 +400,8 @@ export function shapeAnswer(
 }
 
 /**
- * Answers `ctx` with what a handler or a catch handler returned, unless `ctx` was answered already, or, for the
- * handler's result (`firstPass`), its first pass is over. A `Responder` is unwrapped once; a thenable is waited on.
+ * Answers `ctx` with what a handler or a catch handler returned, unless it was answered already or, for the handler's
+ * result (`firstPass`), its first pass is over.
  */
 export function answer(ctx: Context, result: unknown, unwrapped = false, firstPass = false): void | Promise<void> {
   // Waited on even once `ctx` has answered, so a handler that answered and then failed is seen failing.
@@ -463,11 +439,11 @@ export function answer(ctx: Context, result: unknown, unwrapped = false, firstPa
 }
 
 /**
- * Hands `value` through the `onBeforeSerialization` entries in order, sync-first, and returns what they leave of it: a
- * promise only when an entry answers with one. An entry answering with `undefined`, or with `ctx`, keeps the value. None
- * runs once another answer stands.
+ * Hands `value` through the `onBeforeSerialization` entries and returns what they leave of it: a promise only when an
+ * entry answers with one.
  *
- * `expired` is whether the first pass was over at the start; `from` is for its own calls.
+ * @param expired - Whether the first pass was over at the start.
+ * @param from - For its own calls.
  */
 function runBeforeSerialization(
   ctx: Context,
@@ -509,11 +485,7 @@ function valueAfter(ctx: Context, current: unknown, result: unknown): unknown {
   return result === undefined || result === ctx ? current : result
 }
 
-/**
- * A Node stream or a `Blob` answer kept as the handler returned it, so the platform sends it as it is: a `Blob` on any
- * platform, a Node stream on one that pipes them. What reads the payload through the context, an `onSend` hook among
- * them, gets it as web bytes instead.
- */
+/** A Node stream or a `Blob` answer kept as the handler returned it, so the platform can send it as it is. */
 export class HeldStream {
   #bytes?: ReadableStream<Uint8Array>
   #read = false
@@ -529,7 +501,7 @@ export class HeldStream {
     })
   }
 
-  /** What the source failed with, if it did. `errored` tells of a failure from before it was held. */
+  /** What the source failed with, if it did, before it was held included. */
   get failure(): Error | undefined {
     return this.#failure ?? (this.source as { errored?: Error | null }).errored ?? undefined
   }
@@ -544,8 +516,8 @@ export class HeldStream {
   }
 
   /**
-   * Calls `started` once the source has a chunk to read or has ended, reading nothing of it, or `failed` with what it
-   * failed with before that, a close with no error included. Returns what stops listening.
+   * Calls `started` once the source has a chunk to read or has ended, or `failed` when it fails before that, and
+   * returns what stops listening.
    */
   onStarted(started: () => void, failed: (err: Error) => void): () => void {
     const source = this.source as Readable
@@ -562,16 +534,13 @@ export class HeldStream {
     return finished(source, { writable: false }, err => (err ? failed(err) : started()))
   }
 
-  /** The source, for a caller that reads it at once: held back until now, it flows again on a later tick. */
+  /** The source, for a caller that reads it at once. */
   take(): object {
     this.#letFlow()
     return this.source
   }
 
-  /**
-   * The stream as web bytes, built once. Nothing is read from the source until something reads them, so a hook handed
-   * them that leaves them alone leaves the platform free to pipe the source as it is.
-   */
+  /** The stream as web bytes, built once, reading nothing from the source until something reads them. */
   bytes(ctx: Context): ReadableStream<Uint8Array> {
     if (this.#bytes === undefined) {
       let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
@@ -701,10 +670,7 @@ function serializeJSON(
   })
 }
 
-/**
- * A Node or web stream, or a `Blob`, as a stream of bytes. A `Response` reads only `Uint8Array` chunks, and
- * `Readable.from(['a'])` yields strings, which go out encoded as UTF-8.
- */
+/** A Node or web stream, or a `Blob`, as the `Uint8Array` chunks a `Response` reads, its strings encoded as UTF-8. */
 export function asBytes(ctx: Context, stream: object): ReadableStream<Uint8Array> {
   const source = webStreamOf(stream)
   const bytes = new TransformStream<unknown, Uint8Array>({
@@ -746,8 +712,8 @@ export function asBytes(ctx: Context, stream: object): ReadableStream<Uint8Array
 }
 
 /**
- * A stream that is no `Readable` of this Node, one of the old kind with `pipe` and `data` events or another library's, as
- * one. Read through its own `pipe()`, which is what starts some of them. Destroyed before its end, it releases the stream.
+ * A stream that is no `Readable` of this Node, such as another library's, as one, which releases it when destroyed
+ * before its end.
  */
 function readableOf(stream: object): Readable {
   const source = stream as NodeJS.ReadableStream & {
@@ -779,6 +745,7 @@ function readableOf(stream: object): Readable {
     // Its `close` went by already.
     return reader.destroy(source.errored ?? undefined)
   }
+  // Its own `pipe()`: what starts some of these streams.
   source.pipe(reader)
   return reader
 }
@@ -817,7 +784,7 @@ function openChunks(source: ChunkSource): ChunkIterator {
   return Symbol.asyncIterator in source ? source[Symbol.asyncIterator]() : source
 }
 
-/** A source that is its own iterator, a generator or a cursor: open already, so released even when nothing read it. */
+/** The iterator of a source that is its own, to be released even when nothing read it. */
 function ownIterator(source: ChunkSource | undefined): ChunkIterator | undefined {
   return typeof (source as Partial<ChunkIterator> | undefined)?.next === 'function'
     ? (source as ChunkIterator)
@@ -868,7 +835,7 @@ function responseChunk(): ErrInvalidPayloadType {
   )
 }
 
-/** A source the cursor reads, and how it lets go of it where `return()` on its iterator would not. */
+/** A source the cursor reads, and how to let go of it. */
 export interface OpenSource {
   readonly iterator: ChunkIterator
   readonly close?: (reason?: unknown) => void
@@ -877,8 +844,8 @@ export interface OpenSource {
 }
 
 /**
- * The source a chunk opens in place, as `yield*` would; `undefined` for a chunk that is a value. `failed` hears of a web
- * stream that could not be cancelled.
+ * The source a chunk opens in place, as `yield*` would, or `undefined` for a value; `failed` hears of a web stream that
+ * could not be cancelled.
  */
 export function openNested(value: unknown, failed: (err: unknown) => void): OpenSource | undefined {
   if (typeof value !== 'object' || value === null || ArrayBuffer.isView(value)) {
@@ -920,10 +887,7 @@ export function openNested(value: unknown, failed: (err: unknown) => void): Open
   return undefined
 }
 
-/**
- * A web stream read through its own reader: cancelling it settles the read it has pending and releases the source. The
- * lock is given back once the stream ends or is cancelled.
- */
+/** A web stream read through its own reader, which gives the lock back once the stream ends or is cancelled. */
 function readerOf(stream: ReadableStream<unknown>, failed: (err: unknown) => void): OpenSource {
   const reader = stream.getReader()
   let cancelling: Promise<void> | undefined
@@ -951,10 +915,7 @@ function readerOf(stream: ReadableStream<unknown>, failed: (err: unknown) => voi
   }
 }
 
-/**
- * Hears the failures of `value` when it is a Node stream. One nobody listens to ends the process, and a file that cannot
- * open fails after it was destroyed.
- */
+/** Hears the failures of `value` when it is a Node stream: one nobody listens to ends the process. */
 export function onStreamError(value: unknown, fn: (err: Error) => void): void {
   const stream = value as
     | { pipe?: unknown; on?: (event: 'error', fn: (err: Error) => void) => unknown }
@@ -983,10 +944,7 @@ function cancelStream(stream: ReadableStream | null, failed: (err: unknown) => v
   }
 }
 
-/**
- * Lets go of a chunk or an answer nobody will read: a stream or a source it holds would otherwise stay open. `failed`
- * hears of a web stream that could not be cancelled.
- */
+/** Lets go of a chunk or an answer nobody will read; `failed` hears of a web stream that could not be cancelled. */
 export function discardChunk(value: unknown, failed: (err: unknown) => void): void {
   if (typeof value !== 'object' || value === null) {
     return
@@ -1021,10 +979,7 @@ type BodyKind = 'text' | 'lines'
 /** Runs a call into a source in the frame of the request it answers. */
 type Enter = <R>(fn: () => R) => R
 
-/**
- * A source and the sources spliced into it, read one chunk at a time from the innermost open one, as one body: of
- * text, or of JSON lines.
- */
+/** Reads a source, and those nested in its chunks, as one body of text or of JSON lines. */
 class ChunkCursor {
   readonly #stack: OpenSource[]
   readonly #enter: Enter
@@ -1043,10 +998,11 @@ class ChunkCursor {
   }
 
   /**
-   * The next chunk's bytes, `undefined` at the end of the outermost source. Empty chunks and `undefined` are skipped.
-   * `declared` gives the type the route or the handler declared, asked once, at the first chunk. `writeFor` gives the
-   * serializer of a row, asked once its value is known. `sent` gives the type the response carries, asked when a chunk
-   * is refused.
+   * The next chunk's bytes, `undefined` at the end of the outermost source.
+   *
+   * @param declared - Gives the type the route or the handler declared, asked at the first chunk.
+   * @param writeFor - Gives the serializer of a row.
+   * @param sent - Gives the type the response carries, asked when a chunk is refused.
    */
   async next(
     declared: () => string | undefined,
@@ -1102,12 +1058,12 @@ class ChunkCursor {
     return undefined
   }
 
-  /** Whether the body is of text, known once a chunk was read: its chunks take no serializer. */
+  /** Whether the body is of text, once a chunk was read. */
   get text(): boolean {
     return this.#kind === 'text'
   }
 
-  /** Releases every source still open, innermost first, once. Not awaited, so a paused source holds no caller. */
+  /** Releases every source still open, once, without waiting for them. */
   release(reason?: unknown): void {
     if (this.#released) {
       return
@@ -1187,10 +1143,7 @@ class ChunkCursor {
   }
 }
 
-/**
- * What an iterable answer goes out as: the source read as the response is written, from the first chunk `answer()` read
- * ahead, when it did.
- */
+/** What an iterable answer goes out as: its source, read as the response is written. */
 export class ChunkBody {
   #cursor: ChunkCursor | undefined
   /** What the body goes out as, once {@link stream} built it. */
@@ -1219,12 +1172,12 @@ export class ChunkBody {
     this.#write = write
   }
 
-  /** A source nothing has read: opened on the first pull, never started when the body is dropped first. */
+  /** A body over a source nothing has read yet. */
   static of(source: ChunkSource, declared: boolean): ChunkBody {
     return new ChunkBody(undefined, source, undefined, false, declared)
   }
 
-  /** A source read up to `first`, written with `write`, or to its end when `first` is undefined. */
+  /** A body over a source already read up to `first`, or to its end when there is none. */
   static primed(cursor: ChunkCursor, first: Uint8Array | undefined, write: CompiledSerializer | undefined): ChunkBody {
     return new ChunkBody(cursor, undefined, first, first === undefined, true, { write })
   }
@@ -1234,7 +1187,7 @@ export class ChunkBody {
     return this.#cursor?.type
   }
 
-  /** The body as bytes, its rows written with `status`'s serializer unless the read-ahead chose one already. */
+  /** The body as the bytes to send under `status`. */
   stream(ctx: Context, status: number): ReadableStream<Uint8Array> {
     const write = this.#write === undefined ? ctx.serializerFor(status) : this.#write.write
     const enter = ctx.requestFrame()
@@ -1341,7 +1294,6 @@ export class ChunkBody {
 
 /**
  * Reads `source` up to its first chunk and answers `ctx` with it, so a failure before that chunk answers as an error.
- * The source is released when the answer cannot carry it.
  */
 async function primeChunks(ctx: Context, source: ChunkSource): Promise<void> {
   // A timeout firing during the read answers 503 instead; a catch handler answering that timeout starts expired.
@@ -1409,7 +1361,7 @@ async function primeChunks(ctx: Context, source: ChunkSource): Promise<void> {
   ctx.body(ChunkBody.primed(cursor, first, cursor.text || first === undefined ? undefined : pick().write))
 }
 
-/** `stream` with its first chunk read ahead: a stream that still sends it, and the read, which fails as `stream` does. */
+/** Starts reading `stream`: `ahead` still sends all of it, and `first` settles with the read of its first chunk. */
 export function readAhead(stream: ReadableStream<Uint8Array>): {
   readonly ahead: ReadableStream<Uint8Array>
   readonly first: Promise<unknown>
@@ -1435,7 +1387,7 @@ export function readAhead(stream: ReadableStream<Uint8Array>): {
   return { ahead, first }
 }
 
-/** Calls `fn` with `signal`'s reason once it aborts, at once if it has. Returns what stops listening. */
+/** Calls `fn` with `signal`'s reason once it aborts, at once if it has, and returns what stops listening. */
 export function whenAborted(signal: AbortSignal, fn: (reason: unknown) => void): () => void {
   if (signal.aborted) {
     fn(signal.reason)

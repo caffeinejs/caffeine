@@ -3,7 +3,7 @@ import { posix } from 'node:path'
 
 import { errMessage } from '@caffeinejs/std/err'
 
-/** A content coding a file has a variant in. The manifest keys variants by it. */
+/** A content coding a file can have a variant in. */
 export type Encoding = 'br' | 'gzip' | 'zstd'
 
 /** The format version this package writes and reads. */
@@ -22,22 +22,15 @@ const EXTENSION: Readonly<Record<Encoding, string>> = { br: 'br', gzip: 'gz', zs
  */
 export type DotfilePolicy = 'well-known' | 'ignore' | 'deny' | 'allow'
 
-/**
- * The directory under a root where the build keeps every variant, named by its file's name and the hashes of its file
- * and its own.
- */
+/** The directory under a root where the build keeps every variant. */
 export const VARIANT_DIRECTORY = '.static-variants'
 
 /** At most this many characters of a file's name start the names of its variants. */
 const VARIANT_NAME_LENGTH = 64
 
-/**
- * The start of the name of every variant of the file at root-relative `path` whose bytes hash to `file` (base64):
- * its name, lowercased, with each character outside `[a-z0-9._-]` and a leading `.` replaced by `_`, cut to 64
- * characters, then the start of its hash. The same on any file system: one that ignores case or normalizes Unicode
- * reads no two names of the build as one.
- */
+/** The start of the path of every variant of the file at root-relative `path` whose bytes hash to `file` (base64). */
 export function variantStem(path: string, file: string): string {
+  // The same on any file system: one that ignores case or normalizes Unicode reads no two names of the build as one.
   const name = posix
     .basename(path)
     .toLowerCase()
@@ -49,9 +42,8 @@ export function variantStem(path: string, file: string): string {
 }
 
 /**
- * Where the build keeps the variant in `encoding` of the file at root-relative `path` whose bytes hash to `file`,
- * the variant's own hashing to `variant` (both base64), and the one path a manifest may list it at: its file's name
- * and the start of both hashes.
+ * The one path a manifest may list a variant at, from its file's `path`, the base64 SHA-256 of the file and of the
+ * variant, and its `encoding`.
  */
 export function variantPath(path: string, file: string, variant: string, encoding: Encoding): string {
   return `${variantStem(path, file)}.${shortHash(variant)}.${EXTENSION[encoding]}`
@@ -106,8 +98,7 @@ const EXTGLOB = new Set(['@', '!', '+', '*', '?'])
 
 /**
  * `glob` with each `.` that could match the first character of a segment turned into `\u0001`, as {@link undotted}
- * turns the path's: a `.` that starts a segment, one that starts a pattern of a `{…}` or `@(…)` group starting one, and
- * one in a `[…]` set standing first in one. Every other character keeps its meaning.
+ * turns the path's.
  */
 function undottedGlob(glob: string): string {
   const state: GlobState = { first: true, groups: [] }
@@ -193,10 +184,7 @@ function undotted(path: string): string {
     .join('/')
 }
 
-/**
- * What a mount does with root-relative `path`, a file's or a directory's: serve it, hide it (a `404`), or deny it (a
- * `403`, `'deny'` only). A path under a hidden directory is hidden.
- */
+/** What a mount does with root-relative `path`: serve it, hide it (a `404`), or deny it (a `403`). */
 export function pathServed(
   path: string,
   rules: { readonly dotfiles: DotfilePolicy; readonly exclude: readonly string[] },
@@ -249,7 +237,7 @@ export function base64URL(hash: string): string {
   return hash.slice(0, end).replaceAll('+', '-').replaceAll('/', '_')
 }
 
-/** A compressed copy of a file, which the build keeps under {@link VARIANT_DIRECTORY}. */
+/** A compressed copy of a file. */
 export interface ManifestVariant {
   /** Base64 SHA-256 of the variant's own bytes. */
   readonly hash: string
@@ -276,14 +264,7 @@ export interface StaticManifest {
   readonly files: Readonly<Record<string, ManifestFile>>
 }
 
-/**
- * ErrStaticManifest is thrown at start-up, or by a request for a file it cannot read, when a root's manifest cannot be
- * served from: it is missing, unreadable, of another version or shape, or a file it lists is missing, of another size,
- * not a regular file, or outside the root.
- *
- * It extends `Error` rather than an `@caffeinejs/http` class so the manifest module, which the build shares, loads
- * nothing of the server.
- */
+/** Thrown when a manifest is missing or invalid, or a file it lists is missing or does not match it. */
 export class ErrStaticManifest extends Error {
   readonly code = 'ERR_STATIC_MANIFEST'
 
@@ -315,10 +296,7 @@ export function assertStoredHash(root: string, key: string, actual: string, expe
   }
 }
 
-/**
- * Parses v1 manifest text. `strict` also requires every field and refuses what `buildStatic` never writes: a timestamp
- * finer than the second, an ill-formed Unicode name, an entry named after the manifest.
- */
+/** Parses manifest text; `strict` also refuses what `buildStatic` never writes. */
 export function parseManifest(text: string, root: string, strict = false): StaticManifest {
   let parsed: unknown
 
@@ -485,11 +463,7 @@ const SYNTAX: ReadonlyArray<readonly [string, string]> = [
 
 const CONTROL = /\p{Cc}/u
 
-/**
- * Why `path` cannot be a served name, or `undefined`: a character the router or a URL reads as syntax, a control
- * character, or a name not in Unicode NFC, which a URL would spell another way. The build and the manifest reader
- * both apply it.
- */
+/** Why `path` cannot be a served name, or `undefined` when it can. */
 export function nameProblem(path: string, requireUTF8 = false): string | undefined {
   if (requireUTF8 && !path.isWellFormed()) {
     return `${JSON.stringify(path)} contains ill-formed Unicode`

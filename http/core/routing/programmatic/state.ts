@@ -5,12 +5,7 @@ import type { RouteBuilder, RouteGroupBuilder } from '../builder.js'
 import type { RouteInvoker } from '../spec.js'
 import type { VarsStep } from './vars.js'
 
-/**
- * The authored state of one route, as the fluent chain accumulates it.
- *
- * Config goes straight into the same {@link RouteBuilder} the decorators fill, so the two authoring styles cannot
- * drift: whatever a decorator can express, the chain expresses by calling the same method.
- */
+/** The authored state of one route, as the fluent chain accumulates it. */
 export interface RouteState {
   readonly builder: RouteBuilder
   readonly method: string[]

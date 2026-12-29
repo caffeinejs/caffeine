@@ -22,7 +22,7 @@ export interface TemplatingConfig {
 
 const kRegistration = Symbol('caffeine.templating.registration')
 
-/** Fluent configuration of one template engine registration. */
+/** Configures one template engine. It needs an engine, a loader or both. */
 export class TemplateEngineBuilder {
   #engine: TemplateEngine | undefined
   #loader: TemplateLoader | undefined
@@ -41,19 +41,19 @@ export class TemplateEngineBuilder {
     return this
   }
 
-  /** Without its leading dot; one leading dot is dropped. */
+  /** The extension of a template name given without one, such as `'hbs'`. Defaults to the engine's. */
   extension(extension: string): this {
     this.#extension = extension
     return this
   }
 
-  /** The page's output reaches the layout as `body`, replacing a `body` key in the data. */
+  /** Wraps the engine's pages in the template `name`, which receives a page's output as `body`. */
   layout(name: string): this {
     this.#layout = name
     return this
   }
 
-  /** Data every render of this engine starts from, under the render's own. */
+  /** Data for every render of this engine. A key in the render's own data wins. */
   defaultContext(data: object): this {
     this.#defaultContext = data
     return this
@@ -89,11 +89,7 @@ export class TemplateEngineBuilder {
   }
 }
 
-/**
- * Fluent configuration of the templating feature.
- *
- * Every setter beats what {@link config} hands over.
- */
+/** Configures the templating feature. It needs at least one template engine. */
 export class TemplatingBuilder<C = unknown> extends FeatureBuilder<C> {
   readonly [kFeatureName] = 'templating'
 
@@ -143,7 +139,7 @@ export class TemplatingBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
-  /** How many compiled templates the cache keeps, across every engine. A whole number of at least 1. Default: `100`. */
+  /** How many compiled templates the cache keeps, across every engine: at least 1. Defaults to `100`. */
   cacheSize(size: number): this {
     this.#cacheSize = size
     return this

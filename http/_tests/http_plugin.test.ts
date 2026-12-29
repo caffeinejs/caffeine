@@ -17,9 +17,8 @@ import {
 import { adapter } from '../platform/adapter.testkit.js'
 
 /**
- * Scenario: a plugin written against Caffeine alone. An `HTTPPlugin` runs where its `.use(...)` was written, and
- * `context.server` mounts routers and adds hooks where that slot belongs: on a server, or on a router. What a plugin
- * function does in that slot is `plugins.test.ts`'s; a controller's `@Use(...)` is in its own files.
+ * Where an `HTTPPlugin` runs, and where what it mounts and hooks through `context.server` belongs: a server or a
+ * router.
  */
 
 /** A plugin marking every response it covers with `header`. */

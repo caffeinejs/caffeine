@@ -5,12 +5,7 @@ import { errMessage } from '@caffeinejs/std/err'
 import { redactPii } from '../internal/remote/pii.js'
 import { ErrOIDCCallback } from './errors.js'
 
-/**
- * Maps an id_token signing algorithm to the digest used for its hash claims.
- *
- * OIDC Core §3.1.3.6: the hash is taken with the algorithm implied by the `alg` header —
- * `RS256`/`ES256`/`PS256` use SHA-256, and so on for the 384 and 512 variants.
- */
+/** The digest an id_token's signing algorithm implies for its hash claims. */
 function digestFor(alg: string): string {
   if (alg.endsWith('512')) {
     return 'sha512'
@@ -30,12 +25,9 @@ export function accessTokenHash(accessToken: string, alg: string): string {
 }
 
 /**
- * Verifies an `at_hash` claim against the access token it is supposed to bind.
+ * Checks an `at_hash` claim against the access token.
  *
- * OPTIONAL for the authorization code flow (OIDC Core §3.1.3.8) — both tokens arrive over
- * the same authenticated back-channel response, so there is no substitution channel to
- * close. Checked anyway when the provider asserts it, as a cheap guard against provider
- * misconfiguration and against a token response assembled from mismatched parts.
+ * @throws ErrOIDCCallback when they do not match.
  */
 export function assertAccessTokenHash(accessToken: string, atHash: string, alg: string, showPii = false): void {
   const computed = accessTokenHash(accessToken, alg)

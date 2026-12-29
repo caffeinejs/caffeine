@@ -1,20 +1,6 @@
 import { getInjectionMetadata } from './registrar/index.js'
 
-/**
- * Marks a method to be called after the component is constructed and all dependencies are injected.
- * Post-construct methods must always be synchronous.
- *
- * @example
- * ```ts
- * @Injectable()
- * class CacheService {
- *   @PostConstruct()
- *   init() {
- *     this.load()
- *   }
- * }
- * ```
- */
+/** Marks the method called on each new instance, built and injected. A promise it returns is not awaited. */
 export function PostConstruct() {
   return function (_target: Object, context: ClassMemberDecoratorContext) {
     getInjectionMetadata(context.metadata).postConstruct(context.name)

@@ -15,10 +15,8 @@ import { answerFrames, Flag, FrameType, requestFields } from './frames.js'
 import { serveHTTP1, serveHTTP2, TRANSPORTS, type Served } from './serve.js'
 
 /**
- * What the HTTP semantics RFC (RFC 9110), RFC 7578 and the Fetch standard ask of the features a server offers on top
- * of HTTP, once they are carried over HTTP/2, one `describe` per section, each `it` naming the requirement it checks.
- * Each describe runs over TLS with ALPN (`h2`) and over cleartext with prior knowledge (`h2c`), and reads what the
- * client observes on the stream: the header fields, the DATA frames and how the stream ended.
+ * What RFC 9110, RFC 7578 and the Fetch standard ask of a server's HTTP features over HTTP/2, one `describe` per
+ * section, over TLS (`h2`) and over cleartext (`h2c`).
  */
 
 afterEach(() => {

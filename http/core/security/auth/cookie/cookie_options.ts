@@ -13,96 +13,69 @@ import type { CookieSessionStore } from './cookie_session_store.js'
 
 export interface CookieAuthenticationOptions {
   /**
-   * Secret used to derive the sealing key. Required, at least 32 characters.
-   *
-   * An array rotates secrets: the first seals, and any of them opens. A session opened with an older one is sealed
-   * again with the first, keeping its expiry, so an old secret can go once the longest session has run out.
+   * Derives the key that seals the session cookie; at least 32 characters. With an array the first seals and any of
+   * them opens: drop an old secret once the longest session has run out.
    */
   sessionSecret: SealingSecrets
   /** Cookie name. Default `'caf.session'`. */
   cookieName?: string
   /**
-   * Enable durable, server-side-revocable remember-me (series + token). Requires a
-   * `RememberMeTokenStore` and a `UserProvider` bound to the container. When off (default),
-   * remember-me falls back to a persistent session cookie that cannot be revoked before expiry.
+   * Keeps remember-me in a revocable server-side credential, which needs a bound `RememberMeTokenStore` and a
+   * `UserProvider` with `findById`. Off by default: remember-me is then a persistent session cookie.
    */
   rememberMe?: boolean
   /** Remember-me cookie name (durable mode). Default `'caf.remember'`. */
   rememberMeCookieName?: string
   /**
-   * How long a durable remember-me credential may live from the sign-in that issued it, however often it is used.
-   * At least one second. Unset by default: no limit, and a browser that keeps coming back stays remembered for good.
+   * How long a durable remember-me credential may live from its sign-in, however often it is used. At least one second;
+   * no limit by default.
    */
   rememberMeAbsoluteMaxAge?: Duration
   /**
-   * How long a just-rotated remember-me token stays acceptable. Default one minute.
-   *
-   * Rotation is single-use, so a superseded token normally means theft. But a browser fires requests in
-   * parallel and every one of them carries the cookie as it stood when the batch began, so without a
-   * window the first response to rotate turns its own siblings into apparent thefts. The window bounds
-   * how long a spent token remains useful to someone who captured it; `0`, or anything under a second, disables
-   * the tolerance and restores strict single-use.
+   * How long a just-rotated remember-me token stays valid, for the requests a browser sends in parallel. Defaults to
+   * one minute; under one second, a token works once.
    */
   rememberMeRotationGrace?: Duration
   /**
-   * Path to redirect to on challenge for browser apps. When unset, challenge returns a bare 401.
-   *
-   * Written as the application sees it: the request's `ctx.req.basePath` is put in front of a path on this
-   * origin. An absolute URL is used as it is. A path written with `~/` is refused, since the base goes in front
-   * already.
+   * The login page, written without the base path; an absolute URL is used as it is. Without it, a challenge answers
+   * 401.
    */
   loginPath?: string
   /**
-   * Whether a challenge redirects to {@link loginPath} or answers 401. Default `'auto'`.
-   *
-   * `auto` redirects a browser navigation and answers 401 to anything else, so a `fetch` gets a status it
-   * can act on instead of the login page's HTML with a 200. See {@link ChallengeMode}.
+   * Whether a challenge or a refusal redirects or answers a status. Defaults to `'auto'`, which redirects only a
+   * browser navigation.
    */
   challengeMode?: ChallengeMode
   /**
-   * Where to send an authenticated caller whose authorization failed. When unset, `forbid` answers 403.
-   *
-   * Separate from {@link loginPath} on purpose: sending a signed-in user back to the login page to fix a
-   * permissions problem produces a loop in which signing in again never helps.
-   *
-   * Written as the application sees it, like {@link loginPath}.
+   * Where a signed-in caller without permission is sent, written like {@link loginPath}. Without it, `forbid` answers
+   * 403.
    */
   accessDeniedPath?: string
-  /** Query parameter carrying the post-login destination on the {@link loginPath} redirect. Default `'returnUrl'`. */
+  /**
+   * The query parameter that tells the login page where to go after sign-in, `'returnUrl'` by default. Anyone can write
+   * that link: check the value with `isSafeReturnPath` before you redirect to it.
+   */
   returnURLParameter?: string
   /**
-   * Decides, per request, whether a session carried by a valid cookie is still acceptable.
-   *
-   * Return the principal (or a refreshed replacement) to accept, `null` to reject and clear the cookie.
-   * The sealed cookie is self-contained, so without this nothing that happens server-side — a password
-   * change, a revoked account, a role removal — reaches a session already issued until it expires on its
-   * own.
-   *
-   * It runs on every authenticated request, so it should be cheap: a version/stamp comparison, not a full
-   * user load.
+   * Decides whether a valid session is still accepted: return the principal or a replacement, or `null` to end it.
+   * Without it or a session store, a revoked account keeps its session until it expires.
    */
   validatePrincipal?: (ctx: IContext, principal: Principal) => Promise<Principal | null> | Principal | null
   /**
-   * Overrides the default 403 on an authorization failure. Takes precedence over {@link accessDeniedPath}.
-   *
-   * Handed the URL a navigation would have been sent to — {@link accessDeniedPath} with the base path in front —
-   * or `undefined` when none is configured.
+   * Answers a refusal instead of the default. `accessDeniedURL` is {@link accessDeniedPath} with the base path,
+   * `undefined` when there is none.
    */
   onForbid?: (ctx: IContext, accessDeniedURL: string | undefined) => Promise<void> | void
   /**
-   * Told about a session cookie that was presented and could not be read — expired, tampered with, sealed under
-   * another secret — and about a remember-me credential that was refused. The request goes on unauthenticated
-   * either way; this is what makes it observable.
+   * Called with the reason a session cookie or a remember-me credential was refused, or the session store could not be
+   * read.
    */
   onFail?: (ctx: IContext, error: Error) => Promise<void> | void
-  /** Absolute session lifetime for a non-persistent (session) cookie. At least one second. Default 8 hours. */
+  /** Lifetime of a session that is not persistent, at least one second. Defaults to 8 hours. */
   maxAge?: Duration
   /**
-   * How long remember-me lasts. At least one second. Default 30 days.
-   *
-   * Without the durable store it is the lifetime of the persistent session cookie, fixed at sign-in. With it, it is
-   * how long the credential stays good after it was last used: every use pushes it back, so it is not a limit on
-   * the whole — {@link rememberMeAbsoluteMaxAge} is.
+   * How long remember-me lasts, at least one second; defaults to 30 days. With {@link rememberMe} on, each use starts
+   * it again: {@link rememberMeAbsoluteMaxAge} limits the whole.
    */
   rememberMeMaxAge?: Duration
   /** `Secure` cookie flag. Default `true`. */
@@ -110,38 +83,25 @@ export interface CookieAuthenticationOptions {
   /** `SameSite` cookie flag. Default `'lax'`. */
   sameSite?: CookieSameSite
   /**
-   * Cookie `Path`. Default: the application's base path as the request came in, or `/` without one, so applications
-   * sharing an origin under different bases keep their sessions apart. A `__Host-` cookie name keeps `/`, the only
-   * path a browser accepts it at.
-   *
-   * The scope follows the request that wrote the cookie, as the redirects do. A session signed in under the base is
-   * not sent to a request that came without it, and one signed in on a request without the base is written at `/`,
-   * which every path on the host receives. Setting it pins one scope for both: `'/'` shares one session across them.
+   * Cookie `Path`: the request's base path by default, `/` when it has none or for a `__Host-` name. Set `'/'` to share
+   * one session across base paths.
    */
   path?: string
-  /** Cookie `Domain`. Unset by default, which keeps the cookie to the host that set it; a `__Host-` name refuses one. */
+  /** Cookie `Domain`. Unset by default, which keeps the cookie to the host that set it. */
   domain?: string
   /** Keeps the cookies apart per top-level site (CHIPS). Requires {@link secure}. */
   partitioned?: boolean
-  /** Cookie `Priority`. */
   priority?: CookiePriority
-  /**
-   * The role claim type of the identity a session restores for a principal persisted with none. Default `'roles'`. A
-   * persisted principal keeps the role claim type of its own identity, and a remember-me restore reads the user's
-   * roles with `credentials.roleClaimType`, as every sign-in of the application's own users does.
-   */
+  /** The role claim type restored for a principal that was persisted without an identity. Defaults to `'roles'`. */
   roleClaimType?: string
   /**
-   * Keeps sessions server-side: the cookie then carries only an opaque key, and a session can be revoked before it
-   * expires, by `revoke` or by `CookieSessionStore.removeBySubject`. Required to sign in through an OAuth strategy
-   * that saves the provider's tokens. No production store ships with this package.
+   * Keeps sessions server-side, so that they can be revoked before they expire; the cookie carries only a key. An OAuth
+   * strategy with `saveTokens` needs it, and this package ships no production store.
    */
   sessionStore?: CookieSessionStore
   /**
-   * Overrides the challenge.
-   *
-   * Handed the URL a navigation would have been sent to — {@link loginPath} with the base path in front and the
-   * return URL on it — or `undefined` when no `loginPath` is configured.
+   * Answers a challenge instead of the default. `loginURL` is {@link loginPath} with the base path and the return URL,
+   * `undefined` when there is none.
    */
   onChallenge?: (ctx: IContext, loginURL: string | undefined) => Promise<void> | void
 }
@@ -152,7 +112,7 @@ const THIRTY_DAYS = 30 * Day
 export class CookieAuthenticationOptionsBuilder {
   readonly #options: Partial<CookieAuthenticationOptions> = {}
 
-  /** An array rotates secrets: the first seals, and any of them opens. See the option docs. */
+  /** With an array, the first secret seals and any of them opens. */
   sessionSecret(secret: SealingSecrets): this {
     this.#options.sessionSecret = secret
     return this
@@ -173,19 +133,19 @@ export class CookieAuthenticationOptionsBuilder {
     return this
   }
 
-  /** Caps how long a remember-me credential lives from sign-in, however often it is used. Unset: no limit. */
+  /** Limits how long a remember-me credential lives from its sign-in, however often it is used. */
   rememberMeAbsoluteMaxAge(maxAge: Duration): this {
     this.#options.rememberMeAbsoluteMaxAge = maxAge
     return this
   }
 
-  /** How long a just-rotated remember-me token stays acceptable. Default one minute; `0` is strict single-use. */
+  /** How long a just-rotated remember-me token stays valid. */
   rememberMeRotationGrace(grace: Duration): this {
     this.#options.rememberMeRotationGrace = grace
     return this
   }
 
-  /** How a challenge is delivered: redirect a navigation, answer 401 to anything else. Default `'auto'`. */
+  /** Whether a challenge or a refusal redirects or answers a status. */
   challengeMode(mode: ChallengeMode): this {
     this.#options.challengeMode = mode
     return this
@@ -196,25 +156,28 @@ export class CookieAuthenticationOptionsBuilder {
     return this
   }
 
-  /** Where an authenticated-but-unauthorized caller is sent. Without it, `forbid` answers a bare 403. */
+  /** Where a signed-in caller without permission is sent. Without it, `forbid` answers 403. */
   accessDeniedPath(path: string): this {
     this.#options.accessDeniedPath = path
     return this
   }
 
-  /** Query parameter carrying the post-login destination. Default `'returnUrl'`. */
+  /**
+   * The query parameter that tells the login page where to go after sign-in. Check its value with `isSafeReturnPath`
+   * before you redirect to it.
+   */
   returnURLParameter(name: string): this {
     this.#options.returnURLParameter = name
     return this
   }
 
-  /** Per-request session validation. Return `null` to reject and clear the cookie. See the option docs. */
+  /** Decides whether a valid session is still accepted. Return `null` to end it. */
   validatePrincipal(validate: NonNullable<CookieAuthenticationOptions['validatePrincipal']>): this {
     this.#options.validatePrincipal = validate
     return this
   }
 
-  /** Overrides the 403, handed the access-denied URL a navigation would have been sent to. See the option docs. */
+  /** Answers a refusal instead of the default 403 or redirect. */
   onForbid(onForbid: NonNullable<CookieAuthenticationOptions['onForbid']>): this {
     this.#options.onForbid = onForbid
     return this
@@ -270,13 +233,13 @@ export class CookieAuthenticationOptionsBuilder {
     return this
   }
 
-  /** Keeps sessions server-side, behind an opaque key in the cookie. See the option docs. */
+  /** Keeps sessions server-side, so that they can be revoked before they expire. */
   sessionStore(store: CookieSessionStore): this {
     this.#options.sessionStore = store
     return this
   }
 
-  /** Overrides the challenge, handed the login URL a navigation would have been sent to. See the option docs. */
+  /** Answers a challenge instead of the default 401 or redirect. */
   onChallenge(onChallenge: NonNullable<CookieAuthenticationOptions['onChallenge']>): this {
     this.#options.onChallenge = onChallenge
     return this

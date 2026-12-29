@@ -18,15 +18,15 @@ import { ErrStaticBuild } from './errors.js'
 
 /** What the scan reads besides the fixed rules. */
 export interface ScanOptions {
-  /** Which paths with a segment starting with `.` are kept. `'deny'` reads as `'ignore'`. Default `'well-known'`. */
+  /** Which paths with a segment starting with `.` are kept, `'well-known'` unless set; `'deny'` reads as `'ignore'`. */
   readonly dotfiles?: DotfilePolicy
-  /** Globs on root-relative paths, matched after the fixed rules. */
+  /** Globs of root-relative paths to leave out. */
   readonly exclude?: readonly string[]
   /** Extension (`'.xyz'`) or root-relative path to content type, over the built-in table. */
   readonly types?: Readonly<Record<string, string>>
 }
 
-/** Why the scan left a file out. A `variant` is one the build keeps in its own directory, `.static-variants/`. */
+/** Why the scan left a file out; `'variant'` is a file in the build's own directory. */
 export type SkipReason = 'dotfile' | 'manifest' | 'variant' | 'symlink' | 'not-a-file' | 'excluded'
 
 /** A file the scan left out, and the rule that did. */
@@ -50,11 +50,6 @@ export interface ScanResult {
 
 /**
  * Walks `root` and decides, file by file, what is served.
- *
- * Fixed rules first: a symlink or anything else that is not a regular file is skipped; a file in the build's own
- * `.static-variants/` is skipped as a `variant`; a path with a segment starting with `.` is skipped as a dotfile unless
- * `dotfiles` keeps it; the manifest is skipped. Then the names: one holding a character the router or a URL reads
- * as syntax, a control character, or not in Unicode NFC fails the scan. Then `exclude`, which matches segments starting with `.` too, and skips every file under a directory it names. Then the type: a file nothing types fails the scan. Every file a rule drops is in `skipped`.
  *
  * @throws {@link ErrStaticBuild} naming the files a name or a type refuses, or a root that cannot be read
  */
@@ -133,10 +128,7 @@ export async function scan(root: string, options: ScanOptions = {}): Promise<Sca
   return { files, skipped }
 }
 
-/**
- * Describes the file at `path` under `root` as a manifest entry with no variant: size, SHA-256, `lastModified`
- * floored to the second, and `type`. The file is read as a stream, so its size is not bounded by a buffer's.
- */
+/** Describes the file at `path` under `root` as a manifest entry with no variant. */
 export async function readFileEntry(root: string, path: string, type: string): Promise<ManifestFile> {
   const absolute = join(root, path)
   const { mtimeMs } = await stat(absolute)

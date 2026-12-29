@@ -57,8 +57,8 @@ function recordPicker(p: ParameterPickOptions<KafkaMessage>): (message: KafkaMes
 }
 
 /**
- * Compiles the ordered picker descriptors into a function producing the handler's argument list. With no
- * descriptors the handler receives the whole {@link KafkaMessage} (equivalent to `[k.message()]`).
+ * Compiles the picks into a function that produces a handler's arguments: the whole {@link KafkaMessage} when there are
+ * none.
  */
 export function compileArgs(
   params: ParameterPickOptions<KafkaMessage>[] | undefined,
@@ -77,9 +77,8 @@ export function compileArgs(
 }
 
 /**
- * Compiles the ordered picker descriptors into a function producing a batch listener's argument list. Every pick but
- * `kafka:context` yields a new array with one entry per record, in order. With no descriptors the listener receives a
- * new array of the records.
+ * Compiles the picks into a function that produces a batch listener's arguments: every pick but `kafka:context` yields
+ * an array, one entry per record.
  */
 export function compileBatchArgs(
   params: ParameterPickOptions<KafkaMessage>[] | undefined,

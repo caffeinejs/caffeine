@@ -23,7 +23,7 @@ function definition<T = unknown>(
   return { schema, ...testTokens(), sources, loadTimeout: 30_000 }
 }
 
-/** A live source over data the test changes, counting its loads. It cannot be reached while `fail` is set. */
+/** A live source over data the test changes, counting its loads, which cannot be reached while `fail` is set. */
 function liveSource(name: string, initial: Record<string, unknown>) {
   const state = { data: initial, loads: 0, fail: false }
   const source: ConfigSource = {

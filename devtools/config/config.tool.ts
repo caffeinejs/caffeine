@@ -12,16 +12,13 @@ export const configTool: ToolInfo = {
 }
 
 export interface ConfigToolOptions {
-  /** Show values, secrets masked. Without it, a property names its path and origin only. */
+  /** Whether a property shows its value. */
   readonly showValues: boolean
   /** Paths to mask besides what the schema and the key names mark. */
   readonly redact: readonly string[]
 }
 
-/**
- * Reads the configuration as the devtools show it. Values are left out unless the devtools were told to show them,
- * and a shown secret is masked.
- */
+/** Reads the configuration as the devtools show it. */
 export class ConfigTool {
   readonly #store: ConfigStore<unknown>
   readonly #showValues: boolean
@@ -54,16 +51,14 @@ export class ConfigTool {
     return { ...this.#record(path, found[1]), layers }
   }
 
-  /**
-   * A layer's value as it may be shown. A layer holds the text a source gave, so text a codec decoded into an object
-   * or an array is read as JSON and masked as the decoded value is; text that is not JSON is masked whole, since
-   * nothing tells where its secrets sit.
-   */
+  /** A layer's value as it may be shown. */
   #layerValue(path: string, value: unknown, resolved: unknown): unknown {
     if (typeof value !== 'string' || typeof resolved !== 'object' || resolved === null) {
       return this.#redactor.redact(path, value)
     }
 
+    // A layer can hold the text its source gave: JSON is masked as the decoded value is, and any other text whole,
+    // since nothing tells where its secrets sit.
     try {
       const decoded: unknown = JSON.parse(value)
 
@@ -96,7 +91,7 @@ export class ConfigTool {
   }
 }
 
-/** Every value of a configuration tree by its dotted path. An array is one value. */
+/** Every value of a configuration tree by its dotted path, an array as one value. */
 function leaves(tree: unknown, at = ''): Array<[string, unknown]> {
   if (typeof tree !== 'object' || tree === null || Array.isArray(tree) || Object.keys(tree).length === 0) {
     return at === '' ? [] : [[at, tree]]

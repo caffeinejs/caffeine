@@ -11,14 +11,11 @@ import type { ConfigDefinition } from './types.js'
 export const DEFAULT_LOAD_TIMEOUT: Duration = 30 * Second
 
 export interface LoadConfigOptions {
-  /**
-   * The profiles named in code. The host's follow them: `--caffeine.profiles`, or else `CAFFEINE_PROFILES`, which the
-   * base dotenv file may set. Duplicates and blanks are dropped.
-   */
+  /** The profiles named in code. Those the host names follow them. */
   profiles?: readonly string[]
   /**
-   * Where the store logs. A function is called on every event, so a logger replaced after start-up is followed.
-   * Omitted, nothing is logged.
+   * Where the store logs, or a function called on every event, which follows a logger replaced later. Omitted, nothing
+   * is logged.
    */
   logger?: Logger | (() => Logger)
   /** Whether to arm the poll timers and the watchers now. Defaults to `true`. */
@@ -26,14 +23,14 @@ export interface LoadConfigOptions {
 }
 
 /**
- * Loads a configuration: the dotenv files first, then every source, merged, validated and frozen, ready to read.
+ * Loads and validates a configuration, and returns the store that holds it.
  *
  * @throws ErrConfig `ERR_CONFIG_DOTENV` when the dotenv loader fails, `ERR_CONFIG_INTERPOLATION` when what the dotenv
  *   files set cannot be expanded, or `ERR_CONFIG_PROFILE` when a profile is `.` or `..`, or holds `/` or `\`.
  * @throws ErrConfig `ERR_CONFIG_DUPLICATE_SOURCE`, `ERR_CONFIG_SOURCE`, `ERR_CONFIG_SOURCE_TIMEOUT`, or a source's own
  *   `ErrConfig`, when a source cannot be registered or loaded.
- * @throws ErrConfigValidation when a placeholder cannot be interpolated, or the merged configuration does not
- *   satisfy the schema.
+ * @throws ErrConfigValidation when a placeholder cannot be interpolated, or the merged configuration does not satisfy
+ *   the schema.
  */
 export async function loadConfig<T>(
   definition: ConfigDefinition<T>,

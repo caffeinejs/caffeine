@@ -68,14 +68,12 @@ describe('caffeineStatic', () => {
     await rename(join(project, 'main.js.tmp'), join(project, 'main.js'))
   }
 
-  /**
-   * Starts a watch build. A recorder sorted after caffeineStatic reads each manifest as soon as it is written, before a
-   * later rebuild can empty dist; its closeBundle runs once Vite has reported the rebuild done.
-   */
+  /** Starts a watch build and records the manifest each rebuild writes. */
   async function watchBuilds(plugins: Plugin[]) {
     const manifests = queue<Manifest>()
     const closes = queue<void>()
     const errors = queue<Error>()
+    // Sorted after caffeineStatic, it reads each manifest before a later rebuild can empty dist.
     const recorder: Plugin = {
       name: 'recorder',
       enforce: 'post',
@@ -85,6 +83,7 @@ describe('caffeineStatic', () => {
           manifests.push(await manifestOf(join(project, 'dist')))
         },
       },
+      // Runs once Vite has reported the rebuild done.
       closeBundle() {
         closes.push()
       },

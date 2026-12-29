@@ -10,10 +10,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { buildApp } from '../app.js'
 
-/**
- * The runtime page over devtools that answer a reading chosen here: a live process never holds still long enough to
- * show a share near its limit, or past it.
- */
+/** The runtime page over devtools that answer a reading chosen here. */
 
 /** A process 10 s old, every share well under its limit. */
 function reading(overrides: Partial<RuntimeRecord> = {}): RuntimeRecord {

@@ -12,10 +12,7 @@ type RouteRecord = ServerRoutesRecord['routes'][number]
 
 const CSRF_TONE = { safe: 'good', exempt: 'muted' } as const
 
-/**
- * Every route of every server and what each requires, with what protects the application as a whole above it. A
- * route nothing authorizes is marked, since that is what a reviewer looks for.
- */
+/** Every route of every server and what each requires, the unprotected ones marked. */
 export const routesRouter = new Router('/routes')
   .inject({ api: DevToolsAPI, config: kConfig })
   .get('/', async (ctx, { api, config }) => {

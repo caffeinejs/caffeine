@@ -51,10 +51,7 @@ export function counter() {
   }
 }
 
-/**
- * A store that counts the reads and writes it is asked for, so a test waits for the n-th one instead of for a
- * stretch of time. Every call goes on to the store it wraps.
- */
+/** A store that counts the reads and writes it is asked for, so a test can wait for the n-th one. */
 export class WatchedStore implements HTTPCacheStore {
   readonly reads = counter()
   readonly writes = counter()
@@ -76,10 +73,7 @@ export class WatchedStore implements HTTPCacheStore {
   }
 }
 
-/**
- * One turn of the event loop. A read that has been asked for and answers from memory has, by then, run what it
- * set going in microtasks: the miss, and the wait on another request's handler run.
- */
+/** One turn of the event loop, after which a read that answers from memory has run what it set going. */
 export function turn(): Promise<void> {
   return new Promise(resolve => setImmediate(resolve))
 }

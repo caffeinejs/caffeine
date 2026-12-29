@@ -4,14 +4,7 @@ import { Scopes } from '@caffeinejs/di'
 import { toRouteGuards, type GuardRef, type RouteGuard } from './guard.js'
 import { kGlobalGuards } from './keys.js'
 
-/**
- * Records the guards that run on every route: container keys, functions, or both. Does not bind the classes — they
- * must already be in the container (`@Injectable()` or `container.bind(X)`). A function here is handed no dependencies.
- *
- * Order of {@link GuardsBuilder.global} is global execution order, before controller- and method-level `@UseGuards`.
- *
- * A guard listed more than once for a route runs once, at its first position.
- */
+/** Collects the guards that run on every route. A guard class must already be bound in the container. */
 export class GuardsBuilder implements Feature {
   readonly [kFeatureName] = 'guards'
 
@@ -27,18 +20,7 @@ export class GuardsBuilder implements Feature {
   }
 }
 
-/**
- * The global-guards feature: the guards that run on every route, container keys or functions, in registration order,
- * before controller- and method-level `@UseGuards`. They run once the request's body is read: see {@link GuardRef}.
- *
- * The callback runs immediately: guards have nothing to read from the configuration tree, so there is no
- * `(g, kit)` callback — unlike `Authentication((a, kit) => …)`. Installing it is not required for
- * `@UseGuards` on controllers.
- *
- * ```ts
- * .install(Guards(g => g.global(RolesGuard, kNamedAuthGuard)))
- * ```
- */
+/** Installs guards that run on every route: `.install(Guards(g => g.global(RolesGuard)))`. */
 export function Guards(configure: (guards: GuardsBuilder) => void): Feature {
   const builder = new GuardsBuilder()
   configure(builder)

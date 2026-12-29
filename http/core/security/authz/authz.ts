@@ -13,10 +13,7 @@ import { AuthorizationService } from './service.js'
 export interface AuthorizationOptions {
   /** What a bare `@Authorize` means. */
   authorizeDecoratorDefaultPolicy: AuthzPolicy
-  /**
-   * Applied to routes that carry no `@Authorize` / `@Roles` at all. Unset by default, so such routes are
-   * open.
-   */
+  /** Applied to routes that declare no authorization. Unset by default, so such routes are open. */
   fallbackPolicy?: AuthzPolicy
 }
 
@@ -61,20 +58,8 @@ export class AuthorizationBuilder implements Feature {
   }
 
   /**
-   * Gates every route that carries no `@Authorize` / `@Roles` of its own — the ones a plugin mounted included, since
-   * there is no decorator on those for anyone to forget.
-   *
-   * What stays open under it: a route declared public, a health probe, the callback an OAuth strategy receives its
-   * redirect on, and a URL no route matches, which is answered 404 as it always was.
-   *
-   * Off by default, because turning it on changes what an *undecorated* route means and that has to be a
-   * deliberate posture rather than something a dependency bump introduces. Turning it on is the difference
-   * between "a route is public unless someone remembered to protect it" and "a route is protected unless
-   * someone declared it public" — the second is the only one where forgetting is safe. `@AllowAnonymous`
-   * is the opt-out.
-   *
-   * It does not affect decorated routes: those already state their own rule, and a bare `@Authorize`
-   * continues to mean {@link authorizeDecoratorDefaultPolicy}.
+   * Protects every route that declares no authorization of its own, one a plugin mounted included. Open a route with
+   * `@AllowAnonymous()`.
    *
    * @throws ErrAuthzPolicyEmpty when the policy has no requirement, which would allow every caller.
    */
@@ -86,7 +71,7 @@ export class AuthorizationBuilder implements Feature {
     return this
   }
 
-  /** Shorthand for the common posture: every undecorated route requires an authenticated user. */
+  /** Requires an authenticated user on every route that declares no authorization of its own. */
   requireAuthenticatedByDefault(): this {
     return this.fallbackPolicy(p => p.requireAuthenticated())
   }
@@ -157,14 +142,10 @@ export class AuthorizationBuilder implements Feature {
 }
 
 /**
- * The authorization feature: policies, requirement handlers, the fallback policy, and the
- * `AuthorizationService` user code injects.
+ * The authorization feature: policies, requirement handlers, the fallback policy and the `AuthorizationService`. An
+ * application that installs `Authentication(...)` alone gets it with its defaults.
  *
- * The callback runs immediately: there is nothing to read from the configuration tree, so there is no
- * `(a, kit)` callback — unlike `Authentication((a, kit) => …)`. It is optional because a bare install is
- * meaningful — the default decorator policy and nothing else — and it is what the application auto-installs
- * when authentication is installed and authorization is not.
- *
+ * @example
  * ```ts
  * .install(Authorization(z => z.requireAuthenticatedByDefault()))
  * ```
@@ -196,11 +177,7 @@ function requirements(policy: AuthzPolicy, name: string): AuthzPolicy {
 }
 
 /**
- * Refuses an application that protects a route and never configured authorization.
- *
- * Checked apart from route compilation because a route that declares protection with authorization absent
- * compiles with no real policy — see `declaresAuthzProtection` in `core/routing/compile.ts` — so the cause is
- * named here rather than surfacing as a missing handler or policy.
+ * Refuses an application that protects a route without authorization installed.
  *
  * @throws ErrAuthorizationRequired when a route declares protection and authorization was never installed.
  */

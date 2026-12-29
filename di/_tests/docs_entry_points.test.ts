@@ -4,12 +4,7 @@ import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
 
-/**
- * Every `@caffeinejs/*` specifier a doc tells a reader to import has to be one the package actually exports.
- * `@caffeinejs/di/decorators` and `@caffeinejs/di/decorators/legacy` were cited across twenty pages and
- * neither has ever existed — copied into an application, they fail at install or at resolve, and nothing in
- * the build noticed because a fenced code block is not compiled.
- */
+/** Every `@caffeinejs/*` specifier a doc tells a reader to import has to be one the package exports. */
 
 const here = fileURLToPath(new URL('.', import.meta.url))
 const repo = join(here, '..', '..')

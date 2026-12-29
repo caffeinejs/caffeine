@@ -1,7 +1,7 @@
 import { event, job, queue } from '../contract.js'
 import { OnQueueEvent } from './index.js'
 
-/** A method takes what its event carries. Only the types check it, so `npm run test:typecheck` is the test. */
+/** A method takes what its event carries, which only `npm run test:typecheck` checks. */
 
 const Emails = queue('emails', { welcome: job() }, { events: { sent: event<{ to: string }>() } })
 

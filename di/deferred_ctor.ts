@@ -1,8 +1,6 @@
 import { InjectionToken } from './key.js'
 
-/**
- * DeferredCtor wraps a deferred key resolution.
- */
+/** A key that is read only when it is needed, as `$i.defer` makes. */
 export class DeferredCtor<T> {
   private static readonly _handler: ProxyHandler<() => unknown> = {
     apply: (t, thisArg, args) => Reflect.apply(t() as Function, thisArg, args),

@@ -10,12 +10,8 @@ const LARGEST_SLICEABLE = 2 ** 32 - 1
 const MOST_RANGES = 100
 
 /**
- * The byte ranges a `Range` header asks of a body of `size` bytes, as RFC 9110 §14 reads it.
- *
- * Each `[first, last]` lies inside the body, in the order asked for, with those starting past its end left out, or
- * `'unsatisfiable'` when that leaves none. `undefined` when the body is to be sent whole: no header, another unit, a
- * malformed or reversed range, an empty body, more than 100 ranges, or ranges adding up to more than the body, which
- * only a broken client or an attack asks for (§14.2).
+ * The byte ranges a `Range` header asks of a body of `size` bytes, each `[first, last]` inside the body. It is
+ * `'unsatisfiable'` when none is, and `undefined` when the body is to be sent whole.
  */
 export function byteRanges(
   header: string | undefined,
@@ -108,24 +104,17 @@ function decimalLess(a: string, b: string): boolean {
 
 /** A `multipart/byteranges` body, and its length in bytes. */
 export interface MultipartByteRanges {
-  /** The body: a `Blob`'s ranges are read from it as the body is read, and a range of bytes is copied. */
   readonly body: ReadableStream<Uint8Array>
   /** Its length in bytes, for `Content-Length`. */
   readonly length: number
 }
 
 /**
- * Several ranges of `body` as one `multipart/byteranges` body, laid out as RFC 9110 §14.6 has it.
+ * Several ranges of `body` as one `multipart/byteranges` body. `type` and `boundary` are written as given, so neither
+ * may hold a line break.
  *
- * Each part opens with the boundary's delimiter, names `type` and its range, and holds its bytes after a blank line;
- * the close delimiter ends the body. `type` and `boundary` are written as given, so neither may hold a line break.
- * Cancelling the body cancels the slice being read.
- *
- * Each `[first, last]` is whole bytes inside the body, `0 <= first <= last < size`, as {@link byteRanges} returns
- * them.
- *
- * @throws {@link RangeError} for a range that is not, and for a range of a `Blob` ending at byte `2 ** 32 - 1` or
- * later: Node cannot cut a part out of a `Blob` past 4 GiB, and aborts the process when asked to.
+ * @throws {@link RangeError} for a range that is not inside the body, and for one of a `Blob` that ends at byte
+ *   `2**32-1` or later.
  */
 export function multipartByteRanges(
   body: NodeBlob | Uint8Array<ArrayBuffer>,

@@ -2,13 +2,7 @@ import type { Duration } from '@caffeinejs/std/duration'
 
 import { discardBody } from './discard.js'
 
-/**
- * Fetches a provider's user information endpoint with a bearer access token.
- *
- * Shared because both protocols need it for different reasons: OpenID Connect treats it as an
- * optional supplement to the id_token (Core §5.3), while a plain OAuth 2.0 provider has no
- * id_token at all and this is the only source of user claims.
- */
+/** Fetches a provider's user information endpoint with a bearer access token. */
 export async function fetchUserInfo(
   endpoint: string,
   accessToken: string,

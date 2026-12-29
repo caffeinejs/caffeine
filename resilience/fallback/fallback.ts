@@ -16,9 +16,8 @@ export interface FallbackOptions {
   /** Names the fallback in events and metrics. Defaults to `fallback`. */
   name?: string
   /**
-   * Which errors the handler answers: a predicate, or a list of error classes. Defaults to every error, a programming
-   * error such as a `TypeError` included. A client error (`CallContext.isClientError`) is never answered, whatever
-   * this says. A predicate must return a boolean; anything else rejects the call with {@link ErrInvalidOption}.
+   * Which errors the handler answers: a predicate that returns a boolean, or a list of error classes. Defaults to every
+   * error, a bug such as a `TypeError` included; a client error is never answered.
    */
   on?: ErrorMatcher
 }
@@ -43,11 +42,8 @@ export interface FallbackEvents {
 }
 
 /**
- * Answers a failed call with what its handler returns, so the caller gets a value instead of the error. It widens
- * the result type, so it sits outermost: `compose(fallback(() => CACHED), retries, breaker)`.
- *
- * An error `on` declines passes through unchanged, and so does any error once the caller's signal has aborted:
- * nobody is waiting for the answer. A handler that throws rejects the call with what it threw.
+ * Answers a failed call with what its handler returns. It widens the result type, so it goes outermost:
+ * `compose(fallback(() => CACHED), retries, breaker)`.
  */
 export class Fallback<R = unknown> implements RecoveryWrapper<R> {
   declare readonly recovers?: R
@@ -76,8 +72,8 @@ export class Fallback<R = unknown> implements RecoveryWrapper<R> {
   }
 
   /**
-   * Listens to one kind of event. Listeners run synchronously; one that throws, or returns a promise that
-   * rejects, never changes the call's outcome, and its error resurfaces as uncaught on the next microtask.
+   * Listens to one kind of event, and returns the function that stops it. A listener must not throw: its error never
+   * changes the call's outcome, but surfaces as uncaught.
    */
   on<K extends keyof FallbackEvents>(type: K, listener: (event: FallbackEvents[K]) => unknown): () => void {
     return this.#emitter.on(type, listener)

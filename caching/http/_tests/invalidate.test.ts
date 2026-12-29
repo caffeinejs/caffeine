@@ -8,8 +8,7 @@ import { MemoryHTTPCacheStore } from '../../store/memory/index.js'
 import { CacheControl, CacheInvalidate, HTTPCaching, HTTPCacheStore } from '../index.js'
 
 /**
- * Eviction is by tag: a mutating route names the tags it invalidates, and every entry stored under any of them
- * goes, whatever route stored it and whatever its key was. Each case fails if the eviction only reports success.
+ * A mutating route names the tags it evicts, and every entry stored under any of them goes, whatever route stored it.
  */
 describe('@CacheInvalidate reaches the entries stored under its tags', () => {
   let close: (() => Promise<unknown>) | undefined
@@ -203,10 +202,7 @@ describe('@CacheInvalidate reaches the entries stored under its tags', () => {
   })
 })
 
-/**
- * RFC 9111 §4.4: a non-error response to an unsafe request invalidates, and that is a 2xx **or a 3xx**. A form
- * post answered with a redirect is the commonest mutation there is.
- */
+/** A non-error response to an unsafe request invalidates, a 2xx or a 3xx (RFC 9111 §4.4). */
 describe('@CacheInvalidate and the status of the mutation', () => {
   let close: (() => Promise<unknown>) | undefined
 
@@ -256,11 +252,7 @@ describe('@CacheInvalidate and the status of the mutation', () => {
   })
 })
 
-/**
- * The adapter gives every request its context before any route hook runs. A key function is handed that
- * context's request, never one built for it: what it reads, params and validated input included, is what the
- * handler reads, and a request costs no second wrapper.
- */
+/** A key function is handed the same request the handler reads. */
 describe('the request a key function is handed', () => {
   let close: (() => Promise<unknown>) | undefined
 

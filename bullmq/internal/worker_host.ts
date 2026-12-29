@@ -49,21 +49,15 @@ export class WorkerHost {
     return this.#started
   }
 
-  /** Takes in jobs. `run()` resolves only once the worker closes, so nothing waits for it. */
   start(): void {
     this.#started = true
+    // Resolves only once the worker closes, so nothing waits for it.
     this.worker.run().catch((err: unknown) => this.#log.error({ err, ...this.#fields() }, 'The BullMQ worker stopped'))
   }
 
   /**
-   * Takes no new job and waits for the running ones, up to `drainTimeout`, or less when `timeLeft` leaves less: the
-   * wait ends 2 seconds before the time is up. Past it, aborts them, which puts them back in their queue, and waits up
-   * to 2 seconds longer, past `timeLeft` too when that leaves less: what the container closes next may still be needed to
-   * put them back. It never waits for a handler that ignores its signal, and cannot close the worker under it: the
-   * worker's connections stay open until that handler returns, so the process does not end by itself before then. When
-   * something else ends the process, BullMQ recovers that job as stalled.
-   *
-   * `timeLeft` is what the application has left to close, `Infinity` when it has no limit. Only the first call counts.
+   * Takes no new job, waits for the running ones and aborts those that outlast `drainTimeout` or the application's
+   * `timeLeft`.
    */
   stop(timeLeft: Duration = Infinity): Promise<void> {
     this.#stopped ??= this.#stop(timeLeft)
@@ -90,11 +84,13 @@ export class WorkerHost {
       this.#stopping = true
       this.worker.cancelAllJobs('The application is stopping')
 
+      // Waits past `timeLeft` too: what the container closes next may still be needed to put the jobs back.
       if (await settledWithin(closed, ABORT_GRACE)) {
         return
       }
     }
 
+    // A handler that ignores its signal keeps the worker's connections open until it returns.
     this.#log.warn(this.#fields(), 'Cannot close the BullMQ worker in time: leaving its running jobs behind')
   }
 

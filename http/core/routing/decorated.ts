@@ -18,13 +18,7 @@ interface RequestWithTarget {
 
 type ControllerInstance = Record<string | symbol, (...args: unknown[]) => unknown>
 
-/**
- * The routes declared with `@Controller` and the verb decorators.
- *
- * This is the only place that knows a route may live on a class: it reads the decorator registry, resolves the
- * controller from the container, and turns each method key into a dispatch. Everything downstream — the
- * compiler, the engine, the error handler — sees routes with no class in them.
- */
+/** The routes declared with `@Controller` and the verb decorators. */
 export class ControllerRouteSource<R = unknown> implements RouteSource<R> {
   readonly name = 'controller'
 
@@ -60,10 +54,7 @@ export class ControllerRouteSource<R = unknown> implements RouteSource<R> {
   }
 }
 
-/**
- * What a controller's routes run with besides their spec, for the routers its plugins mount: its instance for the
- * request, its hook methods and its `@Catch` methods. The routers keep their own handlers.
- */
+/** What a controller's routes run with besides their spec, for the routers its plugins mount. */
 export function controllerSetup<R>(
   key: Function,
   spec: RouteGroupSpec<R>,
@@ -126,7 +117,7 @@ function controllerMeta<R>(
   }
 }
 
-/** Dispatch straight onto the controller, for a group with no `@Catch` methods to share an instance with. */
+/** Dispatches straight onto the controller, for one with no `@Catch` and no hook methods. */
 function directDispatch<R>(
   route: RouteSpec<R>,
   isSingleton: boolean,
@@ -226,11 +217,9 @@ function buildErrorHandlerMap(
 }
 
 /**
- * A controller's hook methods as hooks every route of it runs, after its class-level ones, on the instance the group's
- * `onRequest` resolved. The server runs none for a request that reached no instance: see {@link IRouteGroup.methodHooks}.
+ * A controller's hook methods as hooks every route of it runs, on the instance that serves the request.
  *
- * Refuses a hook method that is also a route, and a route method carrying a hook decorator but no verb. Runs at build
- * (app.bootstrap()), so the throw is observable, not an import crash.
+ * @throws ErrConfiguration for a hook method that is also a route, and for a hook decorator on a method with no verb.
  */
 function buildMethodHooks<R>(spec: RouteGroupSpec<R>, controller: string): AuthoredHooks | undefined {
   const verbless = spec.routes.find(route => route.method.length === 0 && route.hooks !== undefined)

@@ -2,26 +2,8 @@ import { extendInjectableAttributes, extendMemberInjectableAttributes } from './
 import { defineClassOrMemberDecorator } from './util/index.js'
 
 /**
- * Sets the position of this binding when injected as part of an ordered collection via {@link ordered}.
- * Lower values come first. Bindings without an order value are placed last.
- *
- * @param order - Integer position. Lower values sort first.
- *
- * @example
- * ```ts
- * @Order(1)
- * @Injectable()
- * class HighPriorityHandler implements Handler {}
- *
- * @Order(2)
- * @Injectable()
- * class LowPriorityHandler implements Handler {}
- *
- * @Injectable([$i.ordered(Handler)])
- * class Pipeline {
- *   constructor(readonly handlers: Handler[]) {} // [HighPriorityHandler, LowPriorityHandler]
- * }
- * ```
+ * Sets the position in a sorted collection, such as `$i.ordered`, and among aspects: the lowest comes first, and a
+ * component without an order last.
  */
 export function Order(order: number) {
   return defineClassOrMemberDecorator(

@@ -3,11 +3,8 @@ import { errMessage } from '@caffeinejs/std/err'
 import { ErrCaffeineWebApplication } from '../../error/common.js'
 
 /**
- * ErrAuthzPolicyNotFound is thrown when a policy name does not resolve to a registered policy.
- *
- * Raised at start-up for a name written on a route, and at request time for one passed to
- * `AuthorizationService`. Never treated as a denial: a policy that does not exist cannot have an opinion,
- * and answering 403 would make a misspelled name look like a working rule that nobody satisfies.
+ * Thrown when a policy name does not resolve to a registered policy: at start-up for a name written on a route, and on
+ * the call for one passed to `AuthorizationService`.
  */
 export class ErrAuthzPolicyNotFound extends ErrCaffeineWebApplication {
   // See ErrAuthSchemeNotFound: the list is optional so this cannot throw while reporting another failure.
@@ -29,12 +26,7 @@ export class ErrAuthzPolicyNotFound extends ErrCaffeineWebApplication {
   }
 }
 
-/**
- * ErrAuthzRequirementHandlerNotFound is thrown when a requirement names a `kind` no handler claims.
- *
- * Start-up only, while a policy is compiled. A requirement nothing can evaluate would otherwise have to
- * be skipped or fail every request, and both make a policy silently mean something other than it says.
- */
+/** Thrown at start-up when a requirement names a `kind` no handler claims. */
 export class ErrAuthzRequirementHandlerNotFound extends ErrCaffeineWebApplication {
   constructor(kind: string) {
     super(
@@ -47,12 +39,7 @@ export class ErrAuthzRequirementHandlerNotFound extends ErrCaffeineWebApplicatio
   }
 }
 
-/**
- * ErrAuthzPolicyEmpty is thrown when a policy is registered with no requirement in it.
- *
- * A policy is satisfied when every one of its requirements is, so one with none is satisfied by every caller, the
- * anonymous one included. It reads as a rule on the route that names it and enforces nothing.
- */
+/** Thrown when a policy is registered with no requirement in it, which would allow every caller. */
 export class ErrAuthzPolicyEmpty extends ErrCaffeineWebApplication {
   constructor(policy: string) {
     super(
@@ -67,12 +54,7 @@ export class ErrAuthzPolicyEmpty extends ErrCaffeineWebApplication {
   }
 }
 
-/**
- * ErrAuthzRequirementHandlerDuplicate is thrown when two requirement handlers claim the same `kind`.
- *
- * Start-up only. One of the two would otherwise evaluate every requirement of that kind, chosen by the order the
- * container happened to list them in.
- */
+/** Thrown at start-up when two requirement handlers claim the same `kind`. */
 export class ErrAuthzRequirementHandlerDuplicate extends ErrCaffeineWebApplication {
   constructor(kind: string) {
     super(
@@ -87,13 +69,7 @@ export class ErrAuthzRequirementHandlerDuplicate extends ErrCaffeineWebApplicati
   }
 }
 
-/**
- * ErrAuthorizationRequired is thrown at start-up when routes are protected but authorization is not
- * configured.
- *
- * Authorization installs itself once authentication is installed, so an application that never
- * called it either does not start.
- */
+/** Thrown at start-up when a route is protected and authorization is not installed. */
 export class ErrAuthorizationRequired extends ErrCaffeineWebApplication {
   constructor() {
     super(

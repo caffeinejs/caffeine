@@ -39,6 +39,10 @@ export const orderModule = mod({
 A bare function is still accepted as a module. The container wraps it as
 `{ name, fn }`.
 
+A module runs once the decorated bindings and those bound with `di.bind()` are
+registered, so its lookups, such as `getBindings()`, find them. A binding with
+conditions is not found: it is decided after every module has run.
+
 ## Naming a module
 
 Use `mod(name, fn)` to attach a debug name. The name appears in hook events.

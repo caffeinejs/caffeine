@@ -6,10 +6,7 @@ export interface RawPart {
   body: Uint8Array | string
 }
 
-/**
- * A multipart body written by hand. Each part is `--boundary CRLF`, each header then CRLF, one more CRLF, the body,
- * CRLF; then `--boundary-- CRLF`. A `preamble` goes first, followed by CRLF; an `epilogue` last, as given.
- */
+/** A multipart body written by hand, its line ends CRLF, with a `preamble` before it and an `epilogue` after it. */
 export function encode(
   parts: readonly RawPart[],
   boundary: string,

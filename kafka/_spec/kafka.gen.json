@@ -267,6 +267,21 @@
           "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
           "type": "string"
         },
+        "groupProtocol": {
+          "anyOf": [
+            {
+              "const": "classic",
+              "type": "string"
+            },
+            {
+              "const": "consumer",
+              "type": "string"
+            }
+          ]
+        },
+        "groupRemoteAssignor": {
+          "type": "string"
+        },
         "groupInstanceId": {
           "type": "string"
         },

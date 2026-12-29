@@ -9,10 +9,7 @@ import { DevTools, type DevToolsRoutes } from '../devtools.js'
 import { eventsRouter } from './events.route.js'
 import { EventsTool } from './events.tool.js'
 
-/**
- * Why an application failed to start, or what it built, is told by the container's events: they must name each
- * binding, carry a failure's message and keep their order.
- */
+/** The container's events name each binding, carry a failure's message and keep their order. */
 describe('eventsRouter', () => {
   class Pool {
     readonly at = Date.now()

@@ -20,20 +20,7 @@ export class AuthenticationService {
   }
 
   /**
-   * Authenticates the request with `scheme`, once.
-   *
-   * A request authenticates more than once by design: the router-level hook runs the default scheme, a
-   * route naming its own schemes re-authenticates with those, and a controller holding this service can
-   * ask again. Without a memo each of those is a fresh verification — a fresh JWKS lookup, a fresh store
-   * round-trip — and, worse, a fresh run of whatever side effects a handler performs while reading a
-   * credential. The cookie scheme's durable remember-me rotates a single-use token inside
-   * `authenticate()`, so the second call of a request would present the token the first call had just
-   * invalidated and the guard would read its own rotation as theft.
-   *
-   * This service is a singleton, so what a scheme did is recorded on the request — `ctx.auth` — and lives
-   * exactly as long as it. The *promise* is kept, not the result, so concurrent callers within one request
-   * coalesce onto a single in-flight verification instead of racing. A rejection is kept with the same
-   * reasoning: a failing scheme must fail identically for every caller in the request.
+   * Authenticates the request with `scheme`. A scheme runs once for each request, and later calls get the same result.
    */
   authenticate(ctx: IContext, scheme: string): Promise<AuthenticateResult> {
     const entry = (ctx.auth ??= new AuthenticationState()).for(scheme)
@@ -66,13 +53,7 @@ export class AuthenticationService {
     return mapped
   }
 
-  /**
-   * Challenges with `schemeName`, handing the scheme back whatever it already decided for this request.
-   *
-   * A scheme that rejected a credential can then say why — the reason travels in the `AuthenticateResult` it
-   * returned, not in state the scheme keeps for itself. Nothing is authenticated here: a scheme that has not
-   * run is challenged with nothing to fault.
-   */
+  /** Challenges with `schemeName`, or with the default challenge scheme. Nothing is authenticated here. */
   challenge(ctx: IContext, schemeName?: string, properties?: AuthenticationProperties): Promise<void> {
     const name = schemeName ?? this.#schemeProvider.defaultChallengeScheme
     return this.#handlerFor(name).get().challenge(ctx, properties, this.resultFor(ctx, name))
@@ -98,24 +79,15 @@ export class AuthenticationService {
   }
 
   /**
-   * Signs the user out everywhere the scheme reaches: here, and at the identity provider when there is one.
-   *
-   * An OpenID Connect scheme answers the request by sending the browser to the provider's end-session endpoint, so
-   * this is the last thing a handler does. With {@link revoke} alone the provider still knows the user, and the
-   * next sign-in goes through without a prompt. A scheme with nowhere else to sign out of only revokes, and the
-   * request is still the caller's to answer.
+   * Signs the user out everywhere the scheme reaches: here, and at the identity provider when there is one. It may
+   * answer the request by sending the browser there, so call it last.
    */
   signOut(ctx: IContext, schemeName?: string, properties?: AuthenticationProperties): Promise<void> {
     const name = schemeName ?? this.#schemeProvider.defaultAuthenticateScheme
     return this.#handlerFor(name).get().signOut(ctx, properties)
   }
 
-  /**
-   * The result a scheme already produced for this request, if it has run.
-   *
-   * Readable without awaiting, and never starts an authentication of its own — so a caller deciding how
-   * to respond to a failure can consult what already happened rather than re-running it.
-   */
+  /** The result a scheme already produced for this request, or `undefined` when there is none. */
   resultFor(ctx: IContext, scheme: string): AuthenticateResult | undefined {
     return ctx.auth?.find(scheme)?.result
   }

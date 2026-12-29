@@ -4,21 +4,7 @@ import type { Scope } from '../scope.js'
 import { extendInjectableAttributes, extendMemberInjectableAttributes } from './registrar/index.js'
 import { defineClassOrMemberDecorator } from './util/index.js'
 
-/**
- * Registers the component with a custom scope identified by `scopeID`.
- *
- * Sets the scope that controls instance sharing for this component.
- * Note that custom scope implementations must be registered before use.
- *
- * @param scopeID - Token identifying the scope, minted with `token<Scope>(...)`.
- *
- * @example
- * ```ts
- * @Lifetime(Scopes.REFRESH)
- * @Injectable()
- * class Service {}
- * ```
- */
+/** Sets the scope of the component. Register a custom one with `bindScope` before the container is constructed. */
 export function Lifetime(scopeID: NamedToken<Scope>) {
   notNil(scopeID, `@${Lifetime.name}(): parameter scopeID is required.`)
 

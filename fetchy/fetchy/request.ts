@@ -1,10 +1,6 @@
 import { FetchyHeaders } from './headers.js'
 
-/**
- * An outgoing request, shaped for both `fetch` and undici's dispatcher so neither transport converts it.
- *
- * It is mutable: an interceptor changes it in place or passes a {@link FetchyRequest.clone} to `proceed`.
- */
+/** An outgoing request. An interceptor changes it in place, or passes a {@link FetchyRequest.clone} to `proceed`. */
 export class FetchyRequest {
   /** 1 for the first send; `RetryInterceptor` numbers each attempt it sends. */
   attempt = 1

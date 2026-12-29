@@ -1,9 +1,6 @@
-/**
- * Gives a class `[Symbol.dispose]` as an alias of its `dispose()` where the runtime defines the symbol, so an instance
- * works with `using`. A method written as `[Symbol.dispose]()` would be keyed "undefined" on a runtime without it, and
- * defining the symbol here would write to a global.
- */
+/** Gives a class `[Symbol.dispose]` as an alias of its `dispose()` where the runtime defines the symbol. */
 export function disposable(cls: { readonly prototype: { dispose(): void } }): void {
+  // Not written as a `[Symbol.dispose]()` method: without the symbol, that method would be keyed "undefined".
   if (typeof Symbol.dispose === 'symbol') {
     Object.defineProperty(cls.prototype, Symbol.dispose, {
       value: function (this: { dispose(): void }): void {

@@ -24,7 +24,7 @@ npm install -E @caffeinejs/resilience
 
 A policy guards an operation: it takes one and returns one that does the same work, guarded. The built-in policies
 hold state (a circuit breaker remembers recent calls), so create each one **once** per protected dependency and share
-it. A breaker created per call never sees a second call and never opens.
+it. A breaker created per call never sees a second call.
 
 ```ts
 import { compose, decorate, exponential } from '@caffeinejs/resilience'
@@ -138,6 +138,8 @@ const getStock = decorate(compose(retries, deadline), fetchStock, { signalAt: 1 
 await getStock('42') // fetchStock('42', <the attempt's signal>)
 ```
 
+A call that passes anything there but an `AbortSignal` or `undefined` rejects with `ErrInvalidOption`.
+
 `this` is not kept: decorate a bound method, `decorate(policy, client.get.bind(client))`.
 
 - Through `run`, `decorate` and the annotations, an already-aborted signal rejects with its reason without running
@@ -228,7 +230,8 @@ const breaker = circuitBreaker({
 | `captureStackTrace`                     | `false`                        | Whether a refusal's `ErrCallNotPermitted` captures a stack trace                                                                   |
 | `clock`                                 | the runtime's                  | Where it reads the time and sets its timer; see [Time in tests](#time-in-tests)                                                    |
 
-A list of error classes matches an instance of any of them, subclasses included.
+A list of error classes matches an instance of any of them, subclasses included. A `waitDurationInOpenState` function
+that returns anything but a finite number fails the call that would open the breaker with `ErrInvalidOption`.
 
 How it moves:
 
@@ -759,25 +762,12 @@ export const ConfigSchema = $t.Object({
 })
 ```
 
-```sh
-APP_RESILIENCE__PRESETS__INVENTORY__RETRY__MAX_ATTEMPTS=5
-APP_RESILIENCE__PRESETS__INVENTORY__TIME_LIMITER__TIMEOUT_DURATION=1500ms
-APP_RESILIENCE__DEFAULTS__RETRY__MAX_ATTEMPTS=4
-APP_RESILIENCE__ORDER=circuitBreaker,retry,rateLimiter,timeLimiter,bulkhead
-```
-
-Durations are text with a unit: a bare `1500` fails validation at `bootstrap()`.
+With `$t.Duration()`, a duration is text with a unit, such as `1500ms`: a bare `1500` fails validation at `bootstrap()`.
 
 A retry's backoff is an object, never a bare duration: `{ type: 'exponential' }` with any of `initialDelay`,
 `multiplier`, `maxDelay` and `jitter`, each defaulted as `exponential()` defaults it, or `{ type: 'fixed', delay }`
-for a wait that never changes. A backoff code sets replaces the configured one whole.
-
-```sh
-APP_RESILIENCE__PRESETS__INVENTORY__RETRY__BACKOFF__TYPE=exponential
-APP_RESILIENCE__PRESETS__INVENTORY__RETRY__BACKOFF__INITIAL_DELAY=200ms
-APP_RESILIENCE__PRESETS__LEDGER__RETRY__BACKOFF__TYPE=fixed
-APP_RESILIENCE__PRESETS__LEDGER__RETRY__BACKOFF__DELAY=1s
-```
+for a wait that never changes. A backoff is never merged: the one that wins replaces
+the other whole.
 
 ## HTTP
 
@@ -862,7 +852,8 @@ everything else it does, and after a timeout two attempts can run at once.
 ErrInvalidOption: Cannot retry "POST /orders" (OrdersController.place): POST is not a retryable method
 ```
 
-There are three ways out, narrowest first:
+There are three ways out, narrowest first. For the first, only the annotation that gives the handler its retry counts: a
+`@Retry('orders')` on the handler is not repeatable under a class's `@Resilient('all', { repeatable: true })`.
 
 ```ts
 // 1. The handler declares that running it twice is safe, such as an upsert by a client-sent Idempotency-Key.
@@ -875,7 +866,7 @@ async place(key: string, order: NewOrder): Promise<Order> { … }
 //    SAFE_METHODS comes from @caffeinejs/http; retryableMethods(...) replaces the default, it does not add to it.
 .install(ResilienceHTTP(h => h.retryableMethods(...SAFE_METHODS, 'PUT', 'DELETE')))
 
-// 3. From configuration, code winning: RESILIENCE_HTTP__RETRYABLE_METHODS=GET,HEAD,OPTIONS,TRACE,QUERY,PUT
+// 3. The same list, `retryableMethods`, from the configuration tree. retryableMethods(...) in code wins over it.
 .install(ResilienceHTTP((h, { config }) => h.config(config.resilienceHttp)))
 ```
 
@@ -946,7 +937,7 @@ class ResilienceGRPCBuilder<C = unknown> extends FeatureBuilder<C> {
 | `ErrBulkheadFull`       | `/bulkhead`       | `ERR_BULKHEAD_FULL`        | No slot, and no room or time to wait for one. `bulkhead`                                                                                         |
 | `ErrRateLimitExceeded`  | `/ratelimiter`    | `ERR_RATE_LIMIT_EXCEEDED`  | No permit within `maxWaitDuration`. `rateLimiter`, `retryAfter`                                                                                  |
 | `ErrTimeLimitExceeded`  | `/timelimiter`    | `ERR_TIME_LIMIT_EXCEEDED`  | The rest of the chain ran past the limit. `timeLimiter`, `timeoutDuration`                                                                       |
-| `ErrMaxRetriesExceeded` | `/retry`          | `ERR_MAX_RETRIES_EXCEEDED` | `failAfterMaxAttempts` and the last value was still retryable. `attempts`, `result`                                                              |
+| `ErrMaxRetriesExceeded` | `/retry`          | `ERR_MAX_RETRIES_EXCEEDED` | The last value was still retryable, with `failAfterMaxAttempts` or once `discard` released it. `attempts`, `result`                              |
 | `ErrInvalidOption`      | root              | `ERR_INVALID_OPTION`       | A bad option, argument, name or annotation, when created, at `bootstrap()` or on a call; or a computed delay or a predicate's answer is unusable |
 
 All extend `ErrResilience`. A refusal, a call a policy turned away without running it, extends `ErrCallRefused`,
@@ -1034,9 +1025,9 @@ await app.bootstrap()
 const stop = instrumentRegistry(app.container.get(ResilienceRegistry))
 ```
 
-Instruments are created under the scope `@caffeinejs/resilience`. Give every instrumented policy its own `name`.
-Two that share one write to the same series: the duration histogram adds them up, and for every observable
-instrument the policy instrumented last replaces the other.
+Instruments are created under the scope `@caffeinejs/resilience`. Give every instrumented policy its own `name`, and
+instrument it once. Two that share one write to the same series: the duration histogram adds them up, and for every
+observable instrument the policy instrumented last replaces the other.
 
 | Metric                                             | Instrument                 | Unit           | Attributes                                                                                                                                          |
 | -------------------------------------------------- | -------------------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |

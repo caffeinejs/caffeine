@@ -13,20 +13,9 @@ const backoffSchema = $t.Union([
   }),
 ])
 
-/**
- * The schema of one kafka instance's configuration block, satisfying {@link KafkaConfig}. Hand the node to
- * `Kafka((k, { config }) => k.config(...))`.
- *
- * It covers every member of {@link KafkaConfig}. Durations are written as text, such as `500ms` or `2s`, and sizes
- * as text such as `16kb` or `1mb`. The SASL `password`, the TLS `key` and its `passphrase` are secrets: anything that
- * shows the configuration, such as the devtools, masks them.
- *
- * Nothing is defaulted here: the feature owns its defaults. `brokers` is a `$t.List` so
- * `KAFKA__DEFAULT__BROKERS=a:9092,b:9092` works as well as a JSON array, and it stays optional so a missing broker
- * list fails as `ErrKafkaMissingBrokers`, which says what to do, rather than as a generic "required property"
- * complaint.
- */
+/** The schema of one Kafka instance's configuration block, which satisfies {@link KafkaConfig}. */
 export const KafkaConfigSchema = $t.Object({
+  // Optional, so that a missing list fails with `ErrKafkaMissingBrokers`, which says what to do.
   brokers: $t.Optional($t.List($t.String())),
   clientId: $t.Optional($t.String()),
   sasl: $t.Optional(
@@ -90,6 +79,8 @@ export const KafkaConfigSchema = $t.Object({
       waitForPendingCommitsOnRebalance: $t.Optional($t.Boolean()),
       heartbeatStallTimeout: $t.Optional($t.Duration()),
       leaveGroupTimeout: $t.Optional($t.Duration()),
+      groupProtocol: $t.Optional($t.UnionEnum(['classic', 'consumer'])),
+      groupRemoteAssignor: $t.Optional($t.String()),
       groupInstanceId: $t.Optional($t.String()),
       groupLostRejoinDelay: $t.Optional($t.Duration()),
       protocols: $t.Optional(

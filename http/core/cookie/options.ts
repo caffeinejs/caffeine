@@ -9,10 +9,8 @@ export type CookieSameSite = 'strict' | 'lax' | 'none'
 export type CookiePriority = 'low' | 'medium' | 'high'
 
 /**
- * What `ctx.cookie(...)` and `ctx.deleteCookie(...)` take, over the server's `parseOptions`.
- *
- * A cookie nobody scoped goes out with `Path=/` and `SameSite=Lax`. An option written as `undefined` clears what the
- * defaults set.
+ * What `ctx.cookie(...)` and `ctx.deleteCookie(...)` take, over the server's `parseOptions`. An option written as
+ * `undefined` clears what the defaults set.
  */
 export interface CookieSerializeOptions {
   domain?: string
@@ -32,12 +30,8 @@ export interface CookieSerializeOptions {
   httpOnly?: boolean
 
   /**
-   * `'auto'` sets `Secure` when the request came over HTTPS, as `ctx.req.protocol` reports it, so behind a proxy it
-   * follows `trustProxy`. On a plain-HTTP request it also sends `SameSite=None` as `Lax`, which a browser would drop
-   * otherwise. A `__Secure-` or `__Host-` name, or `partitioned`, has no such fallback: on a plain-HTTP request it is
-   * refused.
-   *
-   * A browser takes `Secure` from `http://localhost`, so `true` serves local development as well.
+   * Unset, the cookie has no `Secure`. `'auto'` sets it when the request came over HTTPS, which behind a proxy takes
+   * `trustProxy`.
    */
   secure?: boolean | 'auto'
 
@@ -56,8 +50,8 @@ export interface CookieSerializeOptions {
   signed?: boolean
 
   /**
-   * Signs the value with this secret instead of the server's, whatever `signed` says. An array signs with its first
-   * entry. Read it back with the same secret: `ctx.req.signedCookie(name, secret)`.
+   * Signs the value with this secret instead of the server's, whatever `signed` says. Read it back with
+   * `ctx.req.signedCookie(name, secret)`.
    */
   secret?: CookieSecret
 }
@@ -65,10 +59,8 @@ export interface CookieSerializeOptions {
 /** What every cookie a server sets starts from, and how it decodes the ones it reads. */
 export interface CookieParseOptions extends Omit<CookieSerializeOptions, 'secret'> {
   /**
-   * Decodes a value read from a request. Defaults to `decodeURIComponent`, keeping the raw value when it fails.
-   *
-   * Returning `undefined` leaves the cookie out. The first cookie of a name decides, so a later one of the same name is
-   * not read in its place.
+   * Decodes a value read from a request; `undefined` leaves the cookie out. Defaults to `decodeURIComponent`, keeping
+   * the raw value when it fails.
    */
   decode?: (value: string) => string | undefined
 }

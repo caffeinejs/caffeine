@@ -14,14 +14,7 @@ import {
 } from './policy.js'
 import { PolicyBuilder } from './policy_builder.js'
 
-/**
- * Unit tests for `compileRoutePolicy` — the function that turns the `@Authorize`/`@Roles`/`@AllowAnonymous`
- * decorators on a controller and a method into the guard that actually runs.
- *
- * It had no test of its own. Everything below was previously covered only incidentally, through end-to-end
- * suites that decorate a class and assert a status code, which cannot distinguish "the rule was applied" from
- * "the rule happened to produce the same status".
- */
+/** `compileRoutePolicy`: how the decorators of a controller and a method become the guard that runs. */
 
 const ctx = {} as IContext
 

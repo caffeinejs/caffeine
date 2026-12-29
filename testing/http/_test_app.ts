@@ -20,12 +20,7 @@ export interface HarnessInit {
   configure?: (app: TestApplication) => void
 }
 
-/**
- * The application behind one test client: readied on first use, closed once, and left no worse than found.
- *
- * Readying is deferred rather than done here so that `testClient` can stay synchronous and so that the
- * application is still configurable — `client.$app.use(...)` — up until the first request.
- */
+/** The application behind one test client: readied on first use, and closed once. */
 export class Harness {
   readonly app: TestApplication
   readonly #overrides: Record<string, unknown>
@@ -62,7 +57,7 @@ export class Harness {
     return harness
   }
 
-  /** Drives an application the caller built. Its lifecycle still passes through the client. */
+  /** Drives an application the caller built, whose lifecycle still passes through the client. */
   static borrow(app: TestApplication, init: HarnessInit): Harness {
     const harness = new Harness(app, { ...init.inject })
     const started = isStarted(app)
@@ -94,7 +89,7 @@ export class Harness {
     return this.app.request(input, init)
   }
 
-  /** Closes the application and puts the container back the way it was found. */
+  /** Closes the application if this harness readied it, and gives the container its own resolver back. */
   close(): Promise<void> {
     this.#closed ??= this.#close()
     return this.#closed
@@ -114,21 +109,7 @@ export class Harness {
     }
   }
 
-  /**
-   * Wraps the dependency bag a route's `inject()` compiles to, so a name can be answered with something else.
-   *
-   * The bag is what the handler is handed, and its fields are getters that resolve through the binding on each
-   * access — so wrapping the bag leaves every name the test did not replace resolving exactly as it did, scope
-   * included. Wrapping the *dependency* instead would put a proxy where `this` goes, and a class reading a private
-   * field through it would throw.
-   *
-   * A replaced name is also marked optional on the way in, because compiling the bag resolves every key it names
-   * and a name being replaced is one the test is entitled not to have bound at all. Optional makes the compile
-   * succeed and the getter answer `undefined`, which the wrapper then never consults.
-   *
-   * Shadowed on the instance rather than the prototype: the container may be the caller's, and it is handed back
-   * unchanged when the client closes.
-   */
+  /** Answers each replaced name in the dependencies a route's handler is handed, until the client closes. */
   #interceptInjection(): void {
     const container = this.app.container
     const overrides = this.#overrides
@@ -139,7 +120,9 @@ export class Harness {
 
     const original = container.resolver.bind(container)
 
+    // On the instance, so deleting it gives the caller's container its own resolver back.
     container.resolver = function resolver<I extends Injection>(injection: I) {
+      // Optional, so a replaced name may have no binding.
       const build = original(relaxOverridden(injection, overrides) as I)
 
       return () => {
@@ -149,6 +132,7 @@ export class Harness {
           return bag
         }
 
+        // Wraps the bag, not a dependency: a class that reads a private field through a proxy throws.
         return new Proxy(bag as object, {
           get: (target, prop, receiver) =>
             typeof prop === 'string' && prop in overrides ? overrides[prop] : Reflect.get(target, prop, receiver),
@@ -162,15 +146,10 @@ export class Harness {
   }
 }
 
-/**
- * Whether the application has already been set up.
- *
- * `routeGroups` is the only public thing that answers it: it throws until `bootstrap()` has run. There is no
- * `started` on the public type, and adding one to `@caffeinejs/http` for this would be a wider change than the
- * question deserves.
- */
+/** Whether the application has already been set up. */
 function isStarted(app: TestApplication): boolean {
   try {
+    // Throws until `bootstrap()` has run.
     void app.routeGroups
     return true
   } catch {
@@ -178,12 +157,7 @@ function isStarted(app: TestApplication): boolean {
   }
 }
 
-/**
- * Marks every replaced name optional, leaving the rest of the injection exactly as it was.
- *
- * Only the object resolver is touched, and only its direct children: a nested bag names its own properties and a
- * replacement is keyed by the name the handler reads, which is a property of the outermost one.
- */
+/** Marks every replaced name optional, leaving nested objects and the rest of the injection as they were. */
 function relaxOverridden(injection: Injection, overrides: Record<string, unknown>): Injection {
   if (injection === null || typeof injection !== 'object' || !('resolvers' in injection)) {
     return injection

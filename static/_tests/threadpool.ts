@@ -11,26 +11,19 @@ interface Held {
   released: boolean
 }
 
-/**
- * Every libuv threadpool thread held in an `open` of a FIFO no writer has opened, so an asynchronous `node:fs` call
- * waits in the queue behind them. Synchronous calls run on the main thread and still go through.
- *
- * The pool is the process's: a test file holding it runs in a process of its own (`pool: 'forks'`), or another file's
- * held opens could take the thread it passes.
- */
+/** Holds every libuv threadpool thread, so an asynchronous `node:fs` call waits until one is let go. */
 export interface ThreadpoolHold {
-  /**
-   * Lets one thread go, which runs what waits in the queue, then holds it again behind those: a call queued from now
-   * on waits.
-   */
+  /** Lets one thread go to run what waits in the queue, then holds it again. */
   passOne(): void
-  /** Lets every thread go and removes the FIFOs. Calling it again does nothing. */
+  /** Lets every thread go and removes the FIFOs; calling it again does nothing. */
   release(): Promise<void>
 }
 
-/** Holds the threadpool, sized by `UV_THREADPOOL_SIZE` as libuv reads it: 4 when unset, otherwise 1 to 1024. */
+/** Holds the threadpool until {@link ThreadpoolHold.release} is called. */
 export async function holdThreadpool(): Promise<ThreadpoolHold> {
+  // The pool is the process's: a test file that holds it must run in a process of its own (`pool: 'forks'`).
   const dir = await mkdtemp(join(tmpdir(), 'caffeine-threadpool-'))
+  // As libuv sizes the pool.
   const set = process.env.UV_THREADPOOL_SIZE
   const size = set === undefined ? 4 : Math.min(Math.max(Number.parseInt(set, 10) || 0, 1), 1024)
   const held: Held[] = []
@@ -89,10 +82,7 @@ export async function holdThreadpool(): Promise<ThreadpoolHold> {
   }
 }
 
-/**
- * `promise`, or a rejection naming `what` after 2 seconds: a test that waits while it holds the threadpool reaches its
- * `finally` and lets the pool go even when the server never answers.
- */
+/** `promise`, or a rejection naming `what` after 2 seconds. */
 export function within<T>(promise: Promise<T>, what: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const expired = new Promise<never>((_, reject) => {
@@ -102,7 +92,9 @@ export function within<T>(promise: Promise<T>, what: string): Promise<T> {
   return Promise.race([promise, expired]).finally(() => clearTimeout(timer))
 }
 
-/** How many descriptors this process has open on `path`. Synchronous, so it answers while the threadpool is held. */
+/**
+ * How many descriptors this process has open on `path`, read synchronously so it answers while the threadpool is held.
+ */
 export function descriptorsOn(path: string): number {
   return readdirSync('/proc/self/fd')
     .map(fd => {

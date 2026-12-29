@@ -16,7 +16,7 @@ export interface ClassSource {
   readonly destroy?: (instance: Instance) => void | Promise<void>
 }
 
-/** Calls `call` with an instance of the target. A transient one is destroyed afterwards, whatever the call did. */
+/** Calls `call` with an instance of the target, and destroys a transient one afterwards. */
 export async function withInstance<T>(
   target: ClassSource,
   log: Logger,

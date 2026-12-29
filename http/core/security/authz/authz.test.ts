@@ -17,10 +17,8 @@ import {
 } from '../../../index.js'
 import { adapter } from '../../../platform/adapter.testkit.js'
 
-/**
- * What the authorization builder refuses. No controller is declared here, routers only: a controller registers
- * into a process-global registry, and these applications are built to fail.
- */
+// Routers only: a controller registers globally.
+/** What the authorization builder refuses. */
 
 describe('AuthorizationBuilder — a policy with no requirement', () => {
   // Satisfied by every caller, the anonymous one included: it reads as a rule and enforces nothing.

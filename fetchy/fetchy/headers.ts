@@ -1,9 +1,4 @@
-/**
- * The headers of a {@link FetchyRequest}. Names are case-insensitive, as they are in {@link Headers}.
- *
- * Names are stored lowercased, so an interceptor that sets `Authorization` replaces an `authorization` the
- * declaration set instead of sending the header twice.
- */
+/** The headers of a {@link FetchyRequest}. Names are case-insensitive, as they are in {@link Headers}. */
 export class FetchyHeaders implements Iterable<[string, string]> {
   readonly #record: Record<string, string> = {}
 
@@ -36,10 +31,7 @@ export class FetchyHeaders implements Iterable<[string, string]> {
     this.#record[name.toLowerCase()] = value
   }
 
-  /**
-   * Adds a value, joining it to an existing one with `", "`, or with `"; "` for `cookie`, whose pairs RFC 6265 separates
-   * that way.
-   */
+  /** Adds a value to a header, after the one it has. */
   append(name: string, value: string): void {
     const key = name.toLowerCase()
     this.#record[key] = Object.hasOwn(this.#record, key)

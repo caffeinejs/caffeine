@@ -2,10 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { Claim, Identity, Principal, anonymousUser } from './identity.js'
 
-/**
- * The principal model. It had no test file at all — every behaviour below was exercised only incidentally
- * through handlers that happened to call it.
- */
+/** The principal model: claims, identities and roles. */
 
 const claim = (type: string, value: unknown) => new Claim(type, value, 'test')
 

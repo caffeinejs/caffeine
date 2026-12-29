@@ -13,22 +13,12 @@ import {
   type RedisLockBackendOptions,
 } from './protocol.js'
 
-/**
- * The part of a node-redis client this backend calls. A client from `createClient()` satisfies it, imported from
- * `@redis/client` or from `redis`, which re-exports it.
- */
+/** The part of a node-redis client this backend calls. A client from `createClient()` satisfies it. */
 export type RedisLockClient = Pick<RedisClientType, 'eval'>
 
 /**
- * A backend that locks on keys of one Redis or Valkey server.
- *
- * The client is the caller's: it is expected connected, and this backend never connects, closes, or reconnects
- * it. Closing it is the application's job, after the lock service has been disposed.
- *
- * It is a single-instance lock. A server that fails over to a replica which had not yet received a key can
- * hand that key to a second holder while the first still believes it holds it. The fencing counter is lost the
- * same ways a key is: a failover to a replica that missed an increment, or a crash of a server that had not yet
- * written it to disk, hands a number out again.
+ * Locks on the keys of one Redis or Valkey server, with a client the caller connects and closes. A failover can give a
+ * held key to a second holder, and hand a fencing token out again.
  */
 export class RedisLockBackend implements DistLockBackend {
   readonly #client: RedisLockClient

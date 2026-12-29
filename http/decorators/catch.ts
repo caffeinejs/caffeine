@@ -14,34 +14,21 @@ type CatchDecorator = {
 type CatchClassDecorator<A extends unknown[]> = (target: Ctor<unknown, A>, context: ClassDecoratorContext) => void
 
 /**
- * Declares the error types a handler renders. Usable in two forms:
+ * Declares the errors a handler class, or a controller's method, renders, subclasses included. A class renders nothing
+ * until `.errorHandling(e => e.globalHandlers(...))` or `@CatchWith` names it.
  *
- * - **On a class** implementing `ErrorHandler<E>` → a handler bound as an injectable. Decorating it does not
- *   put it to work: the application enrols it with `.errorHandling(e => e.globalHandlers(Handler))` to render
- *   that error anywhere, or a controller or route names it with `@CatchWith`. To resolve it by name from
- *   either, decorate the class with `@Named`.
- * - **On a controller method** → a per-controller handler for those error types, invoked with the same
- *   `(ctx, error)` contract as `ErrorHandler.handle`. The method runs on the controller instance, so its deps
- *   come from the controller's constructor.
- *
- * A handler registered for a base error type also serves its subclasses. Use `@Catch(Error)` for a
- * catch-all.
- *
- * @param errors - The error type, or types, this handler renders. Required.
- * @param dependencies - Constructor injections, mirroring `@Injectable`. Class form only.
- * @throws ErrInvalidDecorator when no error type is given, or when a method form is handed dependencies.
+ * @param dependencies - What the constructor injects, for a class only.
+ * @throws ErrInvalidDecorator when no error type is given, or when a method is handed dependencies.
  *
  * @example
  * ```ts
- * // handler class, for two error types, with a dependency
  * @Catch([ErrHTTPNotFound, ErrHTTPGone], [PetRepository])
  * class MissingPetHandler implements ErrorHandler<ErrHTTPNotFound | ErrHTTPGone> { ... }
  *
- * // per-controller handler method
  * @Controller('/pets')
  * class PetsController {
  *   @Catch(ErrHTTPNotFound)
- *   async handleNotFound(ctx: IContext, error: ErrHTTPNotFound) { ctx.status(404).body({ error: error.message }) }
+ *   handleNotFound(ctx: IContext, error: ErrHTTPNotFound) { ctx.status(404).body({ error: error.message }) }
  * }
  * ```
  */

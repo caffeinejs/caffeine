@@ -4,12 +4,8 @@ import type { ConfigLayer, ConfigSource } from '../../types.js'
 
 export interface ArgvConfigSourceOptions {
   /**
-   * The arguments to read. Omitted, the host's own are used: `process.argv` where there is a `process`, nothing
-   * where there is not.
-   *
-   * Registering this source is the opt-in, so nothing reads a command line unless the application asked. An
-   * application that reads its arguments and is then booted inside a test runner reads the runner's switches, so
-   * pass an explicit array wherever that matters.
+   * The arguments to read, the process's own by default. Under a test runner those are the runner's, so pass an array
+   * there.
    */
   argv?: readonly string[]
   /** Short-switch expansions, e.g. `{ '-p': 'server.port' }`. */
@@ -19,22 +15,8 @@ export interface ArgvConfigSourceOptions {
 }
 
 /**
- * Configuration from command-line arguments.
- *
- * | Argument               | Result                                |
- * | ---------------------- | ------------------------------------- |
- * | `--server.port=8080`   | `server.port` is `'8080'`             |
- * | `--server.port 8080`   | `server.port` is `'8080'`             |
- * | `--worker.offset -1`   | `worker.offset` is `'-1'`             |
- * | `--server:port=8080`   | `server.port` is `'8080'`             |
- * | `--server.verbose`     | `server.verbose` is `'true'`          |
- * | `--no-server.verbose`  | `server.verbose` is `'false'`         |
- * | `-p 8080` (mapped)     | `server.port` is `'8080'`             |
- * | `--`                   | stops reading; the rest is the app's  |
- *
- * Values stay text, exactly as from the environment, and the schema converts them. Everything before the first
- * `-`-prefixed token is skipped, so `process.argv`, `process.argv.slice(2)` and `Deno.args` all work as they are.
- * A later argument wins over an earlier one for the same key.
+ * Configuration from command-line arguments, such as `--server.port=8080`. Values stay text for the schema to convert,
+ * and reading stops at `--`.
  */
 export class ArgvConfigSource implements ConfigSource {
   readonly name: string
@@ -66,7 +48,7 @@ export class ArgvConfigSource implements ConfigSource {
   }
 }
 
-/** The host's own command line, read through `globalThis` so a runtime without a `process` contributes nothing. */
+/** The host's own command line, empty on a runtime without a `process`. */
 export function hostArgv(): readonly string[] {
   return (globalThis as { process?: { argv?: readonly string[] } }).process?.argv ?? []
 }
@@ -74,9 +56,8 @@ export function hostArgv(): readonly string[] {
 type Parsed = [path: string, value: string | undefined, origin: string]
 
 /**
- * Reads the switches of a command line, up to `--`: `--a.b=v`, `--a.b v`, the `:` spelling, `--no-a.b` as `'false'`,
- * and the short switches `switchMappings` names. Each is a dotted path, its value or `undefined` for a switch given
- * none, and the argument it came from.
+ * Reads the switches of a command line, up to `--`, each as a dotted path, its value or `undefined` for none, and the
+ * argument it came from.
  */
 export function parseArgv(argv: readonly string[], switchMappings: Record<string, string>): Parsed[] {
   const out: Parsed[] = []

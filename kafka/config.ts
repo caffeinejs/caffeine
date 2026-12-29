@@ -12,6 +12,7 @@ import {
   type GroupPartitionsAssignerTopicsSelector,
   type GroupProtocolsMetadataCallback,
   type GroupProtocolSubscription,
+  type GroupProtocolValue,
   idProperty,
   type Message,
   type MessageToProduce,
@@ -71,38 +72,31 @@ export interface KafkaMessage<Value = unknown> extends Omit<
 export type KafkaHeaderValue = string | Buffer
 
 /**
- * Commit strategy: when a consumer commits a record. Not to be confused with {@link KafkaProducerAcks}, how many
- * replicas acknowledge a write. `record` (default) commits each record once its listener has succeeded or it has been
- * recovered. `manual` commits when the handler calls `ctx.ack()`. `auto` hands offsets to `@platformatic/kafka`
- * autocommit (see `@KafkaListener` `autocommit`), which commits fetched records before they are handled.
+ * When a consumer commits a record: `record`, once it is handled or recovered; `manual`, once `ctx.ack()` is called or
+ * it is recovered; `auto`, on the library's autocommit, which can commit records before they are handled and so lose
+ * them.
  */
 export type KafkaAckMode = 'auto' | 'record' | 'manual'
 
 /**
- * Where a consumer group starts reading a partition that has no committed offset, or whose committed offset is out
- * of range. `earliest` reads it from the start. `latest` reads only what arrives after the consumer positions itself:
- * records produced before that are skipped, and so are records not yet committed when a failed consumer reopens and
- * positions itself again. `duration` starts at the first record whose timestamp is not older than `fallbackDuration`,
- * or at the end when there is none. The age is measured when the partition is positioned: one positioned again before
- * a commit, as when a failed consumer reopens, may start past records that grew too old. `fail` fails the consumer, and
- * fails it again on every restart, until an offset is committed.
+ * Where a group starts a partition that has no valid committed offset: at its start, its end, the first record no older
+ * than `fallbackDuration`, or nowhere, failing the consumer. `latest` and `duration` can skip records nobody handled.
  */
 export type KafkaFallbackMode = 'earliest' | 'latest' | 'duration' | 'fail'
 
 /**
- * Controls auto-creation of the retry/dead-letter topics a non-blocking retry strategy declares. Blocking retry
- * declares none: its dead-letter topic is not created at start-up. A dead-letter topic is created there only when
- * `deadLetter` publishes to the one the strategy names.
+ * Creation at start-up of the retry topics a retry strategy declares, and of its dead-letter topic when `deadLetter`
+ * publishes to it. Blocking retry declares none, so create its dead-letter topic yourself.
  */
 export interface TopicProvisioning {
-  /**
-   * Create the retry topics a strategy declares, and the dead-letter topic `deadLetter` publishes to, via the `Admin`
-   * client at startup. Default `true`.
-   */
+  /** Creates those topics at start-up. Default `true`. */
   autoCreate?: boolean
-  /** Partition count for auto-created topics (a strategy's per-topic value wins). Default `1`. */
+  /**
+   * Partition count of the created topics; a retry strategy can set another for its retry topics. Unset: the count of
+   * the source topic.
+   */
   partitions?: number
-  /** Replication factor for auto-created topics. Unset, the broker's `default.replication.factor` decides. */
+  /** Replication factor of the created topics. Unset: the broker's default. */
   replicas?: number
 }
 
@@ -115,94 +109,63 @@ export interface KafkaOutboundMessage<Value = unknown> extends Omit<
   metadata?: { schemas?: { value?: number } }
 }
 
-/**
- * Key and value serializers used by the producer. String key, arbitrary value (JSON by default). Headers are always
- * written as UTF-8 keys and their values as given, so the retry and dead-letter headers stay readable.
- */
+/** Key and value serializers of the producer. Headers never go through them. */
 export type KafkaSerializers = Partial<
   Pick<Serializers<string, any, string, KafkaHeaderValue | undefined>, 'key' | 'value'>
 >
 
-/** Key and value deserializers used by consumers. String key, arbitrary value (JSON by default). Headers stay bytes. */
+/** Key and value deserializers of the consumers. Headers never go through them. */
 export type KafkaDeserializers = Partial<
   Pick<Deserializers<string, unknown, string, Buffer | undefined>, 'key' | 'value'>
 >
 
-/**
- * How many replicas acknowledge a write before a send resolves: `all` (the in-sync replicas, `-1`), `leader` (`1`) or
- * `none` (`0`). Not to be confused with {@link KafkaAckMode}, when a consumer commits.
- */
+/** How many replicas acknowledge a write before a send resolves: all the in-sync ones, the leader alone, or none. */
 export type KafkaProducerAcks = 'all' | 'leader' | 'none'
 
-/** A compression codec the producer can write with. */
 export type KafkaCompression = CompressionAlgorithmValue
 
-/**
- * Producer settings. Each one left unset keeps the default named on it. A record with a key goes to the partition the
- * Java client picks for that key; one without a key takes its topic's partitions in turn.
- */
 export interface KafkaProducerConfig {
   /** Default `all`. `leader` and `none` need `idempotent: false`. */
   acks?: KafkaProducerAcks
-  /** Retried sends never write a record twice. Default `true`; needs `acks: 'all'`. */
+  /** Keeps a request the producer retries from being written twice. Default `true`; needs `acks: 'all'`. */
   idempotent?: boolean
   /** Default `none`. */
   compression?: KafkaCompression
   /** How long a send waits for more records to batch with. Default 0. */
   linger?: Duration
-  /**
-   * The size of pending sends at which the producer sends them rather than wait `linger` for more. A threshold, not a
-   * limit: one send, or what gathers while a request is in flight, can exceed it. Default 16 KiB.
-   */
+  /** The size of pending records that ends the `linger` wait early; it does not limit a request. Default 16 KiB. */
   maxBatchSize?: ByteSize
   /**
-   * How many times the producer sends a failed request again before the send rejects. Default 3. `true` retries
-   * without end and `false` never retries. As a number, an idempotent producer needs at least 2:
-   * `@platformatic/kafka` turns 0 and 1 into retries without end. From the environment write a number: there the
-   * text `true` reads as 1 and `false` as 0.
+   * How many times a failed request is sent again: `true` is without end, `false` is never. Default 3; an idempotent
+   * producer refuses 0 and 1.
    */
   retries?: number | boolean
   /** How long the producer waits before each retry. Default 1 second. */
   retryDelay?: Duration
-  /**
-   * How long a send may take, whatever it waits for (`linger`, an earlier request, a retry), before it rejects.
-   * Unset: a send has no deadline of its own, and `retries` bounds a request that keeps failing. A request already
-   * sent is not taken back, so a send that rejected this way may still be written.
-   */
+  /** How long a send may take in all before it rejects; its records may still be written. Unset: no deadline. */
   sendTimeout?: Duration
   /**
-   * Lets the broker create a topic a send names and that does not exist, when the broker allows it
-   * (`auto.create.topics.enable`), with the broker's own partition and replica defaults. Applies to every send of the
-   * instance, retry and dead-letter forwards included, unless a send's own setting says otherwise. Default `false`:
-   * such a send rejects.
+   * Lets the broker create a missing topic that a send names, retry and dead-letter forwards included, when the broker
+   * allows it. Default `false`: such a send rejects.
    */
   autocreateTopics?: boolean
   /** Sends a record again after refreshing the metadata when its partition moved to another broker. Default `true`. */
   repeatOnStaleMetadata?: boolean
-  /**
-   * The most records a producer holds that are not written yet. A send that would pass it rejects. Unset: no limit. The
-   * records a consumer forwards to a retry or dead-letter topic go through a producer of their own with the same limit:
-   * one it refuses counts as a failed recovery.
-   */
+  /** The most unwritten records a producer holds; a send that would pass it rejects. Unset: no limit. */
   maxBufferedMessages?: number
   /**
-   * The same limit as {@link maxBufferedMessages}, on the size of the records: keys, values and headers. Keep it well
-   * above the largest record the instance consumes: a forward adds headers to it, and one over the limit is always
-   * refused. Unset: no limit.
+   * The largest size of unwritten records a producer holds; unset, there is no limit. Keep it well above the largest
+   * record you consume, or forwarding that record to a retry or dead-letter topic fails.
    */
   maxBufferedSize?: ByteSize
   /**
-   * Keeps the records of a partition in the order they were sent with `idempotent: false`. Default `false`. An
-   * idempotent producer always keeps it.
+   * Keeps the records of a partition in the order they were sent, which an idempotent producer always does. Default
+   * `false`.
    */
   orderedSends?: boolean
 }
 
-/**
- * Consumer settings: of every consumer of the instance, or, on a `@KafkaListener`, of that listener's own, over the
- * instance's. One left unset on a listener keeps the instance's; one left unset on the instance keeps
- * `@platformatic/kafka`'s default.
- */
+/** Consumer settings of an instance, or of one `@KafkaListener` over its instance's. */
 export interface KafkaConsumerConfig {
   /** How long the group waits for a heartbeat before it drops the consumer. Default 60 seconds. */
   sessionTimeout?: Duration
@@ -223,7 +186,7 @@ export interface KafkaConsumerConfig {
   fetchMaxWait?: Duration
   /** The rack this application runs in, so that a broker can have it read from a replica nearby. */
   clientRack?: string
-  /** Checks the checksum of every batch read. A batch that fails it fails the consumer. Default `false`. */
+  /** Checks the checksum of every batch read, and fails the consumer on a mismatch. Default `false`. */
   checkCrcs?: boolean
   /**
    * Lets the broker create a topic a listener reads and that does not exist, when the broker allows it
@@ -233,9 +196,8 @@ export interface KafkaConsumerConfig {
   /** How long a consumer waits before it fetches again from a partition whose fetch failed. Default 500 milliseconds. */
   fetchErrorBackoff?: Duration
   /**
-   * Keeps a consumer reading when a fetch ran out of retries on an error that can be retried: it fetches again after
-   * `fetchErrorBackoff`, where it would fail and reopen. An error that cannot be retried still fails it. The
-   * container's status does not change while it recovers: `fetchError` reports each such failure. Default `false`.
+   * Keeps the consumer reading when a fetch runs out of retries on a retriable error, where it would otherwise fail and
+   * reopen. Default `false`.
    */
   recoverFetchErrors?: boolean
   /**
@@ -243,80 +205,52 @@ export interface KafkaConsumerConfig {
    * `read_uncommitted` also hands it those of open and aborted transactions.
    */
   isolationLevel?: 'read_committed' | 'read_uncommitted'
-  /** Records the library's stream holds read and not yet taken, ahead of `maxBuffered`. Default 1024. */
+  /** How many records wait in the library's stream, on top of `maxBuffered`. Default 1024. */
   highWaterMark?: number
-  /**
-   * How long a commit waits for others, so that one request sends them together. Default 0: a commit is sent once no
-   * other is in flight. Those waiting are sent at once when a rebalance starts and when the consumer closes. A stop,
-   * and a failed consumer before it reopens, waits for them first, up to `drainTimeout`. While 1024 commits of a
-   * consumer wait, it starts no record: a long wait slows a fast listener.
-   *
-   * Unused with autocommit. Under `ackMode: 'auto'` it applies to a listener that sets `autocommit: false`, where an
-   * awaited `ctx.ack()` resolves once the request that carries its commit is answered.
-   */
+  /** How long a commit waits for others, so that one request sends them together. Default 0; unused with autocommit. */
   commitLinger?: Duration
   /**
-   * Reads a partition the consumer keeps through a rebalance on from its position. Default `false`: a partition with a
-   * committed offset goes back to it, and the records read and not committed yet are fetched again. The listener is
-   * not called again for them either way. With it, a consumer its group dropped and took back may handle again what
-   * another consumer handled meanwhile.
+   * Reads a partition kept through a rebalance on from its position, not from its committed offset. Default `false`;
+   * with it, a consumer its group dropped and took back may handle again what another one handled meanwhile.
    */
   keepPositionsOnRebalance?: boolean
   /**
-   * Has a rebalance wait until the records already read are committed, so that the next owner of a partition does not
-   * handle them again. Default `false`. The consumers of retry topics never wait, and neither does one with autocommit.
-   *
-   * A consumer waits for at most `rebalanceTimeout` less two `heartbeatInterval`s, and the rest of the group waits for
-   * it, an application that is starting included. Left unset, `rebalanceTimeout` is then `sessionTimeout`. Set well
-   * above it, a listener call longer than `sessionTimeout` has the group drop the consumer, and its record is handled
-   * again. With `cooperative-sticky` it waits for the partitions it gives up only, for up to `rebalanceTimeout`.
-   *
-   * A record not committed in time makes every rebalance wait that long: one a `manual` listener never acks, with none
-   * acked after it, one in a long retry backoff, one of a paused group. A smaller `highWaterMark` and `maxBuffered`
-   * leave fewer records to wait for. A `commitLinger` adds to the wait, and a commit it still holds when the wait ends
-   * may not be sent.
+   * Makes a rebalance wait, for a bounded time, for the records already read to be committed, so that their next owner
+   * does not handle them again. Default `false`; a record slow to commit holds the rebalance up.
    */
   waitForPendingCommitsOnRebalance?: boolean
   /**
-   * How long a consumer's heartbeats may go unanswered before it reports `consumer:heartbeat:stalled`. Default: the
-   * rebalance timeout. At 0 a heartbeat that is not answered at once counts as a stall. One stall is reported once,
-   * until a heartbeat is answered.
+   * How long heartbeats may go unanswered before the `consumer:heartbeat:stalled` event. Default: the rebalance
+   * timeout.
    */
   heartbeatStallTimeout?: Duration
   /**
-   * How long closing a consumer waits for its request to leave the group. Unset: as long as the request takes. At 0 it
-   * sends none, and the group keeps the member until its session expires. No effect with `groupInstanceId`.
+   * How long closing a consumer waits to leave its group. Unset: as long as the request takes; at 0 the group keeps the
+   * member until its session expires.
    */
   leaveGroupTimeout?: Duration
   /**
-   * Makes the consumer a static member of its group. One that comes back before `sessionTimeout`, with the group stable
-   * and its assignor unchanged, gets its partitions back without a rebalance.
-   *
-   * The id must differ between the running processes of a group and stay the same when one restarts, such as the name
-   * of a StatefulSet pod. Two processes with one id take the membership from each other. Listeners that share a group
-   * each set their own on `@KafkaListener`, or start fails with `ErrKafkaInvalidOption`. Two named instances that share
-   * a group on one cluster need different ids too, which is not checked. The consumers of retry topics use the
-   * listener's id, in their own groups.
-   *
-   * A stopped consumer keeps its partitions until `sessionTimeout`, and nobody reads them meanwhile. Give a listener
-   * whose topics change a new id: under the old one it keeps its old partitions, and may read nothing until the group
-   * rebalances.
+   * Who assigns the partitions of the group: `classic` (default), its members; `consumer`, the broker, from Kafka 4.0
+   * on. The README lists the settings that `consumer` ignores.
+   */
+  groupProtocol?: GroupProtocolValue
+  /**
+   * The broker's assignor with `groupProtocol: 'consumer'`, such as `uniform` or `range`. Unset: the broker's default.
+   */
+  groupRemoteAssignor?: string
+  /**
+   * Makes the consumer a static member of its group, which gets its partitions back after a short restart. The id must
+   * differ between the group's running consumers and stay the same across restarts.
    */
   groupInstanceId?: string
   /**
-   * The assignors the consumer offers, in order of preference. Default `roundrobin`.
-   * `{ name: 'cooperative-sticky', version: 3 }` moves only the partitions that change owner. The members of a group
-   * must share one, or the broker refuses the join.
+   * The assignors the consumer offers, in order of preference. Default `roundrobin`; the members of a group must share
+   * one.
    */
   protocols?: readonly GroupProtocolSubscription[]
   /**
-   * Unset or 0, a consumer that lost its membership is closed and reopened after a backoff. Above 0, it stays open and
-   * joins again after this wait, and after each try that fails.
-   *
-   * Until it has joined, the status is `failed`, and only the loss is reported, not the tries that fail. Its listener
-   * may be handed records another consumer now owns. Its commits wait or are dropped, so records may be handled again,
-   * and a stop waits for them up to `drainTimeout`. If its stream fails meanwhile, it is closed and reopened all the
-   * same.
+   * Above 0, a consumer that lost its group joins it again after this wait, where it would otherwise close and reopen.
+   * Until it has joined, it may be handed records another consumer now owns.
    */
   groupLostRejoinDelay?: Duration
 }
@@ -327,10 +261,8 @@ export interface KafkaConsumerConfig {
  */
 export interface KafkaConsumerOptions extends KafkaConsumerConfig {
   /**
-   * Assigns the partitions to the members, on the group's leader, in place of the built-in assignor of whichever
-   * protocol the group picked. Under `cooperative-sticky` it must not give a member a partition another one still owns,
-   * or both read it. When it throws, start-up fails with that error, or the consumer fails and reopens after a backoff.
-   * The members of the group hold no partition until it closed.
+   * Assigns the partitions to the members, in place of the built-in assignor. Under `cooperative-sticky`, never give a
+   * member a partition another one still owns, or both read it.
    */
   partitionAssigner?: GroupPartitionsAssigner
   /** Picks the topics whose partitions `partitionAssigner` assigns. Used only with it. */
@@ -351,28 +283,22 @@ export interface KafkaKeepAlive {
   count?: number
 }
 
-/**
- * Settings of every client of the instance: the producer, each consumer and the admin client. Each one left unset keeps
- * `@platformatic/kafka`'s default.
- */
+/** Settings of every client of the instance: the producer, each consumer and the admin client. */
 export interface KafkaClientConfig {
   /**
-   * How long a broker may take to complete a send or an admin request, such as waiting for its replicas. Keep it below
-   * `requestTimeout`. Default 5 seconds.
+   * How long a broker may take to complete a send or an admin request. Default 5 seconds; keep it below
+   * `requestTimeout`.
    */
   timeout?: Duration
   /** How long a connection to a broker may take, its TLS and SASL handshakes included. Default 5 seconds. */
   connectTimeout?: Duration
-  /**
-   * How long a client waits for a broker's answer. A fetch and a group join get the time the broker may hold them on
-   * top. Default 30 seconds.
-   */
+  /** How long a client waits for a broker's answer, and longer for a fetch or a group join. Default 30 seconds. */
   requestTimeout?: Duration
   /** Requests in flight on one connection. Default 5; an idempotent producer always uses 1. */
   maxInflights?: number
   /**
-   * The largest answer a client accepts. A larger one closes the connection and fails its requests, and does so again
-   * after a reconnect. Keep it well above `consumer.fetchMaxSize`. Unset: no limit.
+   * The largest answer a client accepts; a larger one fails its requests. Unset: no limit; keep it well above
+   * `consumer.fetchMaxSize`.
    */
   maxResponseSize?: ByteSize
   /** Unset: off. */
@@ -390,18 +316,15 @@ export interface KafkaClientConfig {
   /** How many errors of a retried operation its final error keeps. Default 10. */
   maxRetryErrors?: number
   /**
-   * How many times a consumer or the admin client sends a failed request again. Default 3. `false` gives none.
-   * `true` retries without end, so start-up can wait without end for brokers that cannot be reached. A group join
-   * whose coordinator is still loading is tried again until the rebalance timeout, whatever this says. The producer
-   * has its own, `producer.retries`. From the environment write a number.
+   * How many times a consumer or the admin client sends a failed request again: `true` is without end, `false` is
+   * never. Default 3; the producer has `producer.retries`.
    */
   retries?: number | boolean
-  /** How long a client waits before each retry. Default 1 second. `producer.retryDelay` wins for the producer. */
+  /** How long a client waits before each retry; `producer.retryDelay` wins for the producer. Default 1 second. */
   retryDelay?: Duration
   /**
-   * Has `@platformatic/kafka` check the options of every call. It then refuses a send whose value is `undefined`; and
-   * start-up refuses a client or group id that is empty or holds whitespace, and a `keepAlive` span above 0 that is less
-   * than 1 second. Default `false`.
+   * Has `@platformatic/kafka` check the options of every call. Default `false`; with it, a send whose value is
+   * `undefined` is refused.
    */
   strict?: boolean
 }
@@ -417,9 +340,8 @@ export interface KafkaClientOptions extends KafkaClientConfig {
 }
 
 /**
- * The data one Kafka instance reads from the application's configuration tree, handed over with
- * `Kafka((k, { config }) => k.config(...))`. It holds settings only: what the instance runs on (serializers, the
- * retry strategy, the error classification, the recoverer, the error hooks, dead-letter options) is set on the builder.
+ * The settings one Kafka instance reads from the application's configuration tree, handed over with `Kafka((k, { config
+ * }) => k.config(...))`.
  */
 export interface KafkaConfig {
   /** One or more `host:port` bootstrap brokers. */
@@ -431,16 +353,12 @@ export interface KafkaConfig {
   /** TLS for the producer, every consumer and the admin client: `true` with the system's CAs, or the PEM settings. */
   tls?: boolean | KafkaTLSConfig
   /**
-   * The server name sent to a broker over TLS and checked against its certificate, in place of the broker's host name.
-   * `false` sends none; the certificate is then checked against the host name. Default `true`: the host name, or none
-   * for an IP address. From the environment only a name can be written: there `false` is read as a name.
+   * The server name sent to a broker over TLS and checked against its certificate. Default `true`, the broker's host
+   * name; `false` sends none.
    */
   tlsServerName?: string | boolean
-  /** Producer settings. */
   producer?: KafkaProducerConfig
-  /** Consumer settings. */
   consumer?: KafkaConsumerConfig
-  /** Settings of every client of the instance. */
   client?: KafkaClientConfig
   /** Default consumer group id, used by listeners that do not declare their own. */
   groupId?: string
@@ -453,11 +371,8 @@ export interface KafkaConfig {
    */
   fallbackDuration?: Duration
   /**
-   * How long `stop()` waits for in-flight records and their commits before closing the consumers. After it, the
-   * container issues nothing more of its own: records still running stay uncommitted and are redelivered. Closing can
-   * still wait for a commit already in flight. Under `ackMode: 'auto'`, the library may already have committed records
-   * still running. It waits less when the application's `shutdownTimeout` leaves less, keeping 2 seconds of it to close.
-   * Default 20 seconds.
+   * How long a stop waits for running records and their commits. Default 20 seconds, or less when the application's
+   * `shutdownTimeout` leaves less.
    */
   drainTimeout?: Duration
   /** Instance-default retry policy for failing handlers (blocking retry). Overridable per listener. */
@@ -468,35 +383,22 @@ export interface KafkaConfig {
    */
   topicProvisioning?: TopicProvisioning
   /**
-   * Enables dead-letter recovery (default `${topic}-${groupID}.DLT`). `true` enables the built-in dead-letter
-   * recoverer; its options are set with the builder's `deadLetter(...)`. The builder's `deadLetter(...)` says when the
-   * topic must exist.
+   * Publishes a record that ran out of retries to a dead-letter topic, `${topic}-${groupID}.DLT` by default. Without
+   * this or a recoverer, the record is logged and skipped.
    */
   deadLetter?: boolean
-  /**
-   * How many failed deliveries of one record recovery may have before the engine treats the record as recovered and
-   * commits it. Unset: under `record` and `manual` ack modes, a record whose recovery fails stays uncommitted until
-   * recovery succeeds, and is read again as the builder's `recoverer()` describes.
-   *
-   * Counted while the record's partition stays with this consumer: a partition it loses starts the count over.
-   */
+  /** How many times recovery of one record may fail before the record is skipped, and so lost. Unset: no limit. */
   maxRecoveryFailures?: number
   /**
-   * Records of one partition handled at once. Default 1: each partition in offset order, partitions in parallel. Above
-   * 1, records with the same key stay in order, and a record without a key waits for every earlier record of its
-   * partition and holds back later ones. Under `record` and `manual` ack modes a record is committed only once every
-   * earlier record of its partition settled; under `auto` the library commits. A record that leaves for a retry topic
-   * no longer holds back later records of its key.
+   * How many records of one partition are handled at once. Default 1; above it, records with different keys can
+   * overtake each other.
    */
   concurrency?: number
-  /**
-   * Records a consumer holds ahead of its commits: read and not started, or finished while an earlier record of their
-   * partition still runs. Past it the consumer stops reading, which holds back every partition it reads. Default 1024.
-   */
+  /** How many records a consumer may hold ahead of its commits before it stops reading. Default 1024. */
   maxBuffered?: number
   /** What a failure's error keeps in this instance's log lines, as {@link KafkaErrorDetail} says. Default `message`. */
   errorDetail?: KafkaErrorDetail
-  /** How often each main consumer reports its lag. Unset: not monitored. Each run asks the broker for the topics' end offsets. */
+  /** How often each main consumer reports its lag; the consumers of retry topics never do. Unset: not measured. */
   lagInterval?: Duration
 }
 
@@ -588,17 +490,11 @@ export type LibraryProducer = Producer<string, unknown, string, KafkaHeaderValue
 export interface KafkaProduceOptions {
   /** How many replicas acknowledge the send. `leader` and `none` need `idempotent: false`. */
   acks?: KafkaProducerConfig['acks']
-  /**
-   * Gives the send a producer id and sequence numbers, so a request the producer retries is not written twice. On a
-   * producer that is not idempotent it keeps that producer's `retries` and in-flight requests. Needs `acks: 'all'`.
-   */
+  /** Keeps a request the producer retries from being written twice. Needs `acks: 'all'`. */
   idempotent?: boolean
   /** The codec the send's records are compressed with. */
   compression?: KafkaProducerConfig['compression']
-  /**
-   * How long the send may take before it rejects. A positive duration: 0 or less times the send out at once, unless
-   * `client.strict` refuses it, and its records may still be written.
-   */
+  /** How long the send may take before it rejects; its records may still be written. Must be above 0. */
   sendTimeout?: Duration
   /** Lets the broker create a topic the send names and that does not exist, when the broker allows it. */
   autocreateTopics?: boolean
@@ -608,12 +504,11 @@ export interface KafkaProduceOptions {
 
 /** What {@link KafkaProducer.asStream} takes: the settings of each batch's send, and how the stream batches. */
 export interface KafkaProducerStreamOptions extends KafkaProduceOptions {
-  /** Records the stream holds before a write waits. Default `batchSize`, so a piped source can fill a batch. */
+  /** Records the stream holds before a write waits. Default `batchSize`. */
   highWaterMark?: number
   /**
-   * Most records in one batch. Default 100. It counts records, not bytes: the broker refuses a batch whose records for
-   * one partition, once compressed, are larger than the topic's `max.message.bytes`. A send that fails destroys the
-   * stream.
+   * Most records in one batch. Default 100; it counts records, not bytes, and the broker refuses a batch larger than
+   * the topic's `max.message.bytes`.
    */
   batchSize?: number
   /** How long a batch waits for more records. Default 10 milliseconds. */
@@ -622,15 +517,12 @@ export interface KafkaProducerStreamOptions extends KafkaProduceOptions {
   reportMode?: ProducerStreamReportModeValue
 }
 
-/** A consumed-message stream: async-iterable with an explicit `close` (matches platformatic `MessagesStream`). */
+/** The stream of records a consumer reads. */
 export interface ConsumerStream extends AsyncIterable<KafkaMessage> {
   close(): Promise<void>
-  /**
-   * Stops fetching further records; the container calls it when a group is paused and when it starts to stop. Optional —
-   * fakes may omit it.
-   */
+  /** Stops fetching further records. Optional: fakes may omit it. */
   pause?(): void
-  /** Fetches again after a `pause()`. Optional — fakes may omit it. */
+  /** Fetches again after a `pause()`. Optional: fakes may omit it. */
   resume?(): void
 }
 
@@ -646,17 +538,14 @@ export interface ConsumerClient {
   }): Promise<ConsumerStream>
   close(force?: boolean): Promise<void>
   /**
-   * Subscribes to a library event of the consumer or of the streams it opens, to `consumer:heartbeat:end`, a heartbeat
-   * the group accepted, to `lost`, a group membership the client gave up on, whose payload is `{ groupID, error }`, or to
-   * `assignments`, the partitions the consumer holds as a rebalance is reported, whose `detail` is
-   * `{ generationId, assignments }`. A stream event reaches only a listener subscribed before `consume()`. Optional —
-   * fakes may omit it.
+   * Subscribes to an event of the consumer or of the streams it opens; a stream event reaches only a listener
+   * subscribed before `consume()`. Optional: fakes may omit it.
    */
   on?(
     event: KafkaConsumerEvent | 'consumer:heartbeat:end' | 'lost' | 'assignments',
     listener: (payload: KafkaConsumerEventPayload) => void,
   ): void
-  /** Reports the lag of the given topics every `interval`, as `consumer:lag` events, until the consumer closes. Optional — fakes may omit it. */
+  /** Reports the lag of the given topics every `interval`, as `consumer:lag` events. Optional: fakes may omit it. */
   startLagMonitoring?(topics: string[], interval: Duration): void
 }
 
@@ -678,10 +567,7 @@ export const CONSUMER_EVENTS = [
 /** Internal: the events of the streams a consumer opens that {@link KafkaListenerContainer} forwards. */
 export const STREAM_EVENTS = ['offsetRecovered', 'partitionError', 'fetchError', 'topicDeleted'] as const
 
-/**
- * The `@platformatic/kafka` events {@link KafkaListenerContainer} forwards, under the library's own names: those of a
- * consumer, and those of the stream it reads (`offsetRecovered`, `partitionError`, `fetchError`, `topicDeleted`).
- */
+/** The `@platformatic/kafka` events a {@link KafkaListenerContainer} forwards, under the library's own names. */
 export type KafkaConsumerEvent = (typeof CONSUMER_EVENTS)[number] | (typeof STREAM_EVENTS)[number]
 
 /**
@@ -693,7 +579,7 @@ export interface KafkaConsumerEventPayload {
   [key: string]: unknown
 }
 
-/** A topic to create, for {@link AdminClient.createTopics}. `replicas` unset leaves it to the broker. */
+/** A topic to create; `replicas` unset leaves it to the broker. */
 export interface TopicSpec {
   topic: string
   partitions: number
@@ -704,32 +590,25 @@ export interface TopicSpec {
 export interface AdminClient {
   /** Creates topics, ignoring any that already exist; any other failure rejects. */
   createTopics(topics: TopicSpec[]): Promise<void>
-  /**
-   * Returns the partition count of each named topic that exists (absent when the topic is unknown); a failure to read
-   * one rejects. Optional.
-   */
+  /** Returns the partition count of each named topic that exists; a failure to read one rejects. */
   partitionCounts?(topics: string[]): Promise<Map<string, number>>
   close(): Promise<void>
 }
 
-/**
- * The client factory seam. The default implementation builds real platformatic clients; tests pass a fake
- * to drive the integration without a broker.
- */
+/** Creates the `@platformatic/kafka` clients of an instance, or a test's fakes. */
 export interface KafkaClients {
   createProducer(config: ResolvedKafkaConfig): LibraryProducer
   /**
-   * `config.consumer` holds the settings of the consumer to create: its listener's, over the instance's. `instance` is
-   * the name of the Kafka instance it belongs to.
+   * `config.consumer` holds the settings of this one consumer, and `instance` names the Kafka instance it belongs to.
    */
   createConsumer(config: ResolvedKafkaConfig, groupID: string, instance: string): ConsumerClient
-  /** Creates an admin client for topic provisioning. Optional — fakes/minimal setups may omit it. */
+  /** Creates an admin client for topic provisioning; a fake may omit it. */
   createAdmin?(config: ResolvedKafkaConfig): AdminClient
 }
 
 export const isPositiveInteger = (value: number): boolean => Number.isSafeInteger(value) && value > 0
 
-/** Internal: the options that are set. One left `undefined` is left out, so what lies under it applies. */
+/** Internal: the options that are set, so that what lies under an `undefined` one applies. */
 export function withoutUnset<T extends object>(options: T): T {
   return Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined)) as T
 }
@@ -826,8 +705,7 @@ function checkStrictKeepAlive(option: string, value: Duration | undefined): void
 const LIBRARY_ID = new RegExp(idProperty.pattern)
 
 /**
- * Checks a client or group id against the rule the library applies in strict mode, which for the producer is only at
- * the first send.
+ * Checks a client or group id against the rule the library applies in strict mode.
  *
  * @throws ErrKafkaInvalidOption when `client.strict` is on and the id is empty or holds whitespace.
  */
@@ -844,7 +722,7 @@ export function checkID(option: string, value: string, client: KafkaClientOption
 }
 
 /**
- * Checks a partition count a topic is created with, which the wire carries as a 32-bit integer.
+ * Checks a partition count a topic is created with.
  *
  * @throws ErrKafkaInvalidOption when it is not an integer from 1 to 2147483647.
  */
@@ -854,14 +732,12 @@ export function checkPartitions(option: string, value: number | undefined, solut
   }
 }
 
-/**
- * Internal: the `rebalanceTimeout` a consumer is created with; `undefined` leaves the library's default. The library
- * sends no heartbeat while a rebalance waits for commits, so unset, the wait is kept within the session.
- */
+/** Internal: the `rebalanceTimeout` a consumer is created with; `undefined` leaves the library's default. */
 export function rebalanceTimeoutOf(consumer: KafkaConsumerConfig): Duration | undefined {
   if (consumer.rebalanceTimeout !== undefined || consumer.waitForPendingCommitsOnRebalance !== true) {
     return consumer.rebalanceTimeout
   }
+  // The library sends no heartbeat while a rebalance waits for commits, so the wait is kept within the session.
   return consumer.sessionTimeout ?? defaultConsumerOptions.sessionTimeout
 }
 
@@ -1027,8 +903,7 @@ function resolveConsumer(consumer: KafkaConsumerOptions = {}, at = 'consumer'): 
 }
 
 /**
- * A listener's consumer settings: the instance's, with the listener's own over them key by key, checked together. A
- * key the listener leaves `undefined` keeps the instance's.
+ * A listener's consumer settings: the instance's, with the listener's own over them.
  *
  * @param listener - The listener's method name, which an error names.
  * @throws ErrKafkaInvalidDuration when a duration is out of its range, or the timeouts are out of order.
@@ -1141,13 +1016,12 @@ function resolveRegistry(config: KafkaSettings): RegistrySerde | undefined {
 }
 
 /**
- * Normalizes user config: brokers to an array, a default client id, default (string/JSON) serializers, the connection
- * security, and the producer and consumer settings.
+ * Checks an instance's settings and fills in the defaults.
  *
  * @throws ErrKafkaInvalidDuration when a duration is out of its range, or the consumer's timeouts are out of order.
  * @throws ErrKafkaInvalidSize when a size is out of its range.
  * @throws ErrKafkaInvalidOption when a count is out of its range, or `fallbackMode` and `fallbackDuration` do not go
- * together.
+ *   together.
  * @throws ErrKafkaIdempotentAcks when the producer is idempotent and `acks` is not `all`.
  * @throws ErrKafkaInvalidTLS when a TLS value and its file are both set, or a file cannot be read.
  * @throws ErrKafkaSchemaRegistryConflict when a schema registry and a value serializer or deserializer are both set.

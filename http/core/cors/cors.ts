@@ -15,10 +15,8 @@ import { HEADER_NAME } from '../server/settings.js'
 declare module '../routing/options.js' {
   interface RouteOptions {
     /**
-     * Read by `cors()`: this route's CORS settings over the policy's, member by member, or `false` to turn CORS off
-     * for its answers. A preflight is answered from the route it lands on, so this sets a preflight only where it
-     * covers that `OPTIONS` route: a route that serves `OPTIONS`, or a router whose policy's `OPTIONS` routes inherit
-     * it.
+     * This route's settings over `cors()`'s, member by member, or `false` to turn CORS off for its answers. A preflight
+     * takes the settings of the `OPTIONS` route it lands on.
      */
     cors?: CORSConfig | boolean
     /** Written by `cors()`: the policy that answers for this route, `null` where CORS is off. */
@@ -45,11 +43,8 @@ export interface CORSConfig {
 }
 
 /**
- * Authors one `cors()`'s settings. The callback runs while the plugin registers, handed the same
- * `HTTPSetupContext` the plugin gets, so a setting can come from the configuration.
- *
- * A list method adds to its list. What a fluent method sets replaces the same member of what
- * {@link CORSBuilder.config} handed over.
+ * Builds the settings of one {@link cors}. A member a fluent method sets replaces the one {@link CORSBuilder.config}
+ * gave.
  */
 export class CORSBuilder {
   #config: CORSConfig | undefined
@@ -76,7 +71,7 @@ export class CORSBuilder {
     return this
   }
 
-  /** The request headers a preflight allows. Unset, a preflight allows the ones it asks for; empty, none. */
+  /** The request headers a preflight allows. Each call adds its names to the list. */
   allowedHeaders(...names: string[]): this {
     ;(this.#set.allowedHeaders ??= []).push(...names)
     return this
@@ -100,41 +95,11 @@ export class CORSBuilder {
 }
 
 /**
- * Cross-origin resource sharing: `.use(cors(c => c.origins('https://app.example')))`.
+ * Lets pages of the origins it names read the answers of its scope. It is no access control: a request from any other
+ * origin can still run.
  *
- * It names the origins a browser may call this server from. An answer to one of them says so with
- * `Access-Control-Allow-Origin`; an answer to any other carries nothing, and the browser keeps it from the page. A
- * preflight, an `OPTIONS` request carrying `Origin` and `Access-Control-Request-Method`, is answered 204 when granted,
- * from the settings of the route it lands on: the policy's own `OPTIONS` routes, an `OPTIONS` route of the
- * application's, or, on a server, none, which gets the plugin's own. A route's `cors` option or `@CORS(...)` replaces
- * the plugin's settings member by member, and `cors: false` turns them off, for the answers of the routes it covers; it
- * sets a preflight only where it covers the `OPTIONS` route the preflight lands on. A preflight it grants lets the
- * browser send the request, which runs whether or not its answer carries CORS headers: to keep an origin from a route
- * in the policy's reach, declare an `OPTIONS` route at its path carrying the route's own `cors` option, or
- * `cors: false`. A preflight it does not grant goes on to the path's own `OPTIONS` route, or a 404.
- *
- * No origin is allowed unless named: `'*'` is written, alone, and never with `credentials()`. Unless the policy is
- * `'*'`, every answer it covers varies on `Origin`. A preflight is allowed the one method it asks for, and the headers
- * it asks for unless `allowedHeaders(...)` lists them.
- *
- * It covers the routes of the scope it is registered in: a server's with `.use(...)`, a router's, or a controller's.
- * On a server it answers preflights to every path. On a router or a controller it serves `OPTIONS /` and `OPTIONS /*`
- * under that path, open to anonymous callers and outside whatever constraints the scope selects on, which take every preflight
- * under that path, on every host, that no more specific `OPTIONS` route takes: an `OPTIONS` route of the application's
- * at either path, or a second policy on a router at the same path, fails start-up with `ErrRouteConflict`, and its
- * `OPTIONS /*` answers a plain `OPTIONS` request under the path before a broader route of the application's would. An
- * `OPTIONS` route of the application's in its scope still has its preflights answered by the policy first; one outside
- * it, such as a sibling router's, answers them itself. Register it once, where it covers the routes it should, and tune
- * a route with `.config({ cors: { ... } })`; of two over one route, the first registered decides its settings.
- *
- * The headers of an answer are set as it goes out, so a refusal by `authentication()` carries them too. When a
- * protected route declares `OPTIONS` itself, register the policy before `authentication()` in the gate's scope or an
- * outer one, so its preflights are answered first: an outer scope's hooks run before an inner one's.
- *
- * @throws ErrConfiguration at start-up for settings that name no origin or one that is not, `'*'` beside other origins
- * or with credentials, a header that is not a header name, and a `maxAge` under a second.
- * @throws ErrRouteConflict at start-up, on a router or a controller, beside an `OPTIONS` route of the application's at
- * its path, or a second policy on a router at the same path.
+ * @throws ErrConfiguration at start-up when no origin is named, or a setting is not valid.
+ * @throws ErrRouteConflict at start-up, on a router or a controller, when an `OPTIONS` route is already at its path.
  */
 export function cors<C = unknown>(configure?: HTTPPluginConfigurer<CORSBuilder, C>): HTTPPlugin<C> {
   return context => {

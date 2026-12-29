@@ -74,23 +74,23 @@ Values shown with `showConfigValues()` are masked as `******` when one of these 
 - **A path segment that names a secret**: `password`, `secret`, `token`, `key`, `credential`, `auth`, `cookie`,
   `salt`, `signature`, `private`, or one that contains these words (`apiKey`, `smtpToken`).
 - **A path you list with `redact(...)`**: `redact('stripe.*', 'db.url')`. `*` stands for one segment and `**`
-  for any number of them.
+  for one or more of them.
 - **The password of a URL**: `postgres://app:******@db/pets`.
 
 ## Tools
 
 Every path below is under `/devtools`. `GET /devtools` lists every tool with links to its resources.
 
-| Tool           | Resources                                                                                                                                        |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `info`         | `GET /info`: the application's name and profiles, what its features run, the process                                                             |
-| `health`       | `GET /health`, `GET /health/:group`: every indicator with its details, and the availability                                                      |
-| `di`           | `GET /di/bindings` (`?internal=true`), `GET /di/bindings/:id`, `GET /di/graph`: the graph plus its Mermaid source                                |
-| `config`       | `GET /config/properties`, `GET /config/properties/:path`, `GET /config/sources`                                                                  |
-| `routes`       | `GET /routes` (`?server=<name>`, where `''` is the application's own server), `GET /routes/security`                                             |
-| `refreshables` | `GET /refreshables`, `GET /refreshables/:id`, `POST /refreshables/refreshes` (`{ "label"?: string }`), `POST /refreshables/:id/refreshes` (`{}`) |
-| `events`       | `GET /events` (`?after=<seq>`, `?limit=<n>`): the last 500 container events                                                                      |
-| `runtime`      | `GET /runtime`: memory, heap, CPU, event-loop utilization, active resources                                                                      |
+| Tool           | Resources                                                                                                                                                                                           |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `info`         | `GET /info`: the application's name and profiles, what its features run, the process                                                                                                                |
+| `health`       | `GET /health`, `GET /health/:group` (`liveness`, `readiness` or `startup`): every indicator with its details, and the availability                                                                  |
+| `di`           | `GET /di/bindings`, `GET /di/bindings/:id`, `GET /di/graph`: the graph plus its Mermaid source. `?internal=true` adds the framework's own bindings to the list and the graph                        |
+| `config`       | `GET /config/properties`: every value's path and origin. `GET /config/properties/:path`: one value and every layer that set it, winner first. `GET /config/sources`: the sources it was loaded from |
+| `routes`       | `GET /routes` (`?server=<name>`, where `''` is the application's own server). `GET /routes/security`: the schemes, and the fallback and default policies                                            |
+| `refreshables` | `GET /refreshables`, `GET /refreshables/:id`, `POST /refreshables/refreshes` (`{ "label"?: string }`), `POST /refreshables/:id/refreshes` (`{}`)                                                    |
+| `events`       | `GET /events` (`?after=<seq>`, `?limit=<n>`): the last 500 container events, oldest first                                                                                                           |
+| `runtime`      | `GET /runtime`: memory, heap, CPU, event-loop utilization, active resources                                                                                                                         |
 
 ### `routes`
 

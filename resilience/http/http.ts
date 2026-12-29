@@ -5,12 +5,8 @@ import { ErrCallRefused, failureOf } from '../errors.js'
 import { ErrTimeLimitExceeded } from '../timelimiter/timelimiter.js'
 
 /**
- * Answers a refusal (`ErrCallRefused`: an open circuit breaker, a full bulkhead, a spent rate limit) with 503, and a
- * time limit (`ErrTimeLimitExceeded`) with 504.
- *
- * A refusal that knows how long to wait sets `Retry-After`, in whole seconds rounded up. The body is an RFC 9457
- * problem with the error's `code` and the status phrase as its title and detail: the names of breakers and
- * dependencies never reach a client. Enrol it with `.errorHandling(e => e.globalHandlers(ResilienceErrorHandler))`.
+ * Answers a refusal with 503, with `Retry-After` when the wait is known, and a time limit with 504. Enrol it with
+ * `.errorHandling(e => e.globalHandlers(ResilienceErrorHandler))`.
  */
 @Catch([ErrCallRefused, ErrTimeLimitExceeded])
 export class ResilienceErrorHandler implements ErrorHandler<ErrCallRefused | ErrTimeLimitExceeded> {
@@ -30,14 +26,8 @@ export class ResilienceErrorHandler implements ErrorHandler<ErrCallRefused | Err
 }
 
 /**
- * Whether an error is a 4xx answer to the client rather than a failing dependency. `ResilienceHTTP()` applies it to
- * every call of a controller method. Elsewhere, pass it where a client's mistake must not count against a dependency:
- * `retryOn: error => !isClientError(error)`, `ignoreError: isClientError` on a circuit breaker,
- * `on: error => !isClientError(error)` on a fallback.
- *
- * An {@link ErrHTTP} with a 4xx status is the application's own answer, so it is a client error, 408 and 429 included.
- * Any other error is one when it carries a numeric `status` or `statusCode` from 400 to 499, except 408 and 429: a
- * dependency that timed out or throttled is failing for now, and retries and the breaker must still see it.
+ * Whether an error is a 4xx answer to the client rather than a failing dependency. A 408 or a 429 counts as one only on
+ * an {@link ErrHTTP}: a dependency that answers one is failing for now.
  */
 export function isClientError(error: unknown): boolean {
   if (error instanceof ErrHTTP) {

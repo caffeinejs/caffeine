@@ -32,7 +32,7 @@ import type {
   RouteValidationSchema,
 } from './spec.js'
 
-/** Its `on…` methods cover every route of the group, after the hooks already added. */
+/** Its `on…` methods add hooks that cover every route of the group. */
 export class RouteGroupBuilder extends RequestHookAdder {
   #path?: string
   #prefix?: string
@@ -138,7 +138,7 @@ export class RouteGroupBuilder extends RequestHookAdder {
     this.#hooks = addHooks(this.#hooks, name, [fn], false)
   }
 
-  /** Puts hooks ahead of those already added: what a decorator, applied bottom-up, writes in the order read. */
+  /** Puts hooks ahead of those already added. */
   prependHooks<K extends RequestHookName>(name: K, fns: readonly RequestHooks[K][]): this {
     this.#hooks = addHooks(this.#hooks, name, fns, true)
     return this
@@ -202,7 +202,7 @@ export class RouteGroupBuilder extends RequestHookAdder {
   }
 }
 
-/** Its `on…` methods cover this route alone, after the hooks already added. */
+/** Its `on…` methods add hooks that cover this route alone. */
 export class RouteBuilder extends RequestHookAdder {
   #header?: Map<string, string | string[]>
   #path?: string
@@ -288,7 +288,7 @@ export class RouteBuilder extends RequestHookAdder {
     return this
   }
 
-  /** Delivers the raw body as a `Buffer` or as an unparsed stream. See {@link BodyMode}. */
+  /** Hands the handler the raw request body, read whole or as a stream, instead of a parsed one. */
   bodyAs(mode: BodyMode): this {
     this.#bodyAs = mode
     return this
@@ -322,7 +322,7 @@ export class RouteBuilder extends RequestHookAdder {
     this.#hooks = addHooks(this.#hooks, name, [fn], false)
   }
 
-  /** Puts hooks ahead of those already added: what a decorator, applied bottom-up, writes in the order read. */
+  /** Puts hooks ahead of those already added. */
   prependHooks<K extends RequestHookName>(name: K, fns: readonly RequestHooks[K][]): this {
     this.#hooks = addHooks(this.#hooks, name, fns, true)
     return this

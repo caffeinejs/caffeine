@@ -1,9 +1,8 @@
 import type { Clock } from '../timers.js'
 
 /**
- * Calls `wake` after `ms`, or `abort` with the reason as soon as the signal aborts, and never before it returns.
- * Leaves no timer and no listener behind either way. The function it returns cancels the sleep without calling
- * either. The timer keeps the process alive: a pending retry is pending work.
+ * Calls `wake` after `ms`, or `abort` with the reason as soon as the signal aborts, and returns the function that
+ * cancels both.
  */
 export function sleep(
   ms: number,
@@ -14,6 +13,7 @@ export function sleep(
 ): () => void {
   if ((signal !== undefined && signal.aborted) || ms <= 0) {
     let cancelled = false
+    // On a microtask: neither callback is called before this function returns.
     queueMicrotask(() => {
       if (cancelled) {
         return
@@ -34,6 +34,7 @@ export function sleep(
     abort(signal!.reason)
   }
 
+  // Not unref'd: a pending retry is pending work.
   const timer = clock.setTimeout(() => {
     signal?.removeEventListener('abort', onAbort)
     wake()

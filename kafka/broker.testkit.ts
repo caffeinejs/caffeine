@@ -64,8 +64,8 @@ export interface FakeBrokerOptions {
   /** When it returns a promise, `consume` waits for it before it resolves or rejects (`attempt` as for `consumeError`). */
   consumeGate?: (groupID: string, attempt: number) => Promise<void> | undefined
   /**
-   * When it returns anything but `undefined`, the producer's `send` rejects with it and records nothing. `attempt` is
-   * the 1-based count of sends to `message.topic`, rejected ones included.
+   * What the producer's `send` rejects with, unless `undefined`; `attempt` counts the sends to `message.topic`,
+   * rejected ones included.
    */
   sendError?: (message: KafkaOutboundMessage, attempt: number) => unknown
   /** When set, every producer `send` waits for it, after it has the messages, before it rejects or records them. */

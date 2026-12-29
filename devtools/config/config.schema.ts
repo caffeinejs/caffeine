@@ -6,9 +6,9 @@ export const PropertySchema = $t.Object({
   path: $t.String(),
   /** What set it: `env:DB_URL`, a file, a layer's name; `default` for a schema default. */
   origin: $t.String(),
-  /** Masked when shown: a `$t.Secret` field, a path naming a secret, or one `redact(...)` names. */
+  /** Whether the value is masked whole when it is shown. */
   secret: $t.Boolean(),
-  /** Present only when the devtools were told to show values, with every secret masked. */
+  /** Present only when the devtools were told to show values. */
   value: $t.Optional($t.Unknown()),
 })
 

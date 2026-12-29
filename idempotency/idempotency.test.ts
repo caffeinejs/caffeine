@@ -184,10 +184,7 @@ class SilentStore extends MemoryIdempotencyStore {
 
 type Deferrable = 'acquire' | 'complete'
 
-/**
- * A memory store whose deferred methods act, and answer, only when the test opens them, whatever the signal says: a
- * call already sent when storeTimeout cut it. `releases` counts release calls, and `failRelease` makes them reject.
- */
+/** A memory store whose deferred methods act, and answer, only when the test opens them, whatever the signal says. */
 class DeferredStore extends MemoryIdempotencyStore {
   readonly deferred = new Set<Deferrable>()
   readonly waiting: Record<Deferrable, (() => void)[]> = { acquire: [], complete: [] }
@@ -281,10 +278,7 @@ async function held(
   return { release: gate.open, result, execution }
 }
 
-/**
- * Runs `k1` on `silent` until its completion is cut at storeTimeout, the store having written it without answering.
- * `destroy` stops the heartbeats before the completion is made.
- */
+/** Runs `k1` on `silent` until its completion is cut at storeTimeout, the store having written it without answering. */
 async function cutCompletion(
   silent: SilentStore,
   { maxLockHold = options.maxLockHold, destroy = false }: { maxLockHold?: Duration; destroy?: boolean } = {},

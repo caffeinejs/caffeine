@@ -9,22 +9,20 @@ import {
 } from './errors.js'
 import type { OpenAPIDocument } from './spec/spec.js'
 
-/** Claims a document name while the plugin that will generate it is set up. Package-internal. */
+/** Claims a document name for the plugin that will generate the document. */
 export const kReserve = Symbol('caffeine.openapi.reserve')
 
-/** Stores a reserved document once it is generated. Package-internal. */
+/** Stores a reserved document once it is generated. */
 export const kPublish = Symbol('caffeine.openapi.publish')
 
 /**
- * The OpenAPI documents an application generates, by name. `.install(OpenAPI())` binds it, and each
- * `.use(openapi(...))` registers one document into it.
+ * The OpenAPI documents an application generates, by name. Inject it where a component needs a document rather than the
+ * endpoint that serves it.
  *
- * Inject it, or resolve it with its class as the key, wherever a component needs the document rather than the HTTP
- * endpoint that serves it:
- *
+ * @example
  * ```ts
  * await app.bootstrap()
- * setOpenapiSchema(app.container.get(OpenAPIProvider).docs())
+ * const document = app.container.get(OpenAPIProvider).docs()
  * ```
  */
 export class OpenAPIProvider {
@@ -34,15 +32,12 @@ export class OpenAPIProvider {
   readonly #reservedBy = new Map<string, object>()
 
   /**
-   * The document registered under `name`, exactly as it is served.
-   *
-   * Without a name, the one named `default`, else the only one registered. The document is frozen: it is the
-   * object every endpoint serves, and a consumer changing it would change what they serve.
+   * The document registered under `name`, frozen, as it is served. Without a name, it is the one named `default`, else
+   * the only one registered.
    *
    * @throws ErrOpenAPIDocumentNotFound when no plugin registered the name.
    * @throws ErrOpenAPIDocumentNotReady when called before the server is ready, which is when documents are generated.
-   * @throws ErrOpenAPIDocumentAmbiguous when no name is given, several documents are registered, and none is
-   *   `default`.
+   * @throws ErrOpenAPIDocumentAmbiguous when no name is given, several documents are registered, and none is `default`.
    */
   docs(name?: string): OpenAPIDocument {
     const resolved = name ?? this.#defaultName()

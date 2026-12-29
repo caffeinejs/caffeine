@@ -8,14 +8,7 @@ import { healthProbes } from '../core/health/index.js'
 import { Controller, ErrConfiguration, Get, type HTTPPlugin, Router, type WebApplication } from '../index.js'
 import { adapter } from '../platform/adapter.testkit.js'
 
-/**
- * An application served under a base path, the way `UsePathBase` serves one in ASP.NET Core: the server takes the
- * base off a request's path before routing, so everything the application declares is written as if it were
- * served from the root, and a request without the base is routed as it came.
- *
- * What these guard is that a gateway forwarding `/api/...` reaches every route the application has, whoever
- * registered it, and that nothing the application declared has to change to put it there.
- */
+/** An application served under a base path reaches every route it has, each declared as if served from the root. */
 
 const schema = $t.Object({
   app: $t.Object({ basePath: $t.String({ default: '/gateway' }) }, { default: {} }),
@@ -43,7 +36,7 @@ function echo(path = '/pets') {
   }))
 }
 
-/** A plugin mounting a router of its own, as `@caffeinejs/openapi` does for its own endpoints. */
+/** A plugin mounting a router of its own. */
 const lateRoute: HTTPPlugin = ({ server }) => {
   server.mount(new Router('/late').get('/hello', () => ({ source: 'late' })))
 }

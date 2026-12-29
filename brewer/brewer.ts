@@ -14,46 +14,29 @@ import { isVerb } from './verbs.js'
 /** How the client reaches the server, and what every request starts from. */
 export interface BrewOptions extends Omit<RequestInit, 'method' | 'body' | 'headers'> {
   /**
-   * Headers sent with every request. A function is called per request — sync or async — so a token can be read
-   * when it is needed rather than captured when the client was made. A name given `undefined` is left out, so a
-   * token not known yet sends no header at all. A `content-type` here or on a call never reaches a `FormData` or
-   * `URLSearchParams` body, which goes with the type the platform writes for it. One here does not reach a `Blob`
-   * that has a type either: it goes under its own, unless the call names another.
+   * Headers sent with every request. A function is called for each request, so it can return the current token, and a
+   * name given `undefined` is left out.
    */
   headers?: HeaderValues | (() => HeaderValues | Promise<HeaderValues>)
 
   /**
-   * The `fetch` to call. Defaults to the global one; supply another for a test or a non-global implementation.
-   *
-   * It is called with the URL and the init, or, on a client with interceptors or an authenticator, with one `Request`
-   * carrying both.
+   * Replaces the `fetch` the client calls: the global one, or the application's own `request`. With interceptors or an
+   * authenticator it is called with one `Request`, and otherwise with a URL and an init.
    */
   fetch?: Requestable['request']
 
-  /**
-   * Run around every request, the first listed seeing the request first and the response last.
-   *
-   * They are handed a `Request`, whose URL is absolute: a base URL that is only a path is resolved against the page,
-   * so outside a browser such a client rejects every call.
-   */
+  /** Run around every request, the first listed outermost. Outside a browser they need a base URL with an origin. */
   interceptors?: readonly Interceptor[]
 
-  /**
-   * Answers a 401 with a follow-up carrying credentials, around the interceptors: see {@link Authenticator}. Like
-   * interceptors, it has the client hand its `fetch` a `Request`.
-   */
+  /** Answers a 401 with a follow-up request that carries credentials. */
   authenticator?: Authenticator
 
-  /** The follow-ups the authenticator may send in one call: 3 unless set. At 0, the first 401 rejects unasked. */
+  /** The most follow-ups the authenticator may send in one call, 3 by default. */
   maxFollowUps?: number
 }
 
 /**
- * Anything that answers a request in process, taking `fetch`'s arguments — a running application, or a stub standing
- * in for one.
- *
- * Structural on purpose: this package does not depend on the server, so a `WebApplication` satisfies it by having
- * the method rather than by being imported.
+ * Anything that answers a request in process and takes `fetch`'s arguments, such as a running application or a stub.
  */
 export interface Requestable {
   request(input: Request | string | URL, options?: RequestInit): Promise<Response>
@@ -78,34 +61,14 @@ interface RequestArgs {
 }
 
 /**
- * A typed client for an application or a router.
+ * A typed client for an application or a router, given its URL or the application itself. Read a route as properties,
+ * call a segment to fill a path parameter, and send with the verb.
  *
- * Routes are reached by property access, path parameters by calling the segment that binds them, and the request
- * by the verb that ends the chain. Nothing describes the API twice: the type argument *is* the server's.
- *
+ * @example
  * ```ts
  * const client = brewer<App>('http://localhost:3000')
- *
  * const res = await client.pets({ id: 1 }).get()
- * if (res.ok) {
- *   const pet = await res.json()
- * }
  * ```
- *
- * Given the application itself rather than a URL, requests go through its own `request` and never reach a socket —
- * which is what a test wants. A redirect then comes back as the application wrote it, whatever the call's `redirect`
- * says. Both the routes and the transport come from the one argument, so neither the type argument nor the URL is
- * written:
- *
- * ```ts
- * await app.bootstrap()
- * const client = brewer(app)
- * ```
- *
- * The application has to be ready first: before `bootstrap()` or `run()`, every call rejects with
- * `ErrApplicationNotReady`.
- *
- * @param options - `fetch` overrides the transport, an application target included.
  */
 export function brewer<T>(baseURL: string, options?: BrewOptions): BrewClient<T>
 export function brewer<T extends Requestable>(target: T, options?: BrewOptions): BrewClient<T>

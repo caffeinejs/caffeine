@@ -4,10 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { brewer } from '../brewer.js'
 
-/**
- * A client reaches the routes a listener serves the way it reaches any others: given that server's origin. Its types
- * are the routers the listener mounts.
- */
+/** A client reaches the routes a listener serves when it is given that server's origin. */
 
 const listener = { host: '127.0.0.1', port: 0 }
 

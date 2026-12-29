@@ -166,8 +166,8 @@ export class RawSession {
   }
 
   /**
-   * The first frame on `streamID` (or on stream 0) whose type is in `types`, in arrival order. It acknowledges the
-   * server's SETTINGS and PING meanwhile. Rejects once the connection has closed with no such frame.
+   * The next frame on `streamID`, or on stream 0, whose type is in `types`; rejects once the connection has closed
+   * without one.
    */
   async next(streamID: number, types: readonly number[]): Promise<Frame> {
     for (;;) {
@@ -184,11 +184,7 @@ export class RawSession {
     }
   }
 
-  /**
-   * The `:status` of a HEADERS frame whose first header field is either an indexed static-table entry (RFC 7541
-   * App. A, 8 to 14) or a literal whose name is static index 8 (`:status`), with a plain or a digits-only Huffman
-   * value; otherwise throws.
-   */
+  /** The `:status` of a HEADERS frame that opens with it, indexed or literal; throws for any other frame. */
   static status(frame: Frame): number {
     const first = frame.payload[0]
     if (frame.type === FrameType.HEADERS && first !== undefined) {
@@ -308,7 +304,7 @@ export async function answerFrames(served: Served, fields: readonly (readonly [s
   }
 }
 
-/** Destroys every `RawSession` still open. Call it in `afterEach`. */
+/** Destroys every `RawSession` still open: call it in `afterEach`. */
 export function closeAllRaw(): void {
   for (const session of live) {
     session.close()

@@ -6,7 +6,7 @@ import { errMessage } from '@caffeinejs/std/err'
 import { ErrTemplatingConfiguration } from '../errors.js'
 import type { TemplateLoader } from '../templates.js'
 
-/** Reads templates from disk, searching `root` in order; the first that has the file wins. Symlinks are followed. */
+/** Reads templates from the directory `root`, or from the first of several that has the file. */
 export function fileLoader(root: string | readonly string[]): TemplateLoader {
   const given = typeof root === 'string' ? [root] : root
   if (given.length === 0 || given.includes('')) {

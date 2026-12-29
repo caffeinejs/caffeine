@@ -8,10 +8,7 @@ const QUESTION_MARK = 63
 const BACKSLASH = 92
 const TILDE = 126
 
-/**
- * Where the engine records, on the raw request, the base it took off the path. Absent when it took none, so a
- * request the base path did not match costs no write.
- */
+/** The base path the engine took off the request's path, on the raw request: absent when it took none. */
 export const kRawBasePath: unique symbol = Symbol('caffeine.http.basePath')
 
 /** A raw request the base path may have been taken off. */
@@ -22,12 +19,8 @@ export interface BasePathCarrier {
 /**
  * Turns what `.basePath(...)` resolved to into the base the server strips, or `undefined` when there is none.
  *
- * A missing leading `/` is added and trailing slashes are dropped, so `'api/'` is `/api`, and `'/'` and `''` mean no
- * base at all.
- *
  * @throws ErrConfiguration when the value, once rooted, starts with "//" or "/\", or holds "?", "#" or a control
- *   character: such a base could never match the path of a request or, put in front of a redirect, would send the
- *   browser off the origin.
+ *   character.
  */
 export function normalizeBasePath(value: string | undefined): string | undefined {
   if (value === undefined) {
@@ -76,11 +69,8 @@ export function normalizeBasePath(value: string | undefined): string | undefined
 }
 
 /**
- * The URL with `base` taken off its front, or `undefined` when the URL is not under `base`.
- *
- * `base` must end on a segment boundary of the URL — `/api` strips `/api`, `/api/pets` and `/api?x=1`, never
- * `/apix`. The comparison is on the URL as sent, so it is case-sensitive and an encoded `%2F` is not a boundary.
- * What comes back always starts with "/", and the query string is returned exactly as it arrived.
+ * The URL with `base` taken off its front, or `undefined` when the URL is not under `base`. The base must end on a
+ * segment boundary: `/api` is taken off `/api/pets`, never off `/apix`.
  */
 export function stripBasePath(url: string, base: string): string | undefined {
   if (!url.startsWith(base)) {
@@ -104,19 +94,13 @@ export function stripBasePath(url: string, base: string): string | undefined {
   return undefined
 }
 
-/**
- * A URL for the browser, with a leading `~/` resolved against `basePath`: `~/done` is `/api/done` under `/api`,
- * and `/done` with no base path. Anything else is returned as it is.
- *
- * `~/` followed by another `/`, a `\` or a control character is left as it is too. Resolved, each would start
- * with `//` once a browser has read it — it drops tabs and line breaks from a URL — which is a protocol-relative
- * URL sending the browser off the origin.
- */
+/** A URL for the browser, with a leading `~/` resolved against `basePath`, and anything else returned as it is. */
 export function resolveAppURL(url: string, basePath: string): string {
   if (url.charCodeAt(0) !== TILDE || url.charCodeAt(1) !== SLASH) {
     return url
   }
 
+  // Left as it is: resolved, it would start with `//` once a browser has read it, and send it to another host.
   const next = url.charCodeAt(2)
   if (next === SLASH || next === BACKSLASH || next < 0x20 || next === 0x7f) {
     return url

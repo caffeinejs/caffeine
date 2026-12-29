@@ -9,17 +9,13 @@ import { resolveBunServerSettings, type BunListen, type BunServerSettings } from
 export type BunAdapter = ServerAdapter<BunServerSettings, BunServer | undefined, BunListen>
 
 /**
- * Serves the application with `Bun.serve`, as `.server(...)` says, listening once `run()` is called. On Bun alone:
- * another runtime is refused at start-up.
+ * Serves the application on Bun with `Bun.serve`, listening once `run()` is called. Another runtime is refused at
+ * start-up.
  *
+ * @example
  * ```ts
- * const app = createWebApplication({ config, adapter: bun() }).mount(pets)
- * const { address } = await app.run({ port: 3000 })
+ * createWebApplication({ adapter: bun() })
  * ```
- *
- * `ctx.platform` is `{ name: 'fetch', runtime: [server] }`, Bun's server first, and `$p.address()` the socket's peer,
- * so `trustProxy` may name proxies by address. A connection idle for 72 seconds is cut, as under `node()`; one whose
- * request is being answered never is, so a handler may stay silent as long as it needs.
  */
 export function bun(): BunAdapter {
   return {

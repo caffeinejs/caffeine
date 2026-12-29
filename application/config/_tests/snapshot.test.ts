@@ -22,7 +22,7 @@ const schema = $t.Object({
   ),
 })
 
-/** A source over data the test changes. Each load hands out its own copy, as a source has to. */
+/** A source over data the test changes, each load handing out its own copy, as a source has to. */
 function changing(data: Record<string, unknown>) {
   const state = { data }
   const source: ConfigSource = {
@@ -42,10 +42,7 @@ async function setup() {
   return { store, state }
 }
 
-/**
- * Configuration is read on request paths, so a read is a property load on an ordinary object: no Proxy, no walk,
- * no allocation. These tests pin that, so nobody reintroduces a per-read cost by accident.
- */
+/** A read of the configuration is a property load on an ordinary object, since request paths read it. */
 describe('reading configuration', () => {
   it('reads through ordinary objects, never a Proxy', async () => {
     const { store } = await setup()

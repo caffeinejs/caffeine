@@ -1,17 +1,12 @@
-/**
- * What a representation is validated by: its entity tag and when it last changed, as `ETag` and `Last-Modified` carry
- * them. Either may be absent; each check says what an absent one means.
- */
+/** What a representation is validated by: its entity tag and when it last changed. */
 export interface Validators {
   /** The entity tag, quoted, weak with a `W/` prefix: `'"v42"'`, `'W/"v42"'`. */
   etag?: string
   /** When the representation last changed, compared to the second. */
   lastModified?: Date
   /**
-   * Whether `lastModified` is a strong validator (RFC 9110 §8.8.2.2): the content cannot change twice within the
-   * second it names, so the same date means the same bytes. Only `If-Range` asks, since resuming joins bytes from two
-   * responses; without it, a date in `If-Range` never holds. A file's modification time is not strong: a file can be
-   * written twice in one second.
+   * Whether the content cannot change twice within the second `lastModified` names; without it, a date in `If-Range`
+   * never holds. Never set it for a file's modification time: a resumed download could join bytes of two versions.
    */
   lastModifiedStrong?: boolean
 }
@@ -39,14 +34,7 @@ const RFC850_DATE = new RegExp(
 )
 const ASCTIME_DATE = new RegExp(String.raw`^${WEEKDAY} ${MONTH} ( \d|\d{2}) ${TIME} (\d{4})$`)
 
-/**
- * Whether the client's precondition fails for the current content, by RFC 9110 §13.2.2.
- *
- * `If-Match` decides alone when it is sent: `*` holds, and a listed tag holds only by strong comparison, so a weak tag
- * on either side never does, nor does any tag of a value that is not a list of entity tags. Otherwise
- * `If-Unmodified-Since` fails when the content changed after its date. A value that is not an HTTP-date, or content
- * with no `Last-Modified`, leaves it holding.
- */
+/** Whether the request's `If-Match` or `If-Unmodified-Since` fails for the current content, so it is answered 412. */
 export function preconditionFailed(
   ifMatch: string | undefined,
   ifUnmodifiedSince: string | undefined,
@@ -61,13 +49,7 @@ export function preconditionFailed(
   return date !== undefined && lastModified !== undefined && toSecond(lastModified) > date
 }
 
-/**
- * Whether the client holds the current content already, by RFC 9110 §13.2.2.
- *
- * `If-None-Match` decides alone when it is sent, comparing tags weakly, `*` matching any; a value that is not a list of
- * entity tags matches nothing. Otherwise `If-Modified-Since`, to the second, when the content has a `Last-Modified`
- * and the value is an HTTP-date.
- */
+/** Whether the client already holds the current content, by its `If-None-Match` or `If-Modified-Since`. */
 export function notModified(
   ifNoneMatch: string | undefined,
   ifModifiedSince: string | undefined,
@@ -82,12 +64,7 @@ export function notModified(
   return date !== undefined && lastModified !== undefined && toSecond(lastModified) <= date
 }
 
-/**
- * Whether the content is still the one the client holds part of, by RFC 9110 §13.1.5.
- *
- * An entity tag is compared strongly, so a weak one never holds. A date holds on the very second of `lastModified`,
- * and only when `lastModifiedStrong` says that second pins the bytes. No `If-Range` at all holds.
- */
+/** Whether the content is still the one the client holds part of, by its `If-Range`. No `If-Range` at all holds. */
 export function rangeHolds(
   ifRange: string | undefined,
   { etag, lastModified, lastModifiedStrong }: Validators,
@@ -131,13 +108,7 @@ function toSecond(date: Date): number {
   return Math.floor(date.getTime() / 1000) * 1000
 }
 
-/**
- * The time an HTTP-date names, in milliseconds since the epoch, or `undefined` for a value that is not one.
- *
- * It reads the three forms RFC 9110 §5.6.7 names: IMF-fixdate, the obsolete RFC 850 form and asctime. An RFC 850
- * date whose two-digit year puts it more than 50 years ahead of now is taken from the century before. A value in no
- * form names no time, where `Date.parse` would read `2026` or `12/31` as dates.
- */
+/** The time an HTTP-date names, in milliseconds since the epoch, or `undefined` for a value that is not one. */
 export function httpDate(value: string): number | undefined {
   const fields = dateFields(value)
   if (fields === undefined) {

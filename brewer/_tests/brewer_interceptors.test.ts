@@ -12,13 +12,7 @@ import { bodies, profileForm } from './_bodies.js'
 import { formOf } from './_forms.js'
 import { etagCache, idempotency, logging, mapErrors, retry, signing, timeout } from './_interceptors.js'
 
-/**
- * Interceptors as applications write them, against a real server: tracing, an idempotent retry, a per-attempt
- * timeout, a logger that redacts, an ETag cache, request signing, error mapping and failover.
- *
- * Every route records what reached it, a body by its SHA-256, so each test asserts on what the server read rather than
- * on what an interceptor meant to send.
- */
+/** Interceptors as applications write them, asserted on what a real server read. */
 
 interface Seen {
   method: string

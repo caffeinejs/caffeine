@@ -1,6 +1,6 @@
 import { errMessage } from '../err/index.js'
 
-/** A value reached `parseDuration` or `duration` that the grammar does not accept, or one out of range. */
+/** Thrown when a value is not a valid duration. */
 export class ErrInvalidDuration extends Error {
   readonly code = 'ERR_INVALID_DURATION'
 

@@ -11,16 +11,16 @@ export type AnnotationTarget = 'class' | 'method' | 'field' | 'accessor' | 'gett
 declare const annotationTypes: unique symbol
 
 /**
- * A typed key for {@link reflect}: `V` is the value it stores and `K` the targets it applies to.
- *
- * `createAnnotation` returns one. A decorator written by hand becomes its own key by declaring its
- * type as an intersection with `Annotation`, so one object both writes and reads:
+ * The key {@link reflect} reads an annotation by, with `V` its value and `K` where it applies. A decorator written by
+ * hand becomes its own key by declaring its type as an intersection with this one.
  *
  * @example
  * ```ts
  * type AsyncMethod = (...args: any[]) => Promise<unknown>
  *
- * const Retry: ((attempts: number) => (target: AsyncMethod, context: ClassMethodDecoratorContext<unknown, AsyncMethod>) => void) &
+ * const Retry: ((
+ *   attempts: number,
+ * ) => (target: AsyncMethod, context: ClassMethodDecoratorContext<unknown, AsyncMethod>) => void) &
  *   Annotation<number, 'method'> = attempts => (_target, context) => {
  *   reflect.annotate(context, Retry, attempts)
  * }
@@ -327,17 +327,11 @@ function valuesByName(entries: (Entry | undefined)[], isStatic: boolean): Map<st
 }
 
 /**
- * Writes `value` under `key` into the metadata of the class being decorated.
+ * Writes `value` under `key` for the class or the member being decorated, never for a base class.
  *
- * A class decorator writes the class slot; a member decorator writes the slot of the decorated
- * member. The write lands on the decorated class alone: a subclass's decorator never reaches the
- * metadata of its base class. A static member's value is kept apart from an instance member's of
- * the same name. The value is checked against the annotation's value type, and a key created with
- * `createAnnotation.on(...)` is refused outside its targets, as is a key created with `static` or
- * `private` on a member they refuse, with `ErrInvalidDecorator`. A write that names a member is not
- * checked against `static` or `private`.
- * @param memberName - Writes that member's slot regardless of the decorator kind
- * @param options - With `memberName`, `{ static: true }` writes the static member's slot
+ * @param memberName - Writes to that member instead.
+ * @param options - With `memberName`, `{ static: true }` writes to the static member.
+ * @throws {@link ErrInvalidDecorator} when the annotation does not apply to what is decorated.
  */
 function annotate<X extends AnyContext, V = unknown, N extends string | symbol | undefined = undefined>(
   context: X,
@@ -360,12 +354,8 @@ function annotate<X extends AnyContext, V = unknown, N extends string | symbol |
 }
 
 /**
- * Writes `value` under `key` outside a decorator: on a class, a function or any extensible object.
- *
- * Without `member` it writes the target's own slot, which reads back like a class-level value; with
- * `member` it writes that member's slot, and `{ static: true }` the static member's. A target with
- * no metadata of its own gets some. The write overwrites what was there and, unlike a decorator, is
- * not checked against the annotation's targets.
+ * Writes `value` under `key` outside a decorator, on a class or any extensible object, without checking the targets of
+ * the annotation.
  */
 function set<T>(target: object, key: symbol, value: T, member?: PropertyKey, options?: MemberOptions): void
 function set<V>(target: object, key: OnClass<V>, value: NoInfer<V>): void
@@ -397,31 +387,14 @@ function set(target: object, key: MetadataKey, value: unknown, member?: Property
 }
 
 /**
- * Returns the target slot stored under a symbol key, or `undefined` if absent.
- *
- * With `member`, returns that member's slot only; it does not fall back to the target slot. Use
- * {@link effective} for member-then-class. `{ static: true }` reads the static member of that name.
- *
- * `target` is a class, whose constructor chain is read; the context a decorator receives, which
- * reads only what the decorators of the class being defined have written so far; or any object
- * written with {@link set}, whose prototype chain is read. An instance does not read its class's
- * annotations: pass its constructor.
+ * The value stored under a symbol for `target`, or with `member` for that member alone. An instance does not read the
+ * annotations of its class: pass the class.
  */
 function get<T>(target: object, key: symbol): T | undefined
 function get<T>(target: object, key: symbol, member: PropertyKey, options?: MemberOptions): T | undefined
 /**
- * Returns the class-level value of an annotation that applies to classes, or `undefined` if absent.
- *
- * With `member`, returns that member's value only, for an annotation that applies to members; it
- * does not fall back to the class value. Use {@link effective} for member-then-class. `member`
- * autocompletes to the declared members of a class, and `{ static: true }` reads the static member
- * of that name.
- *
- * `target` is a class, whose constructor chain is read; the context a decorator receives, which
- * reads only what the decorators of the class being defined have written so far, including, in a
- * class decorator, every member decorator and every class decorator written below it; or any object
- * written with {@link set}, whose prototype chain is read. An instance does not read its class's
- * annotations: pass its constructor.
+ * The value of an annotation for `target`, or with `member` for that member alone. An instance does not read the
+ * annotations of its class: pass the class.
  */
 function get<V>(target: object, key: OnClass<V>): V | undefined
 function get<TTarget extends object, V>(
@@ -434,15 +407,7 @@ function get(target: object, key: MetadataKey, member?: PropertyKey, options?: M
   return read(target, key, member, options?.static === true)
 }
 
-/**
- * Lists the members that carry `key`, by member name.
- *
- * On a class, members declared on base classes are included and the nearest declaration of a name
- * wins, unless the annotation's `inherit` rule says otherwise. On the context a decorator receives,
- * only what the decorators of the class being defined have written so far is listed. Members whose
- * value is `undefined` are left out, and no order is promised. `{ static: true }` lists static
- * members instead of instance members.
- */
+/** The value of each member that carries `key`, by member name. */
 function members<T>(target: object, key: symbol, options?: MemberOptions): Map<string | symbol, T>
 function members<V>(target: object, key: OnMember<V>, options?: MemberOptions): Map<string | symbol, V>
 function members(target: object, key: MetadataKey, options?: MemberOptions): Map<string | symbol, unknown> {
@@ -456,19 +421,8 @@ function members(target: object, key: MetadataKey, options?: MemberOptions): Map
 }
 
 /**
- * Returns the value in effect for `member`: its member slot if any class in the chain declares
- * one, otherwise the nearest class slot.
- *
- * A member slot declared on a base class beats the class slot of the subclass. The class slot
- * applies to static members too: `{ static: true }` reads the static member of that name first.
- * When both slots hold a value and the annotation was created with a `combine` rule, the result is
- * `combine(classValue, memberValue)`.
- *
- * @example
- * ```ts
- * reflect.effective(AdminCtrl, Roles, 'delete') // ['superadmin']
- * reflect.effective(AdminCtrl, Roles, 'list')   // ['admin']  — falls back to class
- * ```
+ * The value in effect for `member`: its own or else the class's, joined by the annotation's `combine` rule when both
+ * exist. A member value from a base class wins over a class value from a subclass.
  */
 function effective<T>(target: object, key: symbol, member: PropertyKey, options?: MemberOptions): T | undefined
 function effective<TTarget extends object, V>(
@@ -489,18 +443,7 @@ function effective(target: object, key: MetadataKey, member: PropertyKey, option
   return inner !== undefined ? inner : outer
 }
 
-/**
- * Concatenates the nearest class-level array and the nearest member-level array, class values
- * first.
- *
- * Arrays declared further up the chain are not accumulated: a subclass's class-level array replaces
- * its base's.
- *
- * @example
- * ```ts
- * reflect.merge(Ctrl, Roles, 'delete') // ['user', 'admin']
- * ```
- */
+/** The array of the class followed by the array of `member`. */
 function merge<T>(target: object, key: symbol, member: PropertyKey, options?: MemberOptions): T[]
 function merge<TTarget extends object, T>(
   target: TTarget,
@@ -541,19 +484,8 @@ export function isWritten(context: AnyContext, key: symbol | Annotation<unknown,
 }
 
 /**
- * Reads and writes decorator metadata by key.
- *
- * A key is a symbol or an {@link Annotation}. Every class owns its store: a decorator on a subclass
- * never writes into its base class's metadata. Reads walk the constructor chain upwards and the
- * nearest class declaring the slot wins, so an undecorated subclass reads its base's values, a
- * decorated subclass shadows them, and a method override without its own annotation still carries
- * the base method's value. An annotation created with an `inherit` rule reads its own class only
- * (`own`) or folds every declaration along the chain (`accumulate`) instead. A slot holding
- * `undefined` counts as absent. A static member and an instance member with the same name keep
- * separate slots; `{ static: true }` addresses the static one. A getter and a setter of the same
- * name share one slot. Inside a decorator, `get` and `members` also take its context, to read what
- * the class being defined carries so far, and {@link set} writes outside a decorator, on a class or
- * any other object.
+ * Reads and writes decorator metadata, by symbol or {@link Annotation}. A subclass reads what its base classes declare,
+ * and the nearest declaration wins, unless the annotation has an `inherit` rule.
  */
 export const reflect = {
   annotate,

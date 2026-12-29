@@ -1,26 +1,15 @@
-/**
- * What a policy and the operation see of one call.
- *
- * An object rather than the bare signal, so a field can be added without changing every operation's signature. A
- * policy that hands the rest of the chain another signal passes a new object, such as `{ ...ctx, signal }`.
- */
+/** What a policy and the operation see of one call. To hand on another signal, pass a copy: `{ ...ctx, signal }`. */
 export interface CallContext {
   /** The caller's signal, or one a policy derived from it; `undefined` when there is neither. */
   readonly signal: AbortSignal | undefined
   /**
-   * Whether an error is the caller's own answer rather than a failing dependency, such as the 404 a request handler
-   * throws for a record that does not exist. Such an error passes every policy untouched: a retry does not try again,
-   * a circuit breaker records it as ignored, and a fallback does not answer it.
-   *
-   * A transport integration sets it on the calls of the entrypoints it claims. Nothing sets it on any other call.
+   * Whether an error is the client's own answer rather than a failing dependency, such as a 404 a request handler
+   * throws. A retry does not repeat it, a breaker does not count it and a fallback does not answer it.
    */
   readonly isClientError?: (error: unknown) => boolean
 }
 
-/**
- * The protected work. `input` is what the caller passed in, handed through every policy untouched, so a chain is
- * built once and serves every call.
- */
+/** The protected work. `input` is what the caller passed in, which the built-in policies hand on untouched. */
 export type Operation<T, I = void> = (ctx: CallContext, input: I) => Promise<T>
 
 /** Guards an operation. It is generic per call, so one policy serves operations of every result and input type. */
@@ -29,10 +18,7 @@ export type Policy = <T, I = void>(op: Operation<T, I>) => Operation<T, I>
 /** A policy that may answer with a value of its own instead of the operation's, such as a fallback. */
 export type Recovery<R> = <T, I = void>(op: Operation<T, I>) => Operation<T | R, I>
 
-/**
- * What every built-in instance implements. {@link compose} and {@link decorate} call `wrap()` once, when a chain is
- * built, never per call.
- */
+/** A policy with state, such as a circuit breaker. `wrap()` is called when a chain is built, not on each call. */
 export interface Wrapper {
   wrap<T, I = void>(op: Operation<T, I>): Operation<T, I>
 }

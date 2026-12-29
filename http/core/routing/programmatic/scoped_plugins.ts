@@ -19,16 +19,7 @@ interface Registered {
 
 const NONE: readonly never[] = []
 
-/**
- * What the routers and controllers one server serves use, resolved on that server after its own, once per place each
- * is mounted at.
- *
- * A place is a mount chain: a router or a controller with every router it is nested in. A router's `use(...)` and a
- * controller's `@Use(...)` entries resolve here, each plugin handed `context.server` scoped to that place: the hooks it
- * adds run in front of that scope's routes, and what it mounts nests under it. What it mounts is
- * kept here, never written into the router, so a router mounted in two places, or into two applications, starts from
- * what it declared in each.
- */
+/** What the routers and controllers one server serves use, resolved once for each place they are mounted at. */
 export class ScopedPlugins {
   readonly #server: PluginSlot
   readonly #identity: SlotIdentity
@@ -88,8 +79,7 @@ export class ScopedPlugins {
   }
 
   /**
-   * Resolves the `use(...)` entries of every router reachable from `routers` at each place it is mounted, parents
-   * before children, the routers its plugins mount included. `routers` are mounted at this server's root.
+   * Resolves the `use(...)` entries of every router reachable from `routers`, which are mounted at this server's root.
    */
   async resolveRouters(routers: readonly AnyRouter[], context: HTTPSetupContext): Promise<void> {
     for (const router of routers) {
@@ -98,8 +88,7 @@ export class ScopedPlugins {
   }
 
   /**
-   * Resolves a controller's `@Use(...)` entries at its place, then those of the routers its plugins mounted, which nest
-   * under the controller. Resolves to those routers; none for a place already resolved.
+   * Resolves a controller's `@Use(...)` entries, then those of the routers its plugins mounted, which it resolves to.
    */
   async resolveController(
     scope: RouteGroupScope,
@@ -154,8 +143,7 @@ export class ScopedPlugins {
   }
 
   /**
-   * Places `routers`, and every router nested in them, under the place `chain`, as resolving them would, with no plugin
-   * to run: each gets its slot, so a hook's `server` and the hooks of its place exist for the routes that follow.
+   * Gives `routers`, and every router nested in them, a slot under the place `chain`, with no plugin to run.
    *
    * @throws ErrConfiguration for a router that uses a plugin: it cannot run once the server registers its routes.
    */

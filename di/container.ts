@@ -86,9 +86,8 @@ const DEFAULT_OPTIONS: Partial<Options> = {
 }
 
 /**
- * CaffeineIoC IoC container implementation of the {@link Container} interface.
- * A container must always be initialized before it can be used.
- * Upon initialization, it is no longer possible to register new bindings.
+ * The dependency injection container. Declare the bindings, then call {@link CaffeineIoC.init} before resolving from
+ * it.
  *
  * @sealed
  */
@@ -144,11 +143,6 @@ export class CaffeineIoC implements Container {
   private _values: unknown
   private _scopedConfig: Provider<unknown> | undefined
 
-  /**
-   * Creates a new container instance.
-   *
-   * @param options - The options to configure the container.
-   */
   constructor(options: Partial<Options> = {}) {
     const opts = {
       ...DEFAULT_OPTIONS,
@@ -195,24 +189,17 @@ export class CaffeineIoC implements Container {
     return CaffeineIoC.name
   }
 
-  /**
-   * Whether the container is ready to be used.
-   */
+  /** `true` once {@link init} has completed, until {@link dispose}. */
   get ready(): boolean {
     return this._ready
   }
 
-  /**
-   * Active profiles. Bindings restricted with `@Profile` or `.profiles()` are
-   * only registered when one of their profiles is in this set.
-   */
+  /** The active profiles: a binding limited to others is not registered. */
   get profiles(): ReadonlySet<string> {
     return this._profiles
   }
 
-  /**
-   * Whether the container has at least one request scoped component.
-   */
+  /** Whether any registered binding is request scoped. */
   get hasRequestScope(): boolean {
     return this._hasRequestScope
   }
@@ -266,14 +253,11 @@ export class CaffeineIoC implements Container {
   }
 
   /**
-   * Get a single instance for the given key.
-   * If multiple bindings are registered for the same key, the primary binding will be used to resolve the instance.
+   * Resolves the instance of `key`, from its only binding or the primary among several.
    *
-   * @param key - The key to resolve the instance for.
-   *
-   * @throws {@link ErrInvalidContainerState} if the container is not initialized
-   * @throws {@link ErrNoResolutionForKey} if no binding is registered for the given key
-   * @throws {@link ErrNoUniqueInjectionForKey} if multiple bindings are registered for the same key and none is primary
+   * @throws {@link ErrInvalidContainerState} when the container is not initialized.
+   * @throws {@link ErrNoResolutionForKey} when nothing is bound to `key`.
+   * @throws {@link ErrNoUniqueInjectionForKey} when several are bound and none is primary.
    */
   get<T>(key: InjectionToken<T>): T {
     // Once start-up has failed a lookup still goes through: what was built resolves, the rest fails with that error.
@@ -308,14 +292,10 @@ export class CaffeineIoC implements Container {
   }
 
   /**
-   * Get a single instance for the given key.
-   * If no binding is registered for the given key, undefined will be returned.
-   * If multiple bindings are registered for the same key, the primary binding will be used to resolve the instance.
+   * Resolves the instance of `key`, or `undefined` when nothing is bound to it.
    *
-   * @param key - The key to resolve the instance for.
-   *
-   * @throws {@link ErrInvalidContainerState} if the container is not initialized
-   * @throws {@link ErrNoUniqueInjectionForKey} if multiple bindings are registered for the same key and none is primary
+   * @throws {@link ErrInvalidContainerState} when the container is not initialized.
+   * @throws {@link ErrNoUniqueInjectionForKey} when several are bound and none is primary.
    */
   getOptional<T = unknown>(key: InjectionToken<T>): T | undefined {
     // Once start-up has failed a lookup still goes through: what was built resolves, the rest fails with that error.
@@ -346,12 +326,10 @@ export class CaffeineIoC implements Container {
   }
 
   /**
-   * Get all instances for the given key.
+   * Resolves the instance of every binding of `key`.
    *
-   * @param key - The key to resolve the instances for.
-   *
-   * @throws {@link ErrInvalidContainerState} if the container is not initialized
-   * @throws {@link ErrNoResolutionForKey} if no binding is registered for the given key
+   * @throws {@link ErrInvalidContainerState} when the container is not initialized.
+   * @throws {@link ErrNoResolutionForKey} when nothing is bound to `key`.
    */
   getMany<T>(key: InjectionToken<T>): T[] {
     // Once start-up has failed a lookup still goes through: what was built resolves, the rest fails with that error.
@@ -385,13 +363,9 @@ export class CaffeineIoC implements Container {
   }
 
   /**
-   * Get all instances for the given key, or an empty array if no binding is registered for the given key.
+   * Resolves the instance of every binding of `key`, or an empty array when nothing is bound to it.
    *
-   * @param key - The key to resolve the instances for.
-   *
-   * @returns An array of instances of {@link T}.
-   *
-   * @throws {@link ErrInvalidContainerState} if the container is not initialized
+   * @throws {@link ErrInvalidContainerState} when the container is not initialized.
    */
   getManyOptional<T>(key: InjectionToken<T>): T[] {
     // Once start-up has failed a lookup still goes through: what was built resolves, the rest fails with that error.
@@ -421,11 +395,10 @@ export class CaffeineIoC implements Container {
   }
 
   /**
-   * Wraps the given key in a {@link Provider} that returns an instance on every {@link Provider.get} call.
+   * Makes a {@link Provider} that resolves `key` on every `get()`. Call it once the container has compiled: the binding
+   * is looked up right away.
    *
-   * @param key - The key to wrap in a {@link Provider}.
-   *
-   * @returns A {@link Provider} of {@link T}.
+   * @throws {@link ErrNoResolutionForKey} when nothing is bound to `key`.
    */
   wrap<T = unknown>(key: InjectionToken<T>): Provider<T> {
     const binding = this.getBinding(key)
@@ -443,12 +416,10 @@ export class CaffeineIoC implements Container {
   }
 
   /**
-   * Wraps the given key in a {@link Provider} that returns an array of
-   * instances on every {@link Provider.get} call.
+   * Makes a {@link Provider} that resolves every binding of `key` on each `get()`. Call it once the container has
+   * compiled: the bindings are looked up right away.
    *
-   * @param key - The key to wrap in a {@link Provider}.
-   *
-   * @returns A {@link Provider} of {@link T}[].
+   * @throws {@link ErrNoResolutionForKey} when nothing is bound to `key`.
    */
   wrapMany<T = unknown>(key: InjectionToken<T>): Provider<T[]> {
     const bindings = this.getBindings<T>(key)
@@ -477,26 +448,14 @@ export class CaffeineIoC implements Container {
     }
   }
 
-  /**
-   * Wraps the given binding in a {@link Provider} that returns an instance on every {@link Provider.get} call.
-   *
-   * @param binding - The binding to wrap in a {@link Provider}.
-   *
-   * @returns A {@link Provider} of {@link T}.
-   */
+  /** Makes a {@link Provider} that resolves `binding` on every `get()`. */
   wrapBinding<T = unknown>(binding: Binding<T>): Provider<T> {
     return {
       get: () => binding.factory(binding.ctx!) as T,
     }
   }
 
-  /**
-   * Wraps the given bindings in a {@link Provider} that returns an array of instances on every {@link Provider.get} call.
-   *
-   * @param bindings - The bindings to wrap in a {@link Provider}.
-   *
-   * @returns A {@link Provider} of {@link T}[].
-   */
+  /** Makes a {@link Provider} that resolves every one of `bindings` on each `get()`. */
   wrapBindings<T = unknown>(bindings: Binding<T>[]): Provider<T[]> {
     if (bindings.length === 1) {
       return {
@@ -516,12 +475,9 @@ export class CaffeineIoC implements Container {
   }
 
   /**
-   * Get the binding for the given key.
-   * If multiple bindings are registered for the same key, the primary binding will be returned.
+   * The binding `key` resolves to, `undefined` when nothing is bound to it.
    *
-   * @param key - The key to resolve the binding for.
-   *
-   * @throws {@link ErrNoResolutionForKey} if no binding is registered for the given key
+   * @throws {@link ErrNoUniqueInjectionForKey} when several are bound and none is primary.
    */
   getBinding<T = unknown>(key: InjectionToken<T>): Binding<T> {
     const bindings = this.getBindings<T>(key)
@@ -541,12 +497,7 @@ export class CaffeineIoC implements Container {
     return bindings[0]
   }
 
-  /**
-   * Get all bindings for the given key.
-   * If multiple bindings are registered for the same key, all bindings will be returned.
-   *
-   * @param key - The key to resolve the bindings for.
-   */
+  /** Every binding that answers to `key`: registered under it, named after it or extending it. */
   getBindings<T = unknown>(key: InjectionToken<T>): Binding<T>[] {
     const bindings = this.bindings.get(key)
     if (bindings && bindings.length > 0) {
@@ -556,11 +507,6 @@ export class CaffeineIoC implements Container {
     return []
   }
 
-  /**
-   * Get all bindings that match the given predicate.
-   *
-   * @param predicate - The predicate to match the bindings against.
-   */
   getBindingsBy(predicate: (descriptor: BindingDescriptor) => boolean): BindingDescriptor[] {
     const result: BindingDescriptor[] = []
     for (const [key, binding] of this.registry.entries()) {
@@ -573,44 +519,21 @@ export class CaffeineIoC implements Container {
     return result
   }
 
-  /**
-   * Get all bindings that have the given label.
-   *
-   * @param label - The label to match the bindings against.
-   */
   getBindingsByLabel(label: symbol): BindingDescriptor[] {
     return (this.bindingsByLabel.get(label) ?? []).map(([key, binding]) => ({ key, binding }))
   }
 
-  /**
-   * Get all bindings whose class carries the given annotation, on the class or on any member.
-   *
-   * The annotation's `inherit` rule decides whether a declaration on a base class counts. Like every
-   * lookup, this finds nothing before the container compiles.
-   */
+  /** Every binding whose class carries the annotation, on the class or on a member. */
   getBindingsByAnnotation(annotation: symbol | Annotation<unknown, never>): BindingDescriptor[] {
     return this.getBindingsBy(({ binding }) => binding.type !== undefined && isAnnotated(binding.type, annotation))
   }
 
-  /**
-   * Checks whether the given key can be resolved: by a binding registered under it, by one bound under a
-   * name it aliases, or by a subclass bound with `.extends(key)`.
-   *
-   * True exactly when {@link get} would resolve, so a key that resolves is never reported absent. Whether a
-   * binding is registered *directly* under the key is a different question this does not answer.
-   */
+  /** Whether a binding answers to `key`: registered under it, named after it or extending it. */
   has<T>(key: InjectionToken<T>): boolean {
     return this.getBindings(key).length > 0
   }
 
-  /**
-   * Checks if the given key has the given scope within its dependency graph.
-   *
-   * @param key - The key to check for.
-   * @param scopeID - The scope to check for.
-   *
-   * @returns True if the key or any of its underlying dependencies have the given scope.
-   */
+  /** Whether `key`, or anything it depends on, has the given scope. */
   hasScopeInGraph(key: InjectionToken, scopeID: NamedToken<Scope>): boolean {
     if (!this.has(key)) {
       return false
@@ -626,14 +549,8 @@ export class CaffeineIoC implements Container {
   }
 
   /**
-   * Compiles an injection into a function that resolves it, honouring the binding's scope on every call.
-   *
-   * This is the same compilation an `@Injectable` constructor parameter goes through, exposed for callers that
-   * hold an injection as data rather than as a decorated dependency — a route declaring what its handler needs,
-   * for one. Compile once, call per use: a singleton returns the cached instance, a transient a new one, and a
-   * request-scoped binding the instance of the scope that is live at call time.
-   *
-   * @param injection - The key or descriptor to resolve. Any `$i` helper is accepted.
+   * Compiles an injection once into a function that resolves it on every call, as its scope says. It serves code that
+   * holds an injection as data, not as a constructor parameter.
    *
    * @example
    * ```ts
@@ -669,55 +586,16 @@ export class CaffeineIoC implements Container {
   }
 
   /**
-   * Builds a new instance of the given arbitrary constructor or function, using registered bindings
-   * within the container to inject dependencies.
-   * It can build an instance of a class, a function, or a plain object, registered or not.
-   * Dependencies can be specified using injection functions.
-   * It will only inject the dependencies that are specified.
-   * For example, this is valid: .builder(MyClass, [undefined, Dep, undefined]).
-   *
-   * @param ctor - The constructor or function to build an instance of.
-   * @param injections - The injections to use to build the instance.
-   *
-   * @example
-   * ```ts
-   * @Injectable()
-   * class RegisteredService {}
-   *
-   * class Unregistered {
-   *   constructor(readonly service: RegisteredService, readonly repo: Repository) {}
-   * }
-   *
-   * const instance = container.build(Unregistered, [RegisteredService, $i.optional(Repository)])
-   * ```
+   * Builds a class, or calls a function, that is not registered, injecting its parameters. An `undefined` or `null`
+   * entry is passed as it is.
    */
   build<T>(ctor: Ctor<T> | ((...args: any[]) => T), injections: (Injection | undefined | null)[] = []): T {
     return this.builder(ctor, injections)()
   }
 
   /**
-   * Creates an optimized pre-compiled builder for the given constructor or function.
-   * The builder can be used to create instances on demand.
-   * It will only inject the dependencies that are specified. Pass null or undefined to skip injection of a dependency.
-   * For example, this is valid: .builder(MyClass, [undefined, Dep, undefined]).
-   *
-   * @param ctor - The constructor or function to build an instance of.
-   * @param injections - The injections to use to build the instance.
-   *
-   * @returns A function that can be used to create instances on demand.
-   *
-   * @example
-   * ```ts
-   * @Injectable()
-   * class RegisteredService {}
-   *
-   * class Unregistered {
-   *   constructor(readonly service: RegisteredService, readonly repo: Repository) {}
-   * }
-   *
-   * const builder = container.builder(Unregistered, [RegisteredService, $i.optional(Repository)])
-   * const instance = builder()
-   * ```
+   * Like {@link build}, but returns a function that builds an instance on each call. Every instance shares the
+   * dependencies resolved here, a request-scoped one included: inject a shorter-lived one with `$i.provide`.
    */
   builder<T>(ctor: Ctor<T> | ((...args: any[]) => T), injections: (Injection | undefined | null)[] = []): () => T {
     if (this._startupFailure !== undefined) {
@@ -766,20 +644,10 @@ export class CaffeineIoC implements Container {
   }
 
   /**
-   * Binds a new type to given key, making it managed by the container.
+   * Declares a binding for `key`, registered when the container compiles. A key takes one binding, and the decorators
+   * of a class bound here are not read.
    *
-   * The binding is registered when the container compiles, not when `bind()` returns: until then {@link has},
-   * {@link getBindings} and {@link entries} do not see it, and an invalid binding is reported by {@link compile}. A key
-   * takes one binding, so binding a key that ends up with another binding, decorated or bound, fails the compilation.
-   * Remove the duplicate, bind each implementation under its own key, or give one of them a profile or a condition.
-   *
-   * Decorators are not read: a decorated class bound here gets only what its binding declares.
-   *
-   * @param key - The key to bind the type to.
-   * @param configure - Describes the binding on the {@link BindingSpec} it receives.
-   *
-   * @throws {@link ErrInvalidContainerState} if the container has already registered its bindings: {@link compile}
-   * or {@link init} has run
+   * @throws {@link ErrInvalidContainerState} once the container has registered its bindings.
    *
    * @example
    * ```ts
@@ -803,19 +671,9 @@ export class CaffeineIoC implements Container {
   }
 
   /**
-   * Sets the values that `$i.config` injections read, usually the application's configuration.
+   * Sets the values that `$i.config` injections read. The container keeps the object itself, not a copy.
    *
-   * The container holds the object itself, not a copy and not a binding: an injection reads it when its consumer is
-   * built, so a change made to it in place reaches every consumer built afterwards. Calling it again before the
-   * container compiles replaces the values.
-   *
-   * @throws {@link ErrInvalidContainerState} if the container has already been compiled, because its `$i.config`
-   * injections already hold the values
-   *
-   * @example
-   * ```ts
-   * di.bindConfig<AppConfig>({ database: { host: 'localhost', port: 5432 } })
-   * ```
+   * @throws {@link ErrInvalidContainerState} once the container has compiled.
    */
   bindConfig<T = unknown>(values: T): this {
     notNil(values, 'Parameter values must not be null or undefined')
@@ -835,14 +693,9 @@ export class CaffeineIoC implements Container {
   }
 
   /**
-   * Binds the provider `$i.liveConfig` injections read through. Unlike {@link bindConfig}, whose values a consumer
-   * reads once when it is built, the provider is asked on every `get()` of the injected {@link Provider}, so a
-   * consumer built once still reads what the provider answers now.
+   * Sets the provider that `$i.liveConfig` injections read through, asked on every `get()`.
    *
-   * @example
-   * ```ts
-   * di.bindScopedConfig<AppConfig>({ get: () => store.current })
-   * ```
+   * @throws {@link ErrInvalidContainerState} once the container has compiled.
    */
   bindScopedConfig<T = unknown>(provider: Provider<T>): this {
     notNil(provider, 'Parameter provider must not be null or undefined')
@@ -862,19 +715,9 @@ export class CaffeineIoC implements Container {
   }
 
   /**
-   * Replaces the context storage the container took from the registered `ContextStorageFactory`. When the container
-   * initializes, its request scope is built on it and it is bound under {@link ContextStorage}. A second call before
-   * then replaces the first.
+   * Replaces the {@link ContextStorage} of this container, which its request scope is built on.
    *
-   * @throws {@link ErrInvalidContainerState} if the container has started compiling, when the request scope has
-   * already been decided
-   *
-   * @example
-   * ```ts
-   * import { AsyncLocalStorage } from 'node:async_hooks'
-   *
-   * di.bindContextStorage(new AsyncLocalStorage())
-   * ```
+   * @throws {@link ErrInvalidContainerState} once the container has started compiling.
    */
   bindContextStorage(storage: ContextStorage): this {
     notNil(storage, 'Parameter storage must not be null or undefined')
@@ -887,25 +730,13 @@ export class CaffeineIoC implements Container {
   }
 
   /**
-   * Registers an AOP {@link MethodAspect}.
+   * Registers an aspect, which has to be a singleton.
    *
-   * The aspect is a singleton, whatever the container's default scope is: the container refuses to compile one
-   * given another lifetime.
-   *
-   * @param cls - The aspect class to register. Must implement {@link MethodAspect}.
-   *
-   * @throws {@link ErrInvalidContainerState} if the container has already registered its bindings: {@link compile}
-   * or {@link init} has run
+   * @throws {@link ErrInvalidContainerState} once the container has registered its bindings.
    *
    * @example
    * ```ts
-   * container
-   *   .aspect(LoggingAspect, t => t
-   *     .toSelf()
-   *     .pointcuts($aop.forClass(UserService, 'findUser')))
-   *   .aspect(MetricsAspect, t => t
-   *     .toAsyncFactory(async () => new MetricsAspect(await buildClient()))
-   *     .pointcuts($aop.forClass(OrderService, $aop.matchMethodPattern(/^find/))))
+   * container.aspect(LoggingAspect, t => t.toSelf().pointcuts($aop.forClass(UserService, 'findUser')))
    * ```
    */
   aspect<C extends Ctor<MethodAspect<any>>>(cls: C, configure: (spec: AspectSpec<InstanceType<C>, C>) => void): this {
@@ -924,13 +755,9 @@ export class CaffeineIoC implements Container {
   }
 
   /**
-   * Adds new {@link Module}s to the container.
-   * Modules will be applied during {@link init}.
+   * Adds modules, which run when the container compiles.
    *
-   * @param module - The module to add.
-   * @param rest - Additional modules to add.
-   *
-   * @throws {@link ErrInvalidContainerState} if the container has started compiling
+   * @throws {@link ErrInvalidContainerState} once the container has started compiling.
    */
   addModules(module: Module | ModuleFn, ...rest: Array<Module | ModuleFn>): void {
     this.assertOpen('Cannot add modules')
@@ -939,13 +766,9 @@ export class CaffeineIoC implements Container {
   }
 
   /**
-   * Adds profiles to the container's active set.
-   * Every binding is matched against them when the container compiles, however it was made.
+   * Adds active profiles.
    *
-   * @param profile - The first profile to activate.
-   * @param profiles - Additional profiles to activate.
-   *
-   * @throws {@link ErrInvalidContainerState} if the container has started compiling
+   * @throws {@link ErrInvalidContainerState} once the container has started compiling.
    */
   addProfiles(profile: string, ...profiles: string[]): void {
     this.assertOpen('Cannot add profiles')
@@ -983,14 +806,8 @@ export class CaffeineIoC implements Container {
   }
 
   /**
-   * Captures what the container was told to hold: the bindings declared with {@link bind} and
-   * {@link aspect}, its modules, its profiles, whether it registers decorated bindings, the values bound with
-   * {@link bindConfig} and the provider bound with {@link bindScopedConfig}. The container's own bindings
-   * (`Refresher`, `Keys.kRequestScopeManager`, `ContextStorage`) are left out: every container binds its own.
-   * Steps added with {@link overrides} are left out too.
-   *
-   * Restored with {@link restore}, it gives the same bindings whether it was taken before or after {@link init}.
-   * For testing purposes.
+   * Captures what the container was told to hold, for a test to {@link restore} into another one. Instances are not
+   * part of it.
    */
   snapshot(): Snapshot {
     const declarations: Declaration[] = []
@@ -1009,11 +826,10 @@ export class CaffeineIoC implements Container {
   }
 
   /**
-   * Adds what the snapshot holds to the container: its declarations, after the ones already made, its modules, its
-   * profiles, and its values and its scoped config when it carries them. The container registers decorated bindings
-   * when the snapshot's container did.
+   * Adds what a snapshot holds to this container. The values and the scoped config it carries replace the ones bound
+   * here.
    *
-   * @throws {@link ErrInvalidContainerState} if the container has started compiling
+   * @throws {@link ErrInvalidContainerState} once the container has started compiling.
    */
   restore(snap: Snapshot): void {
     this.assertOpen('Cannot restore')
@@ -1040,11 +856,8 @@ export class CaffeineIoC implements Container {
   }
 
   /**
-   * Resets all instances in the container.
-   * Async bindings will be automatically re-initialized: torn down after their dependants and rebuilt after their
-   * dependencies. A failing hook or factory does not stop the reset, and the first failure is rethrown once it has
-   * finished; an async binding whose rebuild failed keeps the instance it tore down, and so do the bindings rebuilt
-   * on it.
+   * Destroys the instances the container holds. The next resolution builds new ones, except for async bindings, which
+   * are rebuilt here.
    */
   resetInstances(): Promise<void> {
     // One after the other: an earlier rebuild never lands after a later reset destroyed what it was handed.
@@ -1108,10 +921,7 @@ export class CaffeineIoC implements Container {
     }
   }
 
-  /**
-   * Resets the instance bound to the given key.
-   * Async bindings associated with the key will be automatically re-initialized.
-   */
+  /** Destroys the instances bound to `key`, as {@link resetInstances} does for all. */
   async resetInstance(key: InjectionToken): Promise<void> {
     notNil(key)
     this.refuseAfterFailedStartup()
@@ -1135,10 +945,7 @@ export class CaffeineIoC implements Container {
     return
   }
 
-  /**
-   * Resets the instance bound to the given binding.
-   * If the binding is async, the instance will be automatically re-initialized.
-   */
+  /** Destroys the instance of one binding, as {@link resetInstances} does for all. */
   async resetBinding(binding: Binding): Promise<void> {
     this.refuseAfterFailedStartup()
     if (binding.async) {
@@ -1149,21 +956,10 @@ export class CaffeineIoC implements Container {
   }
 
   /**
-   * Initializes the container.
-   * It compiles the bindings and prepares them for resolution, so it must be called before the container
-   * can be used for resolution. Once every binding is resolved, runs every registered bootstrap hook (an
-   * `OnBootstrap` class, `@OnLifecycle({ bootstrap })`, or `.bootstrap()`) in dependency order, forcing
-   * resolution of any lazy singleton binding that registered one.
+   * Compiles the container, builds its eager and async instances and runs the bootstrap hooks. After a failure the
+   * container stays failed: construct a new one.
    *
-   * Eager bindings start in registration order, and start-up fails with the first binding that fails, async or not.
-   * Once start-up has failed, a binding not yet created fails with that error, whoever resolves it and whenever, and a
-   * reset is refused: nothing is built after the failure, and the factory that failed it does not run again. An
-   * instance already created still resolves. A promise an eager factory returns is awaited with the others, so every
-   * eager factory may have started before one of them rejects. Calling `init()` again after a failed start-up rejects
-   * with the error of the binding that failed it.
-   *
-   * @throws {@link ErrUnresolvableDependencies} if injections cannot be resolved, reporting all of them before any
-   * instance is built
+   * @throws {@link ErrUnresolvableDependencies} when injections cannot be resolved, reporting all of them.
    */
   async init(): Promise<void> {
     if (this._ready) {
@@ -1257,10 +1053,7 @@ export class CaffeineIoC implements Container {
     }
   }
 
-  /**
-   * Fails every binding not yet created with `error`, the first that failed start-up: work a factory left running
-   * fails instead of building anything. An instance already created still resolves.
-   */
+  /** Makes every binding not yet created fail with `error`, the first that failed start-up. */
   private failStartup(error: unknown): void {
     if (this._startupFailure !== undefined) {
       return
@@ -1280,13 +1073,10 @@ export class CaffeineIoC implements Container {
   }
 
   /**
-   * Disposes the container, destroying all instances and executing destruction hooks.
+   * Destroys the instances the container holds, in reverse creation order. A destroy hook that fails does not stop the
+   * others.
    *
-   * Instances are destroyed in reverse creation order, one at a time: a scope caches an instance only after
-   * its factory returns, so a dependency is always created — and therefore destroyed — after whatever depends
-   * on it. An instance reached through more than one binding runs one hook, the first the order reaches.
-   *
-   * @throws {@link AggregateError} carrying every hook that threw. Disposal still completes.
+   * @throws {@link AggregateError} with what the hooks threw.
    */
   async dispose(): Promise<void> {
     const created: ScopedInstance[] = []
@@ -1337,17 +1127,11 @@ export class CaffeineIoC implements Container {
     }
   }
 
-  /**
-   * Returns an iterator over the bindings in the container.
-   */
   entries(): IterableIterator<[InjectionToken, Binding]> {
     return this.registry.entries()
   }
 
-  /**
-   * Returns a string describing the container's bindings.
-   * Useful for debugging.
-   */
+  /** Describes the bindings, for debugging. */
   toString(): string {
     return (
       `${this.constructor.name}(profiles=[${[...this.profiles].join(', ')}], count=${this.size}) {` +
@@ -1374,10 +1158,7 @@ export class CaffeineIoC implements Container {
     )
   }
 
-  /**
-   * Disposes the container. Alias of {@link dispose} that lets a container back an
-   * `await using` declaration.
-   */
+  /** Same as {@link dispose}, for `await using`. */
   [Symbol.asyncDispose](): Promise<void> {
     return this.dispose()
   }
@@ -1390,12 +1171,7 @@ export class CaffeineIoC implements Container {
     return this.toString()
   }
 
-  /**
-   * Configures a binding for the given key and registers it.
-   *
-   * @param key - The key to configure the binding for.
-   * @param config - The binding configuration.
-   */
+  /** Registers a copy of the binding, completed with the container's defaults. */
   private configureBinding<T>(key: InjectionToken<T>, config: Binding<T>): void {
     notNil(key)
     notNil(config)
@@ -1589,11 +1365,7 @@ export class CaffeineIoC implements Container {
     return false
   }
 
-  /**
-   * Records that `id` now sits in the list under `key`, and reports whether it was absent before.
-   *
-   * False means the binding is already mapped there and the caller must not add it again.
-   */
+  /** Records that `id` sits in the list under `key`, and returns `false` when it already did. */
   private claimMember<K>(index: Map<K, Set<number>>, key: K, id: number): boolean {
     const ids = index.get(key)
     if (ids === undefined) {
@@ -1664,12 +1436,7 @@ export class CaffeineIoC implements Container {
     this.mapUnder(base, binding)
   }
 
-  /**
-   * Adds the binding to the list of bindings that answer to `key`, keeping a primary first.
-   *
-   * The list is shared by the binding registered under `key`, the bindings named `key` and the bindings extending
-   * it, whatever order they were registered in.
-   */
+  /** Adds the binding to the list of bindings that answer to `key`, keeping a primary first. */
   private mapUnder(key: InjectionToken | Identifier, binding: Binding): void {
     const list = this.bindings.get(key)
     if (!list) {
@@ -1709,20 +1476,11 @@ export class CaffeineIoC implements Container {
   }
 
   /**
-   * Registers every binding and prepares it for resolution.
+   * Registers every binding and checks that every injection can be resolved, without building an instance. {@link init}
+   * runs it: call it alone to check the wiring, as in a test.
    *
-   * In order: registers the decorated bindings when the `decorators` option is on, then the bindings declared with
-   * {@link bind} and {@link aspect}, runs the modules, decides the conditions, runs the {@link overrides}, and then
-   * checks the graph and compiles the factories. Profiles are matched as each binding is registered. A key takes one
-   * binding.
-   *
-   * May be called before {@link init} to pre-warm the container (e.g. for benchmarking), or instead of it to check, as
-   * in a test, that every injection can be resolved: no instance is built.
-   * Calling {@link init} after `compile()` will skip recompilation automatically.
-   * Subsequent calls return the same compilation, including its failure.
-   *
-   * @throws {@link ErrDuplicateBinding} if a key ends up with more than one binding
-   * @throws {@link ErrUnresolvableDependencies} if injections cannot be resolved, reporting all of them
+   * @throws {@link ErrDuplicateBinding} when a key ends up with more than one binding.
+   * @throws {@link ErrUnresolvableDependencies} when injections cannot be resolved, reporting all of them.
    */
   compile(): Promise<void> {
     this._compilation ??= this.compileOnce()
@@ -1871,11 +1629,9 @@ export class CaffeineIoC implements Container {
   }
 
   /**
-   * Registers a binding, however it was made. Profiles are final once the container compiles, so a binding whose
-   * profiles do not match is dropped here. One carrying conditions, or provided by a configuration class that
-   * carries them, is held until {@link decideConditions}.
+   * Registers a binding, holds it while its conditions are undecided, or drops it when its profiles do not match.
    *
-   * @throws {@link ErrDuplicateBinding} if a binding is already registered under the key
+   * @throws {@link ErrDuplicateBinding} when a binding is already registered under the key.
    */
   private register(key: InjectionToken, binding: Binding): void {
     const parent = configurationOf(binding)
@@ -2085,12 +1841,7 @@ export class CaffeineIoC implements Container {
     }
   }
 
-  /**
-   * Returns async bindings sorted in dependency order using topological sort. An async binding depends on every
-   * async binding its resolution reaches: through its injections, the synchronous bindings they resolve to, the
-   * configuration class a binding comes from and the aspects that weave a class. A provider is resolved later, and
-   * orders nothing.
-   */
+  /** The async bindings, each after every async binding its resolution reaches. */
   private sortAsyncBindings(): [InjectionToken, Binding][] {
     if (!this._hasAsync) {
       return []
@@ -2183,12 +1934,10 @@ export class CaffeineIoC implements Container {
     return this.topoSortEntries([...this._bootstrapBindings.entries()], binding => this.keysToBootstrapFirst(binding))
   }
 
-  /**
-   * The keys of what the binding receives, so its hook runs after theirs. A lone deferred key orders nothing, and a
-   * provider only in the constructor.
-   */
+  /** The keys of what the binding receives, so its hook runs after theirs. */
   private keysToBootstrapFirst(binding: Binding): InjectionToken[] {
     const isProvider = (injection: InjectionDescriptor): boolean => namesResolver(injection, BuiltInResolvers.PROVIDER)
+    // A lone deferred key orders nothing, and a provider only in the constructor.
     const keys = binding.injections.filter(isProvider).map(injection => injection.key as InjectionToken)
 
     for (const injection of [...binding.injections, ...binding.injectableProperties.values()]) {
@@ -2210,14 +1959,9 @@ export class CaffeineIoC implements Container {
   }
 
   /**
-   * Topologically sorts `entries` by their dependencies (Kahn's algorithm), considering an edge only between
-   * two entries both present in `entries` — a dependency on a binding outside the set has nothing to order
-   * against. `dependencies` gives a binding's dependency keys.
-   * `priorityLabel`, when given, moves zero-indegree bindings carrying that label to the front of the ready
-   * queue at every step.
+   * Sorts `entries` by the dependencies they have on each other, leaving them as they are when a cycle prevents it.
    *
-   * Falls back to `entries` unsorted if a cycle prevents a full ordering, so a cyclic subset degrades
-   * gracefully instead of throwing.
+   * @param priorityLabel - Bindings carrying it go first among those that are ready.
    */
   private topoSortEntries(
     entries: [InjectionToken, Binding][],
@@ -2385,10 +2129,7 @@ function assertAsyncBinding(key: InjectionToken, config: Binding): void {
   }
 }
 
-/**
- * A class binding opts into container lifecycle by implementing OnBootstrap / OnDestroy. An explicit hook set on the
- * spec (or an @OnLifecycle callback) still wins.
- */
+/** Takes the hooks of a class that has `onBootstrap()` or `onDestroy()`, unless the binding sets its own. */
 function adoptLifecycleHooks<T>(key: InjectionToken<T>, binding: Binding<T>): void {
   const ctor: Ctor | undefined =
     (binding.type as Ctor | undefined) ?? (typeof key === 'function' ? (key as Ctor) : undefined)
@@ -2424,11 +2165,6 @@ function copyBinding<T>(binding: Binding<T>): Binding<T> {
   })
 }
 
-/**
- * Creates a new container instance.
- * @param options - The options for the container.
- * @returns A new container instance.
- */
 export function newContainer(options: Partial<Options> = {}): CaffeineIoC {
   return new CaffeineIoC(options)
 }

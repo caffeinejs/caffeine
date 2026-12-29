@@ -23,12 +23,7 @@ import type {
   TagObject,
 } from './spec/spec.js'
 
-/**
- * Materializes a {@link OpenAPIOptionsBuilder} into the {@link OpenAPIOptions} it built.
- *
- * A symbol, not a public `.build()` method: the builder's only public surface is the fluent setters, so a
- * plain `.build()` alongside them would read as one more chainable option rather than the terminal call it is.
- */
+/** Builds the {@link OpenAPIOptions} of an {@link OpenAPIOptionsBuilder}. */
 export const kBuild = Symbol('caffeine.openapi.build')
 
 /** What the fluent methods set, and nothing else: the keyed blocks hold only the keys a method wrote. */
@@ -38,15 +33,7 @@ type FluentOptions = Partial<Omit<OpenAPIOptions, 'routes' | 'infer' | 'errors'>
   errors?: Partial<ErrorStatusOptions>
 }
 
-/**
- * Fluent authoring for {@link OpenAPIOptions}, e.g. `openapi(o => o.version('3.2.0').info({...}))`.
- *
- * Most of what ends up in the document is not configured here at all — it is read from the routes the
- * application already declares. This builder covers the document-level facts nothing else can know (title,
- * version, servers), where the document is served, and who may read it.
- *
- * What a fluent method sets is final: {@link config} fills in only what no method set.
- */
+/** Configures one OpenAPI document: what its routes do not say, where it is served and who may read it. */
 export class OpenAPIOptionsBuilder {
   readonly #name: string
   readonly #options: FluentOptions = {}
@@ -58,11 +45,8 @@ export class OpenAPIOptionsBuilder {
   }
 
   /**
-   * Reads the settings from a node of the configuration tree, e.g. `config.app.openapi`.
-   *
-   * Every other method on this builder wins over what the node carries. Keyed blocks (`routes`, `ui`, `infer`,
-   * `errors`, `securitySchemes`) merge key by key; a list (`servers`, `tags`, `security`) set by a method replaces
-   * the configured one.
+   * Reads the settings from a node of the configuration tree, such as `config.app.openapi`. What another method sets
+   * wins over it.
    */
   config(config: Partial<OpenAPIConfig>): this {
     this.#config = config
@@ -152,14 +136,8 @@ export class OpenAPIOptionsBuilder {
   }
 
   /**
-   * Configuration passed straight through to the documentation UI, merged over what the page already sets.
-   *
-   * Untyped on purpose. These are Scalar's own options — a large surface that changes between releases — and
-   * a hand-written mirror of them here would reject valid configuration as often as it caught a typo. Consult
-   * Scalar's documentation for the keys; this package only forwards them.
-   *
-   * The page sets `proxyUrl: ''` before merging, so requests go straight from the browser. Overriding that
-   * relays every "Try it" request — its URL, headers and credentials — through whichever host is named.
+   * Configuration handed to the documentation UI as it is, whose keys are Scalar's. Setting `proxyUrl` sends every "Try
+   * it" request, credentials included, through the host it names.
    */
   ui(configuration: Record<string, unknown>): this {
     this.#options.ui = { ...this.#options.ui, ...configuration }
@@ -167,8 +145,8 @@ export class OpenAPIOptionsBuilder {
   }
 
   /**
-   * Requires callers of the document endpoints to authenticate, and optionally to hold roles or satisfy
-   * policies. The endpoints are ordinary routes, so this is enforced by the same pipeline as `@Authorize`.
+   * Protects the document endpoints as `@Authorize()` protects a route, with the schemes, roles and policies given. A
+   * string names the one scheme to accept.
    */
   secure(configure: ((security: OpenAPISecurityBuilder) => void) | string): this {
     const builder = new OpenAPISecurityBuilder()
@@ -186,8 +164,8 @@ export class OpenAPIOptionsBuilder {
   }
 
   /**
-   * States that the document is deliberately public. Functionally the default, but it silences the startup
-   * warning an application gets for serving its API's shape unauthenticated while authentication is on.
+   * States that the document is public on purpose, which silences the start-up warning of an application with
+   * authentication.
    */
   public(): this {
     this.#options.secure = undefined
@@ -195,15 +173,15 @@ export class OpenAPIOptionsBuilder {
     return this
   }
 
-  /** Which responses to add that no schema declared. Both are on by default. */
+  /** Which responses to add that no schema declared, over those set before. */
   infer(infer: Partial<InferenceOptions>): this {
     this.#options.infer = { ...this.#options.infer, ...infer }
     return this
   }
 
   /**
-   * The status codes used for inferred responses, over those set before. Set `bodyValidation` and
-   * `parameterValidation` to match an error handler that answers a failed request validation differently.
+   * The status codes of the inferred responses, over those set before. Set `bodyValidation` and `parameterValidation`
+   * when the error handler answers a failed validation with another status.
    */
   errors(errors: Partial<ErrorStatusOptions>): this {
     this.#options.errors = { ...this.#options.errors, ...errors }
@@ -216,24 +194,23 @@ export class OpenAPIOptionsBuilder {
     return this
   }
 
-  /** Names repeated anonymous object schemas into `components.schemas`. Off by default; names are generated. */
+  /**
+   * Gives each anonymous object schema that declares properties a generated name in `components.schemas`, one for
+   * schemas that are equal. Off by default.
+   */
   dedupeComponents(dedupe = true): this {
     this.#options.dedupeComponents = dedupe
     return this
   }
 
   /**
-   * Describes only the routes `fn` accepts, which is how one server's routes are split across several documents:
+   * Describes only the routes `fn` accepts, to split the routes of one server across several documents. A route hidden
+   * in another way stays out.
    *
+   * @example
    * ```ts
    * .use(openapi('admin', o => o.include(route => route.url.startsWith('/admin'))))
    * ```
-   *
-   * `route.url` is the route's path as the document lists it, without the base path and in route path syntax
-   * (`/admin/orders/:id`). Match on it rather than on `route.group.path`, which leaves out a `@Prefix`.
-   *
-   * What hides a route still applies to what it accepts: `.config({ openapi: false })`, `.detail({ internal: true })`,
-   * `@Operation({ hidden: true })`, `@APIGroup({ hidden: true })` and `@Schema({ hide: true })`.
    */
   include(fn: (route: Route) => boolean): this {
     this.#options.include = fn
@@ -255,13 +232,7 @@ export class OpenAPIOptionsBuilder {
     return this
   }
 
-  /**
-   * Overrides the component name a schema is hoisted under. Return `undefined` to inline it instead.
-   *
-   * The default is the last segment of the schema's `$id`, which collides when two schemas end in the same
-   * segment — `.../v1/Pet` and `.../v2/Pet` both want `Pet`, and that is a boot failure with no way out
-   * otherwise.
-   */
+  /** Overrides the component name of a schema, which is the last segment of its `$id` by default. */
   schemaName(fn: (schema: SchemaObject) => string | undefined): this {
     this.#options.schemaName = fn
     return this
@@ -292,11 +263,8 @@ export class OpenAPIOptionsBuilder {
   }
 
   /**
-   * The last word on the document: runs on the finished object in every mode.
-   *
-   * Return a new document to replace it, or mutate the one given and return nothing. This is the seam for
-   * anything the generator cannot see — a route a plugin registered straight onto the server, an
-   * environment-specific server list, internal paths that should not ship.
+   * Changes the finished document, generated or imported. Return another one, or change the one given and return
+   * nothing.
    */
   transformDocument(fn: (document: OpenAPIDocument) => OpenAPIDocument | void): this {
     this.#options.transformDocument = fn
@@ -304,8 +272,8 @@ export class OpenAPIOptionsBuilder {
   }
 
   /**
-   * Whether to run the boot-time validation. Defaults to on for a generated document and off for an imported
-   * one, which may legitimately use constructs the validator rejects.
+   * Whether to validate the finished document at start-up. Defaults to on for a generated document and off for an
+   * imported one.
    */
   validate(validate = true): this {
     this.#options.validate = validate

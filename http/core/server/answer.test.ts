@@ -1093,11 +1093,7 @@ describe("writing an answer with the route's response schema", () => {
   })
 })
 
-/**
- * A Node stream a handler answers with is read as web bytes once an `onSend` hook reads the payload. Dropping it then,
- * by a hook that answers in its place or by the server on a HEAD, must still let go of what is behind it: a file, a
- * socket, an upstream response.
- */
+/** A Node stream dropped after an `onSend` hook was handed it as web bytes still lets go of its source. */
 describe('a Node stream answer read as web bytes', () => {
   const sources: Readable[] = []
   const source = (): Readable => {
@@ -1149,10 +1145,7 @@ describe('a Node stream answer read as web bytes', () => {
   })
 })
 
-/**
- * The Node application pipes a handler's Node stream as it is. An `onSend` hook is handed it as web bytes, which read
- * nothing until read: what a hook leaves alone still goes out as the stream, and what it read is not sent again.
- */
+/** An `onSend` hook that leaves the web bytes of a Node stream alone leaves the stream for the application to pipe. */
 // Its chunks are text, which the queue of bytes behind a web stream cannot measure: it threw where nothing caught it,
 // and the process ended.
 describe('a Node stream answer read with an encoding', () => {

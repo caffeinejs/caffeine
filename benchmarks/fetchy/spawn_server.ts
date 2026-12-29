@@ -47,18 +47,13 @@ function waitForPort(child: ChildProcess, port: number, timeoutMs = 10_000): Pro
   })
 }
 
-/**
- * Spawns `server.ts` as a child process and waits for it to accept connections. Returns a `stop()`
- * function that resolves once the child has exited — await it once the benchmark run finishes.
- *
- * Fails when `port` is already taken. The child exits on its own once this process ends, however
- * it ends: it holds a pipe to this process as its stdin, and the pipe closes with it.
- */
+/** Starts the benchmark server and resolves, once it accepts connections, with a function that stops it. */
 export async function spawnServer(port: number): Promise<() => Promise<void>> {
   await assertPortFree(port)
 
   const child = spawn('node', ['--import=tsx', serverPath], {
     env: { ...process.env, PORT: String(port) },
+    // The server exits when its stdin closes, so it ends with this process, however that ends.
     stdio: ['pipe', 'ignore', 'inherit'],
   })
 

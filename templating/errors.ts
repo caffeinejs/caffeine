@@ -11,7 +11,7 @@ export class ErrTemplating extends Error {
   }
 }
 
-/** Thrown when a setting, an engine registration or a render option cannot work. Takes a finished `errMessage(...)`. */
+/** Thrown when a setting, an engine registration or a render option cannot work. */
 export class ErrTemplatingConfiguration extends ErrTemplating {
   constructor(message: string) {
     super(message, 'ERR_TEMPLATING_CONFIGURATION')

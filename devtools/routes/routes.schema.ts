@@ -37,8 +37,8 @@ export const RouteSchema = $t.Object({
     }),
     guards: Strings,
     /**
-     * `exempt`: the route is marked exempt. `safe`: it answers safe methods alone, which are never checked. Absent
-     * otherwise: whether a `csrf()` covers it is not reported.
+     * `exempt` when the route is marked exempt, `safe` when it answers safe methods alone. When absent, whether a
+     * `csrf()` covers the route is not reported.
      */
     csrf: $t.Optional($t.UnionEnum(['exempt', 'safe'])),
   }),

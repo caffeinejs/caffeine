@@ -8,11 +8,7 @@ import { createWebApplication } from '../application.js'
 import { type IContext, Router } from '../index.js'
 import { adapter } from '../platform/adapter.testkit.js'
 
-/**
- * The request scope has to live as long as the response, not as long as the handler's promise. Everything here
- * resolves a request-scoped binding *after* the handler settled — through an await, through a stream still
- * being piped — which is exactly what a scope torn down with the handler cannot serve.
- */
+/** The request scope lives as long as the response, not as long as the handler's promise. */
 describe('request scope lifetime', () => {
   /** A fresh class per test, so ids and teardowns are never shared between them. */
   function fixture() {
@@ -40,7 +36,7 @@ describe('request scope lifetime', () => {
       return createWebApplication({ adapter: adapter(), container })
     }
 
-    /** Resolves on the next teardown. Call it before the request that should trigger one. */
+    /** Resolves on the next teardown: call it before the request that should trigger one. */
     function nextTeardown() {
       return new Promise<void>(resolve => {
         notify = resolve

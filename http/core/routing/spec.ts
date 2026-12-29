@@ -17,11 +17,7 @@ import type { RouteDetail, RouteDetailInput, RouteGroupDetail } from './detail.j
 import type { RouteOptionsInput } from './options.js'
 import type { VarsEntry } from './programmatic/vars.js'
 
-/**
- * A group of routes, as authored. Inert: it describes routes, it does not know how any of them is called.
- * Whatever produced it — the `@Controller` decorators, a programmatic registration — compiles it into a
- * {@link ./route.js#IRouteGroup} through `compileRouteGroup`.
- */
+/** A group of routes as authored, before it is compiled into an `IRouteGroup`. */
 export interface RouteGroupSpec<R> {
   path: string
   prefix?: string
@@ -32,11 +28,7 @@ export interface RouteGroupSpec<R> {
   bodyLimit?: ByteSize
   timeout?: Duration
   authz?: RouteAuthz
-  /**
-   * The group's own level and those of the routers it is nested in, outermost first. A more specific level's option or
-   * detail field replaces a less specific one's, and a route's own option replaces them all, except a Map, which merges
-   * by key.
-   */
+  /** The options and the detail of the group and of the routers it is nested in, outermost first. */
   levels?: RouteGroupLevel[]
   errorHandlers?: Array<[Ctor<Error>, string | symbol]>
   catchBy?: ErrorHandlerRef[]
@@ -68,8 +60,8 @@ export interface RouteSpec<R> {
   /** Identity within the group: a controller's method key, or the name a route was given. */
   name: string | symbol
   /**
-   * The function this route calls, for a source whose handler is a plain function. A source that resolves its
-   * target some other way leaves this unset and supplies a dispatch instead.
+   * The function this route calls. A source that resolves its target another way leaves it unset and supplies a
+   * dispatch.
    */
   handle?: RouteInvoker
   schema?: RouteValidationSchema
@@ -94,12 +86,8 @@ export interface RouteSpec<R> {
 export type RouteInvoker = (...args: unknown[]) => unknown
 
 /**
- * The validation contract of a route, as authored. Every slot takes the `$t` dialect (recommended) or any Standard
- * Schema; a Standard Schema response must convert to JSON Schema.
- *
- * This is the authoring shape, not the runtime one: each slot is compiled once, while routes are being registered.
- * A `$t` slot is compiled by the server's `schemaCompiler` (TypeBox by default), and its codecs, such as
- * `$t.Duration()`, are decoded; a Standard Schema slot is validated by its own library.
+ * What a route validates, one schema for each slot, and what it answers with. Each slot takes the `$t` dialect or any
+ * Standard Schema; a Standard Schema response must convert to JSON Schema.
  */
 export interface RouteValidationSchema {
   params?: AnySchema
@@ -107,27 +95,15 @@ export interface RouteValidationSchema {
   headers?: AnySchema
   body?: AnySchema
   /**
-   * Response schemas keyed by status code: `{ 200: $t.Object({ ... }), '4xx': ErrorBody }`.
-   *
-   * Beware that a response schema *serializes*, it does not validate. The server's schema compiler writes only the
-   * declared properties — a handler returning a non-conforming object is not rejected, its extra fields are simply
-   * omitted. A codec in it is encoded first, so `$t.Duration()` sends `"5s"`. A string the handler returns is sent as
-   * it is.
-   *
-   * A status takes a schema, or a {@link RouteResponse}. A route whose entries are all response objects lists every
-   * status it answers.
+   * The answers by status: `{ 200: $t.Object({ ... }), '4xx': ErrorBody }`. A schema writes the values its status sends
+   * as JSON.
    */
   response?: Record<number | string, AnySchema | RouteResponse>
 }
 
 /**
- * One response of a route: what the status means, its body by media type and the headers it carries.
- *
- * A media type matches the answer's `Content-Type` without parameters, else `'*\/*'` does; `'text/*'` matches nothing.
- * An answer written as JSON is serialized with the matched schema. Under a media type `content` does not list, it fails
- * with `ErrInvalidPayloadType`, a `500`, when `content` declares a schema, which it would bypass, and goes out as
- * `JSON.stringify` writes it otherwise. A string, bytes or a stream go out as they are. Without `content` the response
- * has no body and nothing is checked.
+ * One response of a route: what the status means, its body by media type and the headers it carries. Without `content`
+ * it documents a response with no body, and nothing is checked.
  */
 export interface RouteResponse {
   /** What the response means, for a reader such as a generated document. Default: the status's reason phrase. */
@@ -267,12 +243,7 @@ export function checkRouteResponse(entry: unknown, where: string): entry is Rout
   return true
 }
 
-/**
- * How a route's raw body is delivered: as a `Buffer`, or as a stream left unparsed.
- *
- * Absent means the ordinary content-type parsers apply. This changes what the handler receives, so it is a
- * field of its own rather than something carried in the route's detail, which is descriptive only.
- */
+/** How a route's raw body is delivered: as bytes read whole, or as a stream left unparsed. */
 export type BodyMode = 'buffer' | 'stream'
 
 /** One authorization declaration, as `@Authorize`, `@Roles`, `@AllowAnonymous` or `.authorize(...)` hands it over. */
@@ -283,22 +254,15 @@ export interface RouteAuthzOptions {
   roles?: string[]
 }
 
-/**
- * What a group or a route declared about authorization: every {@link RouteAuthzOptions} made on it, folded into one.
- *
- * Declarations add up and none replaces another. A route may carry several — `@Roles` next to `@Authorize`, a
- * chain calling `.authorize(...)` twice — and a route sits inside a group that may sit inside others. `foldAuthz`
- * combines the declarations of one level and `mergeAuthz` combines levels.
- */
+/** What a group or a route declared about authorization: every {@link RouteAuthzOptions} made on it, added up. */
 export interface RouteAuthz {
   /**
-   * The level was declared public. It opens what declares nothing below it, and a more specific level that
-   * declares protection of its own is protected all the same.
+   * The level was declared public. A more specific level that declares protection of its own is protected all the same.
    */
   allowAnonymous: boolean
   /**
-   * A declaration named no requirement of its own — a bare `@Authorize()`, or one naming only schemes — which is
-   * what asks for the policy the application set as the decorator's default.
+   * A declaration named no role and no policy, as a bare `@Authorize()` does, so the application's default policy
+   * applies.
    */
   defaultPolicy: boolean
   /** Named policies. Every one of them has to pass. */

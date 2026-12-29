@@ -8,11 +8,7 @@ export interface ResponseHandler {
   handle(request: FetchyRequest, response: FetchyResponse): Promise<FetchyResponse>
 }
 
-/**
- * Passes a successful response through untouched; on a response that is not ok, throws {@link ErrFetchyHTTP} with the
- * body its converter makes of it, the body's text when the converter cannot read it, or `undefined` when the body is
- * empty or cannot be read. It reads the whole body first, and hands the converter a new `Response` of those bytes.
- */
+/** The default response handler. It throws {@link ErrFetchyHTTP} for a response that is not ok. */
 export class DefaultResponseHandler implements ResponseHandler {
   constructor(private readonly errorBodyConverter: ResponseConverter) {}
 
@@ -49,10 +45,7 @@ async function errorBody(converter: ResponseConverter, response: FetchyResponse)
   }
 }
 
-/**
- * Passes every response through untouched, including non-ok ones. Used for raw-response methods
- * that want to inspect the status themselves instead of relying on {@link ErrFetchyHTTP}.
- */
+/** Passes every response through, so that an error status does not throw {@link ErrFetchyHTTP}. */
 export const NoopResponseHandler: ResponseHandler = {
   handle(_request: FetchyRequest, response: FetchyResponse): Promise<FetchyResponse> {
     return Promise.resolve(response)

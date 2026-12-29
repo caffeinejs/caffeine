@@ -21,6 +21,27 @@ arm64, glibc and musl), macOS (x64 and arm64) and Windows (x64).
 
 Install every `@caffeinejs/*` package at the same exact version: [Versioning](https://github.com/caffeinejs/caffeine/blob/main/docs/versioning.md).
 
+## Configuration
+
+`caffeine generate modules` reads `.caffeinerc.ts`, `.js`, `.mjs`, `.json`, `.yaml` or `.yml` in the current directory,
+or the file `--config` names:
+
+```ts
+import { defineConfig } from '@caffeinejs/cli'
+
+export default defineConfig({
+  modules: {
+    include: ['src/**/*.ts'],
+    exclude: ['**/main.ts', '**/*.test.ts'],
+  },
+})
+```
+
+`moduleName`, a function that maps a folder name to the name of its module, needs a TypeScript or JavaScript config.
+
+A class is provided only when it is a named export and imports its decorator, such as `@Injectable` or `@Controller`,
+from the Caffeine package that defines it.
+
 ## Static releases
 
 Install `@caffeinejs/static` in the project before running `caffeine static build` or `caffeine static verify`.

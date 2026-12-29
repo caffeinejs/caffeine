@@ -125,7 +125,7 @@ di.bind(kHandler, t =>
 
 ### Collecting multiple bindings
 
-`$i.allOf(X)` delivers every binding registered under `X`.
+`$i.allOf(X)` delivers the bindings registered under `X`.
 
 ```ts
 import { $i, token } from '@caffeinejs/di'

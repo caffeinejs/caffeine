@@ -1,15 +1,11 @@
-/**
- * A class the container calls once during `init()`, after every binding has been resolved.
- * Detected by the presence of `onBootstrap` on the class prototype; only allowed on singleton-scoped
- * bindings. Hooks run in dependency order, each awaited before the next.
- */
+/** A component whose `onBootstrap()` is called during `init()`, which awaits it. It has to be a singleton. */
 export interface OnBootstrap {
   onBootstrap(): void | Promise<void>
 }
 
 /**
- * A class the container calls before it is disposed, in reverse creation order. Detected by the presence of
- * `onDestroy` on the class prototype. Works for every scope that has a teardown (singleton, request).
+ * A component whose `onDestroy()` is called before the container destroys it. The container never destroys a transient
+ * one.
  */
 export interface OnDestroy {
   onDestroy(): void | Promise<void>

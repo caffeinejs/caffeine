@@ -7,11 +7,8 @@ export type Joined<S> = {
 }
 
 /**
- * Runs every arm together under one signal.
- *
- * A required failure aborts that signal and rejects with the original error, so no partial screen is returned.
- * An optional failure becomes `{ ok: false, reason }`. The signal aborting rejects the whole join: an optional
- * arm is not a place to report that the caller has gone.
+ * Runs the calls together under one signal. A required call that fails aborts the others and rejects with its error; an
+ * optional one becomes `{ ok: false, reason }`.
  */
 export function join<S extends Record<string, CallSpec<unknown>>>(
   source: { readonly signal: AbortSignal },

@@ -18,19 +18,14 @@ export interface DecompressionConfig {
 
 declare module '../routing/options.js' {
   interface RouteOptions {
-    /**
-     * Read by `decompression()`: `false`, or this route's settings in place of the plugin's. Its `encodings` replace
-     * the plugin's list, and `{}` keeps it. A method's setting replaces its controller's.
-     */
+    /** This route's settings in place of `decompression()`'s; `false` decodes no request body. */
     decompression?: DecompressionConfig | false
   }
 }
 
 /**
- * Authors one `decompression()`'s settings. The callback runs while the plugin registers, handed the same
- * `HTTPSetupContext` the plugin gets, so a setting can come from the configuration.
- *
- * What a fluent method sets replaces the same member of what {@link DecompressionBuilder.config} handed over.
+ * Builds the settings of one {@link decompression}. A member a fluent method sets replaces the one
+ * {@link DecompressionBuilder.config} gave.
  */
 export class DecompressionBuilder {
   #config: DecompressionConfig | undefined
@@ -42,7 +37,7 @@ export class DecompressionBuilder {
     return this
   }
 
-  /** The request codings decoded. Each call adds to the list; called with nothing, it sets the list empty. */
+  /** The request codings decoded. */
   encodings(...encodings: ContentCoding[]): this {
     this.#set.encodings = encodings.length === 0 ? [] : [...(this.#set.encodings ?? []), ...encodings]
     return this
@@ -54,21 +49,10 @@ export class DecompressionBuilder {
 }
 
 /**
- * HTTP request decompression: `.use(decompression())`, imported from `@caffeinejs/http/compress`.
+ * Decodes request bodies sent with a `Content-Encoding`, on the routes of its scope. The decoded bytes are held to the
+ * route's `bodyLimit`, and a coding the route does not decode is a 415.
  *
- * It decodes a request body sent with a `Content-Encoding`, for the methods that carry one, in one coding, held to the
- * route's `bodyLimit` on the decoded bytes. Another coding, or more than one, is a 415 that lists in `Accept-Encoding`
- * what the route decodes; bytes that are not the coding they claim are a 400. The request keeps its `Content-Encoding`
- * and `Content-Length` headers, and `ctx.req.raw` is the request as received. On a route that decodes nothing, a coded
- * body reaches the parser as it is.
- *
- * Only the routes of its scope are covered. Register it once, where it covers the routes it should, and tune a route
- * with `.config({ decompression: { encodings: ['gzip'] } })`: two over one route both run, the outer one first, so a
- * coding the outer one does not decode is refused before the inner one sees it.
- *
- * @throws ErrConfiguration at start-up for a setting that is not one, an unknown or repeated coding, an empty list of
- * codings, and a route's `decompression` option that is neither an object nor `false`, names a member other than
- * `encodings`, or lists no coding.
+ * @throws ErrConfiguration at start-up for a setting that is not valid.
  */
 export function decompression<C = unknown>(configure?: HTTPPluginConfigurer<DecompressionBuilder, C>): HTTPPlugin<C> {
   return context => {
@@ -146,7 +130,7 @@ function routeCodings(value: unknown, own: readonly ContentCoding[], where: stri
   return codings
 }
 
-/** Sets a decoder for a coded request body, or refuses a coding the route does not decode with a 415. */
+/** Sets the decoder of a coded request body, or refuses with a 415 a coding the route does not decode. */
 function decodeRequest(ctx: IContext, codings: readonly ContentCoding[]): void {
   const req = (ctx as unknown as Context).req
   if (!BODY_METHODS.has(req.method)) {

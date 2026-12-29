@@ -2,7 +2,7 @@ import { posix } from 'node:path'
 
 /** What a file is served as, and whether compressing it saves anything. */
 export interface ContentType {
-  /** The `Content-Type`, with `charset=utf-8` on a `text/*` type. */
+  /** The `Content-Type` header's value. */
   readonly type: string
   readonly compressible: boolean
 }
@@ -72,15 +72,12 @@ const TABLE: ReadonlyMap<string, ContentType> = new Map(
 const COMPRESSIBLE = /^(?:text\/|application\/(?:json|xml|javascript)\b|[^;]*\+(?:json|xml)\b)/i
 
 /**
- * The content type of the file at `path`, a root-relative POSIX path, or `undefined` when nothing types it.
- *
- * `types` comes first: a key naming the path itself wins over one naming its extension (`'.xyz'`), and either
- * wins over the built-in table, which is looked up by the lowercased extension, so `APP.JS` is `.js`. A `text/*`
- * type from `types` gets `charset=utf-8` unless it names a charset of its own. A file with no extension is typed by
- * `types` alone.
+ * The content type of the file at root-relative `path`, from `types` or the built-in table, or `undefined` when neither
+ * types it.
  */
 export function contentTypeOf(path: string, types: Readonly<Record<string, string>> = {}): ContentType | undefined {
   const ext = posix.extname(path).toLowerCase()
+  // A key naming the path wins over one naming its extension.
   const given = Object.hasOwn(types, path)
     ? types[path]
     : ext !== '' && Object.hasOwn(types, ext)

@@ -9,22 +9,14 @@ import type { ReturnedContext } from './vars.js'
 export type Simplify<T> = { [K in keyof T]: T[K] } & {}
 
 /**
- * The path parameters a route path declares, as `{ id: string }`.
- *
- * Reads the path the way the router matches it: `:name` is a parameter, a trailing `(...)` on a parameter is a
- * matching constraint rather than part of the name, and `*` is the wildcard. A segment may hold several parameters,
- * as `/near/:lat-:lng` and `/files/:name.:ext` do: a name ends at `(`, `-` or `.`, and text after it runs to the
- * next `:`. `::` is a literal colon. A trailing `?` makes a segment optional only when the segment starts with its
- * parameter and holds no constraint, as `:id?` and `:lat-:lng?` do; the parameters of such a segment come together
- * or not at all. Anywhere else the router reads the `?` as part of a name, as `item-:id?` binds `id?`, or as text.
- * A path that is not a literal type — one built at runtime — yields the open `Record<string, string>`.
+ * The path parameters a route path declares, as `{ id: string }`. A path that is not a literal type gives
+ * `Record<string, string>`.
  */
 export type PathParams<P extends string> = string extends P ? Record<string, string> : ParamsOfPath<P>
 
 /**
- * A router, group, mount, controller or prefix path as the compiler checks it: `P` when it holds literal segments only,
- * and otherwise a message the call fails to compile on. A path that is not a literal type passes, and start-up checks
- * it.
+ * A router, group, mount, controller or prefix path, which fails to compile when it holds a parameter, a wildcard or an
+ * optional segment. A path that is not a literal type passes, and start-up checks it.
  */
 export type LiteralGroupPath<P extends string> = string extends P
   ? P
@@ -137,12 +129,7 @@ type WireParamsOf<S extends RouteValidationSchema, P extends string> = S extends
 type WireSlot<S, Slot extends keyof RouteValidationSchema, Fallback> =
   S extends Record<Slot, infer Schema extends AnySchema> ? InferWire<Schema, 'input'> : Fallback
 
-/**
- * The context a programmatic handler receives, typed by the route's schema and path.
- *
- * The same object a decorated handler gets from `$p.context()`, with the request slots narrowed to what this route
- * declared.
- */
+/** The context a programmatic handler receives, typed by the route's schema and path. */
 export type RouteContext<S extends RouteValidationSchema, P extends string, V, C> = IContext<
   V,
   C,
@@ -153,12 +140,8 @@ export type RouteContext<S extends RouteValidationSchema, P extends string, V, C
 >
 
 /**
- * What a route's handler is called with: the context, then the dependencies the route and its enclosing groups
- * injected — `undefined` when none did.
- *
- * The return value is whatever a decorated handler may return: a body to serialize, bytes, a `Blob`, a stream, a
- * `Response`, a `Responder`, or nothing at all when the handler answered through the context. It is a type parameter
- * so that a route can carry what its handler answers with — see {@link DeclaredRoute}.
+ * What a route's handler is called with: the context, then the injected dependencies, `undefined` when there are none.
+ * It returns the answer, or nothing when it answered through the context.
  */
 export type RouteHandler<S extends RouteValidationSchema, P extends string, V, C, D, O = unknown> = (
   ctx: RouteContext<S, P, V, C>,
@@ -202,13 +185,7 @@ export type JoinPath<A extends string, B extends string> = string extends A | B
       : never
     : never
 
-/**
- * One route, as a type: everything a client generated from the router needs to call it.
- *
- * Accumulated on the {@link Router} as routes are declared, so a router's type carries its whole surface. That is
- * the groundwork an end-to-end typed client is built from — it reads the union, and nothing at runtime has to
- * describe the API a second time.
- */
+/** One route, as a type: what a typed client needs to call it. */
 export interface RouteDef<
   M extends string = string,
   P extends string = string,
@@ -230,10 +207,7 @@ export interface RouteDef<
 }
 
 /**
- * The descriptor a router accumulates for one route it declared: everything {@link RouteDef} holds, worked out
- * from the route's method, its full path, the schema it validates against and what its handler returns.
- *
- * It describes the route as a client sees it, on the wire: a codec such as `$t.Duration()` is the text sent and
+ * The descriptor of one declared route, as a client sees it: a codec such as `$t.Duration()` is the text sent and
  * received, not the value the handler works with.
  */
 export type DeclaredRoute<M extends string, P extends string, S extends RouteValidationSchema, O> = RouteDef<
@@ -247,13 +221,7 @@ export type DeclaredRoute<M extends string, P extends string, S extends RouteVal
   ResponsesOf<S>
 >
 
-/**
- * What a route answers with.
- *
- * The declared response schema wins: it is the contract, and it is what the serializer actually enforces. Without
- * one the handler's own return type is used — unless the handler answered through the context, in which case there
- * is nothing to read and `unknown` is the honest answer.
- */
+/** What a route answers with: what its `200` or `201` response schema describes, or else what its handler returns. */
 export type OutputOf<S extends RouteValidationSchema, O> = S extends { response: infer R }
   ? R extends { 200: infer E }
     ? SuccessOf<E, O>
@@ -301,11 +269,8 @@ type SuccessOf<E, O> = E extends AnySchema
 type HandlerOutput<O> = Awaited<O> extends ReturnedContext ? unknown : Awaited<O>
 
 /**
- * What a route answers with, per status code, so a caller that checks the status knows the body that goes with it.
- *
- * Only codes written as numbers are read. A wildcard key — `'4xx'`, `'5xx'`, `'default'` — is left out on purpose:
- * it would have to be typed against `number`, which overlaps every literal code, and a union member whose status is
- * `number` stops `res.status === 200` narrowing to the 200 body. {@link OutputOf} still reads what it always read.
+ * What a route answers with, per status code. Only codes written as numbers are read, not `'4xx'`, `'5xx'` or
+ * `'default'`.
  */
 export type ResponsesOf<S extends RouteValidationSchema> = S extends { response: infer R }
   ? { [K in Extract<keyof R, number> as K]: BodyOf<K, R[K]> }
@@ -327,29 +292,17 @@ export type PrefixRoutePaths<R, Prefix extends string> =
     : never
 
 /**
- * The routes a `Router` or an application declares, as a union of {@link RouteDef}.
- *
- * ```ts
- * type API = RoutesOf<typeof app>
- * ```
- *
- * What carries the routes is the value `.handler()` returns, so a chain accumulates them all —
- * `router.get('/a').handler(f).get('/b').handler(g)`. Declaring routes as separate statements leaves one such
- * value per statement; `blend` unions them. The variable the routes were opened from carries none of them.
+ * The routes a `Router` or an application declares, as a union of {@link RouteDef}: `RoutesOf<typeof app>`. Read it
+ * from what the route declarations or `blend` return: the variable the routes were opened from carries none.
  */
 export type RoutesOf<T> = T extends { readonly __routes?: infer R } ? NonNullable<R> : never
 
-/**
- * What `ctx.vars` carries under a `Router`, as the router declared it.
- *
- * Read back the same way {@link RoutesOf} reads routes, so that combining routers with `blend` keeps the
- * variables typed rather than resetting them to what an undeclared router has.
- */
+/** What `ctx.vars` carries under a `Router`, as the router declared it. */
 export type VarsOf<T> = T extends { readonly __vars?: infer V } ? NonNullable<V> : never
 
 /**
  * What `ctx.vars` carries under a `Router` where its `.vars(...)` functions may not have run: what they add is there or
- * `undefined`. Of several routers, an entry only some of them have reads as possibly `undefined` too.
+ * `undefined`.
  */
 export type HookVarsOf<T> = PadUnion<T extends { readonly __hookVars?: infer H } ? NonNullable<H> : never>
 
@@ -360,24 +313,12 @@ type PadUnion<U, K extends PropertyKey = KeysOfUnion<U>> = U extends unknown
 
 type KeysOfUnion<U> = U extends unknown ? keyof U : never
 
-/**
- * What `ctx.config` is typed as under a `Router`, as the router declared it with `.configType()`.
- *
- * Read back the same way {@link VarsOf} reads the variables, and for the same reason: `blend` must keep the
- * configuration typed rather than reset it to what an undeclared router has.
- */
+/** What `ctx.config` is typed as under a `Router`, as the router declared it with `.configType()`. */
 export type ConfigOf<T> = T extends { readonly __config?: infer C } ? NonNullable<C> : never
 
 /**
- * The dependencies a `Router` or an application declared with `.inject()`, keyed by the name handlers read them
- * under.
- *
- * Read back the same way {@link VarsOf} reads the variables, but intersected rather than unioned: a union of
- * routers declares the names of *all* of them, and a caller naming one has to reach every name. A target that
- * injected nothing reads as the empty object.
- *
- * Only group-level `.inject()` is carried. A route-level one types that route's handler and goes no further, so it
- * is not part of the router's type.
+ * The dependencies a `Router` or an application declared with `.inject()`, keyed by the name handlers read them under.
+ * A union of routers gives the names of all of them; a route's own `.inject()` is not included.
  */
 export type DepsOf<T> = Flatten<UnionToIntersection<T extends { readonly __deps?: infer D } ? NonNullable<D> : never>>
 

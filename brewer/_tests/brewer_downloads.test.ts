@@ -10,14 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { brewer } from '../index.js'
 
-/**
- * Downloads read the way the platform reads any response: whole, as a `File`, in ranges, or as a stream that arrives
- * chunk by chunk and can be stopped part-way.
- *
- * The file is read from disk and sent by `Attachment()`, with the validators a file server derives from its `stat`, so
- * its range, validator and naming headers are the ones a real file server writes. Streams are tested over a socket,
- * as a browser reads them.
- */
+/** Downloads read the way the platform reads any response: whole, as a `File`, in ranges, or as a stream. */
 
 const dir = mkdtempSync(join(tmpdir(), 'brewer-downloads-'))
 const report = Uint8Array.from({ length: 4096 }, (_, i) => i % 251)

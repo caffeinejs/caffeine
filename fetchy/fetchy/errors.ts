@@ -51,7 +51,7 @@ function partSolutions(value: unknown): string[] {
   return ["Send an object as JSON: new Blob([JSON.stringify(value)], { type: 'application/json' })"]
 }
 
-/** Base class of every error fetchy throws. */
+/** Base class of fetchy's errors. */
 export class ErrFetchy extends Error {
   readonly code: string
 
@@ -62,10 +62,7 @@ export class ErrFetchy extends Error {
   }
 }
 
-/**
- * Thrown when a decorator is applied to a class/method/field it does not support
- * (e.g. `@API` applied to a method, `@GET` applied to a class).
- */
+/** Thrown when a decorator is applied to a target it does not support, such as `@API()` on a method. */
 export class ErrFetchyInvalidDecoratorTarget extends ErrFetchy {
   constructor(decoratorName: string, expected: string) {
     super(
@@ -79,12 +76,8 @@ export class ErrFetchyInvalidDecoratorTarget extends ErrFetchy {
 }
 
 /**
- * Thrown when a decorated method's configuration is structurally invalid. A second HTTP verb on
- * one member is rejected when the class is defined; the rest when the client is built (missing
- * HTTP method, a body on GET/HEAD/OPTIONS, a path parameter with no matching `{key}` placeholder,
- * a form field without `@FormURLEncoded`, a part without `@Multipart`, more than one `@Body()`, and
- * so on). A client-build failure names the operation as `Class.member`, after the class that
- * declares it.
+ * Thrown when the declaration of an operation is not valid, such as a path placeholder with no `Param()` or a body on a
+ * GET.
  */
 export class ErrFetchyInvalidRoute extends ErrFetchy {
   constructor(method: string, reason: string) {
@@ -130,18 +123,8 @@ export class ErrFetchyMissingAPIDecorator extends ErrFetchy {
 }
 
 /**
- * Thrown by the default response handler when the underlying HTTP call resolves with a non-ok
- * response. Carries the request and the response for inspection by callers.
- *
- * `request` is the request the operation built, before interceptors or an authenticator replaced
- * it. `status`, `headers` and `body` come from the response that ended the call, which may answer a
- * retry or an authentication follow-up. `body` is what the response handler's converter made of
- * the body, the body's text when that converter cannot read it, or `undefined` when the body is
- * empty or cannot be read.
- *
- * The message names the request without its query string, which often carries credentials.
- * `request` keeps the whole request but is not enumerable, so a logger that serializes an error's
- * properties leaves its query and body out.
+ * Thrown when the response is not ok. `body` is the error body as the response converter reads it, its text when the
+ * converter cannot, or `undefined` when it is empty or unreadable.
  */
 export class ErrFetchyHTTP extends ErrFetchy {
   declare readonly request: FetchyRequest
@@ -193,15 +176,7 @@ function conversionMessage(request: FetchyRequest, response: FetchyResponse): st
 
 /**
  * Thrown when the response converter fails on a response, such as a 200 whose body is not JSON. `cause` is what the
- * converter threw. A body that fails while it is read with a transport code naming a network, connection-lost, timeout
- * or invalid-response failure, such as `ECONNRESET`, rejects with that transport error instead, an `ErrFetchy` the
- * converter throws, such as `ErrFetchyResponseTooLarge`, as it is, and an aborted call with its signal's reason. Any
- * other failure rejects as this error: one with no code, a code no transport class names, such as `ETIMEDOUT`, or a
- * connection-failed code, such as `ECONNREFUSED`.
- *
- * `request` is the request the operation built; it is not enumerable. `status`, `statusText` and `headers` come from the
- * response the converter failed on. The message names the request without its query string, and `toJSON()` leaves
- * `request`, `headers` and `cause` out.
+ * converter threw.
  */
 export class ErrFetchyConversion extends ErrFetchy {
   declare readonly request: FetchyRequest
@@ -260,30 +235,8 @@ type TransportFailure = {
 }
 
 /**
- * Thrown when the transport fails to send a request or to deliver its response, and no subclass can be sure what
- * happened: a failure carrying a code none of them names, or none at all. Each subclass says what may have reached the
- * server.
- *
- * On a failed send, `request` is the request the transport was handed, after interceptors and an authenticator changed
- * it, so it may carry headers they set. On a failed read of the response body, it is the request the operation built.
- * It is not enumerable. The message names the request without its query string, and never repeats the cause's message.
- *
- * `cause` is the error the transport failed with, unchanged and unredacted: its message may name what the request
- * carried, such as a header value, or the whole URL with its query string, as Deno's does; Bun's carries that URL in an
- * enumerable `path` property. `toJSON()` leaves `request` and `cause` out, but `util.inspect`, pino's `err` serializer
- * and a logger the logging interceptor is given still write the cause's message and stack.
- *
- * `transportCode` is the code the failure carries, if any: undici's and Bun's on the error, fetch's on Node on its
- * cause. Deno and browsers report none. A `TypeError` with no code that `FetchTransport`'s `fetch` rejects with fails
- * as an {@link ErrFetchyNetwork}; any other failure without a code is an `ErrFetchyTransport` with no `transportCode`.
- * A response body that fails while it is read, by the response converter, an interceptor or an authenticator, is this
- * error or a subclass when its code names a network, connection-lost, timeout or invalid-response failure, such as
- * `ECONNRESET` or `ENETUNREACH`. Otherwise the converter's read fails as an {@link ErrFetchyConversion}, and an
- * interceptor's or an authenticator's with its own error. So does an error an interceptor or an authenticator throws:
- * one whose code names such a failure is this error, and one whose code names a connection-failed failure, such as
- * `ECONNREFUSED`, is a connection it could not open itself, and stays as it is. A failure of the request's own body
- * stream that carries a transport code, such as a piped upstream reset with `ECONNRESET`, is reported as this
- * request's. A body read after `@RawResponse()` fails with the transport's own error.
+ * Thrown when a request cannot be sent or its response cannot be received; a subclass says how it failed. `cause` is
+ * the transport's own error, unredacted: its message may hold the whole URL or a header's value.
  */
 export class ErrFetchyTransport extends ErrFetchy {
   protected static readonly failure: TransportFailure = {
@@ -325,11 +278,8 @@ export class ErrFetchyTransport extends ErrFetchy {
 }
 
 /**
- * Thrown when the request failed on the network, and the transport cannot say whether it reached the server: a
- * `TypeError` with no code from `FetchTransport`'s `fetch`, which a browser gives for a refused connection, a bad port,
- * a CORS refusal and too many redirects alike, or a code such as `ENETUNREACH` or `EHOSTDOWN`, which the OS reports
- * whether a connection was open or not. Its subclasses {@link ErrFetchyConnectionFailed} and
- * {@link ErrFetchyConnectionLost} say what reached the server. `RetryInterceptor` retries it for a method in `methods`.
+ * Thrown when the request failed on the network and the server may have received it. Of its subclasses,
+ * {@link ErrFetchyConnectionFailed} alone says that no connection was opened.
  */
 export class ErrFetchyNetwork extends ErrFetchyTransport {
   protected static override readonly failure: TransportFailure = {
@@ -380,10 +330,8 @@ export class ErrFetchyConnectionLost extends ErrFetchyNetwork {
 }
 
 /**
- * Thrown when the server did not send the response headers, or the next part of the body, within the transport's own
- * timeout. The server received the request. A call that runs past its own timeout, set with `@Timeout()` or
- * `FetchyBuilder.timeout()`, rejects with a `DOMException` named `TimeoutError` instead. So does a call whose `Signal()`
- * argument times out, such as one from `AbortSignal.timeout()`.
+ * Thrown when the server does not answer within the transport's own timeout. A call that `@Timeout()` or
+ * `FetchyBuilder.timeout()` ends rejects with a `DOMException` named `TimeoutError` instead.
  */
 export class ErrFetchyTimeout extends ErrFetchyTransport {
   protected static override readonly failure: TransportFailure = {
@@ -397,9 +345,8 @@ export class ErrFetchyTimeout extends ErrFetchyTransport {
 }
 
 /**
- * Thrown when the response is not valid HTTP, or exceeds a limit of the transport: headers too large, a body longer or
- * shorter than its length, too many redirects, where the transport reports it with a code. The server received the
- * request.
+ * Thrown when the response is not valid HTTP or exceeds a limit of the transport, such as the size of its headers. The
+ * server received the request.
  */
 export class ErrFetchyInvalidResponse extends ErrFetchyTransport {
   protected static override readonly failure: TransportFailure = {
@@ -427,11 +374,8 @@ export class ErrFetchyResponseTooLarge extends ErrFetchyInvalidResponse {
 }
 
 /**
- * Thrown when the request cannot be built as sent: an invalid header name or value, method, URL or `FetchTransport`
- * `init` option. Nothing is sent.
- *
- * `cause` is the error the platform threw, whose message may name the offending header value. `request` is the request
- * the transport was handed; it is not enumerable, and `toJSON()` leaves `cause` out.
+ * Thrown when the request cannot be built as given, such as with an invalid URL, method or header. Nothing is sent, and
+ * `cause` is the platform's error, whose message may hold the header's value.
  */
 export class ErrFetchyInvalidRequest extends ErrFetchy {
   declare readonly request: FetchyRequest
@@ -556,11 +500,7 @@ export function isNetworkFailure(error: unknown): boolean {
   return Class === ErrFetchyNetwork || Class?.prototype instanceof ErrFetchyNetwork
 }
 
-/**
- * Thrown when the server answers with 401 every follow-up an `Authenticator` returned for one request, 3 at most. The
- * authenticator is not asked about the last 401. The message names the request without its query string, which often
- * carries credentials.
- */
+/** Thrown when the server answers every follow-up of an `Authenticator` with 401, 3 at most. */
 export class ErrFetchyTooManyAuthenticationAttempts extends ErrFetchy {
   constructor(request: FetchyRequest, followUps: number) {
     super(
@@ -580,9 +520,7 @@ export class ErrFetchyTooManyAuthenticationAttempts extends ErrFetchy {
 }
 
 /**
- * Thrown when fetchy refuses to send the follow-up an `Authenticator` returned: it targets another origin than the
- * call's, or its body is a stream or an iterator the first send may have read. The message names the request without
- * its query string, which often carries credentials, and the body's type, never the body.
+ * Thrown when the follow-up an `Authenticator` returned targets another origin, or its body is a stream or an iterator.
  */
 export class ErrFetchyFollowUpNotSent extends ErrFetchy {
   constructor(request: FetchyRequest, problem: 'origin')
@@ -623,10 +561,7 @@ export class ErrFetchyMissingCallbackArgument extends ErrFetchy {
   }
 }
 
-/**
- * Thrown when an operation is called with `undefined` or `null` for a path parameter. Nothing is
- * sent: `/users/undefined` would name a resource of its own.
- */
+/** Thrown when an operation is called with `undefined` or `null` for a path parameter. Nothing is sent. */
 export class ErrFetchyMissingPathArgument extends ErrFetchy {
   constructor(method: string, path: string, key: string, value: null | undefined) {
     super(
@@ -651,10 +586,8 @@ function segmentEffect(segment: string): string {
 }
 
 /**
- * Thrown when an operation is called with a path parameter argument that would send the call to another path: one that
- * makes its segment empty, `"."` or `".."`, alone or with the text the path writes around its placeholder. Nothing is
- * sent. Encoding keeps such an argument in its segment, but a URL parser drops a `"."` segment and resolves a `".."` one
- * against the segment before it, and many servers merge the slashes around an empty one.
+ * Thrown when a path argument would make its segment empty, `.` or `..`, which sends the call to another path. Nothing
+ * is sent.
  */
 export class ErrFetchyInvalidPathArgument extends ErrFetchy {
   /**
@@ -676,10 +609,8 @@ export class ErrFetchyInvalidPathArgument extends ErrFetchy {
 }
 
 /**
- * Thrown when a call's argument cannot be sent as the parameter it is bound to, such as a keyless `Query()` argument
- * that is not a `Map`, a `URLSearchParams` or a `QueryString`, a path or query argument holding a lone surrogate,
- * which a URL cannot carry, or a query argument holding an invalid `Date`. Nothing is sent. The message names the
- * parameter or the argument's type, never its value.
+ * Thrown when an argument cannot be sent as the parameter it is bound to, such as an invalid `Date` in the query.
+ * Nothing is sent.
  */
 export class ErrFetchyInvalidArgument extends ErrFetchy {
   constructor(message: string) {
@@ -736,8 +667,8 @@ function parameterLabel(parameter: URLParamDescriptor): string {
 }
 
 /**
- * Builds the {@link ErrFetchyInvalidArgument} for an argument holding a lone surrogate, which a URL cannot carry. It
- * names the parameter, never the value.
+ * Builds the {@link ErrFetchyInvalidArgument} for an argument holding a lone surrogate, naming the parameter, never the
+ * value.
  */
 export function malformedArgument(
   method: string,
@@ -758,8 +689,8 @@ export function malformedArgument(
 }
 
 /**
- * Builds the {@link ErrFetchyInvalidArgument} for a query argument holding an invalid `Date`, which has no ISO 8601
- * text. It names the parameter, never the value.
+ * Builds the {@link ErrFetchyInvalidArgument} for a query argument holding an invalid `Date`, naming the parameter,
+ * never the value.
  */
 export function invalidDateArgument(
   method: string,
@@ -833,10 +764,8 @@ function formMessage(problem: 'pairs' | 'form-data' | 'value' | 'fields', value:
 }
 
 /**
- * Thrown by `FormRequestBodyConverter` when given an array holding anything but `[key, value]` pairs, a `FormData` of
- * any implementation, which `@Multipart()` sends, a number, boolean, bigint, symbol or function, which is no form, or
- * an object that is not plain and has no field of its own, such as a `Date` or a `Set`. Nothing is sent. The message
- * names the value's type, never the value.
+ * Thrown when a `Body()` argument cannot be sent as a form, such as a number, a `Date` or a `FormData`. Nothing is
+ * sent.
  */
 export class ErrFetchyInvalidFormBody extends ErrFetchy {
   /**
@@ -882,11 +811,8 @@ function multipartMessage(value: unknown, part: string | undefined): ErrMessageB
 }
 
 /**
- * Thrown when an operation under `@Multipart()` is called with a body fetchy cannot encode: a part
- * value that is not a string, number, boolean, bigint, `Blob` or `File`, or a `@Body()` value that
- * is neither a `FormData`, of any implementation, nor a plain object. The transports fetchy ships
- * throw it too for a part of a `FormData` that is no `Blob` of the global class.
- * Nothing is sent. The message names the value's type, never the value.
+ * Thrown when a multipart body holds a part that cannot be encoded, or its `Body()` argument is neither a `FormData`
+ * nor a plain object. Nothing is sent.
  */
 export class ErrFetchyInvalidMultipartBody extends ErrFetchy {
   /**
@@ -904,13 +830,8 @@ export class ErrFetchyInvalidMultipartBody extends ErrFetchy {
 }
 
 /**
- * Thrown, synchronously, when an operation is called on something other than a client built by
- * `Fetchy.create()` that serves it:
- *
- * - an instance constructed with `new` rather than `create()`;
- * - the class's own constructor, which runs before `create()` wires the client;
- * - a method operation called detached from its client, as in `const get = api.get; get()`;
- * - a method operation called with `this` bound to another object.
+ * Thrown when an operation is called on an object that `Fetchy.create()` did not build, such as one made with `new`, or
+ * on a method detached from its client.
  */
 export class ErrFetchyClientNotBuilt extends ErrFetchy {
   constructor(method: string) {

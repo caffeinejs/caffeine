@@ -14,8 +14,8 @@ export class ErrTypeORM extends Error {
 }
 
 /**
- * A repository injection names a key no DataSource is bound to. `init()` reports it in the `errors` of its
- * `ErrUnresolvableDependencies`.
+ * Reported in the `errors` of `ErrUnresolvableDependencies` when a repository injection names a key no DataSource is
+ * bound to.
  */
 export class ErrNoDataSource extends ErrTypeORM {
   constructor(key: InjectionToken | undefined, target: EntityTarget<ObjectLiteral>) {
@@ -37,8 +37,8 @@ export class ErrNoDataSource extends ErrTypeORM {
 }
 
 /**
- * Several DataSources answer to the key a repository injection names, and none is primary. `init()` reports it in the
- * `errors` of its `ErrUnresolvableDependencies`.
+ * Reported in the `errors` of `ErrUnresolvableDependencies` when a repository injection names a key several DataSources
+ * are bound to and none is primary.
  */
 export class ErrNoUniqueDataSource extends ErrTypeORM {
   constructor(key: InjectionToken | undefined, target: EntityTarget<ObjectLiteral>) {
@@ -59,7 +59,7 @@ export class ErrNoUniqueDataSource extends ErrTypeORM {
   }
 }
 
-/** Thrown when the feature configures without anyone having called `dataSource(...)` on its builder. */
+/** Thrown at `bootstrap()` when no driver `type` was given. */
 export class ErrMissingDataSourceOptions extends ErrTypeORM {
   constructor(feature: string) {
     super(

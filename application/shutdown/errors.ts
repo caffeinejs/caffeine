@@ -1,8 +1,8 @@
 import { ErrCaffeine } from '../error.js'
 
 /**
- * A graceful-shutdown configuration that cannot produce a correct drain — a drain delay that does not fit in
- * the pod's termination grace period. Detected at `bootstrap()`, while the logs are still being watched.
+ * Thrown when the drain delay does not fit in the termination grace period, or a duration is longer than a timer can
+ * wait.
  */
 export class ErrShutdownConfiguration extends ErrCaffeine {
   constructor(message: string) {

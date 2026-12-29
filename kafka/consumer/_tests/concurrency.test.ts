@@ -92,10 +92,7 @@ interface Gate {
   release(): void
 }
 
-/**
- * What the pump scenarios' handlers do, set per test: which values to hold, to fail, or to leave unacked, and what
- * they handled, in start order. A value can be held once per delivery: each `hold` covers the next one.
- */
+/** What the pump scenarios' handlers do, set per test, and what they handled, in start order. */
 class Script {
   readonly handled: string[] = []
   readonly saved = new Map<string, KafkaContext>()
@@ -1401,6 +1398,69 @@ describe('the pump', () => {
     await flush()
 
     expect(offsetsOf(broker, 'prj')).toEqual([])
+  })
+
+  it('stops handling and committing a partition the consumer protocol takes away, the last one included', async () => {
+    const { broker } = await start('rejoin', k => k.consumer({ groupProtocol: 'consumer' }))
+    const r0 = script.hold('r0')
+    broker.produce({ topic: 'prj', value: 'r0' })
+    broker.produce({ topic: 'prj', value: 'r1' })
+    await r0.started
+    await broker.deliveredTo('prj', 2)
+
+    broker.fireEvent('assignments', 'rejoin-g', { generationId: 2, assignments: [] })
+    r0.release()
+    await flush()
+
+    expect(script.handled).toEqual(['r0'])
+    expect(offsetsOf(broker, 'prj')).toEqual([])
+  })
+
+  it('handles a record of a partition the consumer protocol gave it later', async () => {
+    const { broker } = await start('rejoin', k => k.consumer({ groupProtocol: 'consumer' }))
+    broker.fireEvent('assignments', 'rejoin-g', { generationId: 1, assignments: [{ topic: 'prj', partitions: [0] }] })
+    broker.streams[0]!.generation = 1
+    broker.produce({ topic: 'prj', partition: 1, value: 'not-owned' })
+    await broker.deliveredTo('prj', 1)
+    await flush()
+    expect(script.handled).toEqual([])
+
+    broker.streams[0]!.generation = 2
+    broker.fireEvent('assignments', 'rejoin-g', {
+      generationId: 2,
+      assignments: [{ topic: 'prj', partitions: [0, 1] }],
+    })
+    broker.produce({ topic: 'prj', partition: 1, value: 'gained' })
+
+    expect((await broker.committedOn('prj', 1)).map(m => m.value)).toEqual(['gained'])
+    expect(script.handled).toEqual(['gained'])
+  })
+
+  it('drops what it read of a partition before the consumer protocol took it away and gave it back', async () => {
+    const { broker } = await start('rejoin', k => k.maxBuffered(1).consumer({ groupProtocol: 'consumer' }))
+    const both = [{ topic: 'prj', partitions: [0, 1] }]
+    const stream = broker.streams[0]!
+    stream.generation = 1
+    broker.fireEvent('assignments', 'rejoin-g', { generationId: 1, assignments: both })
+    const kept = script.hold('kept-0')
+    broker.produce({ topic: 'prj', partition: 1, value: 'kept-0' })
+    await kept.started
+    broker.produce({ topic: 'prj', partition: 1, value: 'kept-1' })
+    await broker.deliveredTo('prj', 2)
+    // The buffer is full: these wait in the stream while another consumer handles and commits both.
+    broker.produce({ topic: 'prj', partition: 0, value: 'moved-0' })
+    broker.produce({ topic: 'prj', partition: 0, value: 'moved-1' })
+
+    broker.fireEvent('assignments', 'rejoin-g', { generationId: 1, assignments: [{ topic: 'prj', partitions: [1] }] })
+    stream.generation = 3
+    broker.fireEvent('assignments', 'rejoin-g', { generationId: 3, assignments: both })
+    kept.release()
+    broker.produce({ topic: 'prj', partition: 0, value: 'moved-2' })
+    await broker.committedOn('prj', 3)
+
+    expect(script.handled).toEqual(['kept-0', 'kept-1', 'moved-2'])
+    expect(offsetsOf(broker, 'prj', 0)).toEqual([2n])
+    expect(offsetsOf(broker, 'prj', 1)).toEqual([0n, 1n])
   })
 
   it('keeps the records it read through a rebalance reported with nothing assigned, before the join gives them back', async () => {

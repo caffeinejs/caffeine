@@ -32,19 +32,14 @@ export interface IdempotentOptions<A extends unknown[] = never[], R = unknown> {
   name: string
   scope?: (...args: A) => string | readonly string[]
   /**
-   * What must match between two calls with one key. Default: the arguments, without any `AbortSignal`. `false`: the key
-   * alone decides. May be async: it is awaited before the key is claimed, and a call whose fingerprint rejects rejects with
-   * that error and runs nothing. A `FormData`, a `Blob` or a promise inside its value is refused.
+   * What must match between two calls with one key, by default every argument but an `AbortSignal`. `false` leaves the
+   * key alone to decide; a value holds plain fields, never a `FormData`, a `Blob` or a promise.
    */
   fingerprint?: ((...args: A) => unknown) | false
   ttl?: Duration
   storeIf?: NonNullable<IdempotentRunOptions<R>['storeIf']>
   codec?: IdempotencyCodec<R>
-  /**
-   * The instance whose service runs the method, as named in `Idempotency(name, ...)`. Default: the unnamed one. When
-   * idempotency is installed and this instance is not, start-up fails with `ErrIdempotencyConfiguration` for a class the
-   * container builds. For an instance that a function or a value supplies, resolving it fails instead.
-   */
+  /** The instance whose service runs the method, as named in `Idempotency(name, ...)`. Defaults to the unnamed one. */
   instance?: string
 }
 
@@ -62,26 +57,16 @@ type IdempotentDecorator<A extends unknown[], R> = <This, P extends [...A, ...un
 type StoredIdempotentOptions = IdempotentOptions<unknown[], unknown>
 
 /**
- * Claims a key for each call of the method, so a later call with the key replays the stored outcome, through the
- * `IdempotencyService` of its `instance`, which `Idempotency()` installs.
+ * Claims a key for each call, so a later call with it gets the stored outcome. A retry policy on the method runs it
+ * again within the call: give an effect such as a charge a key every attempt reuses.
  *
- * The key, scope and fingerprint are read off the method's leading arguments; a method may take more. The record
- * key is scoped by `name`.
- *
- * A retry policy on the same method runs inside the one lease: each retry runs the method again before any outcome is
- * stored. Hand an effect that may have happened, such as a charge, a key of its own that every attempt reuses, such as
- * `IdempotencyContext.execution.key`.
- *
+ * @example
  * ```ts
- * class Payments {
- *   @Idempotent({ name: 'payments.charge', key: (orderID: string) => orderID })
- *   async charge(orderID: string, amount: number): Promise<Receipt> { ... }
- * }
+ * @Idempotent({ name: 'payments.charge', key: (orderID: string) => orderID })
+ * async charge(orderID: string, amount: number): Promise<Receipt> { ... }
  * ```
- *
- * @throws {@link ErrIdempotencyConfiguration} when `key` is not a function or `name` is missing, as the class is
- * defined.
- * @throws `ErrInvalidDecorator` on a static or a `#`-private method, as the class is defined.
+ * @throws {@link ErrIdempotencyConfiguration} when `key` is not a function or `name` is missing.
+ * @throws `ErrInvalidDecorator` on a static or a `#`-private method.
  */
 export const Idempotent = createAnnotation.on('method')(
   (options: StoredIdempotentOptions): StoredIdempotentOptions => checked(options),
@@ -117,10 +102,7 @@ export function idempotentAspectName(instance: string): NamedToken<IdempotentAsp
 }
 
 /**
- * Selects the methods that run on `instance`, so each instance weaves its own methods alone.
- *
- * Every install reads every class as the container compiles, before anything is built: a method of an instance that
- * is not installed is refused there, since no aspect would weave it and it would run unprotected.
+ * Selects the methods that run on `instance`, and refuses a class with a method of an instance that is not installed.
  */
 export function idempotentPointcut(instance: string, isInstalled: (instance: string) => boolean): Pointcut {
   const instanceOf = (options: StoredIdempotentOptions): string => options.instance ?? DEFAULT_INSTANCE
@@ -129,6 +111,7 @@ export function idempotentPointcut(instance: string, isInstalled: (instance: str
     (_descriptor, cls) => {
       const methods = [...reflect.members(cls, Idempotent)]
       for (const [member, options] of methods) {
+        // No aspect would weave it, and it would run unprotected.
         if (!isInstalled(instanceOf(options))) {
           throw notInstalled(`${cls.name}.${String(member)}`, instanceOf(options))
         }
