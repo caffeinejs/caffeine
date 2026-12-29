@@ -13,17 +13,32 @@ const backoffSchema = $t.Union([
   }),
 ])
 
+const reauthentication = {
+  reauthFraction: $t.Optional($t.Number()),
+  reauthLeadTime: $t.Optional($t.Duration()),
+  lazyReauthentication: $t.Optional($t.Boolean()),
+}
+
 /** The schema of one Kafka instance's configuration block, which satisfies {@link KafkaConfig}. */
 export const KafkaConfigSchema = $t.Object({
   // Optional, so that a missing list fails with `ErrKafkaMissingBrokers`, which says what to do.
   brokers: $t.Optional($t.List($t.String())),
   clientId: $t.Optional($t.String()),
   sasl: $t.Optional(
-    $t.Object({
-      mechanism: $t.UnionEnum(['PLAIN', 'SCRAM-SHA-256', 'SCRAM-SHA-512']),
-      username: $t.String(),
-      password: $t.Secret($t.String()),
-    }),
+    $t.Union([
+      $t.Object({
+        mechanism: $t.UnionEnum(['PLAIN', 'SCRAM-SHA-256', 'SCRAM-SHA-512']),
+        username: $t.String(),
+        password: $t.Secret($t.String()),
+        ...reauthentication,
+      }),
+      $t.Object({
+        mechanism: $t.Literal('OAUTHBEARER'),
+        token: $t.Secret($t.String()),
+        oauthBearerExtensions: $t.Optional($t.Record($t.String(), $t.String())),
+        ...reauthentication,
+      }),
+    ]),
   ),
   tls: $t.Optional(
     $t.Union([

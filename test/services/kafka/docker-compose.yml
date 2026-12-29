@@ -1,11 +1,11 @@
 # Single-node Kafka (KRaft, no ZooKeeper) for the e2e suite. Started by `make kafka-up` and `make test-e2e`;
 # a spec skips when it is not reachable, unless CAFFEINE_E2E_STRICT=1, which fails it instead.
-# Besides plaintext on 9092, it serves SASL over TLS on 9094 and mutual TLS on 9095, with test-only credentials and
-# the public test identity @caffeinejs/testing ships (start.sh), and plaintext on 9096 advertised as 9097, where an e2e
-# spec runs a proxy that loses a response on purpose. The schema registry (8081) reaches the broker on an internal
-# listener, since the plaintext one advertises `localhost`, and stays up while a spec restarts the broker. `documents`
-# holds a Java application (documents/) that a spec runs to exchange records with one. Those are the default ports:
-# each has a variable, which `.env.example` lists.
+# Besides plaintext on 9092, it serves SASL over TLS on 9094 and mutual TLS on 9095, with test-only credentials (and
+# unsigned tokens for OAUTHBEARER) and the public test identity @caffeinejs/testing ships (start.sh), and plaintext on
+# 9096 advertised as 9097, where an e2e spec runs a proxy that loses a response on purpose. The schema registry (8081)
+# reaches the broker on an internal listener, since the plaintext one advertises `localhost`, and stays up while a spec
+# restarts the broker. `documents` holds a Java application (documents/) that a spec runs to exchange records with one.
+# Those are the default ports: each has a variable, which `.env.example` lists.
 name: ${CAFFEINE_E2E_PROJECT:-caffeine}-kafka
 services:
   kafka:
@@ -31,17 +31,20 @@ services:
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,SECURE:SASL_SSL,MTLS:SSL,PROXIED:PLAINTEXT,INTERNAL:PLAINTEXT
       KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
       KAFKA_AUTHORIZER_CLASS_NAME: org.apache.kafka.metadata.authorizer.StandardAuthorizer
-      KAFKA_SUPER_USERS: User:ANONYMOUS;User:caffeineplain;User:caffeinescram;User:localhost
+      KAFKA_SUPER_USERS: User:ANONYMOUS;User:caffeineplain;User:caffeinescram;User:caffeineoauth;User:localhost
       KAFKA_SSL_PRINCIPAL_MAPPING_RULES: RULE:^CN=([^,]+)$$/$$1/,DEFAULT
       KAFKA_SSL_KEYSTORE_TYPE: PEM
       KAFKA_SSL_KEYSTORE_LOCATION: /tmp/caffeine-tls/keystore.pem
       KAFKA_SSL_TRUSTSTORE_TYPE: PEM
       KAFKA_SSL_TRUSTSTORE_LOCATION: /tmp/caffeine-tls/truststore.pem
       KAFKA_LISTENER_NAME_MTLS_SSL_CLIENT_AUTH: required
-      KAFKA_LISTENER_NAME_SECURE_SASL_ENABLED_MECHANISMS: PLAIN,SCRAM-SHA-256,SCRAM-SHA-512
+      KAFKA_LISTENER_NAME_SECURE_SASL_ENABLED_MECHANISMS: PLAIN,SCRAM-SHA-256,SCRAM-SHA-512,OAUTHBEARER
       KAFKA_LISTENER_NAME_SECURE_PLAIN_SASL_JAAS_CONFIG: org.apache.kafka.common.security.plain.PlainLoginModule required user_caffeineplain="caffeineplain-test-only" user_caffeinerestricted="caffeinerestricted-test-only";
       KAFKA_LISTENER_NAME_SECURE_SCRAM___SHA___256_SASL_JAAS_CONFIG: org.apache.kafka.common.security.scram.ScramLoginModule required;
       KAFKA_LISTENER_NAME_SECURE_SCRAM___SHA___512_SASL_JAAS_CONFIG: org.apache.kafka.common.security.scram.ScramLoginModule required;
+      # Kafka's own unsigned-token login, for tests.
+      KAFKA_LISTENER_NAME_SECURE_OAUTHBEARER_SASL_JAAS_CONFIG: org.apache.kafka.common.security.oauthbearer.OAuthBearerLoginModule required unsecuredLoginStringClaim_sub="caffeineoauth";
+      KAFKA_LISTENER_NAME_SECURE_OAUTHBEARER_CONNECTIONS_MAX_REAUTH_MS: 5000
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1

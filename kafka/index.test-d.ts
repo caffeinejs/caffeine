@@ -260,3 +260,23 @@ expectTypeOf<kafka.KafkaConsumerEvent>().toEqualTypeOf<
 // @ts-expect-error — the events carry the library's names.
 const shortName: kafka.KafkaConsumerEvent = 'join'
 void shortName
+
+// Configuration data is one of the things `k.sasl(...)` takes, and code adds functions to it.
+expectTypeOf<kafka.KafkaSASLConfig>().toExtend<kafka.KafkaSASLOptions>()
+builder.sasl({ mechanism: 'OAUTHBEARER', token: () => 'token' })
+builder.sasl({ mechanism: 'GSSAPI', authenticate: () => undefined })
+
+// @ts-expect-error — GSSAPI has no exchange of the library's own.
+builder.sasl({ mechanism: 'GSSAPI' })
+
+// @ts-expect-error — PLAIN needs a password.
+builder.sasl({ mechanism: 'PLAIN', username: 'u' })
+
+// @ts-expect-error — OAUTHBEARER needs a token.
+builder.sasl({ mechanism: 'OAUTHBEARER' })
+
+// @ts-expect-error — a configuration block carries no function.
+builder.config({ sasl: { mechanism: 'OAUTHBEARER', token: () => 'token' } })
+
+// @ts-expect-error — nor an authenticator.
+builder.config({ sasl: { mechanism: 'PLAIN', username: 'u', password: 'p', authenticate: () => undefined } })

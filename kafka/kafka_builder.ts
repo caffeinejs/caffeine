@@ -28,7 +28,7 @@ import {
   resolveConfig,
   type TopicProvisioning,
 } from './config.js'
-import { type KafkaSASLConfig, type KafkaTLSOptions, tlsFromConfig } from './connection.js'
+import { type KafkaSASLOptions, type KafkaTLSOptions, tlsFromConfig } from './connection.js'
 import { KafkaListenerContainer } from './consumer/consumer.js'
 import { assertHandlers, findHandlers, Handlers } from './consumer/handlers.js'
 import { type ErrKafkaSend, ErrKafkaMissingBrokers } from './errors.js'
@@ -58,7 +58,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   readonly #clients: KafkaClients
   #brokers?: string | readonly string[]
   #clientID?: string
-  #sasl?: KafkaSASLConfig
+  #sasl?: KafkaSASLOptions
   #tls?: boolean | KafkaTLSOptions
   #producer?: KafkaProducerConfig
   #consumer?: KafkaConsumerOptions
@@ -121,10 +121,10 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * SASL credentials for every client of the instance. `PLAIN` sends the password as it is: without {@link tls}, anyone
-   * on the network path can read it.
+   * SASL credentials, or a token, for every client of the instance. `PLAIN` and `OAUTHBEARER` send the secret as it is:
+   * without {@link tls}, anyone on the network path can read it.
    */
-  sasl(options: KafkaSASLConfig): this {
+  sasl(options: KafkaSASLOptions): this {
     this.#sasl = options
     return this
   }

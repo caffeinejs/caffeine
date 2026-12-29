@@ -47,6 +47,7 @@ import {
   findErrorBy,
   type GroupPartitionsAssigner,
   roundRobinAssigner,
+  saslPlain,
   jsonDeserializer,
   ListOffsetTimestamps,
   type Message,
@@ -66,6 +67,7 @@ import {
   KAFKA_PROXIED_BROKER,
   KAFKA_SECURE_BROKER,
   latestOffset,
+  oauthToken,
   produceRaw,
   reachable,
   readRecords,
@@ -2031,6 +2033,102 @@ describe.skipIf(!up)('kafka', () => {
       expect(error).toBeInstanceOf(ErrKafkaAuthentication)
       expect(error).toMatchObject({ code: 'ERR_KAFKA_AUTHENTICATION' })
       expect((error as Error).message).not.toContain(password)
+    })
+
+    it('connects with SASL OAUTHBEARER', async context => {
+      const secured = secureApp(context, 'kafka-secure', `caffeine-e2e-oauth-${RUN}`, k =>
+        k
+          .brokers(KAFKA_SECURE_BROKER)
+          .sasl({ mechanism: 'OAUTHBEARER', token: () => oauthToken(1 * Hour) })
+          .tls({ ca: testTLSCertificate() }),
+      )
+
+      await roundTrip(secured, `oauth-${RUN}`)
+    })
+
+    it('fails start-up with ErrKafkaAuthentication on an expired token', async context => {
+      const token = oauthToken(-30 * Second)
+      const secured = secureApp(context, 'kafka-secure', `caffeine-e2e-oauth-expired-${RUN}`, k =>
+        k
+          .brokers(KAFKA_SECURE_BROKER)
+          .sasl({ mechanism: 'OAUTHBEARER', token: () => token })
+          .tls({ ca: testTLSCertificate() }),
+      )
+
+      const error = await secured.run().catch((reason: unknown) => reason)
+
+      expect(error).toBeInstanceOf(ErrKafkaAuthentication)
+      expect(error).toMatchObject({ code: 'ERR_KAFKA_AUTHENTICATION' })
+      expect((error as Error).message).not.toContain(token)
+    })
+
+    it('re-authenticates an idle connection with a token read again', async context => {
+      let reads = 0
+      const producing = secureApp(context, 'kafka-producer', `caffeine-e2e-oauth-reauth-${RUN}`, k =>
+        k
+          .brokers(KAFKA_SECURE_BROKER)
+          .sasl({
+            mechanism: 'OAUTHBEARER',
+            token: () => {
+              reads++
+              return oauthToken(1 * Hour)
+            },
+            // Half of the 5 s session the broker announces.
+            reauthFraction: 0.5,
+          })
+          .tls({ ca: testTLSCertificate() }),
+      )
+      await producing.run()
+      const kafkaProducer = producing.container.get<KafkaProducer>(KafkaProducer)
+      await kafkaProducer.send(SECURE, `oauth-reauth-first-${RUN}`)
+      const readsBefore = reads
+
+      // Only a connection already authenticated emits it.
+      const extended = Promise.withResolvers<void>()
+      kafkaProducer.producer().once('client:broker:sasl:authentication:extended', () => extended.resolve())
+      await extended.promise
+
+      expect(reads).toBeGreaterThan(readsBefore)
+      await expect(kafkaProducer.send(SECURE, `oauth-reauth-next-${RUN}`)).resolves.toMatchObject({
+        offsets: [{ topic: SECURE, partition: 0 }],
+      })
+    })
+
+    it("connects through an authenticate of the application's own", async context => {
+      const secured = secureApp(context, 'kafka-secure', `caffeine-e2e-authenticate-${RUN}`, k =>
+        k
+          .brokers(KAFKA_SECURE_BROKER)
+          .sasl({
+            mechanism: 'PLAIN',
+            // The only place with credentials: the library's own exchange would have none.
+            authenticate: (_mechanism, connection, api, _username, _password, _token, callback) =>
+              saslPlain.authenticate(api, connection, SASL_USERS.plain.username, SASL_USERS.plain.password, callback),
+          })
+          .tls({ ca: testTLSCertificate() }),
+      )
+
+      await roundTrip(secured, `authenticate-${RUN}`)
+    })
+
+    it('fails start-up with ErrKafkaAuthentication when an async authenticate rejects', async context => {
+      const refused = Object.assign(new Error('no ticket'), { code: 'E2E_NO_TICKET' })
+      const secured = secureApp(context, 'kafka-secure', `caffeine-e2e-authenticate-rejects-${RUN}`, k =>
+        k
+          .brokers(KAFKA_SECURE_BROKER)
+          .sasl({
+            mechanism: 'PLAIN',
+            ...SASL_USERS.plain,
+            authenticate: async () => {
+              throw refused
+            },
+          })
+          .tls({ ca: testTLSCertificate() }),
+      )
+
+      const error = await secured.run().catch((reason: unknown) => reason)
+
+      expect(error).toBeInstanceOf(ErrKafkaAuthentication)
+      expect(findErrorBy((error as Error).cause as Error, 'code', refused.code)).toBe(refused)
     })
 
     // A frame no Kafka request fits is a broken stream: the proxy cuts its connection and serves the next one.

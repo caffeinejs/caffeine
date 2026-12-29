@@ -322,16 +322,20 @@ export class ErrKafkaIdempotentAcks extends ErrKafka {
   }
 }
 
-/** Thrown at start when the broker refuses the SASL handshake or the credentials. */
+/**
+ * Thrown at start when the broker refuses the SASL handshake or the credentials, or a function given to `k.sasl(...)`
+ * throws or rejects.
+ */
 export class ErrKafkaAuthentication extends ErrKafka {
   constructor(mechanism: string, options: ErrorOptions) {
     super(
       errMessage(
-        `Cannot authenticate to Kafka with SASL "${mechanism}": the broker refused the handshake or the credentials`,
+        `Cannot authenticate to Kafka with SASL "${mechanism}": the broker refused the handshake or the credentials, or a function given to k.sasl(...) failed`,
       )
         .solutions(
-          'Set the username and password the broker holds for this client with k.sasl(...) or "sasl" in the configuration',
+          'Set the username and password, or the token, the broker accepts for this client with k.sasl(...) or "sasl" in the configuration',
           "Set sasl.mechanism to one the broker's listener enables",
+          'Read the cause when k.sasl(...) was given a function: it holds what the function threw',
         )
         .reference('@caffeinejs/kafka', ErrKafkaAuthentication)
         .build(),

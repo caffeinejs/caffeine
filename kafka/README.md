@@ -65,6 +65,24 @@ What to inject:
 | `KafkaListenerContainer`                  | What runs the listeners: `status()`, `on(...)`, `pause()` and `resume()` |
 | `IKafkaListenerContainer('name')`         | The same for a named instance                                            |
 
+### Authentication
+
+`sasl` takes a user name and a password with `PLAIN`, `SCRAM-SHA-256` or `SCRAM-SHA-512`, or a token with
+`OAUTHBEARER`. `PLAIN` and `OAUTHBEARER` send the secret as it is, so set `tls` with them.
+
+```ts
+k.sasl({ mechanism: 'OAUTHBEARER', token: () => tokens.current() })
+```
+
+- `k.sasl(...)` also takes `username`, `password` and `token` as functions, which can be async. The built-in exchange
+  calls them every time a connection authenticates, within `client.connectTimeout` when it opens. A token from a
+  configuration block is fixed: use a function for one that expires.
+- When the broker limits a session's lifetime, a connection authenticates again at `reauthFraction` of it, or
+  `reauthLeadTime` before its end, whichever comes first. A lead time as long as the session, or longer, is ignored.
+  With `lazyReauthentication: true`, it waits for the connection's next request.
+- `authenticate`, on `k.sasl(...)` only, runs the exchange in place of the built-in one. `GSSAPI` has no built-in one, so
+  it needs it. When it throws or rejects, the connection fails and the request that opened it is not retried.
+
 ## Decorators
 
 | Decorator                                | On     | What                                                                   |
