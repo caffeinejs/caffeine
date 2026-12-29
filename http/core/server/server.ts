@@ -63,7 +63,7 @@ import { engineCompilers } from './parameters.js'
 import type { ContextPlatform, ResponseHead, ResponseTrailers, SendHooks, ServerPlatform } from './platform.js'
 import { isTimeout, MAX_TIMEOUT, type ResolvedServerSettings } from './settings.js'
 
-/** What one route resolves to in the matcher. A miss resolves to the server's not-found store. */
+/** What one route resolves to in the matcher; a miss resolves to the server's not-found store. */
 export interface RouteStore {
   readonly route: IRoute<Context> | undefined
   readonly group: IRouteGroup<Context> | undefined
@@ -77,13 +77,13 @@ export interface RouteStore {
   readonly status: number | undefined
   /** The route's `@Timeout`, else the server's `handlerTimeout`. */
   readonly timeout: Duration | undefined
-  /** The automatic HEAD route of a GET, which replaces `content-length`. */
+  /** The automatic HEAD route of a GET. */
   readonly twin: boolean
   /** How the route reads its body and validates its request; `undefined` for a miss, which reads neither. */
   readonly input: RouteInput | undefined
   /** The serializer an answer of a status is written with, when the route's response schema declares one. */
   readonly serializerFor: SerializerLookup
-  /** The `onContext` hooks a request to this route runs: the root's, then each scope's of its mount chain. */
+  /** The `onContext` hooks a request to this route runs. */
   readonly onContext: readonly ContextHook[]
 }
 
@@ -98,26 +98,23 @@ export interface HTTPServerInput {
   readonly settings: ResolvedServerSettings
   readonly basePath: string | undefined
   readonly container: Container
-  /** The slot of each request's frame that holds its context: what the container resolves `IContext` from. */
+  /** The slot of each request's frame that holds its context. */
   readonly contextKey: ContextKey<Context>
   readonly logger: Logger
   readonly correlationID: CorrelationIDProvider
   /**
-   * The hooks in front of the routes, in the order written: the server's root level, and each scope's at one place,
-   * the mount chain `scopes[0..at]`. `scoped` is every scope's hooks, in the order they registered: their server hooks
-   * run whatever routes the scope holds.
+   * The hooks in front of the routes, in the order written: the server's root level, and each scope's at one place, the
+   * mount chain `scopes[0..at]`.
    */
   readonly levels: {
     readonly root: readonly HookBatch[]
+    // Every scope's hooks, in the order they registered: their server hooks run whatever routes the scope holds.
     readonly scoped: Iterable<HookBatch>
     of(scopes: readonly RouteGroupScope[], at: number): readonly HookBatch[]
-    /** The server an `onRoute` hook is handed for a route at the place `scopes`: the server's own for none. */
+    /** The server an `onRoute` hook is handed for a route mounted at `scopes`. */
     serverOf(scopes: readonly RouteGroupScope[]): RouteScopeServer
   }
-  /**
-   * Called with what registers a group while the routes register, and with `undefined` once they have: a route mounted
-   * from an `onRoute` hook is handed to it, and registers at once.
-   */
+  /** Receives what adds route groups while the routes register, and `undefined` once none can be added. */
   readonly registering?: (add: ((groups: readonly IRouteGroup<Context>[]) => void) | undefined) => void
 }
 
@@ -151,7 +148,7 @@ export class HTTPServer {
   readonly #parsers: BodyParserTable
   /** Each scope's level, by mount chain. */
   readonly #scoped = new ScopeChains<ScopeLevel>()
-  /** Every batch whose server hooks run on this server: the root's, then each scope's, in the order they registered. */
+  /** The batches whose server hooks run on this server. */
   readonly #batches = new Set<HookBatch>()
 
   readonly #drain = new Drain()
@@ -159,7 +156,7 @@ export class HTTPServer {
   #closedOnce: Promise<void> | undefined
 
   /**
-   * @throws ErrConfiguration for a route the engine cannot serve yet.
+   * @throws ErrConfiguration for a route the engine cannot serve.
    * @throws ErrRouteConflict for a method and path taken twice.
    */
   constructor(input: HTTPServerInput) {
@@ -219,10 +216,7 @@ export class HTTPServer {
     this.routes = this.#register(input.routeGroups, settings)
   }
 
-  /**
-   * Serves one request on `platform`. A failure no answer could be sent for is thrown; once the request has to wait, it
-   * rejects the promise returned.
-   */
+  /** Serves one request on `platform`. It throws, or rejects, when no answer could be sent. */
   serve<N, R>(platform: ServerPlatform<N, ContextPlatform, R>, native: N, extra: unknown): R | Promise<R> {
     const closing = this.#drain.signal.aborted
     if (closing) {
@@ -328,7 +322,7 @@ export class HTTPServer {
     }
   }
 
-  /** Runs every `onReady`, the root's plugins' first, then each scope's, in the order they registered. */
+  /** Runs every `onReady` hook. */
   async ready(): Promise<void> {
     for (const batch of this.#batches) {
       for (const onReady of batch.onReady) {
@@ -337,10 +331,7 @@ export class HTTPServer {
     }
   }
 
-  /**
-   * Runs every `onListen`, in the order `ready` runs its hooks, until the server begins to close. A failure is logged
-   * and the next one runs. Never rejects.
-   */
+  /** Runs every `onListen` hook until the server begins to close. A failure is logged, and it never rejects. */
   async listening(): Promise<void> {
     for (const batch of this.#batches) {
       for (const onListen of batch.onListen) {
@@ -358,12 +349,8 @@ export class HTTPServer {
   }
 
   /**
-   * Until every `onBeforeClose` has ended and what is in flight has drained, refuses a request that arrives with a 503
-   * through the error handlers, or serves it when `return503OnClosing` is `false`; from then on, `onClose` included,
-   * answers it with a plain 503. Resolves once every `onBeforeClose` has ended, every request in flight has been
-   * answered, its answer has left and its request scope is torn down, registered work has settled, and every `onClose`
-   * has run. A streamed body `request()` handed over is its caller's, and is not waited for. Every hook runs; the first
-   * that failed rejects.
+   * Resolves once every request in flight has been answered, registered work has settled and every close hook has run.
+   * Rejects with the first failure of a close hook.
    */
   close(): Promise<void> {
     // A second call waits for what the first started, both hook points included.
@@ -391,10 +378,7 @@ export class HTTPServer {
     }
   }
 
-  /**
-   * Runs every hook at `point`, in the order `ready` runs its hooks, each one even when one before it failed, and adds
-   * what failed to `failures`.
-   */
+  /** Runs every hook at `point`, each one even when one before it failed, and adds what failed to `failures`. */
   async #runCloseHooks(point: 'onBeforeClose' | 'onClose', failures: unknown[]): Promise<void> {
     for (const batch of this.#batches) {
       for (const hook of batch[point]) {
@@ -409,8 +393,8 @@ export class HTTPServer {
   }
 
   /**
-   * Cuts every answer still being sent; fails every request not yet answered with an `ErrHTTPServiceUnavailable` and
-   * aborts its handler's signal; settles {@link close}; and answers the plain 503 from then on.
+   * Cuts every answer still being sent and fails every request not yet answered with an `ErrHTTPServiceUnavailable`. A
+   * request that arrives from then on gets a plain 503.
    */
   forceClose(): void {
     this.#drain.force()
@@ -643,10 +627,7 @@ export class HTTPServer {
   }
 }
 
-/**
- * One scope's level at one path: its compiled hooks, the batches its `onRoute` and server hooks come from, and its
- * parsers, laid over its parent's.
- */
+/** What one scope runs at one path: its hooks and its body parsers. */
 interface ScopeLevel {
   readonly hooks: StoreHooks
   readonly batches: readonly HookBatch[]
@@ -668,18 +649,15 @@ function failed(shared: ServerShared, flight: InFlight, err: unknown): void {
   flight.sent(false)
 }
 
-/** One request in flight: what a forced close cuts, and what releases it once its answer has left. */
+/** One request in flight, from its arrival until it is released. */
 class InFlight implements SendHooks, WorkKeeper, Drainable {
   ctx: Context | undefined
   /** Ends the request scope: set as the request enters it. */
   scope: (() => void | Promise<void>) | undefined
-  /**
-   * The request's frame, set as the request enters its scope: the hooks of its end run in it, and the request is
-   * emptied from it once it is over.
-   */
+  /** The request's frame, once the request has entered its scope. */
   frame: ExecutionContext | undefined
   hooks: StoreHooks | undefined
-  /** The request's pipeline, set once the request waits: what a forced close fails. */
+  /** What a forced close fails, once the request waits. */
   pipeline: { fail(reason: unknown): void } | undefined
 
   readonly #drain: Drain
@@ -689,7 +667,7 @@ class InFlight implements SendHooks, WorkKeeper, Drainable {
   #leaving: Promise<void> | undefined
   #unwatch: (() => void) | undefined
   #unkeep: (() => void) | undefined
-  /** The `waitUntil` tasks still running: the request stays in its frame until the last one settles. */
+  /** How many `waitUntil` tasks still run. */
   #kept = 0
   /** The answer has gone, and the end hooks and the request scope are over. */
   #released = false
@@ -708,10 +686,8 @@ class InFlight implements SendHooks, WorkKeeper, Drainable {
     this.#unwatch = ctx[kOnClientLeave](reason => void this.#leave(reason))
   }
 
-  /**
-   * Runs `onResponse` or `onRequestAborted`, then `onRequestEnd`, then releases the request scope and the drain,
-   * once. An arrow: a platform may call it detached.
-   */
+  /** Ends the request, once: its end hooks run, then its scope and its hold on the drain are released. */
+  // An arrow: a platform may call it detached.
   readonly sent = (whole: boolean, failure?: unknown): void => {
     if (this.#finished) {
       return
@@ -807,7 +783,7 @@ class InFlight implements SendHooks, WorkKeeper, Drainable {
     }
   }
 
-  /** Keeps the request in its frame until `observed` settles: what observes a task `waitUntil` registered. */
+  /** Keeps the request in its frame until `observed` settles. */
   keep(observed: Promise<unknown>): void {
     this.#kept++
     const unkeep = (this.#unkeep ??= () => {
@@ -885,7 +861,7 @@ class InFlight implements SendHooks, WorkKeeper, Drainable {
   }
 }
 
-/** One request through the engine: hooks, handler and answer, then respond, with no `async` function on the way. */
+/** One request through the engine, from its hooks to its answer. */
 class Pipeline<N, R> {
   readonly #shared: ServerShared
   readonly #platform: ServerPlatform<N, ContextPlatform, R>
@@ -895,13 +871,13 @@ class Pipeline<N, R> {
   readonly #hooks: InFlight
   readonly #head: boolean
   #answeringError = false
-  /** The error's answer came from the route's or the group's own handling: the global handlers were not asked yet. */
+  /** Whether the route's or the group's own handling gave the error's answer. */
   #scoped = false
-  /** The plain 500 is going out with none of the application's headers: nothing is left to answer with after it. */
+  /** Whether the answer going out is the plain 500 with none of the application's headers. */
   #bare = false
-  /** A last-resort answer carries no trailers, whatever sets one before it goes out. */
+  /** Whether the answer goes out without trailers, whatever sets one. */
   #trailerFree = false
-  /** What ends the request was decided: its answer, its failure or its timeout. What comes after is logged or dropped. */
+  /** What ends the request was decided: what comes after is logged or dropped. */
   #done = false
   #timedOut = false
   #timer: ReturnType<typeof setTimeout> | undefined
@@ -926,6 +902,7 @@ class Pipeline<N, R> {
     this.#head = head
   }
 
+  // No `async` function on the way: a request that stays synchronous makes no promise.
   run(failure: Error | undefined): R | Promise<R> {
     if (failure !== undefined) {
       return this.#rejectable(this.#errorThenRespond(failure))
@@ -995,10 +972,7 @@ class Pipeline<N, R> {
     this.#resolve?.(result)
   }
 
-  /**
-   * Fails the request, as a forced close does: what its work settles with later is logged. The failure is handled once,
-   * as one `serve()` catches is.
-   */
+  /** Fails the request, as a forced close does: what its work settles with later is logged. */
   fail(err: unknown): void {
     this.#done = true
     if (this.#timer !== undefined) {
@@ -1163,10 +1137,7 @@ class Pipeline<N, R> {
     return isThenable(answered) ? this.#wait(answered, () => false) : false
   }
 
-  /**
-   * Settles with the first of: the answer through `ctx`, the work settling, the timer. What comes after is logged and
-   * dropped.
-   */
+  /** Settles with the first of the answer, the work and the timer: what comes after is logged or dropped. */
   #settle(startedAt: number): Promise<R> {
     const ctx = this.#ctx
     const timeout = this.#store.timeout
@@ -1678,10 +1649,7 @@ class Pipeline<N, R> {
   }
 }
 
-/**
- * Refuses a route whose `@Timeout` no timer can wait out, at start-up rather than as a route that never times out as
- * declared.
- */
+/** Refuses a route whose `@Timeout` no timer can wait out. */
 function assertServable(route: { readonly timeout?: Duration }, methods: readonly string[], url: string): void {
   const timeout = route.timeout
 
@@ -1805,8 +1773,8 @@ function afterSend(ctx: Context, replaced: boolean): void {
 }
 
 /**
- * Waits until `body`, the streamed answer of `ctx`, has its first chunk or has ended: rejects with what it failed with
- * before that. Over as well once its client leaves, which is the platform's to find, or a server close cuts the request.
+ * Waits until `body`, the streamed answer of `ctx`, has its first chunk, has ended or has nobody left to read it, and
+ * rejects when it fails before that.
  */
 async function bodyStarted(ctx: Context, body: HeldStream | ReadableStream<Uint8Array>): Promise<void> {
   const { promise, resolve, reject } = Promise.withResolvers<void>()

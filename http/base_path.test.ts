@@ -3,13 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { normalizeBasePath, resolveAppURL, stripBasePath } from './base_path.js'
 import { ErrConfiguration } from './core/error/common.js'
 
-/**
- * What the server takes off a request's path before routing it, and what it refuses to take.
- *
- * Every row is a way a request can arrive through a gateway. A base stripped where it should not be sends a
- * request to a route it never asked for; one left on where it should come off makes the application unreachable
- * through the gateway.
- */
+/** What the server takes off a request's path before routing it, and what it refuses to take. */
 describe('stripBasePath', () => {
   it.each([
     // [url, base, expected, why]
@@ -99,10 +93,7 @@ describe('normalizeBasePath', () => {
   )
 })
 
-/**
- * What `~/` resolves to. It is how an application writes a URL relative to itself for the browser, so it must land
- * under the base, and nothing else may change — least of all into a URL that leaves the origin.
- */
+/** What `~/` resolves to: a URL under the base path, and never one that leaves the origin. */
 describe('resolveAppURL', () => {
   it.each([
     // [url, base, expected, why]

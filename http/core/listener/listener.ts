@@ -13,24 +13,9 @@ import { applyBodyParserOp, type BodyParserOp } from '../server/body_parser.js'
 import type { ServerSettings } from '../server/settings.js'
 
 /**
- * Fluently builds one listener: a server of its own, on its own port, serving the routers mounted on it with
- * `mount(...)` and the controllers bound to it with `@BindTo(name)`, and nothing else. Handed to the callback of
- * `app.listener(name, ...)` or `listenersOf(kit).add(name, ...)`.
- *
- * The application builds it the way it builds its own server — the same request context, error handling, cookies
- * and start-up checks — and starts it after its own, closing it after its own. Its plugins are its own, added here
- * with `use(...)` and the `on…` methods: nothing the application registers on its
- * own server reaches it, an authentication gate included, and neither do the base path and the server callbacks. A
- * router's own plugins and guards, `router.use(...)` or `@Use(...)` and `router.guards(...)` or
- * `@UseGuards(...)`, go wherever the router does.
- *
- * What a route on it requires is what its router or controller declares, `router.authorize(...)` or
- * `@Authorize(...)`, exactly as on the application's own server. Authenticating takes a gate registered here,
- * `use(authentication())`.
- *
- * Its `on…` and body parser methods add to this listener's server, at their place among the `.use(...)` calls, as the
- * application's add to its own: nothing the application adds there reaches this server. They throw
- * `ErrPipelineSealed` once this server is built.
+ * Builds one listener: a server that serves only the routers mounted on it and the controllers bound to it with
+ * `@BindTo(name)`. Plugins and hooks of the application's own server do not reach it, `authentication()` included: add
+ * them here.
  */
 export class ListenerBuilder<C = unknown, S extends object = ServerSettings> extends HookAdder<C> {
   readonly #definition: ServerDefinition<C>
@@ -41,14 +26,8 @@ export class ListenerBuilder<C = unknown, S extends object = ServerSettings> ext
   }
 
   /**
-   * Configures the server, the way `.server(...)` configures the application's own. The settings are what the
-   * application's adapter takes: `ServerSettings` under none, `NodeServerSettings` under `node()`, with `listen` for
-   * where it listens and `http`, `https` or `http2` for Node's own options. Resolved once, at start-up, against the
-   * setup context; several calls shallow-merge section by section, in call order. Under `node()`:
-   *
-   * ```ts
-   * .listener('admin', (l, { config }) => l.server(() => ({ listen: config.app.admin })))
-   * ```
+   * Configures this listener's server with the settings the application's adapter takes. Several calls merge section by
+   * section, the later ones winning.
    */
   server(configure: ServerConfigurer<S, C>): this {
     this.#definition.server.push(configure)
@@ -56,14 +35,8 @@ export class ListenerBuilder<C = unknown, S extends object = ServerSettings> ext
   }
 
   /**
-   * Mounts programmatic routers on this server alone, the way `app.mount(...)` mounts them on the application's own:
-   * compiled the same, nested routers included, and listed in `app.routeGroups` with `boundTo` naming this listener.
-   * A router mounted here and on the application is served on both. Mounting it here alone does not add its routes
-   * to `RoutesOf<typeof app>`: a typed client for this listener takes the router's own, `RoutesOf<typeof router>`.
-   *
-   * ```ts
-   * .listener('admin', l => l.mount(new Router('/jobs').get('/', () => listJobs())))
-   * ```
+   * Mounts routers on this server alone. `RoutesOf<typeof app>` leaves their routes out: a typed client takes
+   * `RoutesOf<typeof router>`.
    */
   mount(...routers: AnyRouter[]): this {
     this.#definition.routers.push(...routers)
@@ -71,14 +44,7 @@ export class ListenerBuilder<C = unknown, S extends object = ServerSettings> ext
   }
 
   /**
-   * Adds a plugin, or the plugin a container key is bound to, to this server, taking what `app.use(...)` takes, and
-   * runs it in the order these calls are written, after the framework's head slots (error handling, cookies).
-   *
-   * ```ts
-   * .listener('admin', l => l
-   *   .use(authentication())
-   *   .use(kAuditPlugin))
-   * ```
+   * Adds a plugin, or the plugin a container key is bound to, to this server alone.
    *
    * @throws ErrPipelineSealed once this server is built.
    */
@@ -98,24 +64,19 @@ export class ListenerBuilder<C = unknown, S extends object = ServerSettings> ext
   }
 }
 
-/**
- * Fills a listener's builder. Runs at start-up, once the container has initialized, with the setup context but the
- * server, which the builder is still describing: `config`, `store`, `logger`, a container that
- * resolves, and `hasFeature`.
- */
+/** Fills a listener's builder at start-up, with the setup context except `server`. */
 export type ListenerConfigurer<C = unknown, S extends object = ServerSettings> = (
   listener: ListenerBuilder<C, S>,
   context: Omit<HTTPSetupContext<C>, 'server'>,
 ) => void
 
 /**
- * What can add a listener: `app.listener(...)` on the application, `listenersOf(kit)` in a feature. `S` is the
- * settings type the listener's `.server(...)` writes.
+ * Adds listeners from a feature: what {@link listenersOf} returns. `S` is the settings type the listener's
+ * `.server(...)` writes.
  */
 export interface ListenerAdder<C = unknown, S extends object = ServerSettings> {
   /**
-   * Adds a listener named `name`, serving what is mounted on it or bound to it. The name is taken at once;
-   * `configure` runs at start-up.
+   * Adds a listener named `name`, which `configure` fills at start-up.
    *
    * @throws ErrConfiguration when a listener of that name is already added.
    * @throws ErrApplicationStarted once the application has built its servers.
@@ -147,7 +108,7 @@ export class Listeners<C = unknown> implements ListenerAdder<C, object> {
     this.#added.push({ definition: new ServerDefinition<C>(name), configure })
   }
 
-  /** Runs every listener's callback, in add order, and hands back what each server is built from. */
+  /** Runs every listener's callback and returns what each server is built from. */
   build(context: Omit<HTTPSetupContext<C>, 'server'>): ServerDefinition<C>[] {
     this.#built = true
 
@@ -158,24 +119,14 @@ export class Listeners<C = unknown> implements ListenerAdder<C, object> {
   }
 }
 
-/** The configure kit a web application hands its features: the usual one, and a way to add a listener. */
+/** What a web application hands a feature's configure step. Add a listener to it with {@link listenersOf}. */
 export interface HTTPFeatureConfigureKit<C = unknown> extends FeatureConfigureKit<C> {
   readonly listeners: ListenerAdder<C, object>
 }
 
 /**
- * Lets a feature add a listener from its configure step, when the application installing it is a web application.
- *
- * `S` is the settings type the feature writes: `NodeServerSettings` for a `listen` section, which an adapter that
- * listens takes; an application under no adapter refuses it at start-up.
- *
- * ```ts
- * protected configure(kit: FeatureConfigureKit<C>): void {
- *   listenersOf<C, NodeServerSettings>(kit).add('metrics', l =>
- *     l.server(() => ({ listen: { port: this.#port } })).use(metrics()),
- *   )
- * }
- * ```
+ * Lets a feature add a listener from its configure step. `S` is the settings type the feature writes, such as
+ * `NodeServerSettings` for a `listen` section.
  *
  * @throws ErrConfiguration when the application is not a web application.
  */

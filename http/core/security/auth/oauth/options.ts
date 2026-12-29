@@ -37,15 +37,7 @@ type DefaultedKey =
   | 'saveTokens'
   | 'localUsers'
 
-/**
- * A plain OAuth 2.0 strategy, for providers that do not implement OpenID Connect.
- *
- * GitHub, Discord, Slack and X all fall here: no discovery document, no `id_token`, no JWKS.
- * Identity comes from an authenticated call to the provider's user information endpoint — the
- * way even a provider like Google, which does offer OIDC, is commonly integrated. Prefer the
- * OIDC strategy whenever a provider supports it: a signed id_token is a stronger assertion than
- * a JSON body fetched with a bearer token.
- */
+/** The options of an OAuth 2.0 strategy, with every default filled in. */
 export interface ResolvedOAuth2AuthenticationOptions {
   clientID: string
   clientSecret: string
@@ -58,13 +50,12 @@ export interface ResolvedOAuth2AuthenticationOptions {
   defaultRedirectPath: string
   scopes: string[]
 
-  /** Seals the state cookie. An array rotates secrets: the first seals, and any of them opens. */
+  /** Seals the state cookie; with an array, the first seals and any of them opens. */
   sessionSecret: CookieSecret
   stateCookieName: string
   secureCookie: boolean
-  /** The cookies' `Domain`. A derived cookie name takes `__Secure-` rather than `__Host-` with one. */
   cookieDomain?: string
-  /** Keeps the cookies apart per top-level site (CHIPS). Requires {@link secureCookie}. */
+  /** Keeps the cookies apart per top-level site (CHIPS); requires {@link secureCookie}. */
   cookiePartitioned?: boolean
   cookiePriority?: CookiePriority
 
@@ -72,62 +63,33 @@ export interface ResolvedOAuth2AuthenticationOptions {
   httpTimeout: Duration
   showPii: boolean
   challengeMode: RemoteChallengeMode
-  /**
-   * The path of the route that starts a sign-in, on the origin of `callbackURL`. `<callback path>/login` unless set.
-   *
-   * A challenge that cannot redirect answers `401` with this URL as `loginURL`. Nothing is started until a browser
-   * goes there.
-   *
-   * Like `callbackURL`, it is the path the browser sees, so it includes the application's base path. The route is
-   * registered without it. A missing leading `/` is added.
-   */
+  /** The path that starts a sign-in, base path included; `<callback path>/login` by default. */
   loginPath?: string
 
-  /**
-   * Sends PKCE on the authorization request. On by default, S256 only.
-   *
-   * Turn it off only for a provider that rejects the parameters outright. Without PKCE the
-   * flow leans entirely on the client secret and the state cookie.
-   */
+  /** Sends PKCE with the `S256` method, on by default; turn it off only for a provider that rejects it. */
   usePKCE: boolean
 
-  /**
-   * Which user info field holds the stable user identifier.
-   *
-   * Must be a field that cannot be changed by the user: GitHub's `login` is renameable and
-   * therefore unsuitable, while its numeric `id` is stable.
-   */
+  /** The user info field that identifies the user, `id` by default; it must be one the user cannot change. */
   subjectClaim: string
 
   /**
-   * How the client authenticates to the token endpoint. `client_secret_post` by default.
-   *
-   * Set `client_secret_basic` for a provider that accepts it: RFC 6749 §2.3.1 recommends against sending the
-   * secret in the request body. With no discovery document, nothing here can tell which one a provider takes.
+   * How the client authenticates to the token endpoint, `client_secret_post` by default; prefer `client_secret_basic`
+   * where the provider accepts it.
    */
   tokenEndpointAuthMethod: TokenEndpointAuthMethod
 
-  /** Extra headers on the token request. Some providers require `Accept: application/json`. */
   tokenRequestHeaders?: Record<string, string>
-  /** Extra headers on the user info request. Some providers require a `User-Agent`. */
   userInfoHeaders?: Record<string, string>
 
   /**
-   * Claim shaping.
-   *
-   * `map` renames a user info field to a claim type — `{ sub: 'id', name: 'login' }` reads the
-   * provider's `id` into a `sub` claim. `remove` drops claim types after mapping.
+   * `map` names the user info field each claim comes from, as `{ name: 'login' }`, and `remove` drops claim types after
+   * it; a field that is not mapped becomes no claim.
    */
   claimActions?: { map?: Record<string, string>; remove?: string[] }
 
   /**
-   * Fetches anything the user info endpoint does not return.
-   *
-   * GitHub, for instance, omits the email unless it is public; this is where the extra
-   * `/user/emails` call belongs. Runs with the access token, before claims are mapped.
-   *
-   * `signal` is the request's: it aborts when the client leaves or the request times out. Pass it to every call the
-   * hook makes for this request.
+   * Returns the user info that claims are mapped from, so it can add what the endpoint leaves out; pass `signal` to
+   * every call it makes.
    */
   enrichUserInfo?: (
     userInfo: Record<string, unknown>,
@@ -135,31 +97,21 @@ export interface ResolvedOAuth2AuthenticationOptions {
     signal: AbortSignal,
   ) => Promise<Record<string, unknown>> | Record<string, unknown>
 
-  /** The scheme the callback signs the user in to. The default authenticate scheme unless set. */
+  /** The scheme the callback signs the user in to, the default authenticate scheme unless set. */
   signInScheme?: string
   /**
-   * Puts the provider's tokens on the signed-in ticket, as `properties.tokens`. The sign-in scheme must keep them
-   * server-side: a cookie scheme needs a session store, and start-up fails without one.
+   * Keeps the provider's tokens on the signed-in ticket, as `properties.tokens`; a cookie sign-in scheme then needs a
+   * session store.
    */
   saveTokens: boolean
   /**
-   * Signs in the application's user linked to the provider's user, found with
-   * `UserProvider.findByLogin(<strategy name>, <provider subject>)`, instead of the provider's user. A provider user
-   * with no linked user signs in as the provider's user.
+   * Signs in the application's user that `UserProvider.findByLogin` links to the provider's user; one without a link
+   * signs in as the provider's user.
    */
   localUsers: boolean
   /**
-   * Runs last on a successful callback, with the ticket about to be signed in and the provider's tokens. Return a
-   * ticket to sign in instead, such as one for the application's own user. Whichever ticket is signed in records this
-   * strategy as its issuing scheme, and carries the tokens only with `saveTokens`.
-   *
-   * With `localUsers` on, `user` is the application user linked to the provider's user, and `ticket` signs that user
-   * in; `null` when none is linked, and `ticket` then signs the provider's user in. `undefined` with `localUsers` off.
-   * A ticket marked `isPersistent` on a cookie scheme with durable remember-me must hold a principal built with
-   * `buildCredentialPrincipal(...)` from the user's current record; any other is refused and the callback fails.
-   *
-   * `ctx.signal` aborts when the client leaves or the request times out: pass it to every call the hook makes. A
-   * callback whose client left before its ticket is signed in signs nobody in.
+   * Runs before the user is signed in, and may return another ticket to sign in; `user` is the linked application user,
+   * `null` when there is none and `undefined` with `localUsers` off.
    */
   onTicketReceived?: (
     ctx: IContext,
@@ -173,24 +125,17 @@ export interface ResolvedOAuth2AuthenticationOptions {
     tokens: RemoteAuthenticationTokens,
   ) => Promise<void> | void
   /**
-   * Called when a callback fails, with the diagnostic error.
-   *
-   * On a failed callback it may answer the request — `ctx.redirect('~/sign-in?failed=1')` — and what it answered is
-   * what goes out. Left unanswered, the callback responds `400` with a generic body.
+   * Called with the diagnostic error when a callback fails; it may answer the request, which otherwise gets a generic
+   * error.
    */
   onFail?: (ctx: IContext, error: Error) => Promise<void> | void
   /**
-   * Shapes the challenge response, and receives where the browser should go next.
-   *
-   * A navigation receives the authorization URL, with state, PKCE and the state cookie already in place, so
-   * the flow stays correct no matter what the hook does. Anything else receives this origin's
-   * {@link loginPath} and starts no authorization round trip: a script cannot follow a redirect to the
-   * provider, and the flow begins when a browser goes to the login path. Use it to answer `401` with that
-   * URL in a shape of your own.
+   * Answers a challenge instead of the default: `redirectTo` is the provider's URL when the challenge would redirect,
+   * and this origin's sign-in URL when it would answer 401.
    */
   onChallenge?: (ctx: IContext, redirectTo: string) => Promise<void> | void
   onForbid?: (ctx: IContext) => Promise<void> | void
-  /** Full override of claim construction. `claimActions.remove` still applies afterwards. */
+  /** Builds every claim from the user info, `sub` included; of `claimActions`, only `remove` still applies. */
   claimMapper?: (userInfo: Record<string, unknown>) => Claim[]
 }
 
@@ -348,9 +293,8 @@ export class OAuth2AuthenticationOptionsBuilder {
   }
 
   /**
-   * Where the browser lands after signing in when it asked for nowhere safe. `/` unless set.
-   *
-   * Written as the application sees it: the request's `ctx.req.basePath` is put in front.
+   * Where the browser goes after sign-in when it asked for no path on this origin. Defaults to `/`; written without the
+   * base path.
    */
   defaultRedirectPath(path: string): this {
     this.#options.defaultRedirectPath = path
@@ -362,7 +306,7 @@ export class OAuth2AuthenticationOptionsBuilder {
     return this
   }
 
-  /** An array rotates secrets: the first seals, and any of them opens. See the option docs. */
+  /** With an array, the first secret seals and any of them opens. */
   sessionSecret(secret: CookieSecret): this {
     this.#options.sessionSecret = secret
     return this
@@ -378,7 +322,6 @@ export class OAuth2AuthenticationOptionsBuilder {
     return this
   }
 
-  /** The cookies' `Domain`. A derived cookie name takes `__Secure-` rather than `__Host-` with one. */
   cookieDomain(domain: string): this {
     this.#options.cookieDomain = domain
     return this
@@ -410,36 +353,34 @@ export class OAuth2AuthenticationOptionsBuilder {
     return this
   }
 
-  /** How an unauthenticated request is challenged. See {@link RemoteChallengeMode}. */
+  /** Whether a challenge redirects or answers 401. Defaults to `'auto'`, which redirects only a browser navigation. */
   challengeMode(mode: RemoteChallengeMode): this {
     this.#options.challengeMode = mode
     return this
   }
 
   /**
-   * The path of the route that starts a sign-in. `<callback path>/login` unless set; a missing leading `/` is added.
-   *
-   * On `callbackURL`'s origin and as the browser sees it, base path included — unlike the cookie scheme's
-   * `loginPath`, which is written as the application sees it.
+   * The path that starts a sign-in, written as the browser sees it: base path included, unlike the cookie scheme's
+   * `loginPath`.
    */
   loginPath(path: string): this {
     this.#options.loginPath = path
     return this
   }
 
-  /** Off only for a provider that rejects the PKCE parameters outright. */
+  /** Turn it off only for a provider that rejects the PKCE parameters. */
   usePKCE(use: boolean): this {
     this.#options.usePKCE = use
     return this
   }
 
-  /** Which user info field is the stable identifier. Must not be user-renameable. */
+  /** The user info field that identifies the user. It must be one the user cannot change. */
   subjectClaim(field: string): this {
     this.#options.subjectClaim = field
     return this
   }
 
-  /** How the client authenticates to the token endpoint. `client_secret_basic` for a provider that accepts it. */
+  /** How the client authenticates to the token endpoint. Use `client_secret_basic` for a provider that accepts it. */
   tokenEndpointAuthMethod(method: TokenEndpointAuthMethod): this {
     this.#options.tokenEndpointAuthMethod = method
     return this
@@ -455,7 +396,10 @@ export class OAuth2AuthenticationOptionsBuilder {
     return this
   }
 
-  /** Renames user info fields to claim types. */
+  /**
+   * Names the user info field each claim comes from, as `{ name: 'login' }`. A field that is not mapped becomes no
+   * claim.
+   */
   mapClaims(map: Record<string, string>): this {
     this.#options.claimActions = {
       ...this.#options.claimActions,
@@ -478,25 +422,25 @@ export class OAuth2AuthenticationOptionsBuilder {
     return this
   }
 
-  /** The scheme the callback signs the user in to. The default authenticate scheme unless set. */
+  /** The scheme the callback signs the user in to. */
   signInScheme(name: string): this {
     this.#options.signInScheme = name
     return this
   }
 
-  /** Signs in the application's user linked to the provider's user. See the option docs. */
+  /** Signs in the application's user linked to the provider's user, when there is one. */
   localUsers(on = true): this {
     this.#options.localUsers = on
     return this
   }
 
-  /** Puts the provider's tokens on the signed-in ticket. See the option docs. */
+  /** Keeps the provider's tokens on the signed-in ticket. A cookie sign-in scheme then needs a session store. */
   saveTokens(save = true): this {
     this.#options.saveTokens = save
     return this
   }
 
-  /** Runs last on a successful callback, and may return the ticket to sign in instead. See the option docs. */
+  /** Runs before the user is signed in, and may return another ticket to sign in. */
   onTicketReceived(cb: NonNullable<OAuth2AuthenticationOptions['onTicketReceived']>): this {
     this.#options.onTicketReceived = cb
     return this
@@ -531,14 +475,7 @@ export class OAuth2AuthenticationOptionsBuilder {
     return resolveOAuth2Options(this.#options as OAuth2AuthenticationOptions, scheme)
   }
 
-  /**
-   * The raw, unresolved options this builder has collected.
-   *
-   * For callers that must transform the options before resolution — a provider preset that
-   * fills in endpoints and scopes. Resolving first would reject the very fields the preset
-   * supplies, and would also fire the resolver's `scopes ?? []` default, leaving the preset's
-   * own scope default dead. The handler constructor resolves exactly once, afterwards.
-   */
+  /** The options as they were set, neither checked nor completed with defaults. */
   toOptions(): OAuth2AuthenticationOptions {
     return this.#options as OAuth2AuthenticationOptions
   }

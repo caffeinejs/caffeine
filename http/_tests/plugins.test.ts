@@ -16,19 +16,9 @@ import { type HTTPPlugin, type WebApplication } from '../index.js'
 import { adapter } from '../platform/adapter.testkit.js'
 import type { HTTPSetupContext } from '../plugin.js'
 
-/**
- * What an application installs on its server: the plugins its `.use(...)` calls register.
- *
- * These tests pin the ordering model — the order `.use(...)` was written, whatever a factory awaits, with
- * nothing sorted by what a plugin is — the slots the framework keeps at both ends, that an `.install(...)`
- * never takes a slot at all, and a plugin belonging to one route group instead of the whole server.
- */
+/** What an application's `.use(...)` calls register on its server, and in which order. */
 
-/**
- * A plugin that stamps a response header, logging `name` as it registers.
- *
- * Registered on the root server, it covers every route; registered by a router or a controller, only that group's.
- */
+/** A plugin that stamps a response header, logging `name` as it registers. */
 function stamping(name: string, header: string, log?: string[]): HTTPPlugin {
   return ({ server }) => {
     log?.push(name)

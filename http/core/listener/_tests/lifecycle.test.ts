@@ -18,11 +18,7 @@ import { adapter, type NodeAdapter } from '../../../platform/adapter.testkit.js'
 import { healthProbes } from '../../health/index.js'
 import { accepts } from './accepts.js'
 
-/**
- * A listener's lifecycle follows the application's own server: it starts after it — the first listen to
- * complete is the one Watt takes over — and closes after it, so probes and metrics answer while the application
- * drains.
- */
+/** When a listener starts and closes, next to the application's own server. */
 
 const listener = { host: '127.0.0.1', port: 0 }
 

@@ -8,8 +8,8 @@ export function joinRoutePath(base: string, routePath: string): string {
 }
 
 /**
- * The URL a route answers at, its prefix, group path and route path joined as the server joins them. Each part is
- * normalized here, so a raw path from configuration may be passed.
+ * The URL a route answers at: its prefix, group path and route path, joined as the server joins them. Each part may be
+ * a raw path from configuration.
  *
  * @throws ErrConfiguration when the prefix or the group path holds a parameter, a wildcard or an optional segment.
  */
@@ -33,18 +33,8 @@ export type RoutePatternPart =
 const OPTIONAL_SEGMENT = /\/:[^/()]*\?\/?$/
 
 /**
- * A route path split as Caffeine's route syntax reads it. This syntax is what a `RouteMatcher` receives, whatever
- * router it matches with. It is read here without being checked: the matcher refuses a malformed path when the route
- * registers. The syntax:
- *
- * - `:name` is a parameter. Its value lies within one segment, and its name ends at `(`, `-`, `.` or `/`, so text can
- *   follow it in its segment: `/files/:name.json`.
- * - `:name(regex)` restricts the value to what `regex` matches: `/at/:hour(^\d{2})h`.
- * - A `?` ending the path's last segment, when that segment starts with `:` and holds no regex, makes the segment
- *   optional: `/pets/:id?` matches `/pets` too, and `/reports/:id.json?` matches `/reports`.
- * - `::` is a literal `:`.
- * - `*` is a wildcard: it matches the rest of the path, so the router refuses one that does not end it. After a
- *   parameter in its segment, a `*` is text: `/download/:id-file*name`.
+ * Splits a route path by Caffeine's route syntax, without checking it: a malformed path is refused when the route
+ * registers.
  */
 export function parseRoutePattern(path: string): RoutePatternPart[] {
   const optional = OPTIONAL_SEGMENT.exec(path)
@@ -106,8 +96,8 @@ function scan(pattern: string): RoutePatternPart[] {
 }
 
 /**
- * A router, group, controller, prefix or mount path, or a plugin path that becomes one: rooted, without a trailing
- * `/`. The root is `''`. Such a path holds literal segments only.
+ * Normalizes the path of a router, group, controller, prefix or mount: rooted, without a trailing `/`, and `''` for the
+ * root. Such a path holds literal segments only.
  *
  * @throws ErrConfiguration when the path holds a parameter, a wildcard or an optional segment.
  */
@@ -132,10 +122,7 @@ export function normalizeRoutePath(path: string): string {
   return trimTrailingSlashes(rooted(path)) || '/'
 }
 
-/**
- * A path compared as plain text, such as a base path or a CSRF exclusion: rooted, without a
- * trailing `/`. The root is `''`.
- */
+/** A path compared as plain text, such as a base path: rooted, without a trailing `/`, and `''` for the root. */
 export function normalizeLiteralPath(path: string): string {
   return trimTrailingSlashes(rooted(path))
 }

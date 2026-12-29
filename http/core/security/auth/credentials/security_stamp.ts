@@ -1,19 +1,15 @@
 import type { Identity, Principal } from '../../identity.js'
 import type { CredentialUser } from './user_provider.js'
 
-/**
- * The stamp the principal's `sub` comes with: the `securityStamp` of the first identity that holds a `sub`. A value
- * that is not a non-empty string is none.
- */
+/** The `securityStamp` of the first identity that holds a `sub`, or `undefined` when it has none. */
 export function securityStampOf(principal: Principal): string | undefined {
   const stamp = subjectIdentity(principal)?.securityStamp
   return typeof stamp === 'string' && stamp.length > 0 ? stamp : undefined
 }
 
 /**
- * Whether `principal` was built from `user`'s current record: its `sub` is the user's id and comes with the user's
- * current, non-empty `securityStamp`. A `validatePrincipal` hook can ask it to end sessions made before the stamp
- * changed.
+ * Whether `principal` was built from `user`'s current record: the same id, with the same `securityStamp`. Ask it in a
+ * `validatePrincipal` hook to end sessions made before the stamp changed.
  */
 export function hasCurrentStamp(principal: Principal, user: CredentialUser): boolean {
   if (typeof user.securityStamp !== 'string' || user.securityStamp.length === 0) {

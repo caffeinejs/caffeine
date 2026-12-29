@@ -17,12 +17,7 @@ export class ErrConfiguration extends ErrCaffeineWebApplication {
   }
 }
 
-/**
- * Thrown when a plugin or a hook is added to a server after that server was built.
- *
- * What a server runs is composed into its routes at start-up, so a later addition would silently never run.
- * Refusing it is the only way the caller finds out.
- */
+/** Thrown when a plugin or a hook is added to a server after that server was built. */
 export class ErrPipelineSealed extends ErrCaffeineWebApplication {
   constructor() {
     super(

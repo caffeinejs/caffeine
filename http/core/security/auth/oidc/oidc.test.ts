@@ -99,11 +99,7 @@ const DISCOVERY_DOCUMENT = {
   code_challenge_methods_supported: ['S256', 'plain'],
 }
 
-/**
- * A strategy wired to a `Cookie` sign-in scheme, as the authentication builder wires it, and what it takes to read
- * the session its callback signs in: `sessionOf` authenticates the Cookie scheme for a browser holding the cookie the
- * callback set.
- */
+/** A strategy wired to a `Cookie` sign-in scheme, where `sessionOf` reads the session its callback signed in. */
 function wired(name: string, options: OIDCAuthenticationOptions, wire: Parameters<typeof wireSignIn>[1] = {}) {
   const handler = new OIDCAuthenticationHandler(name, options)
   const { service, cookie: cookieScheme } = wireSignIn(handler, wire)
@@ -259,11 +255,6 @@ describe('OIDCAuthenticationHandler', () => {
       expect((cookie.mock.calls[0] as [string])[0]).toMatch(/^__oidc_state\./)
     })
 
-    /**
-     * A redirect to the provider is something only a browser navigation can follow: `fetch` follows it itself,
-     * lands cross-origin on a provider that sends no CORS headers, and the caller sees a network error rather
-     * than "you are not signed in". So the challenge picks its response from what the caller looks like.
-     */
     describe('challenge mode', () => {
       const authorizationURL = (header: ReturnType<typeof vi.fn>) =>
         (header.mock.calls.find(([name]) => name === 'location') as [string, string] | undefined)?.[1]
@@ -317,11 +308,6 @@ describe('OIDCAuthenticationHandler', () => {
         expect(fetched).not.toHaveBeenCalled()
       })
 
-      /**
-       * The hook shapes the response, and the response it shapes for a caller that cannot follow a redirect is
-       * "go to the sign-in page". A flow started for that caller is one nobody spends: the browser goes to
-       * `loginPath`, and `startSignIn` mints a fresh one there.
-       */
       describe('with an onChallenge hook', () => {
         it('starts nothing for a caller that cannot follow a redirect, and hands it the sign-in URL', async () => {
           const fetched = vi.fn()
@@ -728,7 +714,7 @@ describe('OIDCAuthenticationHandler', () => {
     describe('with no key resolver of its own', () => {
       const USER_INFO = `${ISSUER}/userinfo`
 
-      /** The provider, its key set included. `published` is what `jwks_uri` answers with. */
+      /** The provider, where `published` is the key `jwks_uri` answers with. */
       function provider(nonce: string, signingKey: CryptoKey, published: CryptoKey): { jwksFetches: () => number } {
         let jwksFetches = 0
 
@@ -938,14 +924,6 @@ describe('OIDCAuthenticationHandler', () => {
         expect(calls.discovery).toBe(1)
       })
 
-      /**
-       * The memo alone is not enough: it is only populated after the fetch resolves, so
-       * callers that arrive while one is in flight all miss it. That is the normal case, not
-       * an edge one — a single `challenge()` resolves the issuer, the authorization endpoint
-       * and the PKCE method concurrently, and every request arriving after the TTL expires
-       * enters together. Without single-flight, a busy handler stampedes the provider on
-       * every refresh.
-       */
       it('fetches discovery once when challenges overlap', async () => {
         const calls = countingFetch('n')
         const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
@@ -1097,12 +1075,6 @@ describe('OIDCAuthenticationHandler', () => {
         expect(seen).toEqual([`${ISSUER}/.well-known/jwks.json`])
       })
 
-      /**
-       * A provider that advertises no usable PKCE method makes selectPKCEMethod throw. The
-       * document must not be cached as fresh in that state: if it were, the first challenge
-       * would fail correctly and every later one would find the cache fresh, skip re-derivation,
-       * and send a PKCE-less request with code_challenge_method=undefined.
-       */
       it('does not cache a document whose PKCE derivation throws', async () => {
         vi.stubGlobal(
           'fetch',
@@ -1255,10 +1227,6 @@ describe('OIDCAuthenticationHandler', () => {
       })
     })
 
-    /**
-     * These two guards were present but undefended: removing either left the whole suite
-     * green. Both are cheap to lose in a refactor and expensive to lose in production.
-     */
     describe('id_token trust boundary', () => {
       async function callbackWithToken(
         idToken: string,
@@ -1309,11 +1277,6 @@ describe('OIDCAuthenticationHandler', () => {
         await expect(callbackWithToken(foreign, nonce)).rejects.toThrow('id_token validation failed')
       })
 
-      /**
-       * An id_token is trusted because the provider's private key signed it. A symmetric
-       * algorithm moves that trust to a shared secret — and the classic attack substitutes
-       * HS256 signed with the provider's *public* key, which is not secret at all.
-       */
       it('rejects an id_token signed with a symmetric algorithm', async () => {
         const nonce = 'hs256-test'
         const secret = new TextEncoder().encode('shared-secret-at-least-32-bytes-long!!')
@@ -1519,11 +1482,6 @@ describe('OIDCAuthenticationHandler', () => {
         expect(url.searchParams.get('ui_locales')).toBe('pt-BR')
       })
 
-      /**
-       * A hook is application code and application code makes mistakes. A stray delete while
-       * stripping something else would turn PKCE off for every sign-in, and nothing about the
-       * flow would look broken.
-       */
       it('does not let the redirect hook strip PKCE', async () => {
         const url = await challengeURL({
           onRedirectToProvider: (_ctx: unknown, u: URL) => {
@@ -1552,12 +1510,6 @@ describe('OIDCAuthenticationHandler', () => {
         expect(url.searchParams.get('nonce')).not.toBe('attacker-nonce')
       })
 
-      /**
-       * The guarded-parameter restore protected parameter *values* but not the endpoint: a hook
-       * holding the live URL could rewrite the host and the guarded params were faithfully
-       * re-applied onto it. The hook now receives a throwaway copy, so the origin it is sent to
-       * is unreachable from application code.
-       */
       it('does not let the redirect hook move the request off-origin', async () => {
         const url = await challengeURL({
           onRedirectToProvider: (_ctx: unknown, u: URL) => {
@@ -1653,7 +1605,7 @@ describe('OIDCAuthenticationHandler', () => {
         return seen
       }
 
-      /** Runs a callback, and hands back the session the Cookie scheme then holds for the browser. */
+      /** Runs a callback and returns the session the Cookie scheme then holds for the browser. */
       async function runCallback(options: Partial<OIDCAuthenticationOptions>, nonce: string) {
         const { handler, sessionOf } = wired('OIDC', makeBaseOptions({ jwksResolver, ...options }))
         const { ctx, cookie } = makeCtx({
@@ -1684,11 +1636,6 @@ describe('OIDCAuthenticationHandler', () => {
         expect(principal.findFirst('email')?.value).toBe('user@example.com')
       })
 
-      /**
-       * The id_token is signed and verified against the JWKS; the UserInfo body is ordinary
-       * JSON authenticated only by the bearer token. Letting the weaker source overwrite the
-       * stronger one is the whole reason the merge is ordered rather than a plain spread.
-       */
       it('does not let user info overwrite an id_token claim', async () => {
         mockWithUserInfo('n', { sub: 'user123', email: 'attacker@evil.example.com' })
 
@@ -2008,7 +1955,7 @@ describe('OIDCAuthenticationHandler', () => {
       const NAME = 'Google'
       const LEFT = new Error('client left')
 
-      /** Runs a callback of the strategy `NAME`. `failure` is what it rejected with, if it did. */
+      /** Runs a callback of the strategy `NAME`, where `failure` is what it rejected with, if it did. */
       async function signIn({
         options = {},
         claims = {},
@@ -2672,7 +2619,7 @@ describe('OIDCAuthenticationHandler', () => {
     })
 
     describe('showPii', () => {
-      /** Awaits a rejection and hands back the error, failing loudly if it resolves. */
+      /** Returns the error a promise rejects with, and fails when it resolves. */
       async function captureError(promise: Promise<unknown>): Promise<Error & { publicMessage: string }> {
         try {
           await promise

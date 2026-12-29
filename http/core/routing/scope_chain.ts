@@ -6,11 +6,7 @@ interface ChainNode<V> {
   value: V | undefined
 }
 
-/**
- * Values kept per mount chain: a router or a controller with every router it is nested in, outermost first, as a
- * group's `scopes` lists them. One router under two parents is two chains, even at one path; the same router mounted
- * twice under one parent is one.
- */
+/** Values kept per mount chain: a router or a controller with every router it is nested in, outermost first. */
 export class ScopeChains<V> {
   readonly #root: ChainNode<V> = { children: new Map(), set: false, value: undefined }
 

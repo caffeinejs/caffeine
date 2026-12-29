@@ -14,11 +14,7 @@ import { ErrOIDCDiscovery } from './errors.js'
 // What the framework adds to every problem it sends. The values are pinned where they are what a test is about.
 const STAMPED = { correlation_id: expect.any(String), timestamp: expect.any(String) }
 
-/**
- * What a client is told when a sign-in cannot go ahead. The errors of these strategies carry two messages: one
- * for the log, naming issuers, endpoints and what a fetch ran into, and one for the client. Routers only, no
- * controller: a controller registers into a process-global registry.
- */
+// Routers only: a controller registers into a process-global registry.
 
 const SESSION_SECRET = 'oidc-failure-responses-secret-32ch!!'
 const ISSUER = 'https://idp.internal.example.com'

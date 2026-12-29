@@ -16,7 +16,7 @@ type Posted = Exclude<Message, 'pong'>
 interface Frame {
   /** The next message the page posted, in the order they arrived; each is handed out once. */
   take(): Promise<Posted>
-  /** A round trip through the page: everything it posted before answering has arrived. `pong` is not handed out. */
+  /** A round trip through the page, after which everything it posted before answering has arrived. */
   ping(): Promise<void>
   /** How many messages arrived and were not taken. */
   readonly pending: number

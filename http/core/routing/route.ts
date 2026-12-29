@@ -16,66 +16,39 @@ import type { BodyMode, RouteAuthz, RouteInvoker, RouteValidationSchema } from '
 /** Error types mapped to the handler class that renders them, as declared by `@CatchWith`. */
 export type CatchByMap = Map<Ctor<Error>, Provider<ErrorHandler<Error>>>
 
-/**
- * A group of routes, compiled and ready to register.
- *
- * Nothing here says where the routes came from. A controller class, a programmatic registration and — later — a
- * functional route definition all produce this same shape, and the engine cannot tell them apart.
- */
+/** A group of routes, compiled and ready to register. */
 export interface IRouteGroup<R = unknown> {
   path: string
   prefix?: string
-  /** The controller's class name, or the name the group was given. Used for diagnostics and documentation. */
+  /** The controller's class name, or the name the group was given. */
   name: string
-  /**
-   * The class that declared the group, when one did. Guards read it to reach `Symbol.metadata`, and the OpenAPI
-   * generator names operations after it. A group with no class leaves it undefined.
-   */
+  /** The class that declared the group, when one did. */
   target?: Function
   routes: IRoute<R>[]
-  /**
-   * A hook covering every route of the group, registered by the engine exactly as given.
-   *
-   * Set by a source that needs per-request preparation — resolving the instance a `@Catch` method will be
-   * invoked on, for one — and left undefined by every source that does not.
-   */
+  /** A hook covering every route of the group, for a source that prepares each request. */
   onRequest?: RouteGroupHook<R, unknown>
-  /** The hooks of the group and of the groups it is nested in, outermost first: ahead of {@link methodHooks}. */
+  /** The hooks of the group and of the groups it is nested in, outermost first. */
   hooks?: AuthoredHooks
-  /**
-   * A controller's hook methods: ahead of each route's own hooks. They run on the instance {@link onRequest} resolved,
-   * so not for a request that was answered, or failed, before it.
-   */
+  /** A controller's hook methods, which run on the instance that serves the request. */
   methodHooks?: AuthoredHooks
   /**
-   * The group's own error handling, if it has any: a `@Catch` method on the controller, or whatever the
-   * equivalent is for the source that built the group. Runs after the `@CatchWith` handlers of the route and
-   * of the group, and returns {@link kErrorUnhandled} to pass the error on to the application-wide handler.
+   * The group's own error handling, such as a controller's `@Catch` methods. Returns {@link kErrorUnhandled} to pass
+   * the error on.
    */
   handleError?: RouteGroupErrorHandler<R>
   catchBy?: CatchByMap
   detail?: RouteGroupDetail
 
-  /**
-   * The listener that serves the group: the one it is mounted on, or the one its controller's `@BindTo(...)` names;
-   * `undefined` on the application's own server. Metadata: which server serves the group was decided before it
-   * compiled.
-   */
+  /** The listener that serves the group; `undefined` on the application's own server. */
   boundTo?: string
 
-  /**
-   * What registered plugins inside this group's context, each with the path it starts at, outermost first.
-   *
-   * A programmatic group lists its own router and every router it is nested under, so a plugin a parent registered
-   * with `router.use(...)` reaches the groups below it the way `router.config(...)` does. A
-   * controller group lists the class. Never empty.
-   */
+  /** The routers and the controller the group belongs to, each with its full path, outermost first. Never empty. */
   readonly scopes: readonly RouteGroupScope[]
 }
 
-/** One scope a group's routes are installed under: what registered plugins for them, and where it starts. */
+/** A router or a controller a group's routes belong to, and where it starts. */
 export interface RouteGroupScope {
-  /** The router (its state) or the controller class whose plugins install in front of the routes. */
+  /** What identifies the scope: the router's state, or the controller class. */
   readonly key: object
   /**
    * The scope's full path in this group. A router nested under two parents is one key with two paths.
@@ -83,10 +56,7 @@ export interface RouteGroupScope {
   readonly path: string
 }
 
-/**
- * A group's own error handling. Returns {@link kErrorUnhandled} — not `undefined`, which is a legitimate
- * result meaning "responded, with no body" — when it declines the error.
- */
+/** A group's own error handling. Returns {@link kErrorUnhandled}, not `undefined`, when it declines the error. */
 export type RouteGroupErrorHandler<R = unknown> = (req: R, ctx: IContext, err: Error) => unknown | Promise<unknown>
 
 /** Returned by a {@link RouteGroupErrorHandler} that does not handle the error. */
@@ -100,7 +70,7 @@ export interface IRoute<R = unknown> {
   parameters: ParameterPickOptions<R>[]
   /** Identity within the group: a controller's method key, or the name the route was given. */
   name: string | symbol
-  /** Builds the function this route dispatches to. Called once, while the route is being registered. */
+  /** Builds the function that handles the route's requests. */
   dispatch: RouteDispatch<R, unknown>
   schema?: RouteValidationSchema
   bodyLimit?: ByteSize
@@ -114,20 +84,14 @@ export interface IRoute<R = unknown> {
    * What the route and its groups set with `config(...)`, frozen shallowly: nested values are the inputs' own.
    */
   readonly options: Readonly<Partial<RouteOptions>>
-  /**
-   * What describes this route.
-   *
-   * Resolved while the route compiles onto an object of its own, so a plugin enriching it from an `onRoute` hook never
-   * writes back into what was authored. A GET route's automatic HEAD twin carries the *same* object, so an
-   * enrichment is written once and both spellings observe it.
-   */
+  /** What describes this route to a reader of the application's routes. */
   detail?: RouteDetail
   catchBy?: CatchByMap
-  /** What its routers and the route itself add to `ctx.vars`, in the order they run: ahead of its guards. */
+  /** What its routers and the route itself add to `ctx.vars`, in the order they run. */
   vars?: readonly VarsEntry[]
   guards?: readonly CompiledGuard<Guard>[]
   authorization: RouteAuthorization
-  /** The route's own hooks: after its group's. */
+  /** The route's own hooks. */
   hooks?: AuthoredHooks
 }
 
@@ -146,16 +110,9 @@ export interface RouteGroup {
   readonly boundTo?: string
 }
 
-/**
- * A route as its server registered it: what `ctx.route` gives a request, what a `RouteRegistry` entry is, and what an
- * `onRoute` hook reads. A registry entry is another object than `ctx.route`: it holds the same `group` and `options`,
- * and its `methods` differ.
- */
+/** A route as its server registered it: what `ctx.route`, a `RouteRegistry` entry and an `onRoute` hook give. */
 export interface Route<R = unknown> {
-  /**
-   * As declared, upper-case and without duplicates, unless an `onRoute` hook wrote them; a `RouteRegistry` entry also
-   * lists the HEAD the server adds for a GET, unless another route has it.
-   */
+  /** The methods the route answers. A `RouteRegistry` entry also lists the HEAD the server adds for a GET. */
   readonly methods: readonly string[]
   /** The first path the route serves: the group's prefix included, the server's base path not. */
   readonly url: string
@@ -178,7 +135,7 @@ export interface Route<R = unknown> {
   readonly authorization: Readonly<RouteAuthorization>
   /**
    * What the route and its groups declared with `config(...)` or `@RouteOptions(...)`, and what `onRoute` hooks wrote
-   * for it on this server. The same object on `ctx.route` and on the route's registry entry.
+   * for it on this server.
    */
   readonly options: Readonly<Partial<RouteOptions>>
 }
@@ -189,44 +146,25 @@ export interface RouteAuthorization {
   options?: RouteAuthz
   authorizer?: AuthzRouteService
 
-  /**
-   * The scheme names that actually authenticate this route: the ones it named, or the application's default
-   * authenticate scheme when it named none. Empty when no scheme is registered.
-   *
-   * Resolved while the route is compiled, so a reader — the OpenAPI generator, most of all — describes what
-   * the route really requires without having to find the authentication feature and ask it what the default
-   * is. It says nothing about whether the route is gated: {@link hasProtection} and
-   * {@link RouteAuthz.allowAnonymous} answer that, and a route may name schemes without being gated.
-   */
+  /** The scheme names the route and its groups declared, or the application's default when they declared none. */
   schemes: readonly string[]
 }
 
-/**
- * The parameter compilers the engine owns, handed to a route source so it can build its own dispatch without
- * knowing how arguments are picked out of a request.
- */
+/** The parameter compilers handed to a route source, to build its dispatch with. */
 export interface IRouteCompilers<REQ = unknown, RES = unknown> {
-  /** Compiles the pickers around `fn`, returning the function the engine installs as the route handler. */
+  /** Returns a route handler that calls `fn` with the picked arguments. */
   handler(parameters: ParameterPickOptions<REQ>[], fn: RouteInvoker): (req: REQ, res: RES) => unknown
 
-  /** Compiles the pickers alone, for a source that resolves its target per request and invokes it itself. */
+  /** Returns a function that picks the arguments alone, for a source that calls its target itself. */
   args(parameters: ParameterPickOptions<REQ>[]): (req: REQ, res: RES) => unknown[] | Promise<unknown[]>
 }
 
 /**
- * Builds a route's dispatch function.
- *
- * Called once, while routes are being registered, and never again. A source with several invocation shapes —
- * a singleton instance, one resolved per request, a plain function — chooses between them here, so the request
- * path never branches on which source declared the route.
+ * Builds the function that handles a route's requests. Called once for each route, while routes are being registered.
  */
 export type RouteDispatch<REQ = unknown, RES = unknown> = (
   compilers: IRouteCompilers<REQ, RES>,
 ) => (req: REQ, res: RES) => unknown
 
-/**
- * A request hook covering every route of one group, supplied by the source that built it.
- *
- * Registered by the engine exactly as given, so it costs what the equivalent hand-written hook costs.
- */
+/** A request hook covering every route of one group, supplied by the source that built it. */
 export type RouteGroupHook<REQ = unknown, RES = unknown> = (req: REQ, res: RES, done: (err?: Error) => void) => void

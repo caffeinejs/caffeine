@@ -47,9 +47,13 @@ function hookDecorator<K extends RequestHookName>(point: K, fns: readonly Reques
 }
 
 /**
- * Runs once the route is matched, before the handler: `@OnRequest()` on a controller method makes the method the
- * hook for every route of the controller; `@OnRequest(fn)` on the controller or a route installs `fn` there.
+ * Runs once the route is matched: `@OnRequest()` makes a method the hook for its controller's routes, and
+ * `@OnRequest(fn)` adds `fn` to a controller or a route. It may return what the rest of the request runs in: see
+ * {@link OnRequestHook}.
  *
+ * @throws ErrInvalidDecorator for `@OnRequest()` on a class, which names no hook.
+ *
+ * @example
  * ```ts
  * // With `started: number` declared on ContextVariableMap.
  * @Controller('/pets')
@@ -59,11 +63,6 @@ function hookDecorator<K extends RequestHookName>(point: K, fns: readonly Reques
  *   tenant(ctx: IContext) { ... }
  * }
  * ```
- *
- * It may return a function the rest of the request runs in: see {@link OnRequestHook}. A method that does declares
- * `RequestWrapper` as its return type, which checks that function: the decorator does not.
- *
- * @throws ErrInvalidDecorator for `@OnRequest()` on a class, which names no hook.
  */
 export function OnRequest(): MethodDecorator
 export function OnRequest(fn: OnRequestHook, ...fns: OnRequestHook[]): ClassOrMethodDecorator
@@ -126,9 +125,8 @@ export function OnError(...fns: OnErrorHook[]): ClassOrMethodDecorator {
 }
 
 /**
- * Runs when a request ends before its answer has left whole, in place of {@link OnResponse}. It runs at once, while the
- * handler or an `onRequest` hook may still run: release what a request holds in {@link OnRequestEnd}. Forms as
- * {@link OnRequest}.
+ * Runs when a request ends before its answer has left whole, in place of {@link OnResponse}: the handler may still be
+ * running. Forms as {@link OnRequest}.
  */
 export function OnRequestAborted(): MethodDecorator
 export function OnRequestAborted(fn: RequestHook, ...fns: RequestHook[]): ClassOrMethodDecorator
@@ -137,8 +135,8 @@ export function OnRequestAborted(...fns: RequestHook[]): ClassOrMethodDecorator 
 }
 
 /**
- * Runs last for every request, after {@link OnResponse} or {@link OnRequestAborted}. A handler that timed out, answered
- * early or was cut may still be running. Forms as {@link OnRequest}.
+ * Runs last for every request, after {@link OnResponse} or {@link OnRequestAborted}: a handler that timed out may still
+ * be running. Forms as {@link OnRequest}.
  */
 export function OnRequestEnd(): MethodDecorator
 export function OnRequestEnd(fn: RequestHook, ...fns: RequestHook[]): ClassOrMethodDecorator

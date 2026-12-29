@@ -12,27 +12,27 @@ function hostEnv(): EnvLike {
   return (globalThis as { process?: { env?: EnvLike } }).process?.env ?? {}
 }
 
-/** The three probe paths. Kubernetes taxonomy, not Actuator's. */
+/** The paths of the liveness, readiness and startup probes. */
 export interface HealthPaths {
   live: string
   ready: string
   startup: string
 }
 
-/** The resolved health configuration. Resolved once, when `health()` configures. */
+/** The resolved health configuration. */
 export interface HealthOptions {
   /** Whether the probe routes are mounted at all. */
   enabled: boolean
   paths: HealthPaths
-  /** Per-indicator budget. An indicator exceeding it is aborted and reported `down`. */
+  /** How long one indicator may take before it is aborted and reported `down`. */
   indicatorTimeout: Duration
-  /** Whole-probe budget. Bounds the response time regardless of how many indicators are registered. */
+  /** How long a whole probe may take, however many indicators there are. */
   probeDeadline: Duration
-  /** How long an evaluation is reused. Bounds the load probes place on the dependencies they check. */
+  /** How long an evaluation is reused. */
   cacheTTL: Duration
-  /** Whether `?verbose` may expand the response body. Off by default — the body names your dependencies. */
+  /** Whether `?verbose` may expand the response body, which then names your dependencies. */
   verbose: boolean
-  /** Whether `?exclude=<name>` may skip an indicator. Off by default — it lets a caller make readiness lie. */
+  /** Whether `?exclude=<name>` may skip an indicator, which lets a caller make readiness lie. */
   exclude: boolean
   /** Route options of every probe, merged in order. */
   routeOptions: ReadonlyArray<Partial<RouteOptions>>
@@ -45,12 +45,8 @@ export const DEFAULT_HEALTH_PATHS: HealthPaths = {
 }
 
 /**
- * What every setting falls back to. The budgets are the ones `ApplicationHealth` runs on when `health()` is not
- * installed at all.
- *
- * `enabled` is the only environment-dependent default: outside an orchestrator there is nothing polling the
- * probes, so mounting them by default would only widen the surface for nothing. `health()` passes a default of its
- * own, so this one only reaches a caller of {@link mergeHealthConfig} that names none.
+ * What {@link mergeHealthConfig} gives a setting left out. Without an `enabledDefault`, `enabled` is on only inside a
+ * Kubernetes pod.
  */
 export function defaultHealthOptions(env: EnvLike = hostEnv()): HealthOptions {
   return {
@@ -64,12 +60,7 @@ export function defaultHealthOptions(env: EnvLike = hostEnv()): HealthOptions {
 }
 
 /**
- * The health slice of the configuration tree. There, a duration is written as text — `'5s'`, `'1h30m'` — and a
- * bare number such as `'5000'` is refused; an object handed to `config(...)` from code gives a
- * `Duration`, `5 * Second`.
- *
- * Every key is spelled the way its environment variable folds, so `HEALTH__CACHE_TTL` sets `cacheTtl`: that is
- * the key the builder's `cacheTTL(...)` stands for.
+ * The health settings a configuration node holds: `Health(...)` reads the budgets, and `healthProbes(...)` the rest.
  */
 export interface HealthConfig {
   enabled?: boolean
@@ -81,13 +72,7 @@ export interface HealthConfig {
   exclude?: boolean
 }
 
-/**
- * Folds a resolved health slice onto the defaults.
- *
- * `enabledDefault` is what the builder decides `enabled` falls back to: on once `health()` is installed, or the
- * Kubernetes auto-detection after `.k8s()`. An explicit `enabled` wins over both, so with the block wired through
- * `h.config(...)`, `HEALTH__ENABLED=false` switches the probes off without touching code.
- */
+/** Fills in the defaults of the settings `config` leaves out; `enabledDefault` is the default of `enabled`. */
 export function mergeHealthConfig(config: HealthConfig, options: { enabledDefault?: boolean } = {}): HealthOptions {
   const defaults = defaultHealthOptions()
 

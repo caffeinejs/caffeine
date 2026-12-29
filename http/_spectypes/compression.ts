@@ -6,7 +6,7 @@ import type { CompressionConfig } from '../core/compress/compress.js'
 const Level = (minimum: number, maximum: number) => $t.Optional($t.Integer({ minimum, maximum }))
 const Coding = $t.UnionEnum(['zstd', 'br', 'gzip', 'deflate'])
 
-/** The `compression()` plugin's block. `compressible` is a function, so it stays in code. */
+/** The `compression()` plugin's block, less `compressible`, which is a function. */
 export const CompressionConfigSchema = $t.Object({
   encodings: $t.Optional($t.List(Coding)),
   threshold: $t.Optional($t.Bytes()),

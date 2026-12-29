@@ -4,24 +4,8 @@ import type { IContext } from '../../../../context.js'
 import type { Principal } from '../../identity.js'
 
 /**
- * Server-side lookup for opaque (non-JWT) bearer tokens.
- *
- * Register an implementation under the token of the same name, and the opaque scheme resolves it from the container:
- *
- * ```ts
- * @Injectable(OpaqueTokenStore, [Database])
- * class DbOpaqueTokenStore implements OpaqueTokenStore {
- *   constructor(private readonly db: Database) {}
- *
- *   async validate(token: string) { ... }
- * }
- *
- * app.install(Authentication(auth => auth.addOpaqueToken()))
- * ```
- *
- * The store owns hashing, lookup, revocation and expiry: return `null` for any token that is unknown,
- * revoked, or expired. It builds the `Principal` itself (roles, `scope` claims, etc.) via the
- * `Identity`/`Claim`/`Principal` API.
+ * Looks up opaque bearer tokens, under the key of the same name. Return `null` for a token that is unknown, revoked or
+ * expired: nothing else checks it.
  */
 export interface OpaqueTokenStore {
   validate(token: string, ctx: IContext): Promise<Principal | null> | Principal | null

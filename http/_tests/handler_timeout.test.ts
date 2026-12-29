@@ -7,22 +7,15 @@ import { createWebApplication } from '../application.js'
 import { Controller, Get, type HTTPPlugin, Responder, Router } from '../index.js'
 import { adapter } from '../platform/adapter.testkit.js'
 
-/**
- * A handler that outlives its timeout is answered with a 503. An `onSend` hook that is asynchronous — a
- * compressor — holds that send open a while, and the handler resolving meanwhile must not be taken as a request
- * to send again: the second send wrote headers over headers already out, an unhandled rejection that ends the
- * process.
- */
+/** A handler that settles while an asynchronous `onSend` hook holds its timeout's 503 open does not send again. */
 describe('a handler that outlives its timeout', () => {
-  /**
-   * Long enough that the slow handler, at 50ms, resolves while the 503 sent at 30ms is still held open here. Only
-   * there: held open past the timeout, a fast route's own response would be answered 503 over by the timer.
-   */
+  /** An `onSend` hook that counts its runs and holds the answers of `/slow` open. */
   function slowSend(runs: { n: number }): HTTPPlugin {
     return ({ server }) => {
       server.onSend(async (ctx, payload) => {
         runs.n++
         if (ctx.req.url.endsWith('/slow')) {
+          // Long enough that the slow handler, at 50ms, resolves while the 503 sent at 30ms is still held open.
           await sleep(60)
         }
         return payload

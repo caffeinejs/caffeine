@@ -17,10 +17,7 @@ type Operation = 'mount' | 'use' | keyof BodyParserMethods | HookName
 /** How many `context.server.use(...)` calls one entry may be nested in. */
 const MAX_NESTING = 16
 
-/**
- * What `use(...)` takes, as the engine stores it: a plugin, or a container key bound to one. Each `use` takes
- * `HTTPPlugin<C>` for its own configuration `C`, which one stored type holds only as `any`.
- */
+/** What `use(...)` takes, as the engine stores it: a plugin, or a container key bound to one. */
 export type PluginTarget = HTTPPlugin<any> | NamedToken<HTTPPlugin<any>>
 
 /** The server a slot belongs to, as its owner knows it once the server's settings have resolved. */
@@ -31,19 +28,11 @@ export interface SlotIdentity {
   /** Reads where the server listens, each time it is asked. */
   readonly address: () => ServerAddress | undefined
   readonly contextKey: ContextKey<IContext>
-  /**
-   * Set while the server registers its routes, by the server that does: what a `mount` is handed over to, which
-   * registers the routers at once. Unset otherwise.
-   */
+  /** What a `mount` is handed to while the server registers its routes, unset otherwise. */
   late?: (slot: PluginSlot, routers: readonly AnyRouter[]) => void
 }
 
-/**
- * `context.server` for one place: a server, one place a router is mounted at, or one controller. What is mounted is
- * recorded in {@link mounted} for whoever owns the slot to serve; what is used is resolved by {@link resolve} in the
- * order written. Every operation is refused unless {@link resolve} is running, so a context kept past its slot is
- * refused whether the slot finished or failed; the identity stays readable.
- */
+/** `context.server` for one place: a server, one place a router is mounted at, or one controller. */
 export class PluginSlot extends HookAdder<any> implements ScopedServer<any> {
   /** What was mounted while the slot was open, in call order. */
   readonly mounted: AnyRouter[] = []
@@ -99,7 +88,7 @@ export class PluginSlot extends HookAdder<any> implements ScopedServer<any> {
     return this.#identity?.late !== undefined
   }
 
-  /** The server this slot belongs to. Called once, before the slot opens. */
+  /** Sets the server this slot belongs to, once, before the slot opens. */
   forServer(identity: SlotIdentity): void {
     this.#identity = identity
   }
@@ -129,9 +118,8 @@ export class PluginSlot extends HookAdder<any> implements ScopedServer<any> {
   }
 
   /**
-   * Runs a place's entries in the order written with the slot open, each with its own `context.server`. `keep` gets
-   * each batch in the order the place runs it, the batches of an entry that fails partway included, so their `onClose`
-   * runs in that order.
+   * Runs a place's entries in the order written, each with its own `context.server`, and gives `keep` the batches in
+   * the order the place runs them.
    *
    * @throws ErrConfiguration for plugins nested too deep, naming `where`.
    */

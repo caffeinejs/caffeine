@@ -8,14 +8,7 @@ import { flattenRouter, type ChildrenOf, type FlatParent } from './flatten.js'
 import type { Router } from './programmatic.js'
 import { stateOf, type RouterState } from './state.js'
 
-/**
- * The routes declared with {@link Router} and mounted on one server.
- *
- * Nothing here knows how a route is invoked beyond "call this function": the handler *is* the target, and the
- * arguments it takes are pickers, so the compiler's default dispatch covers it. What the source does is flatten
- * the routers it was given and hand the specs over — from there a programmatic route and a decorated one are the
- * same thing.
- */
+/** The routes declared with {@link Router} and mounted on one server. */
 export class FluentRouteSource<R = unknown> implements RouteSource<R> {
   readonly name = 'programmatic'
 

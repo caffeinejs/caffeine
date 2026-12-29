@@ -5,9 +5,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 // and only its hash is ever stored.
 
 /**
- * A rotating credential held server-side, addressed by its `series`.
- *
- * The token is never stored — only its hash — so a leaked store hands out nothing that still works.
+ * A rotating credential held server-side, addressed by its `series`. It holds the hash of the token, never the token.
  */
 export interface SeriesTokenRecord {
   /** Opaque lookup key of this credential. */
@@ -18,20 +16,10 @@ export interface SeriesTokenRecord {
   tokenHash: string
   /** When the credential stops being accepted if it is not used again, epoch seconds. Pushed back by every use. */
   expiresAt: number
-  /**
-   * When the series was first issued, epoch seconds.
-   *
-   * What an absolute lifetime is measured from. {@link expiresAt} moves every time the credential is used, so by
-   * itself it lets a series that stays in use live forever.
-   */
+  /** When the series was first issued, epoch seconds. An absolute lifetime is measured from it. */
   createdAt: number
   /**
-   * `sha256` of the token this series held before the most recent rotation.
-   *
-   * A superseded token normally means the token was stolen. But a browser sends requests in parallel, each one
-   * carrying the cookie as it stood when the batch began, so the first response to rotate would turn its own
-   * siblings into apparent thefts. A superseded token is therefore accepted, without rotating again, while
-   * {@link rotatedAt} is within the grace window. Absent on a series that has never rotated.
+   * `sha256` of the token this series held before the most recent rotation. Absent on a series that has never rotated.
    */
   previousTokenHash?: string
   /** When {@link previousTokenHash} was superseded, epoch seconds. */
@@ -40,7 +28,7 @@ export interface SeriesTokenRecord {
   securityStamp?: string
 }
 
-/** What one rotation writes. Grouped, not positional: four bare arguments invite transposition. */
+/** What one rotation writes. */
 export interface SeriesTokenRotation {
   tokenHash: string
   previousTokenHash: string
@@ -49,14 +37,8 @@ export interface SeriesTokenRotation {
 }
 
 /**
- * Persists rotating credentials so they outlive what they renew and can be revoked server-side.
- *
- * No production implementation ships with this package, deliberately: an in-process store is a footgun once there
- * is more than one instance. Supply one backed by whatever the deployment already shares — Redis, a database.
- *
- * Implementations must keep every field of a record: `create` and `findBySeries` round-trip it, `securityStamp`
- * included, and `rotate` leaves the fields it is not given as they were. The stored stamp is what a restore or a
- * refresh compares with the user's current one.
+ * Keeps rotating credentials server-side, in storage every instance of the application shares. Return every field of a
+ * record as it was stored, `securityStamp` included: a restore or a refresh relies on it.
  */
 export interface SeriesTokenStore {
   /** Persists a freshly minted series. */
@@ -66,15 +48,9 @@ export interface SeriesTokenStore {
   findBySeries(series: string): Promise<SeriesTokenRecord | null> | SeriesTokenRecord | null
 
   /**
-   * Replaces the token of a series **only if its current hash is still `expectedTokenHash`**, and says whether it did.
-   *
-   * The comparison and the write have to be one atomic step — a conditional `UPDATE ... WHERE token_hash = ?`, a
-   * Lua script, a transaction. Read-then-write is not enough: two requests presenting the same token would both
-   * read it as current and both rotate, which spends one token twice. With the swap, exactly one of them wins, and
-   * the other is told so.
-   *
-   * Every field of the rotation has to be persisted. `previousTokenHash` and `rotatedAt` are what tell a request
-   * that lost the race apart from a replayed stolen token.
+   * Replaces the token of a series if its hash is still `expectedTokenHash`. Compare and write every field of
+   * `rotation` in one atomic step, such as a conditional `UPDATE`: a read and then a write let one token be spent
+   * twice.
    *
    * @returns `false` when the series is gone or its token is no longer `expectedTokenHash`.
    */
@@ -90,34 +66,23 @@ export interface SeriesTokenStore {
 export interface SeriesTokenPolicy {
   /** How long the credential stays acceptable after its last use, in seconds. */
   idleSeconds: number
-  /** How long a series may live from the moment it was issued, however often it is used. Unset: no limit. */
+  /** How long a series may live from the moment it was issued, however often it is used, with no limit when unset. */
   absoluteSeconds?: number
-  /**
-   * How long a just-superseded token stays acceptable, in seconds. `0` is strict single use: any superseded token
-   * is a replay.
-   */
+  /** How long a just-superseded token stays acceptable, in seconds, `0` being strict single use. */
   graceSeconds: number
 }
 
-/** Why a presented credential was refused. `replayed` is the one that means a copy of it is in someone else's hands. */
+/** Why a presented credential was refused, `replayed` meaning that someone else may hold a copy of it. */
 export type SeriesTokenRejection = 'malformed' | 'unknown' | 'expired' | 'replayed'
 
 /** What {@link readSeriesToken} made of a presented credential. */
 export type SeriesTokenReading =
   | { status: 'current'; record: SeriesTokenRecord }
-  /** A token superseded moments ago by a request that raced this one. Good for this request; not to be rotated. */
+  /** A token superseded moments ago by a request that raced this one, good for this request and not to be rotated. */
   | { status: 'superseded'; record: SeriesTokenRecord }
   | { status: 'rejected'; reason: SeriesTokenRejection }
 
-/**
- * Looks a presented `series:token` up and decides what it is, without changing it.
- *
- * An expired series and a replayed one are removed on the way: a replay means someone holds a copy of a credential
- * that was already spent, so the legitimate holder is made to sign in again too — that is the point of detecting it.
- *
- * Separate from {@link rotateSeriesToken} so the caller can do what may fail — reload the user, sign the new access
- * token — before the credential is spent.
- */
+/** Looks a presented `series:token` up and decides what it is, removing a series that is expired or was replayed. */
 export async function readSeriesToken(
   store: SeriesTokenStore,
   presented: string,
@@ -154,16 +119,12 @@ export async function readSeriesToken(
 /** What {@link rotateSeriesToken} did with a current credential. */
 export type SeriesTokenRotated =
   | { status: 'rotated'; token: string; record: SeriesTokenRecord }
-  /** Another request rotated first, within the grace window. Good for this request; it has no new token to hand out. */
+  /** Another request rotated first, within the grace window, so this one is good but has no new token to hand out. */
   | { status: 'superseded'; record: SeriesTokenRecord }
   | { status: 'rejected'; reason: 'replayed' }
 
 /**
- * Spends a credential {@link readSeriesToken} found current: mints the next token and swaps it in.
- *
- * The swap is conditional on the token still being the one that was read. A request that loses it was raced by
- * another one presenting the same token: inside the grace window that is a sibling and it is let through without
- * a new token; outside it, the same token was spent twice, which is a replay.
+ * Spends a credential {@link readSeriesToken} found current, unless another request spent it first.
  *
  * @param presented - The same `series:token` that was read.
  */
@@ -230,13 +191,7 @@ function isExpired(record: SeriesTokenRecord, policy: SeriesTokenPolicy, now: nu
   return policy.absoluteSeconds !== undefined && createdAt !== undefined && createdAt + policy.absoluteSeconds <= now
 }
 
-/**
- * Whether a superseded token is recent enough to be a raced request rather than a replay.
- *
- * Both halves must hold: the token has to match the hash this series most recently rotated away from, and that
- * rotation has to be inside the window. A store that does not persist the rotation fields fails this and falls
- * through to replay detection — the conservative direction.
- */
+/** Whether a superseded token is recent enough to be a raced request rather than a replay. */
 function withinGrace(token: string, record: SeriesTokenRecord, policy: SeriesTokenPolicy, now: number): boolean {
   // `0` is an off switch, not a zero-width window: time has second granularity, so `elapsed > 0` would still admit
   // a replay landing in the same second as the rotation it follows.
@@ -269,7 +224,7 @@ export function newToken(): string {
   return randomBytes(32).toString('base64url')
 }
 
-/** Hash a token for at-rest storage. A fast hash suffices — the token is high-entropy random. */
+/** Hashes a token for storage, for which a fast hash is enough because the token is random. */
 export function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('base64url')
 }
@@ -286,7 +241,7 @@ export function formatToken(series: string, token: string): string {
   return `${series}:${token}`
 }
 
-/** Split a `series:token` string on the first colon. Returns null for malformed input. */
+/** Splits a `series:token` string on the first colon, or returns `null` for malformed input. */
 export function parseToken(value: string): { series: string; token: string } | null {
   const sep = value.indexOf(':')
   if (sep <= 0 || sep === value.length - 1) {

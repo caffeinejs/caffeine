@@ -15,12 +15,8 @@ import type { OAuth2AuthenticationOptions, ResolvedOAuth2AuthenticationOptions }
 import { resolveOAuth2Options } from './options.js'
 
 /**
- * A plain OAuth 2.0 strategy for providers that do not implement OpenID Connect.
- *
- * Identity comes from an authenticated call to the provider's user information endpoint rather
- * than a signed id_token, so there is nothing to verify cryptographically: trust rests on TLS,
- * the client secret, PKCE and the state binding. Use the OIDC strategy wherever a provider
- * offers it.
+ * Signs users in with a provider that speaks plain OAuth 2.0. Prefer OpenID Connect where the provider offers it: here
+ * nothing the provider says about the user is signed.
  */
 export class OAuth2AuthenticationHandler extends RemoteAuthenticationHandler<ResolvedOAuth2AuthenticationOptions> {
   constructor(name: string, options: OAuth2AuthenticationOptions) {
@@ -33,12 +29,7 @@ export class OAuth2AuthenticationHandler extends RemoteAuthenticationHandler<Res
     return new ErrOAuthCallback(errMessage(message).reference('@caffeinejs/http', ErrOAuthCallback).build())
   }
 
-  /**
-   * There is no issuer in plain OAuth 2.0, so the authorization endpoint's origin stands in.
-   *
-   * It serves the same purpose the OIDC issuer does here: binding the state cookie to the
-   * provider it was minted against, so a callback cannot be replayed after reconfiguration.
-   */
+  /** The origin of the authorization endpoint, since plain OAuth 2.0 names no issuer. */
   protected override resolveIssuer(): Promise<string> {
     return Promise.resolve(new URL(this.options.authorizationEndpoint).origin)
   }
@@ -212,23 +203,7 @@ export class OAuth2AuthenticationHandler extends RemoteAuthenticationHandler<Res
   }
 }
 
-/**
- * Maps a user info body to claims — and *only* the fields `claimActions.map` names.
- *
- * An allowlist, deliberately, because in plain OAuth 2.0 the user info body is an unsigned JSON document
- * whose field names the provider chooses and whose field *values* are frequently whatever the user typed
- * into their provider profile. Copying it wholesale hands both to the authorization layer: a body
- * carrying `roles` lands under the default `roleClaimType` and `Principal.isInRole` reads it, so the
- * account being authenticated gets to name its own roles. Nothing about the transport prevents that —
- * unlike OIDC, there is no signature over these fields to appeal to.
- *
- * It is also what keeps the sealed session cookie under the ~4 KB a browser accepts: past that the cookie is
- * dropped silently, and some providers answer with bodies that large.
- *
- * Nested objects and arrays are skipped even when mapped: a claim value has to survive the JSON
- * round-trip through the session cookie and be comparable by an authorization policy, and neither holds
- * for an arbitrary object graph.
- */
+/** Maps the user info fields `map` names to claims, and no other field. */
 function defaultMapClaims(
   userInfo: Record<string, unknown>,
   issuer: string,
@@ -237,8 +212,11 @@ function defaultMapClaims(
 ): Claim[] {
   const claims: Claim[] = []
 
+  // An allowlist: the provider, and often the user, chooses the fields and values of the body. A `roles` field copied
+  // from it would let users name their own roles.
   for (const [claimType, field] of Object.entries(map)) {
     const value = userInfo[field]
+    // A nested value is left out too: an authorization policy could not compare it.
     // `undefined` reaches here from an enrichment that found nothing; a claim whose value is undefined is
     // worse than an absent one, because `findFirst` then returns a hit.
     if (value === undefined || value === null || typeof value === 'object') {

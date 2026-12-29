@@ -1,22 +1,11 @@
 /**
- * A vendor-neutral description of how a registered authentication scheme expects to be presented with
- * credentials — the transport, not the verification.
- *
- * It exists so a package outside http (documentation generators, client scaffolders) can describe the schemes an
- * application registered without importing the handlers or knowing what a `JWTAuthenticationHandler` is. The
- * vocabulary deliberately matches what every such consumer already needs; it is not an OpenAPI type, and http does
- * not depend on OpenAPI to produce it.
- *
- * Recorded at builder time, while the handler is constructed, so nothing has to resolve a `Provider` to read one.
+ * How a registered authentication scheme expects its credential, for packages that document an application or generate
+ * its clients.
  */
 export interface AuthSchemeDescriptor {
   /**
-   * How the credential **travels** on a request the handler will accept.
-   *
-   * Transport only, and independent of how the credential was obtained. An OAuth 2.0 or OpenID Connect
-   * sign-in that ends in a session cookie is `apiKey` here, not `oauth2`: the handler reads a cookie and
-   * would reject the bearer token an `oauth2` scheme promises. `flows` and `openIdConnectURL` are what
-   * record the sign-in, and they are set alongside whichever `kind` the transport really is.
+   * How the credential travels on a request, however it was obtained. A provider sign-in that ends in a session cookie
+   * is `apiKey`, with {@link flows} or {@link openIdConnectURL} set beside it.
    */
   kind: 'http' | 'apiKey' | 'openIdConnect' | 'oauth2'
   /** For `http`: the `Authorization` scheme keyword, lowercased — `bearer`, `basic`. */
@@ -35,7 +24,7 @@ export interface AuthSchemeDescriptor {
   description?: string
 }
 
-/** The OAuth 2.0 flows a scheme supports. Only the authorization-code flow is derivable today. */
+/** The OAuth 2.0 flows a scheme supports. */
 export interface AuthSchemeFlows {
   authorizationCode?: {
     authorizationURL: string

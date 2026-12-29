@@ -22,25 +22,15 @@ import {
 import { adapter } from '../../../platform/adapter.testkit.js'
 
 /**
- * Per-route authentication scheme selection.
- *
- * Every application here registers two schemes: a `Default` one that is the application default, and a
- * `Basic` one that only a route naming it may use. The pairing is the point — it is what makes "the caller
- * authenticated, but not the way this route demands" an expressible state.
+ * Scheme selection for each route, in applications with a `Default` scheme and a `Basic` one that only a route naming
+ * it may use.
  */
 
 function basicHeader(user: string, pass: string): string {
   return `Basic ${Buffer.from(`${user}:${pass}`).toString('base64')}`
 }
 
-/**
- * The application default scheme: any request carrying `x-default-user` is authenticated.
- *
- * A handler of its own rather than a Basic scheme with a custom `validate`, because Basic returns `none()`
- * before `validate` ever runs unless an `Authorization: Basic` header is present — so a header-driven
- * credential could never satisfy it. Reading a different header is what makes "authenticated, but not the way
- * this route demands" reachable.
- */
+/** The application default scheme: any request carrying `x-default-user` is authenticated. */
 class DefaultSchemeHandler extends BaseAuthenticationHandler<object> {
   constructor() {
     super({})

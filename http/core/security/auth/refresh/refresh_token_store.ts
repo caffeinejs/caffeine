@@ -3,18 +3,8 @@ import { token } from '@caffeinejs/di'
 import type { SeriesTokenStore } from '../internal/series_token.js'
 
 /**
- * Persists durable refresh tokens for the bearer refresh-token grant so they survive access-token expiry and can be
- * revoked server-side.
- *
- * The contract is {@link SeriesTokenStore}'s. Register an implementation under the token of the same name:
- *
- * ```ts
- * @Injectable(RefreshTokenStore, [Database])
- * class DbRefreshTokenStore implements RefreshTokenStore {
- *   constructor(private readonly db: Database) {}
- *   // create, findBySeries, rotate, remove and removeBySubject
- * }
- * ```
+ * Keeps refresh tokens server-side, so that they can be revoked. Implement {@link SeriesTokenStore} and bind it under
+ * the token of the same name.
  */
 export interface RefreshTokenStore extends SeriesTokenStore {}
 

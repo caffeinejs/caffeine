@@ -12,10 +12,8 @@ import { isTimeout, MAX_TIMEOUT } from '../server/settings.js'
 /** One server-sent event. A member left out is not written. */
 export interface SSEEvent {
   /**
-   * A string goes out as it is, one `data` line per line of it; any other value as its JSON.
-   *
-   * It is not written through the route's response schema, which leaves out what a JSON answer would not show: give it
-   * only the fields its client may see.
+   * Text, or a value to send as JSON; not bytes. The route's response schema does not filter it: give it only the
+   * fields its client may see.
    */
   readonly data?: unknown
   /** The event's type: what a client listens for. Without one, a client dispatches `message`. */
@@ -30,9 +28,8 @@ export interface SSEEvent {
 
 export interface SSEOptions {
   /**
-   * How long the stream may stay silent before a comment line is sent, so no proxy cuts it as idle. While the client
-   * reads, the comment leaves once the stream was silent this long, and no later than twice that. 15 seconds by
-   * default.
+   * How often a silent stream sends a comment, so no proxy cuts it as idle: keep it under half the proxy's idle
+   * timeout. Defaults to 15 seconds.
    */
   readonly keepAlive?: Duration
 }
@@ -45,20 +42,10 @@ const PREAMBLE = ':\n\n'
 const DONE: IteratorReturnResult<undefined> = { done: true, value: undefined }
 
 /**
- * Sends the events `events` yields as server-sent events under `text/event-stream`, one event per chunk the connection
- * can take.
+ * Sends what `events` yields as server-sent events, a string as an event's data. Throw an HTTP error before returning
+ * it, and pass `signal` to what the source waits on: it aborts when the stream should end.
  *
- * The stream opens when the handler returns, before the first event: a failure that must answer as an HTTP error
- * belongs in the handler before `return SSE(...)`, and a failure in the source cuts the stream. A string is an event's
- * data. `events` is called when the first event is read, never when the client left before it, with a signal that
- * aborts when the stream should end: the client left, the source ended, or the server began closing. Pass it to what
- * the source waits on. While the server closes, what the source still yields is sent, and a source that never ends
- * holds the close until its budget.
- *
- * The type stands over the route's, and a `Content-Length` is dropped. `Cache-Control` and `X-Accel-Buffering` are set
- * unless the handler set them.
- *
- * @throws ErrConfiguration for a `keepAlive` that is not a duration above 0 and at most 2,147,483,647 milliseconds.
+ * @throws ErrConfiguration for a `keepAlive` that is not above 0, or is longer than a timer can wait.
  *
  * @example
  * ```ts

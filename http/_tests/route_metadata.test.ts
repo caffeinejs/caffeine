@@ -4,11 +4,7 @@ import { createWebApplication } from '../application.js'
 import { Controller, Get, type HTTPPlugin, Router, type RouteGroup, type WebApplication } from '../index.js'
 import { adapter } from '../platform/adapter.testkit.js'
 
-/**
- * A plugin learns the application's routes from `onRoute`, and finds what Caffeine compiled on the route and its
- * group. There is no route table decorated on the server, so if the metadata stops being handed over, nothing else
- * can supply it and these fail.
- */
+/** A plugin learns the application's routes from `onRoute`, with what Caffeine compiled on each route and its group. */
 
 @Controller('/meta-controller')
 class MetaController {

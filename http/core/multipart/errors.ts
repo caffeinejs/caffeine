@@ -14,10 +14,7 @@ export class ErrMultipartMalformed extends ErrHTTPBadRequest {
   }
 }
 
-/**
- * A multipart body over one of its limits: a 413 with the code `ERR_MULTIPART_LIMIT`. `limit` says which, so an error
- * handler can tell a file that is too large from too many files. The message never carries a name from the body.
- */
+/** A multipart body over one of its limits, which `limit` names: a 413 with the code `ERR_MULTIPART_LIMIT`. */
 export class ErrMultipartLimit extends ErrHTTPContentTooLarge {
   readonly limit: MultipartLimit
 
@@ -67,8 +64,7 @@ export class ErrMultipartPartSkipped extends ErrCaffeineWebApplication {
 }
 
 /**
- * `stream()` or `streams()` on a multipart body `formData()` was called on, which reads it whole: its files can no
- * longer be streamed. Answers 500.
+ * `stream()` or `streams()` on a multipart body that was buffered, so its files can no longer be streamed. Answers 500.
  */
 export class ErrMultipartBodyBuffered extends ErrCaffeineWebApplication {
   constructor() {

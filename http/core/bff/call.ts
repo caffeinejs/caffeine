@@ -1,2 +1,2 @@
-/** One downstream call. `join` and every combinator pass the signal the call must honour. */
+/** One downstream call, which must stop when `signal` aborts. */
 export type Call<T> = (signal: AbortSignal) => Promise<T>

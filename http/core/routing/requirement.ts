@@ -5,11 +5,10 @@ import { ErrCaffeineWebApplication } from '../error/common.js'
 import type { RouteDefinition } from '../lifecycle/route_definition.js'
 
 /**
- * A check every route must pass once every `onRoute` hook has run. A feature that serves what a route declares only
- * through a plugin binds one, so a route the plugin does not cover fails start-up instead of being served without it.
+ * A check every route must pass at start-up. A feature that serves what a route declares only through a plugin binds
+ * one, so that a route the plugin does not cover fails start-up instead of being served without it.
  *
- * Bind it under a key of your own, named `kRouteRequirements`: several features each bind one.
- *
+ * @example
  * ```ts
  * container.bind(kMyRequirement, t => t.toValue(requirement).names(kRouteRequirements))
  * ```
@@ -25,7 +24,7 @@ export interface RouteRequirement {
   readonly solutions: readonly string[]
 }
 
-/** The name every {@link RouteRequirement} is bound under. Registered, so a feature can name it without importing http. */
+/** The name to bind every {@link RouteRequirement} under, each with a key of its own. */
 export const kRouteRequirements = token<RouteRequirement>(Symbol.for('@caffeinejs/http:route-requirements'))
 
 /** Thrown at start-up for routes that declare what a {@link RouteRequirement} covers, when no plugin serves them. */

@@ -14,7 +14,6 @@ import { authentication } from '../core/security/security.js'
 import { Controller, Get, Authentication, Authorization, Guards, type HTTPPlugin } from '../index.js'
 import { adapter } from '../platform/adapter.testkit.js'
 
-/** A plugin that does nothing. */
 const noopPlugin: HTTPPlugin = () => {}
 
 describe('createWebApplication default form', () => {

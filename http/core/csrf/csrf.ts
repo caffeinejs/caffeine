@@ -13,14 +13,6 @@ import { checkOrigin, questionsOf, SAFE_METHODS, type OriginCheckInput } from '.
 
 export const kBuild = Symbol('caffeine.http.csrf.build')
 
-/**
- * Authors one `csrf()` plugin's settings. The callback runs while the plugin registers, handed the same
- * `HTTPSetupContext` the plugin gets, so a setting can come from the configuration.
- *
- * What a fluent method sets is final: `trustedOrigins(...)` or `exclude(...)` written here replaces what the node
- * handed to {@link config} carries. The checks of {@link trustOrigin} and {@link allowSecFetchSite} are code only, and
- * stand beside whatever the node carries.
- */
 export class CSRFBuilder {
   #label = 'default'
   #config: CSRFConfig | undefined
@@ -31,18 +23,15 @@ export class CSRFBuilder {
   readonly #siteChecks: SecFetchSitePredicate[] = []
 
   /**
-   * Reads the settings from a node of the configuration tree, e.g. `config.app.csrf`. The node is read once, when
-   * the plugin is built. A fluent method called alongside wins over what the node carries.
+   * Reads the settings from a node of the configuration tree, such as `config.app.csrf`. A value set on this builder
+   * replaces the node's, a list included.
    */
   config(config: CSRFConfig): this {
     this.#config = config
     return this
   }
 
-  /**
-   * Turns the check off, which registers nothing and says so once, at `warn`, as the server starts: for an
-   * environment where every client is a non-browser.
-   */
+  /** Whether the check runs at all. Turn it off only where no client is a browser. */
   enabled(enabled: boolean = true): this {
     this.#enabled = enabled
     return this
@@ -60,13 +49,8 @@ export class CSRFBuilder {
   }
 
   /**
-   * Registered route paths the check leaves alone, each a prefix of whole segments: `/webhooks` covers `/webhooks`
-   * and `/webhooks/stripe`, not `/webhooks-old`. Judged by the path a route was registered under, never the URL
-   * requested. For a route the application cannot mark itself; its own are marked with `@CSRFExempt()` or
-   * `.config({ csrf: { exempt: true } })`, and a route's own mark wins: `csrf: { exempt: false }` keeps it protected
-   * under an excluded prefix.
-   *
-   * A missing leading `/` is added.
+   * Registered route paths the check leaves alone, each a prefix of whole segments: `/webhooks` covers
+   * `/webhooks/stripe`, not `/webhooks-old`. A route's own mark, such as `csrf: { exempt: false }`, wins over it.
    *
    * @throws ErrCSRFConfiguration at start-up when one is `/` itself, or starts with `~/`.
    */
@@ -76,18 +60,8 @@ export class CSRFBuilder {
   }
 
   /**
-   * Lets through a request the check would refuse when `check` trusts its origin: what no exact list can spell,
-   * such as every subdomain of a domain, or a tenant's own domain.
-   *
-   * Asked only once the exemptions, the rules and {@link trustedOrigins} have refused the request, and only about
-   * an `http:` or `https:` origin: `Origin: null`, a malformed origin, and an `http:` origin on a request known to be
-   * HTTPS stay refused whatever it answers. `origin` is a fresh URL of the origin alone; compare its `hostname` and
-   * `protocol`, never a prefix of the string, which `https://app.example.com.evil.example` would pass.
-   *
-   * Only `true`, or a promise of it, lets the request through; a throw or a rejection fails the request with that
-   * error. It runs before the body is read and, written ahead of `.use(authentication())`, before anyone is
-   * authenticated. Any page can make its visitors' browsers ask it, so it must be cheap: cache a lookup. Each call
-   * adds a check, asked in the order written, and the first `true` wins.
+   * Lets a refused request through when `check` returns `true` for its origin, such as any subdomain of a domain.
+   * Compare `hostname` and `protocol`, never a prefix of the string: `https://app.example.com.evil.example` would pass.
    */
   trustOrigin(check: OriginPredicate): this {
     this.#originChecks.push(check)
@@ -95,14 +69,9 @@ export class CSRFBuilder {
   }
 
   /**
-   * Lets through a request the check would refuse when `check` accepts its `Sec-Fetch-Site`, `same-site` or
-   * `cross-site`. `same-site` takes in every subdomain of the site, one a user can publish to or one taken over
-   * included; {@link trustOrigin} can name the hosts instead.
-   *
-   * Asked after every {@link trustOrigin} check has declined, and only when the request also carries an `http:` or
-   * `https:` origin that is not a downgrade: a browser too old to send the header is never asked about, nor is
-   * `Origin: null`. Answers and failures are read as for {@link trustOrigin}. Each call adds a check, asked in the
-   * order written, and the first `true` wins.
+   * Lets a refused request through when `check` returns `true` for its `Sec-Fetch-Site`. Accepting `same-site` trusts
+   * every subdomain, one a user can publish to or one taken over included; {@link trustOrigin} can name the hosts
+   * instead.
    */
   allowSecFetchSite(check: SecFetchSitePredicate): this {
     this.#siteChecks.push(check)
@@ -131,29 +100,12 @@ export class CSRFBuilder {
 }
 
 /**
- * Cross-origin protection by Fetch Metadata: `.use(csrf())`.
+ * Refuses a request from an origin the application does not trust with {@link ErrCSRFCrossOrigin}, judging by the
+ * headers a browser sends: `.use(csrf())`. A route that changes state on a safe method, such as `GET`, is not
+ * protected.
  *
- * Every request with an unsafe method is judged by `Sec-Fetch-Site`, then by `Origin` against the request's host
- * ({@link checkOrigin}), and refused with {@link ErrCSRFCrossOrigin}, a 403, when it comes from another origin. A
- * browser sends both headers of its own accord and no script can forge them, so a page this application serves needs
- * no token: its requests are `same-origin`. A request carrying neither header is let through, as a non-browser
- * client's, which carries no cookies of a victim.
- *
- * The check is an `onRequest` hook, ahead of body parsing, so a refused request costs nothing past its headers. It runs
- * where `.use(csrf())` was written: ahead of `.use(authentication())`, a cross-origin request is
- * refused before anyone is authenticated.
- *
- * An origin no exact list can spell, every subdomain of a domain or a tenant's own, is let through by
- * `c.trustOrigin(...)`, and a `Sec-Fetch-Site` of `same-site` by `c.allowSecFetchSite(...)`. Each is asked only about
- * a request the rules refused, and neither lets through `Origin: null`, a malformed origin, or an `http:` origin on a
- * request known to be HTTPS. A check that throws or rejects fails the request.
- *
- * A route is left alone when it is marked with `@CSRFExempt()` or `.config({ csrf: { exempt: true } })`, or, unmarked,
- * when its registered path is under `.exclude(...)`. A URL no route matched is the not-found answer's. A listener is
- * covered by its own `.listener(name, l => l.use(csrf()))`, a route group by `router.use(csrf())`.
- *
- * @throws ErrCSRFConfiguration at start-up for a trusted origin that is not one, or an excluded path that is `/`
- * itself or starts with `~/`.
+ * @throws ErrCSRFConfiguration at start-up for a trusted origin that is not one, or an excluded path that is `/` itself
+ *   or starts with `~/`.
  */
 export function csrf<C = unknown>(configure?: HTTPPluginConfigurer<CSRFBuilder, C>): HTTPPlugin<C> {
   return context => {

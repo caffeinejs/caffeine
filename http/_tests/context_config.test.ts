@@ -164,12 +164,8 @@ describe('ctx.config typing', () => {
 })
 
 /**
- * The application owns the schema, so a feature's settings are in `ctx.config` when the application declared
- * them there and pointed the feature at them — never because the feature was installed.
- *
- * The two halves have to agree: what the application reads through the tree and what actually reached the
- * feature. Declaring `server.port` and reading 4321 back from the handle proves nothing on its own; the server
- * has to be listening on it.
+ * A feature's settings are in `ctx.config` only when the application declared them there and pointed the feature at
+ * them.
  */
 describe('ctx.config with an application schema', () => {
   const ownSchema = $t.Object({

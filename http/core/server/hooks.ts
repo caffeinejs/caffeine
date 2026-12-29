@@ -30,10 +30,7 @@ export interface StoreHooks {
   readonly onRequestEnd: readonly HookEntry<Context>[]
 }
 
-/**
- * Compiles one level once, the server's root or one scope at one path: per point, each batch's hooks in the order
- * written.
- */
+/** The hooks of one level, the server's root or one scope at one path, by request point. */
 export function compileLevel(batches: readonly HookBatch[]): StoreHooks {
   const hooks = empty()
 
@@ -47,11 +44,7 @@ export function compileLevel(batches: readonly HookBatch[]): StoreHooks {
 }
 
 /**
- * A route's hooks in the program's fixed order: the server's root level, each scope outermost first, the group's own
- * `onRequest`, the group's hooks, its controller's hook methods, the route's own, then what `onRoute` added, then what it
- * added at position `'last'`. What fills `ctx.vars`, then the guards, sit at `onBeforeValidation`, between the scopes and
- * the group's hooks. What `onRoute` added at `'first'` runs ahead of every other `onSend` entry. `trace` wraps each hook
- * and guard where it stands.
+ * A route's hooks in the program's fixed order, one array per point; `trace` wraps each hook and guard where it stands.
  */
 export function composeRouteHooks(input: {
   readonly root: StoreHooks

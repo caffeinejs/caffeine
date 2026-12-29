@@ -1,23 +1,12 @@
-/**
- * The most `Accept-Encoding` entries read. A longer header is not read at all: `selectEncoding` answers `undefined`
- * and `acceptsEncoding` `false`, since an entry past the limit could refuse the coding the others pick, identity
- * included.
- */
+/** The most `Accept-Encoding` entries read: a longer header is not read at all. */
 const MOST_ENTRIES = 32
 
 // RFC 9110 §12.4.2: a qvalue is 0 to 1 with at most three decimals.
 const QVALUE = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/
 
 /**
- * The content coding to send for an `Accept-Encoding` header, by RFC 9110 §12.5.3, or `undefined` when the client
- * accepts none of them, identity included.
- *
- * `available` holds the codings offered, in the order the server prefers them. Tokens compare without regard to case
- * and `x-gzip` is `gzip`. An entry whose `q` is no qvalue is ignored, the first entry for a token wins, and `q=0`
- * excludes. `*` rates every coding the header does not list, identity included. Identity, unless the header rates it,
- * is acceptable and preferred least. No header, or an empty one, gets identity: a client that sends nothing may not
- * decode. A header of more than 32 entries is not read, and gets `undefined`. Among the codings rated highest the one
- * offered first wins.
+ * The content coding to send for an `Accept-Encoding` header, the earliest in `available` on a tie. `'identity'` means
+ * no coding, and `undefined` that none can be sent, identity included.
  */
 export function selectEncoding<E extends string>(
   header: string | undefined,
@@ -60,15 +49,7 @@ export function selectEncoding<E extends string>(
   return best
 }
 
-/**
- * Whether an `Accept-Encoding` header rates `coding` above zero, by RFC 9110 §12.5.3: whether a response in that
- * coding is one the client accepts, whatever it prefers.
- *
- * Read as {@link selectEncoding} reads it: tokens compare without regard to case, `x-gzip` is `gzip`, the first entry
- * for a token wins and `*` rates every coding the header does not list. `identity` is accepted unless the header rates
- * it, or `*`, at `q=0`. No header, or an empty one, accepts identity alone, and a header of more than 32 entries
- * accepts nothing.
- */
+/** Whether an `Accept-Encoding` header accepts a response in `coding`. With no header, only `identity` is accepted. */
 export function acceptsEncoding(header: string | undefined, coding: string): boolean {
   const token = normalize(coding.trim().toLowerCase())
 

@@ -10,12 +10,8 @@ import type { SchemaCompiler } from './validation.js'
 registerDefaultFormats()
 
 /**
- * The default {@link SchemaCompiler}: TypeBox validates, and fast-json-stringify writes the responses.
- *
- * A validator reports the first issue a value breaks, its `code` the JSON Schema keyword (`minLength`, `required`).
- * TypeBox checks a `format` by what `registerFormat` from `@caffeinejs/application/schema` registered under its name;
- * loading this registers the formats `ajv-formats` checks (`email`, `uuid`, `date-time`, …) for every name not
- * registered yet, in the registry configuration validation shares.
+ * The default {@link SchemaCompiler}. It checks the formats of `ajv-formats`, such as `email` and `uuid`, and those
+ * added with `registerFormat`.
  */
 export const typeBoxSchemaCompiler: SchemaCompiler = Object.freeze<SchemaCompiler>({
   validator({ schema, context }) {

@@ -33,11 +33,7 @@ const SUBJECT = 'user123'
 const USER: CredentialUser = { id: SUBJECT, passwordHash: 'x', securityStamp: 'stamp-1', claims: [] }
 const EMAIL = 'jane.doe@example.com'
 
-/**
- * These tests exercise the cookie scheme, not a store implementation, so they use the smallest store that satisfies
- * the contract. The shipped `TestCookieSessionStore` lives in `@caffeinejs/testing/http`, which depends on this
- * package: importing it back would make the dependency circular for no gain here.
- */
+// Not `TestCookieSessionStore`: `@caffeinejs/testing` depends on this package.
 class FakeSessionStore implements CookieSessionStore {
   readonly sessions = new Map<string, StoredCookieSession>()
   /** Every key `store` was called with, in order. */
@@ -189,7 +185,7 @@ function principal(sub = SUBJECT): Principal {
   )
 }
 
-/** Signs `ticket` in, as a browser holding `existing` would, and hands back the cookie it was given. */
+/** Signs `ticket` in, as a browser holding `existing` would, and returns the cookie it was given. */
 async function signIn(
   handler: CookieAuthenticationHandler,
   ticket: AuthenticationTicket = new AuthenticationTicket(principal(), 'Google'),

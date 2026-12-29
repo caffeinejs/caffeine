@@ -7,7 +7,7 @@ import { multipartBody } from './multipart.js'
 export interface MultipartPickers {
   /** `multipartBody(ctx).parts()`: every part not yet read, a file as a stream. */
   parts<R = unknown>(): ParameterPickOptions<R>
-  /** `multipartBody(ctx).formData()`: the whole body buffered. */
+  /** `multipartBody(ctx).formData()`: every part not yet read, buffered. */
   formData<R = unknown>(): ParameterPickOptions<R>
   /** `multipartBody(ctx).file(name)`: the first file, or the first under the field `name`; `undefined` when none came. */
   file<R = unknown>(name?: string): ParameterPickOptions<R>
@@ -15,14 +15,12 @@ export interface MultipartPickers {
   files<R = unknown>(): ParameterPickOptions<R>
   /**
    * `multipartBody(ctx).stream(name)`: the first file, or the first under the field `name`, as a stream; `undefined`
-   * when none came. It reads up to its file before the handler runs, so `parts()` or `streams()` beside it get only
-   * the parts after. On a route `multipart()` covers, start-up fails when it sits beside `file()`, `files()`,
-   * `formData()` or another `stream()`.
+   * when none came. Do not combine it with `file()`, `files()`, `formData()` or another `stream()`.
    */
   stream<R = unknown>(name?: string): ParameterPickOptions<R>
   /**
-   * `multipartBody(ctx).streams()`: every file, each as a stream. On a route `multipart()` covers, start-up fails when
-   * it sits beside `file()`, `files()` or `formData()`.
+   * `multipartBody(ctx).streams()`: every file, each as a stream. Do not combine it with `file()`, `files()` or
+   * `formData()`.
    */
   streams<R = unknown>(): ParameterPickOptions<R>
 }

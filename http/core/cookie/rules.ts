@@ -53,14 +53,8 @@ export function isCookieName(name: string): boolean {
 }
 
 /**
- * Why a browser would drop or misread a cookie with this name and these attributes, or `undefined` when none would.
- *
- * Covers the name, the prefixes (`__Secure-`, `__Host-`, and the `__Http-` and `__Host-Http-` that Chromium enforces),
- * `SameSite=None` and `Partitioned` without `Secure`, and the syntax and length of Domain and Path. Prefixes are
- * matched case-insensitively, as user agents match them (RFC 6265bis §5.4).
- *
- * It reads the cookie, not the request. Whether a browser takes a Domain the request's host does not match, a public
- * suffix or an address among them, or `Secure` over plain HTTP away from localhost, is the browser's to decide.
+ * Why a browser would drop or misread a cookie with this name and these attributes, or `undefined` when it breaks no
+ * rule.
  */
 export function cookieRuleViolation(name: string, attributes: CookieAttributes): string | undefined {
   return (

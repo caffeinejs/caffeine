@@ -57,14 +57,7 @@ export function configureRoute(ctx: ClassMemberDecoratorContext, mut: (spec: Rou
 }
 
 /**
- * Registers (or amends) the router of `key` without a decorator context.
- *
- * The registry is a module-level WeakMap that only decorators reach, which leaves a package building routes
- * programmatically — `@caffeinejs/openapi` mounting its own document endpoints — with nowhere to put them. Going
- * through here means those routes are indistinguishable from decorated ones by the time `buildRouting` reads them,
- * so they inherit authentication, authorization, and error handling instead of reimplementing each.
- *
- * Must run before `buildRouting`, i.e. no later than a service's `configure()`.
+ * Registers, or amends, the routes of the class `key` without a decorator, before the application builds its routes.
  */
 export function registerRouteGroup(key: Function, mut: (spec: RouteGroupBuilder) => void): void {
   let cur = RouteGroupRegistry.get(key)

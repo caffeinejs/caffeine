@@ -18,10 +18,7 @@ const NONE: DerivedConstraints = Object.freeze({})
 
 /** What a server's routes declare with `constraint()` and `version()`. */
 export interface CompiledConstraints {
-  /**
-   * Adds each header a route declared to `Vary`, first spelling kept; `undefined` until a route declares one. The
-   * server calls it after every `onSend` hook, on a miss too.
-   */
+  /** Adds each header a route declared to `Vary`; `undefined` until a route declares one. */
   readonly vary: ((reply: VaryReply) => void) | undefined
   /** Whether any route declared a constraint: until one does, nothing is derived. */
   readonly derives: boolean

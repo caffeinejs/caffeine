@@ -5,10 +5,7 @@ export const Bare = function Bare() {
 } as unknown as new () => Record<string, string | string[]>
 Bare.prototype = Object.create(null) as object
 
-/**
- * Parses a query string as handlers read it: a repeated key is a list, `+` is a space, an escape that does not decode
- * is kept as written. The result inherits nothing, so `__proto__` is a key like any other.
- */
+/** Parses a query string as handlers read it, a repeated key as a list, into an object that inherits nothing. */
 export function parseQuery(query: string): Record<string, string | string[]> {
   const result = new Bare()
   let start = 0
@@ -41,7 +38,7 @@ export function parseQuery(query: string): Record<string, string | string[]> {
   return result
 }
 
-/** `+` as a space, then percent-decoding, keeping the text as written where an escape does not decode. */
+/** Decodes one key or value of a query string. */
 function decode(text: string): string {
   const spaced = text.includes('+') ? text.replaceAll('+', ' ') : text
 

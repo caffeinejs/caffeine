@@ -7,11 +7,7 @@ import { ErrAuthConfiguration } from '../errors.js'
 import { isRemoteAuthenticationError } from '../internal/remote/errors.js'
 import { OIDC_ROUTE, type OIDCMeta } from './oidc.js'
 
-/**
- * Where a browser path of the OIDC routes is routed. Both paths are the browser's — the callback's comes from
- * `callbackURL` — so they carry the application's base path, which the server takes off a request before routing
- * it. The routes go where the stripped request lands.
- */
+/** Where a browser path is routed, since the server takes the base path off a request before routing it. */
 export function routedPath(path: string, basePath: string): string {
   return basePath === '' ? path : (stripBasePath(path, basePath) ?? path)
 }
@@ -21,14 +17,12 @@ export function oidcConflict(url: string): string {
   return `Cannot start application: the OIDC callback or login path "${url}" conflicts with a registered controller route`
 }
 
-/**
- * What a failed callback answers. Every failure mode looks identical to a client probing the callback: the
- * diagnostic detail (state, nonce, signature, token exchange) stays in the logs.
- */
+/** What a failed callback answers. */
 export function callbackFailure(err: unknown): {
   readonly status: number
   readonly body: { readonly error: string; readonly statusCode: number }
 } {
+  // Only the public message goes out: nobody probing the callback may learn which check failed. The log has the detail.
   const status = isRemoteAuthenticationError(err) ? err.statusCode : 400
   const error = isRemoteAuthenticationError(err) ? err.publicMessage : 'Authentication failed'
 
@@ -36,15 +30,9 @@ export function callbackFailure(err: unknown): {
 }
 
 /**
- * Serves each strategy's sign-in and callback routes in the scope `context.server` is, as a router open to anonymous
- * callers, and refuses a route of that scope at either path. Each is served at its own path: under a router or a
- * controller, that path must start with the scope's.
+ * Serves the sign-in and callback routes of each strategy, and refuses another route of the scope at either path.
  *
- * Both are where a user who is not signed in yet arrives — sent back by the identity provider, or on the way to
- * it — so no authorization and no fallback policy reach them. The application's global guards run on them, and under a
- * router or a controller, the guards it declares cover them as they cover its other routes.
- *
- * @throws ErrAuthConfiguration when a path is outside the scope, where the identity provider's redirect never lands.
+ * @throws ErrAuthConfiguration when a path is outside the scope.
  */
 export function mountOIDCRoutes(context: HTTPSetupContext, oidc: OIDCMeta): void {
   const { basePath, prefix } = context.server
@@ -94,6 +82,7 @@ export function mountOIDCRoutes(context: HTTPSetupContext, oidc: OIDCMeta): void
     }
   })
 
+  // Open to anonymous callers: whoever arrives here is not signed in yet.
   const router = new Router()
     .detail({ internal: true })
     .config({ oidcRoute: OIDC_ROUTE })

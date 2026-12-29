@@ -24,28 +24,22 @@ const ENTITY_TAG = /^(?:W\/)?"[\x21\x23-\x7e\x80-\xff]*"$/
 // header, and nothing else may reach a part of a multipart body, where a line break would add lines of its own.
 const FIELD_VALUE = /^[\t\x20-\x7e\x80-\xff]*$/
 
-/** {@link Attachment}'s options. */
 export interface AttachmentOptions extends Validators {
-  /**
-   * The name the client saves the download under. A `File`'s own name when not given. Either is reduced to a plain
-   * file name: its last `/` or `\` segment, without control characters or the marks that reorder how it reads.
-   */
+  /** The name the client saves the download under, reduced to a plain file name. Defaults to a `File`'s own name. */
   name?: string
   /**
-   * The `Content-Type`, over the route's. Without it, the route's or the handler's type, then a `Blob`'s own, then
-   * `application/octet-stream`. Several ranges go out as `multipart/byteranges`, each part under this type. It holds
-   * no control character, as no header value may.
+   * The `Content-Type`, over the one the route or the handler set. Without either, it is a `Blob`'s own type, then
+   * `application/octet-stream`.
    */
   type?: string
   /**
-   * A strong entity tag for the content, quoted (`'"v42"'`), written as `ETag` and compared with `If-Match`,
-   * `If-None-Match` and `If-Range`. A weak one (`W/"v42"`) still answers `If-None-Match`, but never satisfies
-   * `If-Match` nor resumes a download: it does not promise the bytes are the same.
+   * A strong entity tag for the content, quoted: `'"v42"'`. A weak one, `'W/"v42"'`, answers `If-None-Match` but never
+   * holds for `If-Range`.
    */
   etag?: string
   /**
-   * When the content last changed, written as `Last-Modified` and compared with `If-Unmodified-Since` and
-   * `If-Modified-Since` to the second, and with `If-Range` only when `lastModifiedStrong` is set.
+   * When the content last changed, written as `Last-Modified`. It holds for `If-Range` only when `lastModifiedStrong`
+   * is set.
    */
   lastModified?: Date
 }
@@ -54,35 +48,11 @@ export interface AttachmentOptions extends Validators {
 export type AttachmentBody = Blob | ArrayBuffer | ArrayBufferView<ArrayBuffer> | ReadableStream<Uint8Array> | Readable
 
 /**
- * Sends `body` as a download, named for the client and, when its length is known, served in ranges, so a large one
- * cut off part-way resumes instead of starting over.
+ * Sends `body` as a download, named for the client. A `Blob` or bytes are served in ranges, so that a download cut off
+ * part-way resumes; a stream is sent whole.
  *
- * `Content-Disposition` carries the name twice, as a plain `filename` and as RFC 8187 UTF-8 in `filename*`, so a
- * name outside ASCII reaches every client intact.
- *
- * A `Blob` or bytes answer a `GET` carrying `Range` with `206` and that range, and say `Accept-Ranges: bytes`. Several
- * ranges go out together as `multipart/byteranges`, in the order asked for; a range starting past the end is left out,
- * and `416` answers when none is left. A malformed range, another unit, more than 100 ranges, or ranges adding up to
- * more than the body get the whole body, and so does a body the reply gives a `Content-Encoding`, to several ranges: a
- * multipart answer cannot carry that coding. With `If-Range`, ranges are served only while the client's validator still
- * matches `etag`, or `lastModified` when `lastModifiedStrong` says it pins the bytes; otherwise the whole current body
- * goes out. A stream is sent whole, its length not
- * known, and so is a `Blob` past 4 GiB, which Node cannot cut a part out of.
- *
- * Preconditions come first, in RFC 9110's order. A `GET` or a `HEAD` whose `If-Match` lists no tag strongly matching
- * `etag`, or, sent without `If-Match`, whose `If-Unmodified-Since` is before `lastModified`, is refused: an
- * {@link ErrHTTPPreconditionFailed} is thrown, which error handling answers with `412`, a `@Catch` handler included.
- * Its `headers` carry the `ETag` and the `Last-Modified`. A request from a client that holds the content already is
- * answered `304` with no body: its `If-None-Match` lists `etag`, compared weakly, or is `*`; or, sent without
- * `If-None-Match`, its `If-Modified-Since` is not before `lastModified`. A stream either answer leaves unread is
- * closed.
- *
- * Ranges, the `304` and the `412` answer in place of a `200` only: a status the route or the handler set is kept,
- * with the whole body, and any other method is the handler's own to guard, having acted already.
- *
- * @throws {@link ErrConfiguration} for an `etag` that is not a quoted entity tag, or a `lastModified` that is not a
- * valid date: either would be written as a validator no client can match. Also for a `type` holding a control
- * character, which no header value may.
+ * @throws {@link ErrConfiguration} for an `etag` that is not a quoted entity tag, a `lastModified` that is not a valid
+ *   date, or a `type` that holds a control character.
  * @example
  * ```ts
  * .get('/exports/q3').handler(async () =>
@@ -189,9 +159,9 @@ class AttachmentResult extends Responder {
 }
 
 /**
- * Whether the client's preconditions answer in place of the body: `true` once a `304` is set for a client that holds
- * the content already. A precondition that no longer holds throws, so error handling answers its `412` as it answers
- * any refusal. A stream either leaves unread is closed.
+ * Whether the client's preconditions answer in place of the body, with a `304` set on `ctx`.
+ *
+ * @throws ErrHTTPPreconditionFailed when a precondition of the client no longer holds.
  */
 function preconditions(ctx: IContext, body: AttachmentBody, options: AttachmentOptions): boolean {
   if (preconditionFailed(ctx.req.header('if-match'), ctx.req.header('if-unmodified-since'), options)) {
@@ -213,10 +183,7 @@ function preconditions(ctx: IContext, body: AttachmentBody, options: AttachmentO
   return false
 }
 
-/**
- * The answer to the ranges a `GET` asks of `sized`: one range as itself, several as one `multipart/byteranges` body,
- * `416` when none is satisfiable, and the whole body where ranges do not apply.
- */
+/** The answer to the ranges a `GET` asks of `sized`, the whole body where ranges do not apply. */
 function partial(
   ctx: IContext,
   body: AttachmentBody,
@@ -262,13 +229,11 @@ function partial(
   return parts
 }
 
-/**
- * The type each part of a multipart answer carries: the one the whole body would go out under. A type Node would
- * refuse as a header value is not one, and the `Blob`'s own stands in.
- */
+/** The type each part of a multipart answer carries: the one the whole body would go out under. */
 function partType(ctx: IContext, sized: NodeBlob | Uint8Array<ArrayBuffer>): string {
   const declared = ctx.getHeader('content-type')
 
+  // A type Node would refuse as a header value is not used.
   if (declared !== undefined && FIELD_VALUE.test(declared)) {
     return declared
   }
@@ -281,11 +246,7 @@ function discard(ctx: IContext, body: AttachmentBody): void {
   discardChunk(body, dropReporter(ctx as unknown as Context))
 }
 
-/**
- * The body as something with a length to take ranges of, or `undefined` for one to send whole: a stream, or a Blob
- * past 4 GiB, which Node cannot cut a part out of: its `slice` takes 32-bit offsets and aborts the process past
- * them.
- */
+/** The body as something with a length to take ranges of, or `undefined` for one to send whole. */
 function sizedOf(body: AttachmentBody): NodeBlob | Uint8Array<ArrayBuffer> | undefined {
   if (body instanceof NodeBlob) {
     return body.size <= LARGEST_SLICEABLE ? body : undefined

@@ -60,10 +60,7 @@ describe('default route names', () => {
   })
 })
 
-/**
- * A router nested in itself, by `.mount(...)` or by a plugin's `context.server.mount(...)`, would nest without end: the
- * walk refuses it, naming the loop, rather than running out of stack.
- */
+/** A router nested in itself, by `.mount(...)` or by a plugin, is refused, naming the loop. */
 describe('a router nested in itself', () => {
   const flatten = (router: object, childrenOf?: (state: RouterState) => readonly RouterState[]) =>
     flattenRouter(stateOf(router)!, new CaffeineIoC(), childrenOf)

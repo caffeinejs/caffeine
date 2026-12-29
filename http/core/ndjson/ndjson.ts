@@ -5,12 +5,8 @@ import { type ChunkSource, discardChunk, dropReporter, isStream, noop, onStreamE
 import type { Context } from '../server/context.js'
 
 /**
- * Sends `rows` as JSON lines under `application/x-ndjson`, one row per line, read as the response is written.
- *
- * Every row is a line of JSON, a string included, written with the route's response schema when it declares one.
- * Bytes go out as they are, and an empty string or `undefined` sends nothing. A Node or web stream is read as rows.
- * The type stands over the route's. Return it from a handler: a failure before the first row answers as an error,
- * after it the body is cut.
+ * Sends `rows` as JSON lines under `application/x-ndjson`. A failure before the first row answers as an error; after
+ * it, the body is cut.
  *
  * @example
  * ```ts
@@ -41,10 +37,7 @@ class NDJSONResult extends Responder {
   }
 }
 
-/**
- * A stream as the one chunk of a source: the engine reads a stream handed over as a chunk as its rows. Released before
- * it handed the stream over, it closes the stream, which nothing else would.
- */
+/** A stream as the one chunk of a source, closed when the source is released before it handed the stream over. */
 function spliced(stream: ChunkSource, failed: (err: unknown) => void): AsyncIterableIterator<unknown> {
   let handed = false
   const source: AsyncIterableIterator<unknown> = {

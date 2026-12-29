@@ -142,13 +142,8 @@ export class JWTService {
   }
 
   /**
-   * Verifies a token's signature and claims, returning its payload. Rejects on any failure
-   * (bad signature, expiry, issuer/audience mismatch). `options` merge over the service defaults, and their
-   * `clockTolerance` and `maxTokenAge` are {@link Duration}s, like the service's.
-   *
-   * A token with no `exp` is rejected: jose checks an expiry only when there is one, so without this a token minted
-   * without a lifetime is good forever. `requiredClaims` adds to that and does not replace it: asking for `sub`
-   * asks for `sub` and `exp`. Pass `requiredClaims: []`, and nothing else, to accept a token with no expiry.
+   * Verifies a token's signature and claims, with `options` over the service's defaults, and returns its payload. A
+   * token without `exp` is rejected, unless `requiredClaims` is an empty list.
    */
   async verify<T extends JWTPayload = JWTPayload>(token: string, options: JWTServiceVerifyOptions = {}): Promise<T> {
     const { clockTolerance = this.#options.clockTolerance, maxTokenAge, ...rest } = options
@@ -276,10 +271,7 @@ function relativeTime(value: Duration): Date {
   return new Date(Date.now() + value)
 }
 
-/**
- * Refuses a key shorter than the hash of the HMAC algorithm it is for. Any other algorithm, and a key whose length
- * cannot be read, pass.
- */
+/** Refuses a key shorter than the hash of the HMAC algorithm it is for, when its length can be read. */
 function assertHMACKeyLength(algorithm: string, option: string, key: Uint8Array | CryptoKey | undefined): void {
   const hmac = HMAC.get(algorithm)
   if (hmac === undefined || key === undefined) {

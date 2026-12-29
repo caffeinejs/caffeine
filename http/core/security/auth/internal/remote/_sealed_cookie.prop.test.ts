@@ -41,11 +41,8 @@ describe('state cookie codec (property)', () => {
   )
 
   /**
-   * base64url is not canonical in its trailing bits: a segment whose bit length is not a
-   * multiple of six carries padding bits in its final character, so two distinct characters
-   * can decode to identical bytes. A 16-byte GCM tag is 128 bits in 22 characters — four
-   * padding bits — so flipping `A` to `B` there changes the text and not the ciphertext.
-   * The guarantee is over the decoded bytes, not the encoding.
+   * Whether two base64url segments decode to the same bytes, which two different texts can, since a final character may
+   * carry padding bits.
    */
   function decodesIdentically(a: string, b: string): boolean {
     const bytes = (s: string) =>

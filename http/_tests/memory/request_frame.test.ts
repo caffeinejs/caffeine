@@ -9,11 +9,7 @@ import { createWebApplication, type WebApplication } from '../../application.js'
 import { Router } from '../../index.js'
 import { adapter } from '../../platform/adapter.testkit.js'
 
-/**
- * That a request is let go once it is over, while its connection stays open. Node arms the socket's keep-alive timer,
- * and its `Date`-header cache timer, inside the request's async context: whatever that context still holds lives as
- * long as those timers do. The server's keep-alive timeout, 72 s, outlasts the budget of `collected`.
- */
+/** A request is let go once it is over, while its connection stays open. */
 
 // Under the 1 MiB default body limit: the handler must run.
 const BODY = Buffer.from(JSON.stringify({ data: 'x'.repeat(256 * KiB) }))

@@ -54,7 +54,7 @@ const U1: CredentialUser = {
 }
 
 class FakeUserProvider extends UserProvider {
-  /** The record `findById` answers with. A test replaces it to change the user. */
+  /** The record `findById` answers with, which a test replaces to change the user. */
   user: CredentialUser = U1
 
   findByIdentifier = vi.fn()
@@ -488,7 +488,9 @@ describe('CookieAuthenticationHandler — durable remember-me', () => {
     expect(deleteCookie).toHaveBeenCalledWith(REMEMBER, clearedWith)
   })
 
-  /** Signs in with remember-me and hands back the remember cookie alone, as a browser holds it once the session one expired. */
+  /**
+   * Signs in with remember-me and returns the remember-me cookie alone, as a browser holds it once its session expired.
+   */
   async function remembered(handler: CookieAuthenticationHandler): Promise<string> {
     const signIn = makeCtx()
     await handler.persist(signIn.ctx, new AuthenticationTicket(principal(), 'Cookie', { isPersistent: true }))

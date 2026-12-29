@@ -20,13 +20,7 @@ import {
 } from '../../../index.js'
 import { adapter, type NodeAdapter } from '../../../platform/adapter.testkit.js'
 
-/**
- * Scenario: routers on a listener with guards and plugins.
- *
- * What a router asks for itself — `router.use(...)` and `router.guards(...)`, the counterparts of `@Use(...)` and
- * `@UseGuards(...)` — follows the router to whichever server serves it, nested routers included. What a server
- * registers for itself is `plugins.test.ts`'s.
- */
+/** The plugins and guards a router asks for follow it to whichever server serves it, nested routers included. */
 
 const listener = { host: '127.0.0.1', port: 0 }
 

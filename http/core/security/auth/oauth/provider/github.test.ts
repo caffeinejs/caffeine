@@ -320,11 +320,6 @@ describe('GitHub email enrichment', () => {
     expect(result.ticket!.principal.findFirst('email')).toBeUndefined()
   })
 
-  /**
-   * The email is an optional supplement, so a hung endpoint must not hold the sign-in open.
-   * This call lives in the preset rather than the handler, which is exactly why it is easy to
-   * leave without the deadline every other provider call in the flow carries.
-   */
   it('bounds the emails request with a deadline', async () => {
     const seen = stubGithub({ emails: [{ email: 'a@b.com', primary: true, verified: true }] })
     await signIn(new OAuth2AuthenticationHandler(SCHEME, baseOptions({ includeEmail: true })))
@@ -509,11 +504,6 @@ describe('GitHub email enrichment', () => {
     expect(result.ticket!.principal.findFirst('name')?.value).toBe('Enriched')
   })
 
-  /**
-   * A caller-supplied Authorization header must never displace the freshly exchanged access
-   * token: if it did, every user would be resolved against the static token's account and all
-   * receive the same identity. The bearer is spread last for exactly this reason.
-   */
   it('does not let a caller header override the user info bearer token', async () => {
     const seen = stubGithub()
     await signIn(
@@ -530,12 +520,6 @@ describe('GitHub email enrichment', () => {
   })
 })
 
-/**
- * The builder is the documented entry point, and it was never exercised: every test above
- * drives `githubOAuth2Preset` and the handler directly. `addGithub` resolved the options
- * before the preset could supply GitHub's endpoints, so the public method threw for every
- * caller — a bug no handler-level test could see.
- */
 describe('builder registration', () => {
   it('addGithub configures without throwing', () => {
     expect(() =>
@@ -573,11 +557,6 @@ describe('builder registration', () => {
   })
 })
 
-/**
- * #15: the preset is also reachable with an already-resolved option bag (scopes: []), where
- * `?? default` does not fire because [] is not nullish. GitHub then gets an empty scope and
- * grants nothing — no user:email, so the email enrichment silently 403s.
- */
 describe('githubOAuth2Preset scope defaulting', () => {
   it('defaults the scope when handed an empty array', () => {
     const opts = githubOAuth2Preset({

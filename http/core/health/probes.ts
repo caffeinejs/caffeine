@@ -1,6 +1,6 @@
 import type { IndicatorOutcome, ProbeResult } from '@caffeinejs/application/health'
 
-/** The query a probe request carries. Both parameters are honoured only when enabled in `HealthOptions`. */
+/** The query a probe request carries. Each parameter counts only when `HealthOptions` enables it. */
 export interface ProbeQuery {
   verbose?: boolean
   exclude?: readonly string[]
@@ -18,11 +18,7 @@ const PROBE_HEADERS: Record<string, string> = {
   'cache-control': 'no-store',
 }
 
-/**
- * Renders a probe's verdict in the plain-text shape `kubectl get --raw /readyz?verbose` already produces: `ok` or
- * `<probe> check failed` in brief, one `[+]`/`[-]` line per check and indicator when `verbose`. An indicator's
- * line carries its `detail`, never its `data`.
- */
+/** Renders a probe's verdict as plain text, 200 or 503, with a line per check and indicator when `verbose`. */
 export function renderProbe(probe: string, result: ProbeResult, verbose: boolean): ProbeResponse {
   const status = result.ok ? 200 : 503
 

@@ -17,11 +17,10 @@ const NAMED: Readonly<Record<string, readonly string[]>> = {
 const trustAll: TrustProxy = () => true
 
 /**
- * The trust test `trustProxy` describes on `application`, or `undefined` for none. Where its runtime gives no peer
+ * The trust test `trustProxy` describes on `application`, or `undefined` for none: where its runtime gives no peer
  * address, only a boolean is taken.
  *
- * @throws ErrConfiguration for a number, a list where the runtime gives no peer address, an empty string or list, an
- *   entry that is not an IP address, a CIDR range or `loopback`, `linklocal` or `uniquelocal`, and any other type.
+ * @throws ErrConfiguration for a value that is neither a boolean nor a list of proxies `application` can tell apart.
  */
 export function compileTrustProxy(
   value: unknown,

@@ -13,9 +13,8 @@ export interface CredentialsServiceOptions {
 }
 
 /**
- * Builds the authenticated {@link Principal} for a looked-up user: a `sub` claim from the id and any extra claims the
- * provider supplied, on an identity that carries the user's `securityStamp` apart from its claims. Shared by {@link CredentialsService.attempt}, the
- * cookie remember-me refresh and an OAuth strategy's linked sign-in, so all produce identically-shaped principals.
+ * Builds the authenticated {@link Principal} of a user: a `sub` claim from the id, the user's own claims, and the
+ * user's `securityStamp`.
  *
  * @throws ErrAuthConfiguration when the user has no `securityStamp`, or an empty one.
  */
@@ -45,11 +44,8 @@ export function buildCredentialPrincipal(user: CredentialUser, options: Credenti
 const DECOY_PASSWORD = 'caffeine.credentials.decoy'
 
 /**
- * Verifies username/password credentials and produces a {@link Principal}.
- *
- * {@link UserProvider} looks the user up, this service runs {@link PasswordHasher} verification and
- * builds the principal. A login endpoint calls {@link attempt} and, on success, persists a session
- * via `AuthenticationService.persist` (cookie scheme) or issues a token.
+ * Verifies a username and a password, and builds the user's {@link Principal}. Persist it with
+ * `AuthenticationService.persist`, or issue a token for it.
  */
 export class CredentialsService {
   readonly #provider: UserProvider
@@ -69,9 +65,8 @@ export class CredentialsService {
   }
 
   /**
-   * Verify credentials. Returns the authenticated {@link Principal}, or `null` when the user is unknown, has no
-   * password, or the password does not match. An unknown user, or one without a password, still runs a decoy
-   * verification so the response time does not reveal whether the identifier exists.
+   * Returns the user's {@link Principal}, or `null` when the user is unknown, has no password, or the password does not
+   * match.
    *
    * @throws ErrAuthConfiguration when the user has no `securityStamp`, or an empty one.
    */
@@ -80,21 +75,18 @@ export class CredentialsService {
   }
 
   /**
-   * {@link attempt}, plus whether the stored hash was produced with weaker parameters than the current
-   * hasher's — the moment a password can be transparently upgraded, because it is the only point at which
-   * the plaintext is in hand.
+   * {@link attempt}, plus whether the stored hash should be replaced. Hash the password again and store the result
+   * while the password is at hand.
    *
-   * A login endpoint acting on it re-hashes and persists, which is how a raised hashing cost reaches the users
-   * who already have a password:
+   * @throws ErrAuthConfiguration when the user has no `securityStamp`, or an empty one.
    *
+   * @example
    * ```ts
    * const result = await creds.attemptWithRehash(email, password)
    * if (result?.needsRehash) {
    *   await users.updatePasswordHash(result.userID, await hasher.hash(password))
    * }
    * ```
-   *
-   * @throws ErrAuthConfiguration when the user has no `securityStamp`, or an empty one.
    */
   async attemptWithRehash(
     identifier: string,

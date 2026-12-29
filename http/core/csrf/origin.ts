@@ -4,16 +4,12 @@ import type { IContext } from '../../context.js'
 import { ErrCSRFConfiguration } from './errors.js'
 import type { CSRFOptions } from './options.js'
 
-/**
- * The methods a request may use without changing state, which the cross-origin check therefore never refuses: the
- * safe methods of RFC 9110, and `QUERY`. An application that changes state on one of them has no protection to rely
- * on.
- */
+/** The methods the cross-origin check never refuses. A route that changes state on one of them has no protection. */
 export const SAFE_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS', 'TRACE', 'QUERY'])
 
 /**
- * What the headers of a request say of where it came from. `unknown` is a request carrying neither `Sec-Fetch-Site`
- * nor `Origin`: a non-browser client, or a browser too old to send either.
+ * What the headers of a request say of where it came from. `unknown` is a request with neither `Sec-Fetch-Site` nor
+ * `Origin`, such as a non-browser client's.
  */
 export type OriginVerdict = 'allow' | 'deny' | 'unknown'
 
@@ -55,10 +51,7 @@ export interface OriginCheckResult {
   askable?: OriginCheckAskable
 }
 
-/**
- * What the application's own checks are asked about a refusal. A request whose `Origin` is absent, `null`,
- * malformed, of another scheme, or `http:` on a request known to be HTTPS carries none: it stays refused.
- */
+/** What the application's own checks are asked about a refusal. A refusal without it is final. */
 export interface OriginCheckAskable {
   /** The request's `Origin` as `scheme://host[:port]`, lower-cased and without a default port. */
   origin: string
@@ -67,17 +60,8 @@ export interface OriginCheckAskable {
 }
 
 /**
- * Judges one request by its Fetch Metadata, as Go's `net/http` cross-origin protection does.
- *
- * A safe method is allowed. `Sec-Fetch-Site: same-origin` or `none` is allowed; any other value is refused unless the
- * `Origin` is trusted, `same-site` included, since a sibling subdomain is not this origin. Without that header the
- * `Origin` decides: absent, the verdict is `unknown`; `null`, malformed, or of a scheme other than `http` and `https`
- * is refused; a trusted one is allowed; an `http:` origin on a request the server knows came over HTTPS is refused;
- * one naming the request's own host is allowed, an `https:` one on a request seen as `http` included, as a proxy
- * that ended TLS without being trusted delivers it; any other is refused. Hosts compare case-insensitively, with a
- * default port taken off.
- *
- * A refusal carries {@link OriginCheckResult.askable} when the application's own checks may still let it through.
+ * Judges one request by its method and its `Sec-Fetch-Site` and `Origin` headers. A refusal that carries
+ * {@link OriginCheckResult.askable} may still be overturned by the application's own checks.
  */
 export function checkOrigin(input: OriginCheckInput, options: OriginCheckOptions): OriginCheckResult {
   if (SAFE_METHODS.has(input.method)) {

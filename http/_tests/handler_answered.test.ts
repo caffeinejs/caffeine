@@ -7,12 +7,7 @@ import { createWebApplication } from '../application.js'
 import { type HTTPPlugin, Responder, type IContext, Router } from '../index.js'
 import { adapter } from '../platform/adapter.testkit.js'
 
-/**
- * A handler that answered the request itself and then returned — the shape of a sign-out: `ctx.redirect(...)`,
- * and nothing else to hand back. The application sends an empty response for a handler that returns `undefined`,
- * and doing that here answers twice: a warning in the log for a response already out, and
- * headers written over headers while an `onSend` hook that awaits still holds the first send open.
- */
+/** A handler that answers through `ctx` and returns nothing, as a sign-out does, is answered once. */
 
 interface LogEntry {
   level: number
@@ -51,7 +46,7 @@ function alreadySent(logged: LogEntry[]): LogEntry[] {
   return logged.filter(entry => ALREADY_SENT.some(text => entry.msg.startsWith(text)))
 }
 
-/** An `onSend` hook that awaits, the position `@caffeinejs/caching` occupies. */
+/** An `onSend` hook that awaits, counting its runs. */
 function slowSend(runs: { n: number }): HTTPPlugin {
   return ({ server }) => {
     server.onSend(async (_ctx, payload) => {
@@ -180,10 +175,7 @@ describe('a handler that answered the request itself', () => {
   })
 })
 
-/**
- * A second send started while a hook holds the first one open is not the logged warning of a response already
- * out: it would run the hook chain again and write headers over headers.
- */
+/** No second send starts while a hook holds the first one open. */
 describe('under an onSend hook that awaits', () => {
   it('runs the send hook once for an asynchronous handler that answered itself', async () => {
     const runs = { n: 0 }

@@ -18,7 +18,7 @@ import { JWTService } from '../jwt/jwt_service.js'
 import type { RefreshPrincipalResolver, RefreshTokenOptions } from './refresh_options.js'
 import type { RefreshTokenStore } from './refresh_token_store.js'
 
-/** Thrown when a presented refresh token is missing, unknown, expired, rotated-away, or revoked. */
+/** Thrown when a refresh token is malformed, unknown, expired, already used or revoked. */
 export class ErrRefreshTokenRejected extends ErrHTTPUnauthorized {
   constructor(message: string = 'Refresh token rejected') {
     super(message, { code: 'ERR_REFRESH_TOKEN_REJECTED' })
@@ -27,11 +27,10 @@ export class ErrRefreshTokenRejected extends ErrHTTPUnauthorized {
 }
 
 export interface RefreshTokenPair {
-  /** Signed access JWT. */
   accessToken: string
-  /** Opaque `series:token` refresh credential. Rotated on every {@link RefreshTokenService.refresh}. */
+  /** Good for one {@link RefreshTokenService.refresh}, which returns its replacement. */
   refreshToken: string
-  /** Access-token lifetime, echoed for the client. OAuth's `expires_in` is `Math.floor(expiresIn / Second)`. */
+  /** How long the access token lasts. OAuth's `expires_in` is `Math.floor(expiresIn / Second)`. */
   expiresIn: Duration
 }
 
@@ -39,10 +38,8 @@ const DEFAULT_ACCESS_TTL = 15 * Minute
 const DEFAULT_REFRESH_TTL = 30 * Day
 
 /**
- * Bearer refresh-token grant: issues an access JWT paired with a durable, server-side, rotating
- * refresh token, and exchanges a refresh token for a fresh pair. Transport-agnostic — the caller
- * decides how the tokens travel (JSON body, header). Shares the series+token model with the cookie scheme's
- * remember-me: rotate on use, and take a token spent twice for what it is.
+ * Issues an access JWT with a refresh token that can be revoked, and exchanges a refresh token for a new pair. How the
+ * tokens reach the client is up to the caller.
  */
 export class RefreshTokenService {
   readonly #jwt: JWTService
@@ -81,7 +78,7 @@ export class RefreshTokenService {
     }
   }
 
-  /** Mint a fresh access + refresh pair for an authenticated principal (login / guest issuance). */
+  /** Issues a pair for a signed-in principal, which must have a `sub` claim. */
   async issue(principal: Principal): Promise<RefreshTokenPair> {
     const subject = subjectOf(principal)
     const accessToken = await this.#jwt.sign(this.#payload(principal), { subject, expiresIn: this.#accessTTL })
@@ -94,15 +91,10 @@ export class RefreshTokenService {
   }
 
   /**
-   * Exchanges a refresh token for a new pair: reloads the principal through the resolver, signs the access JWT,
-   * and only then spends the refresh token.
+   * Exchanges a refresh token for a new pair. A token is good once: a second use revokes every refresh token from the
+   * same sign-in.
    *
-   * A refresh token is good once. Presented a second time — by a thief, or by the client it was stolen from —
-   * it revokes the whole family, the pair handed out in between included, so both have to sign in again.
-   *
-   * @throws ErrRefreshTokenRejected for a malformed, unknown, expired or replayed token, when the resolver no
-   * longer knows the subject, and when the resolved principal does not carry the stamp the token was issued with.
-   * The message never says which.
+   * @throws ErrRefreshTokenRejected when the token is not valid, or its user is no longer accepted.
    */
   async refresh(refreshToken: string): Promise<RefreshTokenPair> {
     const reading = await readSeriesToken(this.#store, refreshToken, this.#policy)
@@ -144,7 +136,7 @@ export class RefreshTokenService {
     return { accessToken, refreshToken: rotated.token, expiresIn: this.#accessTTL }
   }
 
-  /** The access-token payload, mapped from the principal without its stamp: the stamp stays on the server. */
+  /** The access-token payload, which leaves out the principal's security stamp. */
   #payload(principal: Principal): JWTPayload {
     const unstamped = principal.identities.map(
       i => new Identity(i.authenticationType, i.authenticated, [...i.claims], i.roleClaimType),
@@ -152,7 +144,7 @@ export class RefreshTokenService {
     return this.#claims(new Principal(principal.authenticated, unstamped))
   }
 
-  /** Revoke a single refresh credential (sign-out of one device). */
+  /** Revokes one refresh token, to sign out one device. An access token already issued stays valid until it expires. */
   async revoke(refreshToken: string): Promise<void> {
     const parsed = parseToken(refreshToken)
     if (parsed) {
@@ -160,7 +152,10 @@ export class RefreshTokenService {
     }
   }
 
-  /** Revoke every refresh credential a user holds ("log out everywhere"). */
+  /**
+   * Revokes every refresh token of a user, to sign out everywhere. Access tokens already issued stay valid until they
+   * expire.
+   */
   async revokeAllForSubject(subject: string): Promise<void> {
     await this.#store.removeBySubject(subject)
   }

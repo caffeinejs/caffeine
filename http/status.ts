@@ -82,12 +82,7 @@ const RFC9110_PHRASES: Readonly<Record<number, string>> = {
   422: 'Unprocessable Content',
 }
 
-/**
- * The reason phrase of `status`, or `undefined` for a status that has none.
- *
- * Node's `STATUS_CODES`, except where RFC 9110 renamed one: "Content Too Large" for 413 and "Unprocessable Content"
- * for 422. The status line Node writes keeps Node's phrase.
- */
+/** The reason phrase of `status`, or `undefined` for a status that has none. */
 export function statusPhrase(status: number): string | undefined {
   return RFC9110_PHRASES[status] ?? STATUS_CODES[status]
 }
