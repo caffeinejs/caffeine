@@ -10,24 +10,27 @@ import { Router } from './programmatic.js'
 import { ScopedPlugins } from './scoped_plugins.js'
 import { stateOf } from './state.js'
 
-/** The server every scope belongs to. */
-const identity: SlotIdentity = {
-  name: undefined,
-  basePath: '',
-  matcher: findMyWayMatcher,
-  address: () => undefined,
-}
+/** A server of its own, with the identity and the context every scope on it gets. */
+function setup(): { identity: SlotIdentity; server: PluginSlot; context: HTTPSetupContext } {
+  const identity: SlotIdentity = {
+    name: undefined,
+    basePath: '',
+    matcher: findMyWayMatcher,
+    address: () => undefined,
+    added: [],
+  }
+  const server = new PluginSlot()
+  server.forServer(identity)
+  const context: HTTPSetupContext = {
+    container: {} as Container,
+    config: {} as never,
+    store: {} as never,
+    logger: newNoopLogger(),
+    hasFeature: () => false,
+    server,
+  }
 
-const server = new PluginSlot()
-server.forServer(identity)
-
-const context: HTTPSetupContext = {
-  container: {} as Container,
-  config: {} as never,
-  store: {} as never,
-  logger: newNoopLogger(),
-  hasFeature: () => false,
-  server,
+  return { identity, server, context }
 }
 
 function hooking(hook: () => void): HTTPPlugin {
@@ -38,6 +41,7 @@ function hooking(hook: () => void): HTTPPlugin {
 
 describe('ScopedPlugins', () => {
   it("records a router plugin's hooks under the router, in its place among the router's plugins", async () => {
+    const { identity, server, context } = setup()
     const first = (): void => undefined
     const second = (): void => undefined
     const router = new Router('/r').use(hooking(first)).use(hooking(second))
@@ -50,6 +54,7 @@ describe('ScopedPlugins', () => {
   })
 
   it('has no hooks for a place it never resolved', () => {
+    const { identity, server } = setup()
     const plugins = new ScopedPlugins(server, identity)
 
     expect(plugins.batchesOf([{ key: stateOf(new Router('/n'))!, path: '/n' }], 0)).toEqual([])
@@ -57,6 +62,7 @@ describe('ScopedPlugins', () => {
 
   // Each place a router is mounted at is one registration: what its plugins add there covers that place alone.
   it('registers a router mounted at two places once per place', async () => {
+    const { identity, server, context } = setup()
     const seen: string[] = []
     const shared = new Router('/s').use(({ server: scoped }) => {
       seen.push(scoped.prefix)
@@ -69,6 +75,7 @@ describe('ScopedPlugins', () => {
   })
 
   it('gives the slot of a nested place', async () => {
+    const { identity, server, context } = setup()
     const child = new Router('/c')
     const router = new Router('/r').mount(child)
     const plugins = new ScopedPlugins(server, identity)
@@ -83,12 +90,14 @@ describe('ScopedPlugins', () => {
   })
 
   it("gives the server's slot for no scope", () => {
+    const { identity, server } = setup()
     const plugins = new ScopedPlugins(server, identity)
 
     expect(plugins.serverOf([])).toBe(server)
   })
 
   it('places a router and the routers nested in it', () => {
+    const { identity, server } = setup()
     const child = new Router('/c')
     const router = new Router('/r').mount(child)
     const plugins = new ScopedPlugins(server, identity)
@@ -103,6 +112,7 @@ describe('ScopedPlugins', () => {
   })
 
   it('refuses to place a router that uses a plugin', () => {
+    const { identity, server } = setup()
     const plugins = new ScopedPlugins(server, identity)
     let refused: unknown
 

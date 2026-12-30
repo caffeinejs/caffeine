@@ -26,7 +26,7 @@ export class ScopedPlugins {
   readonly #places = new ScopeChains<Registered>()
   /** The chain each place's slot was made for. */
   readonly #chains = new Map<PluginSlot, readonly RouteGroupScope[]>()
-  /** Every place's batches in the order they run, a place that failed partway included. */
+  /** Every place's batches in the order written. */
   readonly #batches: HookBatch[] = []
   #routersMounted = false
 
@@ -66,8 +66,7 @@ export class ScopedPlugins {
   }
 
   /**
-   * Every place's batches in the order they run, a place that failed partway included: their server hooks run whatever
-   * routes the scope holds.
+   * Every place's batches in the order written: their server hooks run whatever routes the scope holds.
    */
   get batches(): readonly HookBatch[] {
     return this.#batches

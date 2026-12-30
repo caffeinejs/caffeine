@@ -15,7 +15,7 @@ import { ErrorHandlerProvider } from '../error/handler.js'
 import { ErrHTTPNotFound, ErrHTTPServiceUnavailable } from '../error/http.js'
 import { kErrorHandlingOptions } from '../error/keys.js'
 import type { GuardTarget } from '../guards/guard.js'
-import type { HookBatch } from '../lifecycle/batch.js'
+import { closeHooks, type HookBatch } from '../lifecycle/batch.js'
 import { asError, isThenable } from '../lifecycle/lifecycle.js'
 import { callOnRoute, groupOf, openDefinition, routeOf, type RouteDefinition } from '../lifecycle/route_definition.js'
 import { ErrRouteConflict, type DerivedConstraints, type RouteMatch, type RouteMatcher } from '../matcher/matcher.js'
@@ -75,6 +75,8 @@ export interface HTTPServerInput {
     /** The server an `onRoute` hook is handed for a route mounted at `scopes`. */
     serverOf(scopes: readonly RouteGroupScope[]): RouteScopeServer
   }
+  /** Every batch of the server, in the order the plugins added them. */
+  readonly added: readonly HookBatch[]
   /** Receives what adds route groups while the routes register, and `undefined` once none can be added. */
   readonly registering?: (add: ((groups: readonly IRouteGroup<Context>[]) => void) | undefined) => void
 }
@@ -326,25 +328,30 @@ export class HTTPServer {
 
   async #closeInOrder(held: (() => void) | undefined): Promise<void> {
     const failures: unknown[] = []
-    await this.#runCloseHooks('onBeforeClose', failures)
+    const beforeClose = [...this.#batches].flatMap(({ kit, onBeforeClose }) =>
+      onBeforeClose.map(hook => () => hook(kit)),
+    )
+    await this.#runCloseHooks('onBeforeClose', beforeClose, failures)
     held?.()
     await this.#drain.drained
-    await this.#runCloseHooks('onClose', failures)
+    await this.#runCloseHooks('onClose', closeHooks(this.#input.added), failures)
     if (failures.length > 0) {
       throw failures[0]
     }
   }
 
-  /** Runs every hook at `point`, each one even when one before it failed, and adds what failed to `failures`. */
-  async #runCloseHooks(point: 'onBeforeClose' | 'onClose', failures: unknown[]): Promise<void> {
-    for (const batch of this.#batches) {
-      for (const hook of batch[point]) {
-        try {
-          await hook(batch.kit)
-        } catch (err) {
-          this.#shared.logger.error({ err }, `${point} hook failed`)
-          failures.push(err)
-        }
+  /** Runs every hook of `point`, each one even when one before it failed, and adds what failed to `failures`. */
+  async #runCloseHooks(
+    point: 'onBeforeClose' | 'onClose',
+    hooks: readonly (() => void | Promise<void>)[],
+    failures: unknown[],
+  ): Promise<void> {
+    for (const hook of hooks) {
+      try {
+        await hook()
+      } catch (err) {
+        this.#shared.logger.error({ err }, `${point} hook failed`)
+        failures.push(err)
       }
     }
   }

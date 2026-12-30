@@ -241,6 +241,8 @@ app.onRequest(async ctx => {
 | `onBeforeClose` | Once the server begins to close, with requests still in flight            | The next hooks run, and `close()` reports it |
 | `onClose`       | Once every request in flight has been answered                            | The next hooks run, and `close()` reports it |
 
+- `onClose` hooks run in reverse: the last one added runs first, a router's before the server's, and those of a plugin used
+  through `context.server.use(...)` before those of the plugin that used it. The other server hooks run in the order written.
 - `onListen` does not run on a server that never listens, such as one under no adapter. `close()` does not wait for it: a hook
   that opens something awaits it in `onClose`.
 - `wrap` returns the function the request [runs inside](#running-a-request-inside-a-function). It is called in the context the

@@ -159,6 +159,8 @@ export interface EngineInput {
     /** The server an `onRoute` hook is handed for a route at the place `scopes`. */
     serverOf(scopes: readonly RouteGroupScope[]): RouteScopeServer
   }
+  /** Every batch of the server, in the order the plugins added them. */
+  readonly added: readonly HookBatch[]
   readonly basePath: string | undefined
   readonly settings: ResolvedServerSettings
   recordRoutes(routes: readonly Route[]): void
@@ -221,6 +223,7 @@ export function buildEngine(input: EngineInput): HTTPServer {
     correlationID: input.correlationID,
     logger: input.context.logger,
     levels,
+    added: input.added,
     registering: add =>
       input.registering(
         add &&

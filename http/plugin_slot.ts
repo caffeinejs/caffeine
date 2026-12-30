@@ -26,6 +26,8 @@ export interface SlotIdentity {
   readonly matcher: RouteMatcherFactory
   /** Reads where the server listens, each time it is asked. */
   readonly address: () => ServerAddress | undefined
+  /** Every batch the server's plugins added, in the order they added them, those of a plugin that failed included. */
+  readonly added: HookBatch[]
   /** What a `mount` is handed to while the server registers its routes, unset otherwise. */
   late?: (slot: PluginSlot, routers: readonly AnyRouter[]) => void
 }
@@ -149,36 +151,23 @@ export class PluginSlot extends HookAdder<any> implements ScopedServer<any> {
     // This entry's own server: open while the plugin runs, refused once it returns, whatever the slot.
     const server = new EntryServer(this)
     const own: HTTPSetupContext = { ...context, server }
-    const run = new EntryRun(own)
+    const run = new EntryRun(own, this.#identity?.added)
     this.#running = run
 
-    let next = 0
     try {
-      try {
-        const plugin = typeof target === 'function' ? target : context.container.get(target)
-        await plugin(own)
-      } finally {
-        this.#running = undefined
-        server.close()
-      }
+      const plugin = typeof target === 'function' ? target : context.container.get(target)
+      await plugin(own)
+    } finally {
+      this.#running = undefined
+      server.close()
+    }
 
-      for (; next < run.segments.length; next++) {
-        const item = run.segments[next]!
-        if (item instanceof HookBatch) {
-          keep(item)
-        } else {
-          await this.#entry(item, context, where, keep, depth + 1)
-        }
+    for (const item of run.segments) {
+      if (item instanceof HookBatch) {
+        keep(item)
+      } else {
+        await this.#entry(item, context, where, keep, depth + 1)
       }
-    } catch (err) {
-      // What this entry added and never placed: its own batches when the plugin failed, those after a nested entry
-      // that failed, which kept its own.
-      for (const item of run.segments.slice(next)) {
-        if (item instanceof HookBatch) {
-          keep(item)
-        }
-      }
-      throw err
     }
   }
 
@@ -315,10 +304,13 @@ function assertOpen(open: boolean, operation: Operation): void {
 class EntryRun {
   readonly segments: (HookBatch | PluginTarget)[] = []
   readonly #context: HTTPSetupContext
+  readonly #added: HookBatch[] | undefined
   #batch: HookBatch | undefined
 
-  constructor(context: HTTPSetupContext) {
+  /** @param added - The server's {@link SlotIdentity.added}, unset for a slot that belongs to no server. */
+  constructor(context: HTTPSetupContext, added: HookBatch[] | undefined) {
     this.#context = context
+    this.#added = added
   }
 
   /** Adds to the current batch, starting one when there is none. */
@@ -342,6 +334,7 @@ class EntryRun {
     if (this.#batch === undefined) {
       this.#batch = new HookBatch(this.#context)
       this.segments.push(this.#batch)
+      this.#added?.push(this.#batch)
     }
     return this.#batch
   }

@@ -6,7 +6,7 @@ import { normalizeBasePath } from './base_path.js'
 import { boundTo } from './binding.js'
 import type { CorrelationIDProvider } from './core/correlation/correlation.js'
 import { ErrConfiguration } from './core/error/common.js'
-import type { HookBatch } from './core/lifecycle/batch.js'
+import { closeHooks, type HookBatch } from './core/lifecycle/batch.js'
 import type { RouteGroupCompiler } from './core/routing/compile.js'
 import { controllerSetup } from './core/routing/decorated.js'
 import type { FlatParent } from './core/routing/programmatic/flatten.js'
@@ -127,11 +127,13 @@ export class ServerSet {
     const settings = await resolveServerOptions(definition.server, base)
     const basePath = normalizeBasePath(await definition.basePath?.(base))
     const hosting = input.hosting(settings)
+    const added: HookBatch[] = []
     const identity: SlotIdentity = {
       name: definition.name,
       basePath: basePath ?? '',
       matcher: hosting.settings.matcher,
       address: () => entry.server?.address,
+      added,
     }
     slot.forServer(identity)
     const context: HTTPSetupContext = { ...base, server: slot }
@@ -141,7 +143,7 @@ export class ServerSet {
     const where = definition.name === undefined ? "on the application's own server" : `on listener "${definition.name}"`
     const root: HookBatch[] = []
     const scoped = new ScopedPlugins(slot, identity)
-    const engine = await strandOnFailure(entry, root, scoped, async () => {
+    const engine = await strandOnFailure(entry, added, async () => {
       await slot.resolve(definition.uses.seal(), context, where, batch => root.push(batch))
 
       // Then the plugins of what it serves, each scoped to its place: the routers mounted on it and those its plugins
@@ -199,6 +201,7 @@ export class ServerSet {
         context,
         root,
         scoped,
+        added,
         basePath,
         settings: hosting.settings,
         recordRoutes: routes =>
@@ -313,14 +316,13 @@ function controllerScopes(groups: readonly IRouteGroup<Context>[]): RouteGroupSc
  */
 async function strandOnFailure(
   entry: Entry,
-  root: readonly HookBatch[],
-  scoped: ScopedPlugins,
+  added: readonly HookBatch[],
   build: () => Promise<HTTPServer>,
 ): Promise<HTTPServer> {
   try {
     return await build()
   } catch (err) {
-    entry.stranded = [...root, ...scoped.batches]
+    entry.stranded = added
     throw err
   }
 }
@@ -341,16 +343,14 @@ async function closeEntry(entry: Entry): Promise<unknown[]> {
 /** Runs every `onClose` the entry's stranded hooks hold, once, and resolves to what failed. */
 async function closeStranded(entry: Entry): Promise<unknown[]> {
   const failures: unknown[] = []
-  const batches = entry.stranded ?? []
+  const hooks = closeHooks(entry.stranded ?? [])
   entry.stranded = undefined
 
-  for (const batch of batches) {
-    for (const onClose of batch.onClose) {
-      try {
-        await onClose(batch.kit)
-      } catch (err) {
-        failures.push(err)
-      }
+  for (const hook of hooks) {
+    try {
+      await hook()
+    } catch (err) {
+      failures.push(err)
     }
   }
 

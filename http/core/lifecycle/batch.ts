@@ -40,6 +40,11 @@ export class HookBatch {
   }
 }
 
+/** The `onClose` hooks of `batches`, the last one added first, each bound to its batch's `kit`. */
+export function closeHooks(batches: readonly HookBatch[]): (() => void | Promise<void>)[] {
+  return batches.flatMap(({ kit, onClose }) => onClose.map(hook => () => hook(kit))).toReversed()
+}
+
 /**
  * What an application's and a listener's `on…` methods add to a server's `use` list, so the hook keeps its position.
  */
