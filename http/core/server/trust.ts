@@ -3,7 +3,7 @@ import ipaddr from 'ipaddr.js'
 import { configurationError, USE_ADAPTER } from './error.js'
 import type { ApplicationKind } from './settings.js'
 
-/** Whether the peer at `address` is a proxy whose `X-Forwarded-Host` and `X-Forwarded-Proto` the server believes. */
+/** Whether the peer at `address` is a proxy whose `X-Forwarded-*` headers the server believes. */
 export type TrustProxy = (address: string | undefined) => boolean
 
 type Range = readonly [ipaddr.IPv4 | ipaddr.IPv6, number]
@@ -99,6 +99,56 @@ export function compileTrustProxy(
     const kind = ip.kind()
     return ranges.some(([range, bits]) => kind === range.kind() && ip.match(range, bits))
   }
+}
+
+// An address with the brackets or the port a proxy may write: `203.0.113.7:4711`, `[2001:db8::1]:4711`.
+const WRITTEN_ADDRESS = /^(?:\[([^\]]+)\]|([\d.]+))(?::\d+)?$/
+
+/** The addresses a request from `peer` came through, nearest first, as far as `trust` vouches for them. */
+export function forwardedAddresses(peer: string | undefined, header: string | undefined, trust: TrustProxy): string[] {
+  const addresses = peer === undefined ? [] : [peer]
+  const entries = header === undefined ? [] : header.split(',')
+  let address = peer
+
+  // Read from the right: each proxy appends the address it was called from, so an entry is good only when the
+  // address after it is a trusted proxy's.
+  for (let i = entries.length - 1; i >= 0 && trust(address); i--) {
+    const entry = entries[i].trim()
+    if (entry !== '') {
+      address = withoutPort(entry)
+      addresses.push(address)
+    }
+  }
+
+  return addresses
+}
+
+/** The client's address for a request from `peer` carrying `header` as its `X-Forwarded-For`. */
+export function clientAddress(
+  peer: string | undefined,
+  header: string | undefined,
+  trust: TrustProxy | undefined,
+): string | undefined {
+  if (trust === undefined) {
+    return peer
+  }
+
+  // `true` vouches for the peer alone: what stands before the entry it wrote can be the client's own.
+  if (trust === trustAll) {
+    const last = header === undefined ? '' : header.slice(header.lastIndexOf(',') + 1).trim()
+    return last === '' ? peer : withoutPort(last)
+  }
+
+  return forwardedAddresses(peer, header, trust).at(-1)
+}
+
+function withoutPort(entry: string): string {
+  const [, v6, v4] = WRITTEN_ADDRESS.exec(entry) ?? []
+  if (v6 !== undefined && ipaddr.IPv6.isValid(v6)) {
+    return v6
+  }
+
+  return v4 !== undefined && ipaddr.IPv4.isValidFourPartDecimal(v4) ? v4 : entry
 }
 
 function rangesOf(entry: string): Range[] {

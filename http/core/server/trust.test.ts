@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { ErrConfiguration } from '../error/common.js'
-import { compileTrustProxy } from './trust.js'
+import { clientAddress, compileTrustProxy, forwardedAddresses } from './trust.js'
 
 // An application whose runtime says which address a request came from, as Node's does.
 const ADDRESSED = { name: 'Node application', peerAddress: true }
@@ -112,5 +112,111 @@ describe('compileTrustProxy', () => {
     expect(message.split('\n')[0]).toBe(first)
     expect(message).toContain('Write trustProxy: true when only trusted proxies can reach the application')
     expect(message.includes("Name the proxy's addresses")).toBe(false)
+  })
+})
+
+describe('clientAddress', () => {
+  function client(trustProxy: unknown, peer: string | undefined, header: string | undefined): string | undefined {
+    return clientAddress(peer, header, compileTrustProxy(trustProxy, ADDRESSED))
+  }
+
+  it('gives the peer when no proxy is trusted', () => {
+    expect(client(undefined, '10.0.0.1', '203.0.113.7')).toBe('10.0.0.1')
+  })
+
+  it('gives the peer when it is not a listed proxy, whatever it forwards', () => {
+    expect(client('10.0.0.0/8', '198.51.100.9', '203.0.113.7')).toBe('198.51.100.9')
+  })
+
+  it('gives the nearest address that is not a listed proxy, not one the client wrote', () => {
+    expect(client('10.0.0.0/8', '10.0.0.1', '6.6.6.6, 203.0.113.7, 10.0.0.2')).toBe('203.0.113.7')
+  })
+
+  it('gives the first entry when every address is a listed proxy', () => {
+    expect(client('10.0.0.0/8', '10.0.0.1', '10.0.0.3, 10.0.0.2')).toBe('10.0.0.3')
+  })
+
+  it('gives the last entry under true, not one the client wrote', () => {
+    expect(client(true, '10.0.0.1', '6.6.6.6, 10.0.0.2, 203.0.113.7')).toBe('203.0.113.7')
+    expect(client(true, undefined, '6.6.6.6, 10.0.0.2, 203.0.113.7')).toBe('203.0.113.7')
+  })
+
+  it.each([undefined, '', ' , ', '6.6.6.6, '])(
+    'gives the peer under true when the last entry is missing or empty: %j',
+    header => {
+      expect(client(true, '10.0.0.1', header)).toBe('10.0.0.1')
+    },
+  )
+
+  // `[10.0.0.2]` read as the address inside would count as a listed proxy, and the walk would go on past it.
+  it.each(['unknown', '_hidden', 'unknown:4711', '[10.0.0.2]', '[a:b]:80', '[10.0.0.2:80]', '999.1.1.1:80'])(
+    'gives an entry that is no address as the proxy sent it: %s',
+    entry => {
+      expect(client('10.0.0.0/8', '10.0.0.1', `6.6.6.6, ${entry}`)).toBe(entry)
+    },
+  )
+
+  it('trusts no header under a list when the peer is unknown', () => {
+    expect(client('10.0.0.0/8', undefined, '203.0.113.7')).toBe(undefined)
+  })
+
+  it('skips an empty entry under a list', () => {
+    expect(client('10.0.0.0/8', '10.0.0.1', '203.0.113.7, , 10.0.0.2')).toBe('203.0.113.7')
+  })
+
+  it('gives no address when neither the peer nor a header says', () => {
+    expect(client(true, undefined, undefined)).toBe(undefined)
+  })
+
+  it.each([
+    ['203.0.113.7:4711', '203.0.113.7'],
+    ['[2001:db8::1]:4711', '2001:db8::1'],
+    ['[2001:db8::1]', '2001:db8::1'],
+    ['2001:db8::1', '2001:db8::1'],
+  ])('gives the address of %s without its port', (entry, address) => {
+    expect(client(true, '10.0.0.1', entry)).toBe(address)
+  })
+
+  it('recognizes a listed proxy written with a port', () => {
+    expect(client('10.0.0.0/8', '10.0.0.1', '203.0.113.7:4711, 10.0.0.2:80')).toBe('203.0.113.7')
+  })
+})
+
+describe('forwardedAddresses', () => {
+  function chain(trustProxy: unknown, peer: string | undefined, header: string | undefined): string[] {
+    return forwardedAddresses(peer, header, trusts(trustProxy))
+  }
+
+  it('lists the peer, then the addresses up to the first that is not a listed proxy', () => {
+    expect(chain('10.0.0.0/8', '10.0.0.1', '6.6.6.6, 203.0.113.7, 10.0.0.2')).toEqual([
+      '10.0.0.1',
+      '10.0.0.2',
+      '203.0.113.7',
+    ])
+  })
+
+  it('lists the peer alone when it is not a listed proxy', () => {
+    expect(chain('10.0.0.0/8', '198.51.100.9', '203.0.113.7')).toEqual(['198.51.100.9'])
+  })
+
+  it('lists every address under true, nearest first', () => {
+    expect(chain(true, '10.0.0.1', '6.6.6.6, 203.0.113.7')).toEqual(['10.0.0.1', '203.0.113.7', '6.6.6.6'])
+  })
+
+  it('lists the peer alone without a header', () => {
+    expect(chain(true, '10.0.0.1', undefined)).toEqual(['10.0.0.1'])
+  })
+
+  it('leaves out a peer nobody knows', () => {
+    expect(chain(true, undefined, '203.0.113.7')).toEqual(['203.0.113.7'])
+    expect(chain('10.0.0.0/8', undefined, '203.0.113.7')).toEqual([])
+  })
+
+  it('skips empty entries and removes ports', () => {
+    expect(chain('10.0.0.0/8', '10.0.0.1', '203.0.113.7:4711, , 10.0.0.2:80')).toEqual([
+      '10.0.0.1',
+      '10.0.0.2',
+      '203.0.113.7',
+    ])
   })
 })

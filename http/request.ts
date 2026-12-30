@@ -50,6 +50,18 @@ export interface IRequest<
   get protocol(): string
 
   /**
+   * The client's address: the socket's peer, or the one `X-Forwarded-For` gives behind a proxy the server was told to
+   * trust (`trustProxy`). `undefined` when neither says.
+   */
+  get ip(): string | undefined
+
+  /**
+   * The addresses from the socket's peer to the client, nearest first, as far as `trustProxy` trusts them; `undefined`
+   * without it. With `trustProxy: true` a client can forge the last ones: identify it by {@link ip}.
+   */
+  get ips(): string[] | undefined
+
+  /**
    * The request body, as the server's body parser produced it, an `onBeforeValidation` hook replaced it or the route's
    * `body` schema produced it.
    */

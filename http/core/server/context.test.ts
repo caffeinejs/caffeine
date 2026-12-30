@@ -6,6 +6,7 @@ import { afterAll, assert, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createWebApplication } from '../../application.js'
 import type { ContextVars, IContext, ServerContext } from '../../context.js'
 import { Catch } from '../../decorators/index.js'
+import { adapter } from '../../platform/adapter.testkit.js'
 import { Responder, type ActionResult } from '../../response.js'
 import { version } from '../constraints/route.js'
 import { CookieSigner, type CookieUnsignResult } from '../cookie/signer.js'
@@ -341,7 +342,13 @@ describe('ContextRequest behind a proxy and with a request ID', () => {
 
   async function serve(settings: object) {
     const probe = new Router('/p')
-    probe.get('/').handler(ctx => ({ host: ctx.req.host, protocol: ctx.req.protocol, id: ctx.req.id }))
+    probe.get('/').handler(ctx => ({
+      host: ctx.req.host,
+      protocol: ctx.req.protocol,
+      id: ctx.req.id,
+      ip: ctx.req.ip ?? null,
+      ips: ctx.req.ips ?? null,
+    }))
 
     const served = createWebApplication()
       .logger(b => b.use(newNoopLogger()))
@@ -353,8 +360,16 @@ describe('ContextRequest behind a proxy and with a request ID', () => {
     return served
   }
 
-  async function seen(res: Response): Promise<{ host: string; protocol: string; id: string }> {
-    return (await res.json()) as { host: string; protocol: string; id: string }
+  interface Seen {
+    host: string
+    protocol: string
+    id: string
+    ip: string | null
+    ips: string[] | null
+  }
+
+  async function seen(res: Response): Promise<Seen> {
+    return (await res.json()) as Seen
   }
 
   const forwarded = { 'x-forwarded-host': 'a.example, b.example', 'x-forwarded-proto': 'http, HTTPS' }
@@ -399,6 +414,89 @@ describe('ContextRequest behind a proxy and with a request ID', () => {
     const served = await serve({})
 
     expect(await seen(await served.fetch(new Request('http://x/p')))).toMatchObject({ host: 'x' })
+  })
+
+  it('gives the peer as the client address, and no list, without trustProxy', async () => {
+    const served = await serve({})
+    const res = await served.request('/p', { headers: { 'x-forwarded-for': '203.0.113.7' } })
+
+    expect(await seen(res)).toMatchObject({ ip: '127.0.0.1', ips: null })
+  })
+
+  it('gives the last forwarded address under trustProxy: true, however many fields carry the list', async () => {
+    const served = await serve({ trustProxy: true })
+    const headers: [string, string][] = [
+      ['x-forwarded-for', '6.6.6.6'],
+      ['x-forwarded-for', '203.0.113.7'],
+    ]
+
+    expect(await seen(await served.fetch(new Request('http://x/p', { headers })))).toMatchObject({
+      ip: '203.0.113.7',
+      ips: ['203.0.113.7', '6.6.6.6'],
+    })
+  })
+
+  it('gives the address in front of the proxies trustProxy names, over a socket', async () => {
+    const probe = new Router('/client')
+    probe.get('/').handler(ctx => ({ ip: ctx.req.ip, ips: ctx.req.ips, peer: ctx.server.remoteAddress }))
+    const served = createWebApplication({ adapter: adapter() })
+      .logger(b => b.use(newNoopLogger()))
+      .server(() => ({ listen: { host: '127.0.0.1', port: 0 }, trustProxy: ['loopback', '10.0.0.0/8'] }))
+      .mount(probe)
+    opened.push(served)
+    await served.run()
+
+    const res = await fetch(`http://127.0.0.1:${served.address!.port}/client`, {
+      headers: { 'x-forwarded-for': '6.6.6.6, 203.0.113.7, 10.0.0.2' },
+    })
+
+    expect(await res.json()).toEqual({
+      ip: '203.0.113.7',
+      ips: ['127.0.0.1', '10.0.0.2', '203.0.113.7'],
+      peer: '127.0.0.1',
+    })
+  })
+
+  // A schema may turn the header into a list for the handler: the address still comes from what the proxy sent.
+  it('gives the client address on a route whose schema rewrites x-forwarded-for', async () => {
+    const probe = new Router('/listed')
+    probe
+      .get('/')
+      .schema({ headers: $t.Object({ 'x-forwarded-for': $t.List($t.String()) }) })
+      .handler(ctx => ({ ip: ctx.req.ip, ips: ctx.req.ips, read: ctx.req.header()['x-forwarded-for'] }))
+    const served = createWebApplication()
+      .logger(b => b.use(newNoopLogger()))
+      .server(() => ({ trustProxy: true }))
+      .mount(probe)
+    opened.push(served)
+    await served.bootstrap()
+
+    const res = await served.request('/listed', { headers: { 'x-forwarded-for': '6.6.6.6, 203.0.113.7' } })
+
+    expect(await res.json()).toEqual({
+      ip: '203.0.113.7',
+      ips: ['127.0.0.1', '203.0.113.7', '6.6.6.6'],
+      read: ['6.6.6.6', '203.0.113.7'],
+    })
+  })
+
+  // Where an access log reads it: the answer is sent, and nothing read the address before.
+  it('gives the client address to an onResponse hook, its first reader', async () => {
+    const logged = Promise.withResolvers<{ ip: string | undefined; ips: string[] | undefined }>()
+    const served = createWebApplication({ adapter: adapter() })
+      .logger(b => b.use(newNoopLogger()))
+      .server(() => ({ listen: { host: '127.0.0.1', port: 0 }, trustProxy: 'loopback' }))
+      .onResponse(ctx => logged.resolve({ ip: ctx.req.ip, ips: ctx.req.ips }))
+      .mount(new Router('/logged').get('/', () => 'ok'))
+    opened.push(served)
+    await served.run()
+
+    const res = await fetch(`http://127.0.0.1:${served.address!.port}/logged`, {
+      headers: { 'x-forwarded-for': '203.0.113.7' },
+    })
+    await res.text()
+
+    expect(await logged.promise).toEqual({ ip: '203.0.113.7', ips: ['127.0.0.1', '203.0.113.7'] })
   })
 
   it('takes the request ID from the requestIDHeader the request carries', async () => {

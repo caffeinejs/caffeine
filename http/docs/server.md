@@ -42,8 +42,9 @@ createWebApplication().server(() => ({
 
 ## Proxy trust
 
-`trustProxy` decides whether `X-Forwarded-Host` and `X-Forwarded-Proto` set `ctx.req.host` and `ctx.req.protocol`. The
-last entry of each header wins.
+`trustProxy` decides whether `X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto` set `ctx.req.ip`,
+`ctx.req.ips`, `ctx.req.host` and `ctx.req.protocol`. The last entry of `X-Forwarded-Host` and of `X-Forwarded-Proto`
+wins.
 
 | Value                                         | Trusts                                                                               |
 | --------------------------------------------- | ------------------------------------------------------------------------------------ |
@@ -53,6 +54,25 @@ last entry of each header wins.
 
 A list needs `node()` or `bun()`: under no adapter the peer's address is unknown and only a boolean is accepted. A number
 of hops is refused, because it cannot tell a proxy from a client.
+
+`ctx.req.ip` is the client's address, for a rate limit or a log:
+
+- Without trust it is the socket's peer, as `ctx.server.remoteAddress` always is.
+- With a list, `X-Forwarded-For` is read from the right, past the proxies the list names, to the first address that is
+  not one of them.
+- With `true` it is the last entry, the address the nearest proxy was called from, or the socket's peer when there is
+  none. Behind several proxies that is another proxy: name them in a list.
+
+The proxy must append to `X-Forwarded-For` or replace it: one that passes it on untouched lets a client choose its
+address. A port is removed, and an entry that is no address, such as `unknown`, is returned as it is. The `Forwarded`
+header is not read.
+
+`ctx.req.ip` is `undefined` when the peer is unknown and no trusted header names an address: on a Unix socket a list
+matches no proxy. Set `true` there only when nothing but the proxy can open the socket.
+
+`ctx.req.ips` is the whole way, nearest first: the socket's peer, then the addresses of `X-Forwarded-For`. With a list
+it ends at `ctx.req.ip`. With `true` it goes on to the entries a client can forge, so use it for a log or a trace, never
+to identify the client. Without trust it is `undefined`.
 
 ## Correlation IDs
 
