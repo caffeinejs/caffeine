@@ -189,8 +189,7 @@ handler's span.
 A hook, a guard and the handler run with their own span as the active one: an attribute set on the active span goes on
 it, and a span started there is its child, in work left running after the answer has gone too. The span of the request is
 the active one everywhere else: while a generator the handler returned is read, in trailers and in the teardown of the
-request scope. Which span is active in the `pull` of a `ReadableStream` is not fixed. A handler that answers through the
-context instead, such as with `ctx.body(value)`, may send the answer under its own span.
+request scope. Which span is active in the `pull` of a `ReadableStream` is not fixed.
 
 An incoming `traceparent` is continued through the propagator the SDK registered. A context active where the server was
 called, such as around `app.request()` or where it started listening, is not: only an SDK instrumentation's

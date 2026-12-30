@@ -8,7 +8,7 @@ import { encodeState } from '../../internal/remote/state_store.js'
 import { wireSignIn } from '../../sign_in.testkit.js'
 import { OAuth2AuthenticationHandler } from '../oauth.js'
 import type { OAuth2AuthenticationOptions } from '../options.js'
-import { GITHUB_ENDPOINTS, githubOAuth2Preset } from './github.js'
+import { GITHUB_ENDPOINTS, GithubAuthenticationOptionsBuilder, githubOAuth2Preset } from './github.js'
 
 const SESSION_SECRET = 'github-test-secret-at-least-32-chars!!'
 const SCHEME = 'GitHub'
@@ -520,21 +520,133 @@ describe('GitHub email enrichment', () => {
   })
 })
 
+describe('GithubAuthenticationOptionsBuilder', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  function minimal(): GithubAuthenticationOptionsBuilder {
+    return new GithubAuthenticationOptionsBuilder()
+      .clientID('client')
+      .clientSecret('secret')
+      .sessionSecret(SESSION_SECRET)
+      .callbackURL(CALLBACK_URL)
+  }
+
+  const EMAILS = [{ email: 'octocat@example.com', primary: true, verified: true }]
+
+  async function claimsOf(handler: OAuth2AuthenticationHandler): Promise<Record<string, unknown>> {
+    const { cookieValue, cookieName } = await signIn(handler)
+    const result = await handler.authenticate(makeCtx({ cookies: { [cookieName]: cookieValue } }).ctx)
+    return Object.fromEntries(result.ticket!.principal.claims().map(c => [c.type, c.value]))
+  }
+
+  it('signs the user in with the verified primary email when their profile shows none', async () => {
+    stubGithub({ emails: EMAILS })
+    const handler = new OAuth2AuthenticationHandler(SCHEME, minimal().includeEmail().toOptions())
+
+    expect((await claimsOf(handler)).email).toBe('octocat@example.com')
+  })
+
+  it.each([
+    ['left as it is', minimal],
+    ['with the email turned off again', () => minimal().includeEmail().includeEmail(false)],
+  ])('asks for no email unless told to: a builder %s', async (_what, build) => {
+    const seen = stubGithub()
+    const handler = new OAuth2AuthenticationHandler(SCHEME, build().toOptions())
+
+    await signIn(handler)
+
+    expect(handler.options.scopes).toEqual(['read:user'])
+    expect(seen.map(s => s.url)).toEqual([GITHUB_ENDPOINTS.tokenEndpoint, GITHUB_ENDPOINTS.userInfoEndpoint])
+  })
+
+  it("builds with GitHub's endpoints and the email scope", () => {
+    expect(minimal().includeEmail().build(SCHEME)).toMatchObject({
+      authorizationEndpoint: GITHUB_ENDPOINTS.authorizationEndpoint,
+      tokenEndpoint: GITHUB_ENDPOINTS.tokenEndpoint,
+      userInfoEndpoint: GITHUB_ENDPOINTS.userInfoEndpoint,
+      scopes: ['read:user', 'user:email'],
+    })
+  })
+
+  it('takes the email the profile shows, and asks for no other', async () => {
+    const seen = stubGithub({ user: { ...USER, email: 'public@example.com' }, emails: EMAILS })
+    const handler = new OAuth2AuthenticationHandler(SCHEME, minimal().includeEmail().toOptions())
+
+    expect((await claimsOf(handler)).email).toBe('public@example.com')
+    expect(seen.map(s => s.url)).toEqual([GITHUB_ENDPOINTS.tokenEndpoint, GITHUB_ENDPOINTS.userInfoEndpoint])
+  })
+
+  // GitHub refuses a call that names no agent.
+  it.each([
+    ['caffeinejs', () => minimal().includeEmail()],
+    ['my-app', () => minimal().includeEmail().userAgent('my-app')],
+  ])('names %s as the user agent of every call to GitHub', async (agent, build) => {
+    const seen = stubGithub({ emails: EMAILS })
+
+    await signIn(new OAuth2AuthenticationHandler(SCHEME, build().toOptions()))
+
+    expect(seen.map(s => [s.url, s.headers['User-Agent']])).toEqual([
+      [GITHUB_ENDPOINTS.tokenEndpoint, agent],
+      [GITHUB_ENDPOINTS.userInfoEndpoint, agent],
+      [GITHUB_ENDPOINTS.emailsEndpoint, agent],
+    ])
+  })
+
+  const headersFirst = () =>
+    minimal()
+      .tokenRequestHeaders({ 'User-Agent': 'for-token' })
+      .userInfoHeaders({ 'User-Agent': 'for-user-info' })
+      .userAgent('my-app')
+  const userAgentFirst = () =>
+    minimal()
+      .userAgent('my-app')
+      .tokenRequestHeaders({ 'User-Agent': 'for-token' })
+      .userInfoHeaders({ 'User-Agent': 'for-user-info' })
+
+  it.each([
+    ['before', headersFirst],
+    ['after', userAgentFirst],
+  ])('lets a header set for one endpoint win over the user agent, set %s it', async (_when, build) => {
+    const seen = stubGithub()
+
+    await signIn(new OAuth2AuthenticationHandler(SCHEME, build().toOptions()))
+
+    expect(seen.map(s => s.headers['User-Agent'])).toEqual(['for-token', 'for-user-info'])
+  })
+
+  it('takes settings made after its options were read, and completes them once', async () => {
+    const seen = stubGithub({ emails: EMAILS })
+    const enrichUserInfo = vi.fn((userInfo: Record<string, unknown>) => userInfo)
+    const builder = minimal().includeEmail().enrichUserInfo(enrichUserInfo)
+    builder.toOptions()
+    builder.userAgent('my-app')
+
+    await signIn(new OAuth2AuthenticationHandler(SCHEME, builder.toOptions()))
+
+    expect(seen.map(s => [s.url, s.headers['User-Agent']])).toEqual([
+      [GITHUB_ENDPOINTS.tokenEndpoint, 'my-app'],
+      [GITHUB_ENDPOINTS.userInfoEndpoint, 'my-app'],
+      [GITHUB_ENDPOINTS.emailsEndpoint, 'my-app'],
+    ])
+    expect(enrichUserInfo).toHaveBeenCalledOnce()
+  })
+
+  it("adds the claims the builder maps to GitHub's own, and drops the ones it removes", async () => {
+    stubGithub({ user: { ...USER, company: '@github' } })
+    const handler = new OAuth2AuthenticationHandler(
+      SCHEME,
+      minimal().mapClaims({ company: 'company' }).removeClaims('name').toOptions(),
+    )
+
+    expect(await claimsOf(handler)).toEqual({ sub: '4242', login: 'octocat', company: '@github' })
+  })
+})
+
 describe('builder registration', () => {
   it('addGithub configures without throwing', () => {
     expect(() =>
       new AuthenticationBuilder().addGithub('GitHub', o =>
         o.clientID('id').clientSecret('secret').sessionSecret(SESSION_SECRET).callbackURL(CALLBACK_URL),
-      ),
-    ).not.toThrow()
-  })
-
-  it('addGithub honours a preset option after configure', () => {
-    expect(() =>
-      new AuthenticationBuilder().addGithub(
-        'GitHub',
-        o => o.clientID('id').clientSecret('secret').sessionSecret(SESSION_SECRET).callbackURL(CALLBACK_URL),
-        { includeEmail: true },
       ),
     ).not.toThrow()
   })

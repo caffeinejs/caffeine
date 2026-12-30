@@ -6,4 +6,5 @@ export type {
   CookieSessionStore,
   StoredCookieSession,
 } from './cookie_session_store.js'
+export type { PrincipalValidator } from './principal_validator.js'
 export { RememberMeTokenStore } from './remember_me_token_store.js'

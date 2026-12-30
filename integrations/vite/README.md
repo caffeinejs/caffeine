@@ -149,7 +149,9 @@ in development.
 
 ## `frontEnd()`
 
-`frontEnd<S>(ctx)` returns a `FrontEnd<S>`. It throws `ErrConfiguration` when `vite()` is not installed on the server.
+`frontEnd<S>(ctx)` returns a `FrontEnd<S>`. It throws `ErrConfiguration` when `vite()` is not installed on the server, or when
+the request was refused before `vite()` saw it. For an error page that calls it, add `vite()` before the plugins that may
+refuse a request, such as `csrf()`.
 
 | Field      | What it holds                                                                                         |
 | ---------- | ----------------------------------------------------------------------------------------------------- |

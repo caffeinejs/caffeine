@@ -19,7 +19,7 @@ export class HookBatch {
     onRequestEnd: [],
   }
 
-  readonly onContext: ServerHooks['onContext'][] = []
+  readonly wrap: ServerHooks['wrap'][] = []
   readonly onRoute: ServerHooks['onRoute'][] = []
   readonly onReady: ServerHooks['onReady'][] = []
   readonly onListen: ServerHooks['onListen'][] = []
@@ -38,6 +38,11 @@ export class HookBatch {
     const list = name in this.request ? this.request[name as RequestHookName] : this[name as keyof ServerHooks]
     ;(list as unknown[]).push(fn)
   }
+}
+
+/** The `onClose` hooks of `batches`, the last one added first, each bound to its batch's `kit`. */
+export function closeHooks(batches: readonly HookBatch[]): (() => void | Promise<void>)[] {
+  return batches.flatMap(({ kit, onClose }) => onClose.map(hook => () => hook(kit))).toReversed()
 }
 
 /**

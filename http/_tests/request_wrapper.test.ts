@@ -3,7 +3,7 @@ import { connect } from 'node:net'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { createWebApplication, Router, type WebApplication } from '../index.js'
+import { createWebApplication, Router, type HookFn, type WebApplication } from '../index.js'
 import { adapter, type NodeAdapter } from '../platform/adapter.testkit.js'
 
 type App = WebApplication<never, never, unknown, NodeAdapter>
@@ -93,12 +93,21 @@ describe('an onRequest hook that wraps a request over a socket', () => {
       onRequestEnd: 'in',
     })
   })
-  it('runs onRequestAborted outside the wrapper when the client leaves', async () => {
+  it.each<[string, HookFn<'onRequest'>]>([
+    ['at once', () => next => storage.run('in', next)],
+    [
+      'once it has waited',
+      async () => {
+        await new Promise(resolve => setImmediate(resolve))
+        return next => storage.run('in', next)
+      },
+    ],
+  ])('runs onRequestAborted inside a wrapper returned %s, when the client leaves', async (_when, hook) => {
     const storageSeen = Promise.withResolvers<string | undefined>()
     const started = Promise.withResolvers<void>()
     const held = Promise.withResolvers<void>()
     const built = createWebApplication({ adapter: adapter(), logger: false })
-      .onRequest(() => next => storage.run('in', next))
+      .onRequest(hook)
       .onRequestAborted(() => storageSeen.resolve(storage.getStore()))
       .mount(
         new Router('/held').get('/').handler(async ctx => {
@@ -117,7 +126,7 @@ describe('an onRequest hook that wraps a request over a socket', () => {
     const seen = await storageSeen.promise
     held.resolve()
 
-    expect(seen).toBe(undefined)
+    expect(seen).toBe('in')
   })
 
   it('answers a body that goes over its limit late inside the wrapper', async () => {

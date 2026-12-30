@@ -1,3 +1,4 @@
+import type { InjectionToken } from '@caffeinejs/di'
 import { Day, type Duration, Hour, Minute } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
@@ -10,6 +11,7 @@ import { lifetimeViolation } from '../internal/lifetime.js'
 import { sessionSecretViolation, type ChallengeMode } from '../internal/remote/config.js'
 import type { SealingSecrets } from '../internal/sealed_jwt.js'
 import type { CookieSessionStore } from './cookie_session_store.js'
+import type { PrincipalValidator } from './principal_validator.js'
 
 export interface CookieAuthenticationOptions {
   /**
@@ -57,10 +59,13 @@ export interface CookieAuthenticationOptions {
    */
   returnURLParameter?: string
   /**
-   * Decides whether a valid session is still accepted: return the principal or a replacement, or `null` to end it.
-   * Without it or a session store, a revoked account keeps its session until it expires.
+   * Decides whether a valid session is still accepted, as a function or the container key of a
+   * {@link PrincipalValidator}: return `null` to end it. Without it or a session store, a revoked account keeps its
+   * session until it expires.
    */
-  validatePrincipal?: (ctx: IContext, principal: Principal) => Promise<Principal | null> | Principal | null
+  validatePrincipal?:
+    | ((ctx: IContext, principal: Principal) => Promise<Principal | null> | Principal | null)
+    | InjectionToken<PrincipalValidator>
   /**
    * Answers a refusal instead of the default. `accessDeniedURL` is {@link accessDeniedPath} with the base path,
    * `undefined` when there is none.
@@ -171,7 +176,10 @@ export class CookieAuthenticationOptionsBuilder {
     return this
   }
 
-  /** Decides whether a valid session is still accepted. Return `null` to end it. */
+  /**
+   * Decides whether a valid session is still accepted, with a function or the container key of a
+   * {@link PrincipalValidator}. Return `null` to end it.
+   */
   validatePrincipal(validate: NonNullable<CookieAuthenticationOptions['validatePrincipal']>): this {
     this.#options.validatePrincipal = validate
     return this

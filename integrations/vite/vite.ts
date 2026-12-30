@@ -15,7 +15,7 @@ export function vite<C = unknown>(configure?: HTTPPluginConfigurer<ViteBuilder, 
       ? await (await import('./dev.js')).devFrontEnd(options, context)
       : await builtFrontEnd(options, context.server)
 
-    context.server.onContext(ctx => {
+    context.server.onRequest(function vite(ctx) {
       ctx.vars.set(kFrontEnd, load)
     })
   }

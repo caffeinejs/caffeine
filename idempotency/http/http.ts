@@ -38,10 +38,10 @@ export interface HTTPIdempotentOptions {
    */
   fingerprint?: ((ctx: IContext) => unknown) | false
   /**
-   * Whether to store the response, in place of the plugin's `storeIf`. Return `false` only for a response given before
-   * any effect: a retry may then run the handler again.
+   * Whether to store the response, in place of the plugin's `storeIf`; `error` is what failed the request, if anything.
+   * Return `false` only for a response given before any effect: a retry may then run the handler again.
    */
-  storeIf?: (ctx: IContext) => boolean
+  storeIf?: (ctx: IContext, error?: Error) => boolean
   ttl?: Duration
   /**
    * The instance whose service claims the key, as named in `Idempotency(name, ...)`. Defaults to the plugin's; a
@@ -70,7 +70,10 @@ export function HTTPIdempotent(options: HTTPIdempotentOptions | false = {}) {
 
 /** The execution of a protected request, from {@link HTTPIdempotencyContext}. */
 export interface HTTPIdempotentExecution {
+  /** The key of the request. Two callers may send the same one: give a payment provider `keyHash` instead. */
   readonly key: string
+  /** The same on every retry, and different for each scope: the idempotency key to send to a payment provider. */
+  readonly keyHash: string
   /** Aborted when the lease is found taken over, or when `maxLockHold` passes. Advice: nothing is cancelled for you. */
   readonly signal: AbortSignal
   /**
@@ -168,10 +171,10 @@ export class IdempotencyHTTPBuilder {
   }
 
   /**
-   * Whether to store a response; unset, every one that can be stored is. Return `false` only for a response given
-   * before any effect, such as a 429 answered before the charge: a retry may then run the handler again.
+   * Whether to store a response, where `error` is what failed the request, if anything; unset, every one that can be
+   * stored is. Return `false` only for a response given before any effect: a retry may then run the handler again.
    */
-  storeIf(storeIf: (ctx: IContext) => boolean): this {
+  storeIf(storeIf: (ctx: IContext, error?: Error) => boolean): this {
     this.#storeIf = storeIf
     return this
   }

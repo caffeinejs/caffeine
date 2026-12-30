@@ -1,5 +1,6 @@
 import { kFeatureConfigure, type FeatureConfigureKit } from '@caffeinejs/application'
 import {
+  $i,
   CaffeineIoC,
   ErrNoResolutionForKey,
   ErrNoUniqueInjectionForKey,
@@ -7,6 +8,7 @@ import {
   ErrUnresolvableDependencies,
   type InjectionToken,
   type NamedToken,
+  type Provider,
   type Scope,
   Scopes,
   token,
@@ -21,6 +23,9 @@ import { Claim, Identity, Principal, PrincipalMapper } from '../identity.js'
 import { authentication } from '../security.js'
 import { Authentication } from './auth.js'
 import { AuthenticationBuilder } from './builder.js'
+import { CookieAuthenticationHandler } from './cookie/cookie.js'
+import { CookieAuthenticationOptionsBuilder } from './cookie/cookie_options.js'
+import type { PrincipalValidator } from './cookie/principal_validator.js'
 import { RememberMeTokenStore } from './cookie/remember_me_token_store.js'
 import { buildCredentialPrincipal, CredentialsService } from './credentials/credentials.js'
 import { type CredentialUser, UserProvider } from './credentials/user_provider.js'
@@ -566,6 +571,32 @@ describe('AuthenticationBuilder: the scheme an OAuth strategy signs in to', () =
     expect(described).toMatchObject({ kind: 'apiKey', in: 'cookie', name: 'app_session' })
     expect(described.flows).toBeDefined()
   })
+
+  it("asks GitHub for the email scope when the builder includes the email, and still takes the scheme's configuration", async () => {
+    const scopesOf = async (configure: (builder: AuthenticationBuilder) => void) => {
+      const container = new CaffeineIoC({ decorators: false })
+      const builder = new AuthenticationBuilder()
+        .addCookie(c => c.sessionSecret(SECRET).secure(false))
+        .addGithub('GitHub', o =>
+          o
+            .clientID('client')
+            .clientSecret('client-secret')
+            .sessionSecret(SECRET)
+            .callbackURL('https://app.test/auth/callback')
+            .includeEmail(),
+        )
+        .default('Cookie')
+      configure(builder)
+      void builder[kFeatureConfigure](makeKit(container))
+      await container.init()
+
+      return container.get(kAuthSchemeDescriptors).get('GitHub')!.flows!.authorizationCode!.scopes
+    }
+    const configured = ['read:user', 'user:email', 'read:org']
+
+    expect(await scopesOf(() => {})).toEqual(['read:user', 'user:email'])
+    expect(await scopesOf(b => b.config({ schemes: { GitHub: { scopes: configured } } }))).toEqual(configured)
+  })
 })
 
 describe('AuthenticationBuilder: mapUser', () => {
@@ -665,6 +696,12 @@ describe('AuthenticationBuilder: the services it binds', () => {
           .default('Cookie'),
       () => undefined,
     ],
+    [
+      'the principal validator of a cookie scheme',
+      a =>
+        a.addCookie(c => c.sessionSecret(SECRET).secure(false).validatePrincipal(token<PrincipalValidator>('missing'))),
+      () => undefined,
+    ],
     ['the key of a strategy', a => a.addStrategy('api', token<AuthenticationHandler>('missing')), () => undefined],
     ['the key of the principal mapper', a => a.addStrategy('api', handler()).mapUser(PrincipalMapper), () => undefined],
   ])('refuses to start when nothing is bound under %s', async (_, configure, bind) => {
@@ -718,6 +755,104 @@ describe('AuthenticationBuilder: the services it binds', () => {
     expect(await res.json()).toEqual({ sub: 'u1' })
 
     await app.close()
+  })
+
+  describe('the principal validator of a cookie scheme', () => {
+    const accepting = token<PrincipalValidator>('accepting')
+    const refusing = token<PrincipalValidator>('refusing')
+
+    function boundValidators(): CaffeineIoC {
+      const container = new CaffeineIoC({ decorators: false })
+      container.bind(accepting, t => t.toValue({ validate: (_ctx, principal) => principal }))
+      container.bind(refusing, t => t.toValue({ validate: () => null }))
+      return container
+    }
+
+    function cookieHandler(name: string, validator: InjectionToken<PrincipalValidator>): CookieAuthenticationHandler {
+      return new CookieAuthenticationHandler(
+        name,
+        new CookieAuthenticationOptionsBuilder()
+          .sessionSecret(SECRET)
+          .secure(false)
+          .cookieName(name)
+          .validatePrincipal(validator)
+          .build(),
+      )
+    }
+
+    /** Signs in to both schemes, and answers the status each one's own route gives that browser. */
+    async function statuses(
+      container: CaffeineIoC,
+      configure: (a: AuthenticationBuilder) => unknown,
+    ): Promise<{ accepting: number; refusing: number }> {
+      const app = createWebApplication({ adapter: adapter(), container })
+        .install(Authentication(a => void configure(a.default('accepting'))))
+        .use(authentication())
+        .mount(
+          new Router('/sign-in').get('/').handler(async ctx => {
+            const service = app.container.get(AuthenticationService)
+            for (const scheme of ['accepting', 'refusing']) {
+              const principal = new Principal(true, new Identity(scheme, true, [new Claim('sub', 'u1', '')]))
+              await service.persist(ctx, scheme, new AuthenticationTicket(principal, scheme))
+            }
+            return { ok: true }
+          }),
+        )
+      for (const scheme of ['accepting', 'refusing']) {
+        app.mount(
+          new Router(`/${scheme}`)
+            .authorize({ schemes: [scheme] })
+            .get('/')
+            .handler(() => ({ ok: true })),
+        )
+      }
+      await app.bootstrap()
+
+      const cookie = (await app.request('/sign-in')).headers
+        .getSetCookie()
+        .map(line => line.split(';')[0])
+        .join('; ')
+      const status = async (path: string) => (await app.request(path, { headers: { cookie } })).status
+      const answered = { accepting: await status('/accepting'), refusing: await status('/refusing') }
+
+      await app.close()
+      return answered
+    }
+
+    it('is the one each scheme names, for handlers the application builds', async () => {
+      expect(
+        await statuses(boundValidators(), a =>
+          a
+            .addStrategy('accepting', cookieHandler('accepting', accepting))
+            .addStrategy('refusing', cookieHandler('refusing', refusing)),
+        ),
+      ).toEqual({ accepting: 200, refusing: 401 })
+    })
+
+    it('is the one the application gave a handler it registers by container key', async () => {
+      const container = boundValidators()
+      const own = token<AuthenticationHandler>('own-cookie')
+      container.bind(own, t =>
+        t.toFunction(
+          (validator: Provider<PrincipalValidator>) => {
+            const built = cookieHandler('refusing', refusing)
+            built.setPrincipalValidator(validator)
+            return built
+          },
+          [$i.provide(refusing)],
+        ),
+      )
+
+      expect(
+        await statuses(container, a =>
+          a
+            .addCookie('accepting', o =>
+              o.sessionSecret(SECRET).secure(false).cookieName('accepting').validatePrincipal(accepting),
+            )
+            .addStrategy('refusing', own),
+        ),
+      ).toEqual({ accepting: 200, refusing: 401 })
+    })
   })
 
   // The service reaches the store through the scheme, so the two depend on each other.

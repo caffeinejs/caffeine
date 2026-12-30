@@ -220,8 +220,8 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
     this.#ownServer().fetch(request, ...runtime)
 
   /**
-   * Adds a plugin, or the plugin a container key is bound to, to the application's own server. Plugins and `on…` hooks
-   * run in the order they are added, and a plugin used twice runs twice.
+   * Adds a plugin, or the plugin a container key is bound to, to the application's own server. Plugins run in the
+   * order they are added, and a plugin used twice runs twice.
    *
    * @throws ErrApplicationStarted when {@link bootstrap} has already started.
    */
@@ -368,13 +368,13 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   }
 
   /**
-   * Adds a synchronous hook that runs for every request as soon as its context exists. Use its `ctx`: nothing
-   * request-scoped can be injected yet.
+   * Adds what every request to the application's own server runs inside, from its first hook to its last: see
+   * {@link ServerHookMethods.wrap}.
    *
    * @throws ErrApplicationStarted when {@link bootstrap} has already started.
    */
-  onContext(fn: HookFn<'onContext', C>): this {
-    return this.#hook('onContext', fn)
+  wrap(fn: HookFn<'wrap', C>): this {
+    return this.#hook('wrap', fn)
   }
 
   /**

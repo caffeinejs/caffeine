@@ -127,6 +127,17 @@ given before any effect, such as `storeIf: ctx => ctx.statusCode !== 429`. A req
 close or a client that left cut off is never released, since its handler may still be running. `storeIf` is
 synchronous: do a lookup in the handler, where the handler timeout bounds it, and read its result in `storeIf`.
 
+Its second argument is the error that failed the request before its response was stored, if any. Throw an error of your
+own where the provider was never reached, and release only that one:
+
+```ts
+class ProviderUnreachable extends ErrHTTPServiceUnavailable {}
+
+@HTTPIdempotent({ storeIf: (_ctx, error) => !(error instanceof ProviderUnreachable) })
+```
+
+Release an error you know, never every error: a handler can fail after it charged, and so can an `onSend` hook.
+
 - The response is captured before every other `onSend` hook and stored after all of them. A replay runs each
   transform once, and `compression()` codes the first response and each replay for its own request, wherever it is
   registered. A response the handler streamed or coded itself cannot be stored: the record completes without it, and
@@ -164,9 +175,9 @@ class Refunds {
 
 A second call with the same key resolves the first call's value without running the body; one that came first with
 other arguments rejects with `ErrIdempotencyKeyReused`. It sits outside the resilience aspect, so every retry of one
-call runs under one lease, and runs the method again before any outcome is stored: an effect such as a charge takes a
-key of its own that every attempt reuses, such as the idempotency key, so the provider deduplicates the attempts. Put
-it on a listener method to deduplicate messages.
+call runs under one lease, and runs the method again before any outcome is stored: send a payment provider the
+`keyHash` of `IdempotencyContext.execution`, the same on every attempt, so it deduplicates them: see
+[A key for a payment provider](#a-key-for-a-payment-provider). Put it on a listener method to deduplicate messages.
 
 ## Programmatic
 
@@ -184,10 +195,11 @@ class Charges {
   ) {}
 
   async charge(merchantID: string, orderID: string, amount: number): Promise<Receipt> {
-    const { value } = await this.idempotency.run(orderID, () => this.provider.charge(orderID, amount), {
-      scope: merchantID,
-      fingerprint: { amount },
-    })
+    const { value } = await this.idempotency.run<Receipt>(
+      orderID,
+      execution => this.provider.charge(orderID, amount, { idempotencyKey: execution.keyHash }),
+      { scope: merchantID, fingerprint: { amount } },
+    )
 
     return value
   }
@@ -277,14 +289,35 @@ bytes a retry replays. `status` defaults to the one the route declares, else 200
 
 In a service method the execution is `IdempotencyContext.execution`, the innermost idempotent call's; in a request it is
 `HTTPIdempotencyContext.execution`, the request's own, read before the handler's first `await`. A service that is also
-called outside every request takes the execution as a parameter instead of injecting `HTTPIdempotencyContext`.
+called outside every request takes the execution as a parameter instead of injecting `HTTPIdempotencyContext`. An
+application with no context storage cannot inject it either: its handler builds one with `new HTTPIdempotencyContext(ctx)`.
 
 Once the transactional `complete` succeeds, the transaction decides. The value returned, or the response that goes
 out, is not stored over it, and a rollback lets the lease lapse so a retry runs the work again. In a request that
 holds for the error response after a rollback too. The same holds for a function passed to `run` that throws after a
-rollback: the work can run again, so give external calls a stable key. To refuse retries instead, call
-`execution.fail(error, { transaction })` in a new transaction, within `lockTTL` of the first write. Without a
-transaction `fail` rejects there, since nothing would be stored.
+rollback: the work can run again, so give external calls a [stable key](#a-key-for-a-payment-provider). To refuse
+retries instead, call `execution.fail(error, { transaction })` in a new transaction, within `lockTTL` of the first
+write. Without a transaction `fail` rejects there, since nothing would be stored.
+
+## A key for a payment provider
+
+A charge at an outside provider is not part of your transaction. Send the provider the execution's `keyHash` as its
+idempotency key: it is the same on every retry, so the provider recognizes a repeat. Never send `key`: two callers may
+send the same one, and the provider would take the second charge for a repeat of the first.
+
+```ts
+@HTTPIdempotent()
+@Status(201)
+@Post('/', p => [p.body()])
+async create(body: PaymentRequest): Promise<Payment> {
+  const { keyHash } = this.idempotency.get().execution!
+  return this.provider.charge(body, { idempotencyKey: keyHash })
+}
+```
+
+In a service method it is `IdempotencyContext.execution.keyHash`, and a function passed to `run` receives the execution.
+Without a scope, two callers who send the same key get the same hash. It does not name the call: when one key covers two
+calls to a provider, or two named instances call the same one, add a name, such as `${keyHash}:refund`.
 
 ## Guarantees and their limits
 
@@ -303,9 +336,9 @@ transaction `fail` rejects there, since nothing would be stored.
   - A `complete` without a transaction that is still writing stands: a retry replays it.
   - A transactional `complete` that resolved before the timeout can still commit after it, behind the 503: a retry
     receives the committed response.
-- An effect outside the database, such as a provider charge, commits on its own. Charge under a key derived from the
-  idempotency key, and look the charge up before charging again after an unknown outcome; the provider must keep its
-  keys at least as long as clients retry.
+- An effect outside the database, such as a provider charge, commits on its own. Charge under the execution's
+  [`keyHash`](#a-key-for-a-payment-provider), and look the charge up before charging again after an unknown outcome;
+  the provider must keep its keys at least as long as clients retry.
 - A store that fails at claim time fails the call. Nothing runs unprotected.
 
 ## Settings

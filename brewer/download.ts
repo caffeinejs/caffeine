@@ -1,4 +1,4 @@
-// The client's `$filename`, documented on `FileHelpers`: `filename*` first, then `filename`, each cut to a base name.
+// The client's `$filename`, documented on `Helpers`: `filename*` first, then `filename`, each cut to a base name.
 export function filenameOf(response: Pick<Response, 'headers'>): string | undefined {
   const disposition = response.headers.get('content-disposition')
   if (disposition === null) {
@@ -15,7 +15,7 @@ export function filenameOf(response: Pick<Response, 'headers'>): string | undefi
   )
 }
 
-// The client's `$file`, documented on `FileHelpers`: the body read whole, named, typed and dated by the headers.
+// The client's `$file`, documented on `Helpers`: the body read whole, named, typed and dated by the headers.
 export async function fileOf(
   response: Pick<Response, 'headers' | 'url' | 'blob'>,
   fallback = 'download',

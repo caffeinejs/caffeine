@@ -8,7 +8,7 @@ import { ErrCallRefused, refusal } from '../errors.js'
 import { Options } from '../options.js'
 import type { CallContext, Operation, Wrapper } from '../policy.js'
 import { clampDelay, type Clock } from '../timers.js'
-import { type Waiter, Waiters } from '../waiters.js'
+import { inWaitersContext, type Waiter, Waiters } from '../waiters.js'
 
 /** A bulkhead refused the call for lack of a free slot, and the operation did not run. */
 export class ErrBulkheadFull extends ErrCallRefused {
@@ -217,7 +217,7 @@ export class Bulkhead implements Wrapper {
       return new Promise<T>((resolve, reject) => {
         const call: QueuedCall<T, I> = {
           ctx,
-          inner,
+          inner: inWaitersContext(inner),
           input,
           resolve,
           reject,

@@ -472,7 +472,7 @@ export class OAuth2AuthenticationOptionsBuilder {
   }
 
   build(scheme: string): ResolvedOAuth2AuthenticationOptions {
-    return resolveOAuth2Options(this.#options as OAuth2AuthenticationOptions, scheme)
+    return resolveOAuth2Options(this.toOptions(), scheme)
   }
 
   /** The options as they were set, neither checked nor completed with defaults. */

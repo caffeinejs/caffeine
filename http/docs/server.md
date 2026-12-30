@@ -9,6 +9,9 @@ The callback given to `.server(...)` returns them. When `.server(...)` is called
 setting by setting, and an object such as `listen` is merged key by key.
 
 - `handlerTimeout` runs from the `onRequest` hooks to the first chunk of a streamed answer.
+- `pluginTimeout` limits each plugin and each `onReady` hook, 10 seconds by default. Past it, start-up fails with
+  `ErrPluginTimeout`; `0` turns it off. A listener has its own. On Cloudflare Workers, an application started at module
+  scope needs `0` when a plugin or an `onReady` hook waits for something: no timer can be set there.
 - `constraints` adds strategies to `version` and `host`. One named `version` or `host` replaces the built-in.
 - `schemaCompiler` compiles the validators of TypeBox request schemas and the serializers of every response schema. A
   Standard Schema of a request slot validates itself.
@@ -42,8 +45,9 @@ createWebApplication().server(() => ({
 
 ## Proxy trust
 
-`trustProxy` decides whether `X-Forwarded-Host` and `X-Forwarded-Proto` set `ctx.req.host` and `ctx.req.protocol`. The
-last entry of each header wins.
+`trustProxy` decides whether `X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto` set `ctx.req.ip`,
+`ctx.req.ips`, `ctx.req.host` and `ctx.req.protocol`. The last entry of `X-Forwarded-Host` and of `X-Forwarded-Proto`
+wins.
 
 | Value                                         | Trusts                                                                               |
 | --------------------------------------------- | ------------------------------------------------------------------------------------ |
@@ -53,6 +57,25 @@ last entry of each header wins.
 
 A list needs `node()` or `bun()`: under no adapter the peer's address is unknown and only a boolean is accepted. A number
 of hops is refused, because it cannot tell a proxy from a client.
+
+`ctx.req.ip` is the client's address, for a rate limit or a log:
+
+- Without trust it is the socket's peer, as `ctx.server.remoteAddress` always is.
+- With a list, `X-Forwarded-For` is read from the right, past the proxies the list names, to the first address that is
+  not one of them.
+- With `true` it is the last entry, the address the nearest proxy was called from, or the socket's peer when there is
+  none. Behind several proxies that is another proxy: name them in a list.
+
+The proxy must append to `X-Forwarded-For` or replace it: one that passes it on untouched lets a client choose its
+address. A port is removed, and an entry that is no address, such as `unknown`, is returned as it is. The `Forwarded`
+header is not read.
+
+`ctx.req.ip` is `undefined` when the peer is unknown and no trusted header names an address: on a Unix socket a list
+matches no proxy. Set `true` there only when nothing but the proxy can open the socket.
+
+`ctx.req.ips` is the whole way, nearest first: the socket's peer, then the addresses of `X-Forwarded-For`. With a list
+it ends at `ctx.req.ip`. With `true` it goes on to the entries a client can forge, so use it for a log or a trace, never
+to identify the client. Without trust it is `undefined`.
 
 ## Correlation IDs
 
@@ -141,11 +164,11 @@ protected configure(kit: FeatureConfigureKit<C>): void {
 
 An adapter reads a runtime's requests and answers them through a `ServerPlatform`, from `@caffeinejs/http/platform`.
 
-| Member            | Contract                                                                                                                                                                                                                                                                       |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `readBody`        | Called once `bodyConsumed` and the declared length were checked. A length that does not match fails with `ErrHTTPBadRequest`. A read that cannot start throws instead of calling `done`. Be through with the body before calling `done`: the request goes on inside that call. |
-| `refuseBody`      | Called when a body declares more than its limit. Without `requestBodyLimited`, also when the route cancels its read of the body or the read is refused.                                                                                                                        |
-| `closeConnection` | Called as a request arrives, for each one that does once the close has begun.                                                                                                                                                                                                  |
-| `holdBodyTo`      | Called as the answer is handed over.                                                                                                                                                                                                                                           |
-| `respond`         | A header with several values goes out as one field line per value. A `Blob` is handed over as the handler returned it. After it throws, it is called again with the answer to that error.                                                                                      |
-| `SendHooks.sent`  | Call it at once for a whole body, and when the stream ends for a streamed one.                                                                                                                                                                                                 |
+| Member            | Contract                                                                                                                                                                                  |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `readBody`        | Called once `bodyConsumed` and the declared length were checked. A length that does not match rejects with `ErrHTTPBadRequest`.                                                           |
+| `refuseBody`      | Called when a body declares more than its limit. Without `requestBodyLimited`, also when the route cancels its read of the body or the read is refused.                                   |
+| `closeConnection` | Called as a request arrives, for each one that does once the close has begun.                                                                                                             |
+| `holdBodyTo`      | Called as the answer is handed over.                                                                                                                                                      |
+| `respond`         | A header with several values goes out as one field line per value. A `Blob` is handed over as the handler returned it. After it throws, it is called again with the answer to that error. |
+| `SendHooks.sent`  | Call it at once for a whole body, and when the stream ends for a streamed one.                                                                                                            |

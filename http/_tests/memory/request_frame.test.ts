@@ -118,6 +118,38 @@ describe('a request served by adapter()', { timeout: 60_000 }, () => {
     expect((responses[0] as ServerResponse).writableFinished).toBe(true)
   })
 
+  // A slow client can take minutes to read the answer.
+  it('lets the bytes an onSend hook replaced with a stream go while that stream is still sent', async () => {
+    const refs: WeakRef<object>[] = []
+    const rest = Promise.withResolvers<void>()
+    const routes = new Router('/x')
+    routes
+      .post('/replaced')
+      .onSend((_ctx, payload) => {
+        refs.push(new WeakRef((payload as Uint8Array).buffer))
+        return new ReadableStream<Uint8Array>({
+          start: controller => controller.enqueue(new Uint8Array([1])),
+          async pull(controller) {
+            await rest.promise
+            controller.close()
+          },
+        })
+      })
+      .handler(() => new Uint8Array(256 * KiB))
+    const origin = await serve(routes)
+
+    const res = await fetch(new URL('/x/replaced', origin), { method: 'POST' })
+    const reader = res.body!.getReader()
+    const first = await reader.read()
+    const gone = await collected(refs[0]!)
+    rest.resolve()
+    const last = await reader.read()
+
+    expect(first).toEqual({ done: false, value: new Uint8Array([1]) })
+    expect(gone).toBe(true)
+    expect(last.done).toBe(true)
+  })
+
   it('lets a request go once the waitUntil task it registered has settled', async () => {
     const refs: WeakRef<object>[] = []
     const held = Promise.withResolvers<void>()

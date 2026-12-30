@@ -34,6 +34,7 @@ export default defineConfig({
     pool: 'threads',
     include: [
       'core/routing/decorated.test.ts',
+      'core/lifecycle/plugin_timeout.test.ts',
       'decorators/hooks.test.ts',
       '_tests/args_builder.test.ts',
       '_tests/context_headers.test.ts',

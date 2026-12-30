@@ -3,7 +3,7 @@ import type { Duration } from '@caffeinejs/std/duration'
 import { DEFAULT_HTTP_TIMEOUT } from '../../internal/remote/config.js'
 import { discardBody } from '../../internal/remote/discard.js'
 import type { RemoteAuthenticationTokens } from '../../ticket.js'
-import type { OAuth2AuthenticationOptions } from '../options.js'
+import { type OAuth2AuthenticationOptions, OAuth2AuthenticationOptionsBuilder } from '../options.js'
 
 export const GITHUB_ENDPOINTS = {
   authorizationEndpoint: 'https://github.com/login/oauth/authorize',
@@ -18,7 +18,7 @@ export interface GithubPresetOptions {
    * must then include `user:email`.
    */
   includeEmail?: boolean
-  /** Sent as `User-Agent` on every GitHub call, `'caffeinejs'` by default. */
+  /** The default `User-Agent` of the calls to GitHub. */
   userAgent?: string
 }
 
@@ -87,6 +87,30 @@ export function githubOAuth2Preset(opts: GithubInput & GithubPresetOptions): OAu
           return rest.enrichUserInfo === undefined ? withEmail : rest.enrichUserInfo(withEmail, tokens, signal)
         }
       : rest.enrichUserInfo,
+  }
+}
+
+export class GithubAuthenticationOptionsBuilder extends OAuth2AuthenticationOptionsBuilder {
+  readonly #preset: GithubPresetOptions = {}
+
+  /**
+   * Fetches the user's verified primary email when their profile shows none. Scopes you set yourself must then include
+   * `user:email`.
+   */
+  includeEmail(include = true): this {
+    this.#preset.includeEmail = include
+    return this
+  }
+
+  /** The default `User-Agent` of the calls to GitHub, `'caffeinejs'` unless set. */
+  userAgent(value: string): this {
+    this.#preset.userAgent = value
+    return this
+  }
+
+  /** The options as they were set, completed with GitHub's endpoints, scopes and claims. */
+  override toOptions(): OAuth2AuthenticationOptions {
+    return githubOAuth2Preset({ ...super.toOptions(), ...this.#preset })
   }
 }
 

@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events'
 import { Readable } from 'node:stream'
 import { gunzipSync } from 'node:zlib'
 
@@ -6,6 +7,8 @@ import { formatDuration, Second } from '@caffeinejs/std/duration'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../../application.js'
+import type { IContext } from '../../context.js'
+import { Responder, type ActionResult, type ResponderKit } from '../../response.js'
 import { compression } from '../compress/compress.js'
 import { ErrConfiguration } from '../error/common.js'
 import { Router } from '../routing/programmatic/programmatic.js'
@@ -468,6 +471,32 @@ describe('SSE() opening', () => {
     expect(await res.text()).toBe('')
     await new Promise(resolve => setImmediate(resolve))
     expect(flags['headSourceStarted']).toBe(false)
+  })
+
+  // The signal lives as long as the server: a listener left behind would keep each stream it ever sent.
+  it('no longer listens for the server to close once its stream is over', async () => {
+    let closing!: AbortSignal
+    class Probe extends Responder {
+      respond(_ctx: IContext, kit: ResponderKit): ActionResult {
+        closing = kit.closing
+        return 'probed'
+      }
+    }
+    const router = new Router('/c')
+    router.get('/probe').handler(() => new Probe())
+    router.get('/events').handler(() => SSE(() => emit(['a'])))
+    const served = createWebApplication().mount(router)
+    await served.bootstrap()
+
+    try {
+      await (await served.fetch(new Request('http://localhost/c/probe'))).text()
+      const before = getEventListeners(closing, 'abort').length
+      expect(await (await served.fetch(new Request('http://localhost/c/events'))).text()).toBe(`${PREAMBLE}data: a\n\n`)
+
+      expect(getEventListeners(closing, 'abort')).toHaveLength(before)
+    } finally {
+      await served.close()
+    }
   })
 
   it('opens with an aborted signal when the server began closing first, and still sends what the source yields', async () => {

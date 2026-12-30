@@ -2,6 +2,7 @@ import type { BaseGuard, GuardDenial, GuardOutcome } from '@caffeinejs/applicati
 import { Ctor, type InjectionToken, type ObjectInjectionSpec } from '@caffeinejs/di'
 
 import type { IContext } from '../../context.js'
+import { isPlainFunction } from '../../plain_function.js'
 import { ErrHTTPForbidden, ErrHTTPUnauthorized } from '../error/http.js'
 
 export class GuardResult implements GuardOutcome {
@@ -84,13 +85,7 @@ export function toRouteGuards(
   refs: readonly (GuardRef<any, any, any> | FunctionGuard)[],
   injection?: ObjectInjectionSpec,
 ): RouteGuard[] {
-  return refs.map(ref => (isGuardFunction(ref) ? new FunctionGuard(ref, injection) : ref))
-}
-
-// A class is a container key. Its `prototype` is the one that cannot be written: a function's can, and an arrow function
-// has none.
-function isGuardFunction(ref: GuardRef<any, any, any> | FunctionGuard): ref is GuardFunction<any, any, any> {
-  return typeof ref === 'function' && Object.getOwnPropertyDescriptor(ref, 'prototype')?.writable !== false
+  return refs.map(ref => (isPlainFunction(ref) ? new FunctionGuard(ref, injection) : ref))
 }
 
 const RESOURCE_FORBIDDEN = 'Resource forbidden'

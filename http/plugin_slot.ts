@@ -1,10 +1,11 @@
-import type { ContextKey, NamedToken } from '@caffeinejs/di'
+import type { NamedToken } from '@caffeinejs/di'
+import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
-import type { IContext } from './context.js'
 import { ErrConfiguration } from './core/error/common.js'
 import { HookBatch } from './core/lifecycle/batch.js'
 import { HookAdder, kAddBodyParser, kAddHook, type HookFn, type HookName } from './core/lifecycle/lifecycle.js'
+import { withinPluginTimeout } from './core/lifecycle/plugin_timeout.js'
 import type { RouteMatcherFactory } from './core/matcher/matcher.js'
 import type { AnyRouter } from './core/routing/programmatic/programmatic.js'
 import type { BodyParserMethods, BodyParserOp } from './core/server/body_parser.js'
@@ -27,7 +28,10 @@ export interface SlotIdentity {
   readonly matcher: RouteMatcherFactory
   /** Reads where the server listens, each time it is asked. */
   readonly address: () => ServerAddress | undefined
-  readonly contextKey: ContextKey<IContext>
+  /** Every batch the server's plugins added, in the order they added them, those of a plugin that failed included. */
+  readonly added: HookBatch[]
+  /** How long each plugin of the server may take; `0` waits indefinitely. */
+  readonly pluginTimeout: Duration
   /** What a `mount` is handed to while the server registers its routes, unset otherwise. */
   late?: (slot: PluginSlot, routers: readonly AnyRouter[]) => void
 }
@@ -72,10 +76,6 @@ export class PluginSlot extends HookAdder<any> implements ScopedServer<any> {
 
   get address(): ServerAddress | undefined {
     return this.#server().address()
-  }
-
-  get contextKey(): ContextKey<IContext> {
-    return this.#server().contextKey
   }
 
   /** Whether the slot is a router's or a controller's, nested in its server's. */
@@ -155,36 +155,24 @@ export class PluginSlot extends HookAdder<any> implements ScopedServer<any> {
     // This entry's own server: open while the plugin runs, refused once it returns, whatever the slot.
     const server = new EntryServer(this)
     const own: HTTPSetupContext = { ...context, server }
-    const run = new EntryRun(own)
+    const run = new EntryRun(own, this.#identity?.added)
     this.#running = run
 
-    let next = 0
     try {
-      try {
-        const plugin = typeof target === 'function' ? target : context.container.get(target)
-        await plugin(own)
-      } finally {
-        this.#running = undefined
-        server.close()
-      }
+      const plugin = typeof target === 'function' ? target : context.container.get(target)
+      // A slot that belongs to no server has no limit.
+      await withinPluginTimeout(() => plugin(own), this.#identity?.pluginTimeout ?? 0, `${pluginName(target)} ${where}`)
+    } finally {
+      this.#running = undefined
+      server.close()
+    }
 
-      for (; next < run.segments.length; next++) {
-        const item = run.segments[next]!
-        if (item instanceof HookBatch) {
-          keep(item)
-        } else {
-          await this.#entry(item, context, where, keep, depth + 1)
-        }
+    for (const item of run.segments) {
+      if (item instanceof HookBatch) {
+        keep(item)
+      } else {
+        await this.#entry(item, context, where, keep, depth + 1)
       }
-    } catch (err) {
-      // What this entry added and never placed: its own batches when the plugin failed, those after a nested entry
-      // that failed, which kept its own.
-      for (const item of run.segments.slice(next)) {
-        if (item instanceof HookBatch) {
-          keep(item)
-        }
-      }
-      throw err
     }
   }
 
@@ -273,10 +261,6 @@ class EntryServer extends HookAdder<any> implements ScopedServer<any> {
     return this.#slot.address
   }
 
-  get contextKey(): ContextKey<IContext> {
-    return this.#slot.contextKey
-  }
-
   close(): void {
     this.#open = false
   }
@@ -307,6 +291,12 @@ class EntryServer extends HookAdder<any> implements ScopedServer<any> {
   }
 }
 
+/** `target` as a message names it. */
+function pluginName(target: PluginTarget): string {
+  const name = typeof target === 'function' ? target.name : String(target)
+  return name === '' ? 'a plugin with no name' : `plugin "${name}"`
+}
+
 function slotClosed(operation: Operation): ErrConfiguration {
   const message = errMessage(
     `Cannot call "server.${operation}" here: a plugin's server operations are open only while it runs`,
@@ -325,10 +315,13 @@ function assertOpen(open: boolean, operation: Operation): void {
 class EntryRun {
   readonly segments: (HookBatch | PluginTarget)[] = []
   readonly #context: HTTPSetupContext
+  readonly #added: HookBatch[] | undefined
   #batch: HookBatch | undefined
 
-  constructor(context: HTTPSetupContext) {
+  /** @param added - The server's {@link SlotIdentity.added}, unset for a slot that belongs to no server. */
+  constructor(context: HTTPSetupContext, added: HookBatch[] | undefined) {
     this.#context = context
+    this.#added = added
   }
 
   /** Adds to the current batch, starting one when there is none. */
@@ -352,6 +345,7 @@ class EntryRun {
     if (this.#batch === undefined) {
       this.#batch = new HookBatch(this.#context)
       this.segments.push(this.#batch)
+      this.#added?.push(this.#batch)
     }
     return this.#batch
   }

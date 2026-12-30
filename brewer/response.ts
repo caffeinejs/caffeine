@@ -1,4 +1,5 @@
 import type { RouteContract } from './contract.js'
+import type { SentBy } from './events.js'
 
 /**
  * The `Response` a call answers with, its `json()` typed to what the route returns. When the route sends text, bytes, a
@@ -15,7 +16,7 @@ export type BrewStatusResponse<S extends number, T> = Omit<Response, 'json' | 's
 // What `json()` yields for a body typed `T`: `T` as `JSON.stringify` writes it when the server encodes it as JSON, and
 // `unknown` when the server sends it as it is. `never` stays `never`, which keeps the open member of `BrewResponseOf`
 // narrowable, and `any` stays `any`.
-type JSONOf<T> = 0 extends 1 & T ? T : [Extract<T, Unencoded>] extends [never] ? Serialized<T> : unknown
+export type JSONOf<T> = 0 extends 1 & T ? T : [Extract<T, Unencoded>] extends [never] ? Serialized<T> : unknown
 
 // What `JSON.stringify` writes for a value typed `T`: a value with a `toJSON()` is what that returns, such as a Date's
 // ISO 8601 string, read member by member without calling `toJSON()` again, so a Date it returns is written as `{}`;
@@ -64,7 +65,11 @@ type Unencoded =
  * }
  * ```
  */
-export type BrewResponseOf<R extends RouteContract> = [StatusOf<R>] extends [never]
+export type BrewResponseOf<R extends RouteContract> = [SentBy<R['output']>] extends [never]
+  ? AnswerOf<R>
+  : AnswerOf<R> & { readonly __events?: SentBy<R['output']> }
+
+type AnswerOf<R extends RouteContract> = [StatusOf<R>] extends [never]
   ? BrewResponse<R['output']>
   : { [S in StatusOf<R>]: BrewStatusResponse<S, R['responses'][S]> }[StatusOf<R>] | BrewResponse<never>
 

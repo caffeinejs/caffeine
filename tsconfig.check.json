@@ -44,6 +44,9 @@
       "path": "./distlock"
     },
     {
+      "path": "./schedule"
+    },
+    {
       "path": "./resilience"
     },
     {

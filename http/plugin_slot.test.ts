@@ -1,8 +1,7 @@
-import { CaffeineIoC, contextKey, ErrNoResolutionForKey, ErrOutOfScope, Scopes, token } from '@caffeinejs/di'
+import { CaffeineIoC, ErrNoResolutionForKey, ErrOutOfScope, Scopes, token } from '@caffeinejs/di'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication, type WebApplication } from './application.js'
-import type { IContext } from './context.js'
 import { ErrConfiguration } from './core/error/common.js'
 import { hookPlugin, type HookBatch } from './core/lifecycle/batch.js'
 import { findMyWayMatcher } from './core/matcher/find_my_way.js'
@@ -212,7 +211,8 @@ describe('PluginSlot', () => {
       basePath: '/api',
       matcher: findMyWayMatcher,
       address: () => undefined,
-      contextKey: contextKey<IContext>('test'),
+      added: [],
+      pluginTimeout: 0,
     })
 
     expect({ name: slot.name, basePath: slot.basePath, prefix: slot.prefix, address: slot.address }).toEqual({
@@ -235,7 +235,8 @@ describe('mount while the server registers its routes', () => {
       basePath: '',
       matcher: findMyWayMatcher,
       address: () => undefined,
-      contextKey: contextKey<IContext>('test'),
+      added: [],
+      pluginTimeout: 0,
     }
   }
 
@@ -465,7 +466,7 @@ describe('what use() resolves at start-up', () => {
     expect(closed).toBe(1)
   })
 
-  // What a failed start-up leaves to close holds the order a normal close runs, a nested plugin's hooks at its position.
+  // What a failed start-up leaves to close holds the order a normal close runs, a nested plugin's hooks before its parent's.
   it('runs onClose in the same order after a failed start-up as after a normal close', async () => {
     const parent: HTTPPlugin = ({ server }) => {
       server.onClose(step('A'))
@@ -475,7 +476,7 @@ describe('what use() resolves at start-up', () => {
     const ok = newApp().use(parent)
     await ok.bootstrap()
     await ok.close()
-    expect(trace).toEqual(['A', 'B', 'C'])
+    expect(trace).toEqual(['B', 'C', 'A'])
     trace.length = 0
 
     const failing = newApp()
@@ -486,10 +487,10 @@ describe('what use() resolves at start-up', () => {
     await expect(failing.bootstrap()).rejects.toThrow('boom')
     await failing.close()
 
-    expect(trace).toEqual(['A', 'B', 'C'])
+    expect(trace).toEqual(['B', 'C', 'A'])
   })
 
-  it("runs a parent's onClose around a nested plugin that fails", async () => {
+  it("runs the onClose of a nested plugin that fails before its parent's", async () => {
     const a = newApp().use(({ server }) => {
       server.onClose(step('A'))
       server.use(({ server: inner }) => {
@@ -502,6 +503,6 @@ describe('what use() resolves at start-up', () => {
     await expect(a.bootstrap()).rejects.toThrow('boom')
     await a.close()
 
-    expect(trace).toEqual(['A', 'B', 'C'])
+    expect(trace).toEqual(['B', 'C', 'A'])
   })
 })

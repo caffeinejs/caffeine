@@ -1,5 +1,5 @@
 import { KiB, MiB } from '@caffeinejs/std/bytes'
-import { Day } from '@caffeinejs/std/duration'
+import { Day, Second } from '@caffeinejs/std/duration'
 import { describe, expect, it } from 'vitest'
 
 import type { ConstraintStrategy } from '../constraints/constraints.js'
@@ -10,9 +10,10 @@ import type { SchemaCompiler } from '../validation/validation.js'
 import { resolveServerSettings } from './settings.js'
 
 describe('resolveServerSettings', () => {
-  it('defaults to the default matcher, no timeout, a 1 MiB body and TypeBox', () => {
+  it('defaults to the default matcher, no handler timeout, a 10 s plugin timeout, a 1 MiB body and TypeBox', () => {
     expect(resolveServerSettings({})).toEqual({
       handlerTimeout: undefined,
+      pluginTimeout: 10 * Second,
       matcher: findMyWayMatcher,
       constraints: [],
       trustProxy: undefined,
@@ -125,6 +126,22 @@ describe('resolveServerSettings', () => {
     )
   })
 
+  it('takes 0 as no limit for pluginTimeout', () => {
+    expect(resolveServerSettings({ pluginTimeout: 0 }).pluginTimeout).toBe(0)
+  })
+
+  it('takes a fraction of a millisecond for pluginTimeout', () => {
+    expect(resolveServerSettings({ pluginTimeout: 1.5 }).pluginTimeout).toBe(1.5)
+  })
+
+  // A limit that cannot elapse is not one: past what a timer can wait, it would fire at once.
+  it.each([-1, Number.NaN, Number.POSITIVE_INFINITY, '30s', '30000', null, true, 30 * Day])(
+    'refuses a pluginTimeout of %s',
+    value => {
+      expect(() => resolveServerSettings({ pluginTimeout: value })).toThrow(ErrConfiguration)
+    },
+  )
+
   // A trailing slash never makes another route, and paths are case-sensitive: the router takes no flags, and the
   // setting that carried them fails rather than being dropped without a word.
   it('refuses router, which is not a setting', () => {
@@ -219,14 +236,14 @@ describe('resolveServerSettings', () => {
       'Cannot build the server: "http2" is not a setting of the fetch application\nPossible Solutions:\n' +
         '  - Pass adapter: node() from "@caffeinejs/http-node" or adapter: bun() from "@caffeinejs/http-bun" to ' +
         'createWebApplication() to serve HTTP/2\n' +
-        '  - Return only handlerTimeout, matcher, constraints, trustProxy, requestIDHeader, bodyLimit, return503OnClosing, schemaCompiler, ' +
+        '  - Return only handlerTimeout, pluginTimeout, matcher, constraints, trustProxy, requestIDHeader, bodyLimit, return503OnClosing, schemaCompiler, ' +
         'fetchWaitUntil from ".server(...)"',
     )
   })
 
   it('lists every setting the application takes when refusing an unknown one', () => {
     expect(() => resolveServerSettings({ port: 3000 })).toThrow(
-      'Return only handlerTimeout, matcher, constraints, trustProxy, requestIDHeader, bodyLimit, return503OnClosing, schemaCompiler, fetchWaitUntil from ".server(...)"',
+      'Return only handlerTimeout, pluginTimeout, matcher, constraints, trustProxy, requestIDHeader, bodyLimit, return503OnClosing, schemaCompiler, fetchWaitUntil from ".server(...)"',
     )
   })
 })

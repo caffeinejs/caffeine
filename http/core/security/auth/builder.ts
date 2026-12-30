@@ -12,6 +12,7 @@ import {
 import { errMessage } from '@caffeinejs/std/err'
 
 import { IContext } from '../../../context.js'
+import { isPlainFunction } from '../../../plain_function.js'
 import type { PrincipalMapper } from '../identity.js'
 import { BasicAuthenticationHandler } from './basic/basic.js'
 import { BasicAuthenticationOptionsBuilder } from './basic/basic_options.js'
@@ -47,12 +48,10 @@ import { JWTService } from './jwt/jwt_service.js'
 import { jwtServiceKey } from './jwt/keys.js'
 import { kAuthSchemeDescriptors } from './keys.js'
 import {
-  githubOAuth2Preset,
+  GithubAuthenticationOptionsBuilder,
   OAuth2AuthenticationHandler,
-  type OAuth2AuthenticationOptions,
   OAuth2AuthenticationOptionsBuilder,
 } from './oauth/index.js'
-import type { GithubPresetOptions } from './oauth/provider/github.js'
 import { GOOGLE_ISSUER, OIDCAuthenticationHandler, OIDCAuthenticationOptionsBuilder } from './oidc/index.js'
 import type { OAuthCallbackHandler } from './oidc/index.js'
 import { OIDCRoutesRef } from './oidc/oidc_routes_ref.js'
@@ -166,22 +165,17 @@ const OIDC_KIND: SchemeKindSpec<OIDCAuthenticationOptionsBuilder, OIDCSchemeConf
   },
 }
 
-/**
- * Plain OAuth 2.0, and the presets over it.
- *
- * @param preset - Folded into the raw options before they are resolved: a preset supplies the endpoints, the
- * subject claim and the scope defaults that resolution requires.
- */
-function oauthKind(
-  preset: (options: OAuth2AuthenticationOptions) => OAuth2AuthenticationOptions = options => options,
-): SchemeKindSpec<OAuth2AuthenticationOptionsBuilder, OAuthSchemeConfig> {
+/** Plain OAuth 2.0, and the providers over it. */
+function oauthKind<B extends OAuth2AuthenticationOptionsBuilder>(
+  options: () => B,
+): SchemeKindSpec<B, OAuthSchemeConfig> {
   return {
-    options: () => new OAuth2AuthenticationOptionsBuilder(),
+    options,
     config: SCHEME_CONFIG.oauth,
     build: (name, options) => {
       // Raw options, not `build(name)`: the handler constructor is the single resolution point, so resolving here
       // as well would validate and default the options twice.
-      const handler = new OAuth2AuthenticationHandler(name, preset(options.toOptions()))
+      const handler = new OAuth2AuthenticationHandler(name, options.toOptions())
 
       // Read back off the handler: it resolved the raw options, so this is what the flow actually uses.
       const { authorizationEndpoint, tokenEndpoint, scopes } = handler.options
@@ -387,18 +381,19 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
    * wherever a provider supports it.
    */
   addOAuth2(name: string, configure: (opts: OAuth2AuthenticationOptionsBuilder) => void): this {
-    return this.#register(name, 'oauth', oauthKind(), configure)
+    return this.#register(
+      name,
+      'oauth',
+      oauthKind(() => new OAuth2AuthenticationOptionsBuilder()),
+      configure,
+    )
   }
 
-  addGithub(
-    name: string,
-    configure: (opts: OAuth2AuthenticationOptionsBuilder) => void,
-    preset: GithubPresetOptions = {},
-  ): this {
+  addGithub(name: string, configure: (opts: GithubAuthenticationOptionsBuilder) => void): this {
     return this.#register(
       name,
       'github',
-      oauthKind(options => githubOAuth2Preset({ ...options, ...preset })),
+      oauthKind(() => new GithubAuthenticationOptionsBuilder()),
       configure,
     )
   }
@@ -674,14 +669,28 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
     }
 
     // Durable remember-me needs a server-side token store, and a user provider to reload the user on refresh.
-    if (handler instanceof CookieAuthenticationHandler && handler.options.rememberMe) {
-      return t.toFunction(
-        (store, users) => {
-          handler.setRememberDeps(store, users, this.#localRoleClaimType())
-          return handler
-        },
-        [$i.provide(RememberMeTokenStore), $i.provide(UserProvider)],
-      )
+    if (handler instanceof CookieAuthenticationHandler) {
+      const { rememberMe, validatePrincipal } = handler.options
+      const validatorKey = isPlainFunction(validatePrincipal) ? undefined : validatePrincipal
+
+      if (rememberMe || validatorKey !== undefined) {
+        return t.toFunction(
+          (store, users, validator) => {
+            if (store !== undefined && users !== undefined) {
+              handler.setRememberDeps(store, users, this.#localRoleClaimType())
+            }
+            if (validator !== undefined) {
+              handler.setPrincipalValidator(validator)
+            }
+            return handler
+          },
+          [
+            rememberMe ? $i.provide(RememberMeTokenStore) : $i.just(undefined),
+            rememberMe ? $i.provide(UserProvider) : $i.just(undefined),
+            validatorKey === undefined ? $i.just(undefined) : $i.provide(validatorKey),
+          ],
+        )
+      }
     }
 
     if (handler instanceof RemoteAuthenticationHandler) {

@@ -42,7 +42,7 @@ await client.$request('GET', '/near/:lat-:lng', { params: { lat: 38.7, lng: -9.1
 
 Address a route by its method and path when:
 
-- a segment is named like a verb (`get`, `post`, …) or `then`, or, at the root, like `$request` or a file helper;
+- a segment is named like a verb (`get`, `post`, …) or `then`, or, at the root, like `$request` or a helper such as `$file`;
 - a segment holds a second parameter, or text beside its parameter;
 - the path ends in `/`, or a parameter's constraint holds a `/`;
 - its method is none of `get`, `post`, `put`, `patch`, `delete`, `head`, `options` and `query`;
@@ -86,6 +86,26 @@ const counted = res.body!.pipeThrough(client.$progress(loaded => bar.update(load
   ones that hide how a name reads.
 - `Content-Length` counts the bytes on the wire, so it is no total for a compressed response.
 - To count an upload, send `file.stream().pipeThrough(client.$progress(...))`, whose total is `file.size`.
+
+## Server-sent events
+
+```ts
+const res = await client.orders.watch.get()
+
+for await (const event of client.$events(res)) {
+  if (event.event === 'order') {
+    const order = event.json() // Order
+  }
+}
+```
+
+- `event.data` is the text sent, and `event.json()` parses it.
+- Check `res.ok` first: a response that is not an event stream rejects with `ErrBrewNotEventStream`.
+- An event the server sends without `data` is skipped.
+- Leaving the loop closes the stream. Aborting the call's signal closes it too, and makes the loop throw.
+- The client does not reconnect: send the last `id` you read as `last-event-id` in a new call.
+- The types come from what the handler returns. When the route declares a 200 or 201 body schema, or its handler is
+  annotated `: Responder`, name them: `client.$events<ChatEvent>(res)`.
 
 ## Interceptors
 

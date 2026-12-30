@@ -57,8 +57,8 @@ type IdempotentDecorator<A extends unknown[], R> = <This, P extends [...A, ...un
 type StoredIdempotentOptions = IdempotentOptions<unknown[], unknown>
 
 /**
- * Claims a key for each call, so a later call with it gets the stored outcome. A retry policy on the method runs it
- * again within the call: give an effect such as a charge a key every attempt reuses.
+ * Claims a key for each call, so a later call with it gets the stored outcome. A retry policy runs the method again
+ * within the call: send a payment provider the `keyHash` of `IdempotencyContext.execution`, the same on every attempt.
  *
  * @example
  * ```ts
@@ -107,7 +107,7 @@ export function idempotentAspectName(instance: string): NamedToken<IdempotentAsp
 export function idempotentPointcut(instance: string, isInstalled: (instance: string) => boolean): Pointcut {
   const instanceOf = (options: StoredIdempotentOptions): string => options.instance ?? DEFAULT_INSTANCE
 
-  return $aop.pointcut(
+  const selected = $aop.pointcut(
     (_descriptor, cls) => {
       const methods = [...reflect.members(cls, Idempotent)]
       for (const [member, options] of methods) {
@@ -124,6 +124,7 @@ export function idempotentPointcut(instance: string, isInstalled: (instance: str
       return options !== undefined && instanceOf(options) === instance
     },
   )
+  return { ...selected, annotations: [Idempotent] }
 }
 
 function notInstalled(method: string, instance: string): ErrIdempotencyConfiguration {

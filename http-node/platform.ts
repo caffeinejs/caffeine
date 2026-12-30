@@ -1,4 +1,3 @@
-import { AsyncResource } from 'node:async_hooks'
 import type { EventEmitter } from 'node:events'
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from 'node:http'
 import {
@@ -22,7 +21,6 @@ import {
   type NodeContextPlatform,
 } from '@caffeinejs/http'
 import {
-  type BodyDone,
   contentTooLarge,
   declaredOver,
   type HTTPServer,
@@ -773,13 +771,15 @@ function aborted(cause: Error): Error {
 }
 
 /** Reads the body whole: counted as it arrives, and held to the `Content-Length` the engine read, `declared`. */
-function readBody(x: NodeExchange, limit: ByteSize, declared: number | undefined, done: BodyDone): void {
+function readBody(x: NodeExchange, limit: ByteSize, declared: number | undefined): Promise<Uint8Array> {
   // The client left before its body arrived: no event will come.
   if (x.res.req.destroyed) {
-    throw cutShortBody()
+    return Promise.reject(cutShortBody())
   }
 
-  new WholeBodyRead(x, limit, declared, done).start()
+  return new Promise((resolve, reject) => {
+    new WholeBodyRead(x, limit, declared, resolve, reject).start()
+  })
 }
 
 const kBodyRead = Symbol('caffeine.http-node.body-read')
@@ -787,21 +787,28 @@ const kBodyRead = Symbol('caffeine.http-node.body-read')
 /** What {@link WholeBodyRead} listens to, holding the read its listeners find: one function serves every request. */
 type BodySource = EventEmitter & { [kBodyRead]?: WholeBodyRead }
 
-/** One body being read whole, finishing in the async context that asked for it. */
-class WholeBodyRead extends AsyncResource {
+/** One body being read whole. */
+class WholeBodyRead {
   readonly #x: NodeExchange
   readonly #limit: ByteSize
   readonly #declared: number | undefined
-  readonly #done: BodyDone
+  readonly #resolve: (body: Uint8Array) => void
+  readonly #reject: (err: Error) => void
   readonly #chunks: Uint8Array[] = []
   #received = 0
 
-  constructor(x: NodeExchange, limit: ByteSize, declared: number | undefined, done: BodyDone) {
-    super('caffeine.http.body')
+  constructor(
+    x: NodeExchange,
+    limit: ByteSize,
+    declared: number | undefined,
+    resolve: (body: Uint8Array) => void,
+    reject: (err: Error) => void,
+  ) {
     this.#x = x
     this.#limit = limit
     this.#declared = declared
-    this.#done = done
+    this.#resolve = resolve
+    this.#reject = reject
   }
 
   start(): void {
@@ -857,7 +864,7 @@ class WholeBodyRead extends AsyncResource {
       body.set(chunk, offset)
       offset += chunk.byteLength
     }
-    this.#over(undefined, body)
+    this.#resolve(body)
   }
 
   cut(): void {
@@ -895,14 +902,7 @@ class WholeBodyRead extends AsyncResource {
   // failure must find `ctx.signal` aborted.
   #fail(err: Error): void {
     ;(this.#x.body ??= {}).failure = err
-    queueMicrotask(() => this.#over(err, undefined))
-  }
-
-  #over(...result: Parameters<BodyDone>): void {
-    // The stream's events run in the connection's async context, and the request goes on in its own.
-    this.runInAsyncScope(this.#done, undefined, ...result)
-    // Told now rather than once collected: what tracks async resources may hold this one, its bytes included, until then.
-    this.emitDestroy()
+    queueMicrotask(() => this.#reject(err))
   }
 }
 

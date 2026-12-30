@@ -21,7 +21,7 @@ export type FormDataOf<T> = FormData & {
   readonly [names]?: keyof T
 }
 
-// The client's `$formData`, documented on `FileHelpers`: each part appended under its field, a list part by part.
+// The client's `$formData`, documented on `Helpers`: each part appended under its field, a list part by part.
 export function formData<T extends FormFields>(values: T): FormDataOf<T> {
   const form = new FormData()
 

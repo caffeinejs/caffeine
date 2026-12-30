@@ -1,15 +1,17 @@
-import { CaffeineIoC } from '@caffeinejs/di'
+import { CaffeineIoC, DeferredCtor, Scopes, token } from '@caffeinejs/di'
 import { Second } from '@caffeinejs/std/duration'
 import { describe, it, expect, beforeAll, vi } from 'vitest'
 
 import { createWebApplication } from '../../../../application.js'
 import { authentication } from '../../../../core/security/security.js'
 import {
+  type AnyRouter,
   Authorize,
   AuthenticationService,
   AuthenticationTicket,
   Claim,
   type IContext,
+  Identity,
   Controller,
   type CookieAuthenticationOptionsBuilder,
   type CookieBuilder,
@@ -18,6 +20,8 @@ import {
   Get,
   PasswordHasher,
   Post,
+  Principal,
+  type PrincipalValidator,
   Args,
   RememberMeTokenStore,
   ScryptPasswordHasher,
@@ -305,6 +309,11 @@ function cookiesFrom(res: Awaited<ReturnType<typeof login>>): Record<string, str
   return out
 }
 
+/** The `Set-Cookie` line that clears `name`, if the response carries one. */
+function cleared(res: Response, name: string): string | undefined {
+  return res.headers.getSetCookie().find(line => line.startsWith(`${name}=;`))
+}
+
 describe('durable remember-me (server-side revocable)', () => {
   it('refreshes a session from the remember cookie after the session cookie is gone', async () => {
     const { app, store } = await buildDurableApp()
@@ -431,11 +440,6 @@ describe('durable remember-me (server-side revocable)', () => {
       vi.useRealTimers()
     }
   })
-
-  /** The `Set-Cookie` line that clears `name`, if the response carries one. */
-  function cleared(res: Response, name: string): string | undefined {
-    return res.headers.getSetCookie().find(line => line.startsWith(`${name}=;`))
-  }
 
   // The credential is good for thirty days and says nothing about the account, which is looked up again each
   // time. An account deleted in between is not signed back in by a cookie issued while it existed.
@@ -645,6 +649,231 @@ describe('cookie sign-in under a base path', () => {
 
     expect(res.status).toBe(302)
     expect(res.headers.get('location')).toBe('/api/denied')
+    await app.close()
+  })
+})
+
+describe('validatePrincipal as a class', () => {
+  class Revocations {
+    readonly subjects = new Set<unknown>()
+  }
+
+  class SessionValidator implements PrincipalValidator {
+    constructor(private readonly revocations: Revocations) {}
+
+    validate(_ctx: IContext, principal: Principal): Principal | null {
+      return this.revocations.subjects.has(principal.findFirst('sub')?.value) ? null : principal
+    }
+  }
+
+  async function buildValidatedApp(
+    bind: (container: CaffeineIoC) => void,
+    cookie: (o: CookieAuthenticationOptionsBuilder) => void,
+    ...routers: AnyRouter[]
+  ) {
+    const container = new CaffeineIoC()
+    container.bind(TestUserProvider, t => t.toSelf().extends())
+    container.bind(PasswordHasher, t => t.toValue(new ScryptPasswordHasher({ N: 1024 })))
+    bind(container)
+    const app = createWebApplication({ adapter: adapter(), container })
+      .install(
+        Authentication(auth =>
+          auth
+            .addCookie(o => {
+              o.sessionSecret(SECRET).secure(false)
+              cookie(o)
+            })
+            .addCredentials(),
+        ),
+      )
+      .use(authentication())
+    for (const router of routers) {
+      app.mount(router)
+    }
+    await app.bootstrap()
+    return app
+  }
+
+  const byToken = token<PrincipalValidator>('session-validator')
+
+  it.each<[string, (container: CaffeineIoC) => void, (o: CookieAuthenticationOptionsBuilder) => void]>([
+    [
+      'its class',
+      container => container.bind(SessionValidator, t => t.toSelf([Revocations])),
+      o => o.validatePrincipal(SessionValidator),
+    ],
+    [
+      'a token',
+      container => container.bind(byToken, t => t.toClass(SessionValidator, [Revocations])),
+      o => o.validatePrincipal(byToken),
+    ],
+    [
+      'a deferred key',
+      container => container.bind(SessionValidator, t => t.toSelf([Revocations])),
+      o => o.validatePrincipal(new DeferredCtor(() => SessionValidator)),
+    ],
+  ])('ends the session a class refuses, given %s', async (_, bind, cookie) => {
+    const revocations = new Revocations()
+    const app = await buildValidatedApp(container => {
+      container.bind(Revocations, t => t.toValue(revocations))
+      bind(container)
+    }, cookie)
+    const c = cookiesFrom(await login(app, { email: 'alice', password: 's3cret' }))
+    const headers = { cookie: `caf.session=${c['caf.session']}` }
+
+    expect((await app.request('/me', { headers })).status).toBe(200)
+
+    revocations.subjects.add('alice')
+    const res = await app.request('/me', { headers })
+
+    expect(res.status).toBe(401)
+    expect(cleared(res, 'caf.session')).toBeDefined()
+    await app.close()
+  })
+
+  it("gives a request-scoped validator its request, and the instance that request's handler sees", async () => {
+    let stamps = 0
+    const seen: Array<{ id: number; request: string | undefined }> = []
+
+    class RequestStamp {
+      readonly id = ++stamps
+    }
+
+    class StampValidator implements PrincipalValidator {
+      constructor(private readonly stamp: RequestStamp) {}
+
+      validate(ctx: IContext, principal: Principal): Principal {
+        seen.push({ id: this.stamp.id, request: ctx.req.header('x-request') })
+        return principal
+      }
+    }
+
+    const router = new Router('/stamp').authorize()
+    router
+      .get('/')
+      .inject(i => ({ stamp: i.provide(RequestStamp) }))
+      .handler((_ctx, { stamp }) => ({ id: stamp.get().id }))
+    const app = await buildValidatedApp(
+      container => {
+        container.bind(RequestStamp, t => t.toSelf().lifetime(Scopes.REQUEST))
+        container.bind(StampValidator, t => t.toSelf([RequestStamp]).lifetime(Scopes.REQUEST))
+      },
+      o => o.validatePrincipal(StampValidator),
+      router,
+    )
+    const c = cookiesFrom(await login(app, { email: 'alice', password: 's3cret' }))
+    const stamp = async (request: string) => {
+      const headers = { cookie: `caf.session=${c['caf.session']}`, 'x-request': request }
+      return (await (await app.request('/stamp', { headers })).json()) as { id: number }
+    }
+
+    const first = await stamp('first')
+    const second = await stamp('second')
+
+    expect(seen).toEqual([
+      { id: first.id, request: 'first' },
+      { id: second.id, request: 'second' },
+    ])
+    expect(first.id).not.toBe(second.id)
+    await app.close()
+  })
+
+  it('builds a transient validator for each request', async () => {
+    const built = new Set<PrincipalValidator>()
+
+    class TransientValidator implements PrincipalValidator {
+      validate(_ctx: IContext, principal: Principal): Principal {
+        built.add(this)
+        return principal
+      }
+    }
+
+    const app = await buildValidatedApp(
+      container => container.bind(TransientValidator, t => t.toSelf().lifetime(Scopes.TRANSIENT)),
+      o => o.validatePrincipal(TransientValidator),
+    )
+    const c = cookiesFrom(await login(app, { email: 'alice', password: 's3cret' }))
+    const headers = { cookie: `caf.session=${c['caf.session']}` }
+
+    expect((await app.request('/me', { headers })).status).toBe(200)
+    expect((await app.request('/me', { headers })).status).toBe(200)
+
+    expect(built.size).toBe(2)
+    await app.close()
+  })
+
+  it('remembers a user back in until the class refuses them', async () => {
+    const revocations = new Revocations()
+    const app = await buildValidatedApp(
+      container => {
+        container.bind(Revocations, t => t.toValue(revocations))
+        container.bind(SessionValidator, t => t.toSelf([Revocations]))
+        container.bind(RememberMeTokenStore, t => t.toClass(InMemoryRememberStore))
+      },
+      o => o.rememberMe().validatePrincipal(SessionValidator),
+    )
+    const store = app.container.get(RememberMeTokenStore) as InMemoryRememberStore
+    const c = cookiesFrom(await login(app, { email: 'alice', password: 's3cret', rememberMe: true }))
+    expect(c['caf.remember']).toBeDefined()
+    const restored = await app.request('/me', { headers: { cookie: `caf.remember=${c['caf.remember']}` } })
+    expect(restored.status).toBe(200)
+    expect(store.records.size).toBe(1)
+
+    revocations.subjects.add('alice')
+    const rotated = cookiesFrom(restored)['caf.remember']
+    const res = await app.request('/me', { headers: { cookie: `caf.remember=${rotated}` } })
+
+    expect(res.status).toBe(401)
+    expect(store.records.size).toBe(0)
+    await app.close()
+  })
+
+  it('gives the route the principal the class answers with, not the one of the session', async () => {
+    class RefreshingValidator implements PrincipalValidator {
+      async validate(): Promise<Principal> {
+        return new Principal(true, new Identity('Cookie', true, [new Claim('sub', 'refreshed', '')]))
+      }
+    }
+
+    const app = await buildValidatedApp(
+      container => container.bind(RefreshingValidator, t => t.toSelf()),
+      o => o.validatePrincipal(RefreshingValidator),
+    )
+    const c = cookiesFrom(await login(app, { email: 'alice', password: 's3cret' }))
+
+    const res = await app.request('/me', { headers: { cookie: `caf.session=${c['caf.session']}` } })
+
+    expect(await res.json()).toEqual({ sub: 'refreshed', admin: false })
+    await app.close()
+  })
+
+  // A check that could not be made says nothing about the session: the user is not signed out for it.
+  it.each<[string, () => PrincipalValidator]>([
+    ['cannot decide', () => ({ validate: () => Promise.reject(new Error('the user store is down')) })],
+    [
+      'cannot be built',
+      () => {
+        throw new Error('the user store is down')
+      },
+    ],
+  ])('fails the request and keeps the session while the validator %s', async (_, failing) => {
+    let down = true
+    const accepting: PrincipalValidator = { validate: (_ctx, principal) => principal }
+    const app = await buildValidatedApp(
+      container =>
+        container.bind(byToken, t => t.toFunction(() => (down ? failing() : accepting)).lifetime(Scopes.TRANSIENT)),
+      o => o.validatePrincipal(byToken),
+    )
+    const c = cookiesFrom(await login(app, { email: 'alice', password: 's3cret' }))
+    const headers = { cookie: `caf.session=${c['caf.session']}` }
+
+    const res = await app.request('/me', { headers })
+
+    expect(res.status).toBe(500)
+    expect(cleared(res, 'caf.session')).toBeUndefined()
+
+    down = false
+    expect((await app.request('/me', { headers })).status).toBe(200)
     await app.close()
   })
 })

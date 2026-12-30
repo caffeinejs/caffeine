@@ -41,6 +41,11 @@ const DEFAULT_KEEP_ALIVE: Duration = 15 * Second
 const PREAMBLE = ':\n\n'
 const DONE: IteratorReturnResult<undefined> = { done: true, value: undefined }
 
+/** What {@link SSE} returns: a responder that tells a typed client what its events hold. */
+export interface SSEResponder<E> extends Responder {
+  readonly __events?: E
+}
+
 /**
  * Sends what `events` yields as server-sent events, a string as an event's data. Throw an HTTP error before returning
  * it, and pass `signal` to what the source waits on: it aborts when the stream should end.
@@ -58,10 +63,11 @@ const DONE: IteratorReturnResult<undefined> = { done: true, value: undefined }
  * )
  * ```
  */
-export function SSE(
-  events: (signal: AbortSignal) => AsyncIterable<SSEEvent | string>,
+// `N` keeps an event's name a literal, so a client can tell the events of a stream apart by it.
+export function SSE<N extends string, S extends AsyncIterable<(SSEEvent & { readonly event?: N }) | string>>(
+  events: (signal: AbortSignal) => S,
   options?: SSEOptions,
-): Responder {
+): SSEResponder<S extends AsyncIterable<infer E> ? E : never> {
   // Checked before the default: an explicit `null` is refused, not taken as missing.
   if (options?.keepAlive !== undefined && !isTimeout(options.keepAlive)) {
     throw configurationError(
@@ -112,8 +118,8 @@ class SSEBody implements AsyncIterableIterator<string> {
   #started = false
   #released = false
   #wrote = false
-  // The server began closing: the source is told, and the stream goes on until the source ends.
-  readonly #onClosing = (): void => this.#stream.abort()
+  // Settles once the server begins to close.
+  readonly #closed = Promise.withResolvers<unknown>()
   #left = false
   // The client left, whether or not its body is cancelled: the source is told, no comment is sent to nobody, and a
   // waiting pull wakes to let go of the source.
@@ -220,19 +226,17 @@ class SSEBody implements AsyncIterableIterator<string> {
 
   // The body is being sent: it listens for the server closing and the client leaving, and keeps the stream alive.
   #start(): void {
-    this.#listen(this.#closing, this.#onClosing)
+    if (this.#closing.aborted) {
+      this.#stream.abort()
+    } else {
+      // The source is told from here, inside its request, and the stream goes on until the source ends.
+      void this.#closed.promise.then(() => this.#stream.abort())
+      this.#closing.addEventListener('abort', this.#closed.resolve, { once: true })
+    }
     // Called at once for a client already gone.
     this.#unwatchClient = this.#onClientLeave(this.#onClientLeft)
     if (!this.#left) {
       this.#arm()
-    }
-  }
-
-  #listen(signal: AbortSignal, onAbort: () => void): void {
-    if (signal.aborted) {
-      onAbort()
-    } else {
-      signal.addEventListener('abort', onAbort, { once: true })
     }
   }
 
@@ -270,7 +274,7 @@ class SSEBody implements AsyncIterableIterator<string> {
     }
     this.#released = true
     clearTimeout(this.#timer)
-    this.#closing.removeEventListener('abort', this.#onClosing)
+    this.#closing.removeEventListener('abort', this.#closed.resolve)
     this.#unwatchClient?.()
     this.#stream.abort(reason)
     this.#wake?.()

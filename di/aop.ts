@@ -1,9 +1,10 @@
-import type { BindingDescriptor, Container } from './container_interface.js'
-import { ErrInvalidAspect } from './errors.js'
+import type { BindingDescriptor, Container, ContainerOps } from './container_interface.js'
+import { ErrIllegalScopeState, ErrInvalidAspect, ErrInvalidContainerState } from './errors.js'
 import { errMessage } from './internal/util/errutil/index.js'
 import type { TypedKey } from './key.js'
 import type { PostResolutionInterceptor } from './post_resolution_interceptor.js'
 import { type Annotation, isAnnotated, reflect } from './reflect.js'
+import type { ResolutionContext } from './resolution_context.js'
 import { type AnyClass } from './types.js'
 
 export const kAspectLabel = Symbol('@caffeinejs/di:aspect')
@@ -51,6 +52,11 @@ export interface MethodAspect<T = unknown> {
 export interface Pointcut {
   target: Function | PointcutClassPredicate
   methods: Set<string | symbol> | PointcutMethodPredicate | null
+  /**
+   * The annotations a class predicate in `target` reads. Without them, it is not asked about an instance that a function,
+   * a `@Provides` method or a value supplies. `$aop.annotatedWith` lists its own.
+   */
+  annotations?: readonly (symbol | Annotation<unknown, never>)[]
 }
 
 interface WeavingEntry {
@@ -60,40 +66,112 @@ interface WeavingEntry {
   seq: number
 }
 
-/** Builds the interceptor that weaves the aspects into an instance, for each class an aspect targets. */
-export function buildAOPInterceptors(
-  container: Container,
-  weavingMap: Map<Function, WeavingEntry[]> = buildWeavingMap(container),
-): Map<Function, PostResolutionInterceptor> {
-  const result = new Map<Function, PostResolutionInterceptor>()
-
-  for (const [ctor, entries] of weavingMap) {
-    // Per binding: the aspects its method map was built from, so an aspect a reset rebuilt rebuilds it.
-    const methodMapCache = new WeakMap<
-      object,
-      { aspects: MethodAspect[]; methodMap: Map<string | symbol, MethodAspect[]> }
-    >()
-
-    result.set(ctor, (ctx, instance) => {
-      const aspects = entries.map(e => ctx.container.get(e.aspectKey))
-
-      let cached = methodMapCache.get(ctx.binding)
-      if (cached === undefined || cached.aspects.some((aspect, i) => aspect !== aspects[i])) {
-        const resolved = entries.map((e, i) => ({ aspect: aspects[i], methods: e.methods }))
-        cached = { aspects, methodMap: buildMethodMap(instance, resolved, ctx, ctx.binding.type as AnyClass) }
-        methodMapCache.set(ctx.binding, cached)
-      }
-
-      return weave(instance, cached.methodMap, ctx.binding.type as AnyClass)
-    })
-  }
-
-  return result
+// One aspect on one method, with the class it was selected for.
+interface Advice {
+  readonly entry: WeavingEntry
+  readonly cls: AnyClass
+  readonly container: ContainerOps
+  // Whether the instance's own class added it.
+  readonly added: boolean
+  readonly aspect: () => MethodAspect | undefined
 }
 
-export function buildWeavingMap(container: Container): Map<Function, WeavingEntry[]> {
+type MethodMap = Map<string | symbol, Advice[]>
+
+/** Builds the interceptor that weaves the aspects into each instance of a binding, or gives `undefined` for none. */
+export function weavingInterceptor(
+  weaving: Weaving,
+  { key, binding }: BindingDescriptor,
+  startupFailed: () => boolean,
+): PostResolutionInterceptor | undefined {
+  const named = (binding.type ?? (typeof key === 'function' ? key : undefined)) as AnyClass | undefined
+  const entries = (named && weaving.byClass.get(named)) ?? []
+  const byName = entries.length > 0 ? namedAdvice(named!, entries) : undefined
+  // An instance the container did not build may be of another class than its binding names, or its binding names none.
+  const supplied = binding.factory !== undefined || binding.source !== undefined
+  if (!supplied || weaving.byInstance.length === 0) {
+    return byName && ((ctx, instance) => weave(instance, byName(ctx, instance), false))
+  }
+
+  const byClass = new Map<unknown, MethodMap>()
+  return (ctx, instance) => {
+    const given = byName?.(ctx, instance)
+    const result = given === undefined ? instance : weave(instance, given, false)
+    // A function tells no class of its own, and a frozen instance takes no new method.
+    if (typeof result !== 'object' || !Object.isExtensible(result)) {
+      return result
+    }
+
+    const cls = Object.getPrototypeOf(result)?.constructor
+    let own = byClass.get(cls)
+    if (own === undefined) {
+      own = addedAdvice(weaving, ctx, result, cls, given, startupFailed)
+      byClass.set(cls, own)
+    }
+    return own.size === 0 ? result : weave(result, own, true)
+  }
+}
+
+// What the class a binding names gives, rebuilt when a reset rebuilt one of its aspects.
+function namedAdvice(cls: AnyClass, entries: WeavingEntry[]): (ctx: ResolutionContext, instance: unknown) => MethodMap {
+  let aspects: MethodAspect[] = []
+  let methodMap: MethodMap = new Map()
+
+  return (ctx, instance) => {
+    const current = entries.map(e => ctx.container.get(e.aspectKey))
+    if (current.some((aspect, i) => aspect !== aspects[i])) {
+      methodMap = buildMethodMap(instance, entries, ctx, cls, undefined, e => {
+        const aspect = current[entries.indexOf(e)]
+        return () => aspect
+      })
+      // Kept only once it is built: a pointcut that throws must refuse the next instance too.
+      aspects = current
+    }
+    return methodMap
+  }
+}
+
+// What the class of an instance adds to `given`. Its aspects are resolved on the first call: start-up could not order the
+// instance after them.
+function addedAdvice(
+  weaving: Weaving,
+  ctx: ResolutionContext,
+  instance: object,
+  cls: unknown,
+  given: MethodMap | undefined,
+  startupFailed: () => boolean,
+): MethodMap {
+  if (typeof cls !== 'function') {
+    return new Map()
+  }
+
+  const entries = weaving.byInstance
+    .filter(s => s.predicate(ctx, cls as AnyClass))
+    .map(s => s.entry)
+    .toSorted(byOrder)
+  return buildMethodMap(instance, entries, ctx, cls as AnyClass, given ?? new Map(), e => () => {
+    try {
+      return ctx.container.get(e.aspectKey)
+    } catch (error) {
+      // What the aspect needs is not started yet or never will be, or the container is closed: the method runs without it.
+      if (error instanceof ErrIllegalScopeState || error instanceof ErrInvalidContainerState || startupFailed()) {
+        return undefined
+      }
+      throw error
+    }
+  })
+}
+
+export interface Weaving {
+  readonly byClass: Map<Function, WeavingEntry[]>
+  // What also reaches an instance through its own class, in the order of registration.
+  readonly byInstance: ClassSelector[]
+}
+
+export function buildWeaving(container: Container): Weaving {
   const map = new Map<Function, WeavingEntry[]>()
-  const selectors: { predicate: PointcutClassPredicate; entry: WeavingEntry }[] = []
+  const byInstance: ClassSelector[] = []
+  const selectors: ClassSelector[] = []
   let seq = 0
 
   for (const aspect of container.getBindingsByLabel(kAspectLabel)) {
@@ -111,36 +189,58 @@ export function buildWeavingMap(container: Container): Map<Function, WeavingEntr
         seq: seq++,
       }
 
-      if (isClassPredicate(pointcut.target)) {
-        selectors.push({ predicate: pointcut.target, entry: weavingEntry })
+      const { target, annotations = [] } = pointcut
+      if (isClassPredicate(target)) {
+        selectors.push({ predicate: target, entry: weavingEntry })
+        if (annotations.length > 0) {
+          byInstance.push({
+            predicate: (d, cls) => annotations.some(a => isAnnotated(cls, a)) && target(d, cls),
+            entry: weavingEntry,
+          })
+        }
       } else {
-        registerEntry(map, pointcut.target, weavingEntry)
+        registerEntry(map, target, weavingEntry)
+        byInstance.push({ predicate: (_, cls) => cls === target, entry: weavingEntry })
       }
     }
   }
 
   if (selectors.length > 0) {
-    for (const [key, binding] of container.entries()) {
-      const cls = binding.type
-      if (!cls) {
-        continue
-      }
-
-      const descriptor: BindingDescriptor = { key, binding }
-
-      for (let i = 0; i < selectors.length; i++) {
-        if (selectors[i].predicate(descriptor, cls as AnyClass)) {
-          registerEntry(map, cls, selectors[i].entry)
-        }
-      }
-    }
+    registerSelected(container, selectors, map)
   }
 
   for (const list of map.values()) {
-    list.sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity) || a.seq - b.seq)
+    list.sort(byOrder)
   }
 
-  return map
+  return { byClass: map, byInstance }
+}
+
+interface ClassSelector {
+  readonly predicate: PointcutClassPredicate
+  readonly entry: WeavingEntry
+}
+
+// Registers each entry for the classes that bindings name and its predicate selects.
+function registerSelected(container: Container, selectors: ClassSelector[], map: Map<Function, WeavingEntry[]>): void {
+  for (const [key, binding] of container.entries()) {
+    const cls = binding.type
+    if (!cls) {
+      continue
+    }
+
+    const descriptor: BindingDescriptor = { key, binding }
+
+    for (const { predicate, entry } of selectors) {
+      if (predicate(descriptor, cls as AnyClass)) {
+        registerEntry(map, cls, entry)
+      }
+    }
+  }
+}
+
+function byOrder(a: WeavingEntry, b: WeavingEntry): number {
+  return (a.order ?? Infinity) - (b.order ?? Infinity) || a.seq - b.seq
 }
 
 function isClassPredicate(f: Function): f is PointcutClassPredicate {
@@ -154,12 +254,10 @@ function registerEntry(map: Map<Function, WeavingEntry[]>, ctor: Function, entry
     map.set(ctor, list)
   }
 
-  list.push(entry)
-}
-
-interface ResolvedEntry {
-  aspect: MethodAspect
-  methods: Set<string | symbol> | PointcutMethodPredicate | null
+  // Two bindings of one class select an aspect twice, and it advises the class once.
+  if (!list.includes(entry)) {
+    list.push(entry)
+  }
 }
 
 // Woven in place: each advised method becomes an own property of the instance that runs the chain with the instance
@@ -170,72 +268,104 @@ interface ResolvedEntry {
 // class declares is read from the prototype on each call, so a later change to it reaches the call. A method the
 // instance holds itself, such as one bound in the constructor, keeps its attributes and takes the wrapper as its value.
 //
-// An instance resolved again, such as a value binding, is woven once. One that takes no new property, such as a frozen
-// one, is proxied instead.
-const woven = new WeakSet<object>()
+// An instance is woven once by the class a binding names, the first one that resolves it. What its own class adds joins
+// that, without repeating an aspect. One that takes no new property, such as a frozen one, is proxied instead.
+const woven = new WeakMap<object, WovenInstance>()
+
+interface WovenInstance {
+  // Whether the class a binding names wove it.
+  readonly named: boolean
+  // Kept by name too: a spy, or anything else that replaces an advised method later, still calls it.
+  readonly methods: Map<string | symbol, AdvisedMethod>
+}
+
+// By the function that replaced it. A deferred injection is another object than its instance, with the same functions.
+const advisedBy = new WeakMap<Function, AdvisedMethod>()
 
 interface AdvisedMethod {
   readonly prop: string | symbol
-  readonly aspects: MethodAspect[]
+  // Replaced, never changed: a call under way keeps the one it started with.
+  advice: readonly Advice[]
   // The function the instance held under `prop`, or `undefined` for a method its class declares.
   readonly own: Function | undefined
 }
 
-function weave(instance: unknown, methodMap: Map<string | symbol, MethodAspect[]>, cls: AnyClass): unknown {
+function weave(instance: unknown, methodMap: MethodMap, added: boolean): unknown {
   const target = instance as Record<string | symbol, unknown>
-  if (woven.has(target)) {
+  const { named = false, methods = new Map() } = woven.get(target) ?? {}
+  if (named && !added) {
     return instance
   }
   // Every method is checked before any is replaced, so a refusal leaves the instance as it was.
-  const advised = advisedMethods(target, methodMap, cls)
+  const advised = advisedMethods(target, methodMap)
   if (!Object.isExtensible(target)) {
-    return proxied(target, advised, cls)
+    return proxied(target, advised)
   }
-  woven.add(target)
+  woven.set(target, { named: named || !added, methods })
 
   // A plain read: `Reflect.get` with the instance as receiver costs about a fifth of an advised call.
   const proto = Object.getPrototypeOf(target) as Record<string | symbol, Function>
-  for (const { prop, aspects, own } of advised) {
-    if (own === undefined) {
-      Object.defineProperty(target, prop, {
-        configurable: true,
-        enumerable: false,
-        writable: true,
-        value: function (this: unknown, ...args: unknown[]) {
-          return executeChain(target, proto[prop], prop, args, aspects, cls)
-        },
-      })
-    } else {
-      Object.defineProperty(target, prop, {
-        value: function (this: unknown, ...args: unknown[]) {
-          return executeChain(target, own, prop, args, aspects, cls)
-        },
-      })
+  for (const method of advised) {
+    const { prop, own } = method
+    const known: AdvisedMethod | undefined = methods.get(prop) ?? (own && advisedBy.get(own))
+    methods.set(prop, known ?? method)
+    if (known !== undefined) {
+      known.advice = joined(known.advice, method.advice)
+      continue
     }
+
+    const value =
+      own === undefined
+        ? function (this: unknown, ...args: unknown[]) {
+            return executeChain(target, proto[prop], prop, args, method.advice)
+          }
+        : function (this: unknown, ...args: unknown[]) {
+            return executeChain(target, own, prop, args, method.advice)
+          }
+    advisedBy.set(value, method)
+    if (own !== undefined && added) {
+      // What the function carries, such as the calls a spy recorded, is read through its wrapper.
+      Object.setPrototypeOf(value, own)
+    }
+    Object.defineProperty(
+      target,
+      prop,
+      own === undefined ? { configurable: true, enumerable: false, writable: true, value } : { value },
+    )
   }
   return instance
 }
 
+// Each aspect once: the class a binding names speaks before the instance's own. Of two containers that resolve one
+// instance, the first keeps what the class its binding names asked for, and what the instance's own class adds is the
+// last one's.
+function joined(known: readonly Advice[], incoming: readonly Advice[]): readonly Advice[] {
+  const kept = known[0].container === incoming[0].container ? known : known.filter(a => !a.added)
+  const [first, then] = incoming[0].added ? [kept, incoming] : [incoming, kept]
+  return [...first, ...then.filter(a => !includes(first, a))].sort((a, b) => byOrder(a.entry, b.entry))
+}
+
+// Two pointcuts of one aspect are two entries.
+function includes(advice: readonly Advice[], other: Advice): boolean {
+  return advice.some(a => a.entry.aspectKey === other.entry.aspectKey)
+}
+
 // The members of the method map that are methods of `instance`: data properties holding a function, found by their
 // nearest descriptor without reading them.
-function advisedMethods(
-  instance: object,
-  methodMap: Map<string | symbol, MethodAspect[]>,
-  cls: AnyClass | undefined,
-): AdvisedMethod[] {
+function advisedMethods(instance: object, methodMap: MethodMap): AdvisedMethod[] {
   const advised: AdvisedMethod[] = []
-  for (const [prop, aspects] of methodMap) {
+  for (const [prop, advice] of methodMap) {
     const own = Object.getOwnPropertyDescriptor(instance, prop)
     if (own !== undefined) {
       if (typeof own.value !== 'function') {
         continue
       }
       if (!own.writable && !own.configurable) {
-        throw lockedMethod(cls, instance, prop)
+        throw lockedMethod(advice[0].cls, instance, prop)
       }
-      advised.push({ prop, aspects, own: own.value as Function })
+      advised.push({ prop, advice, own: own.value as Function })
     } else if (typeof declared(Object.getPrototypeOf(instance) as object | null, prop)?.value === 'function') {
-      advised.push({ prop, aspects, own: undefined })
+      advised.push({ prop, advice, own: undefined })
     }
   }
   return advised
@@ -272,14 +402,14 @@ function lockedMethod(cls: AnyClass | undefined, instance: object, prop: string 
 
 // Every method gets the proxy as `this`, so a call through `this` is advised too, and a private member is refused.
 // The proxy reads a method on each access, and keeps one wrapper per method for as long as the method stays the same.
-function proxied(instance: Record<string | symbol, unknown>, advised: AdvisedMethod[], cls: AnyClass): unknown {
-  const methods = new Map(advised.map(({ prop, aspects }) => [prop, aspects]))
+function proxied(instance: Record<string | symbol, unknown>, advised: AdvisedMethod[]): unknown {
+  const methods = new Map(advised.map(({ prop, advice }) => [prop, advice]))
   const wrappers = new Map<string | symbol, { readonly method: Function; readonly wrapper: Function }>()
   const proxy: Record<string | symbol, unknown> = new Proxy(instance, {
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver)
-      const aspects = methods.get(prop)
-      if (aspects === undefined || typeof value !== 'function') {
+      const advice = methods.get(prop)
+      if (advice === undefined || typeof value !== 'function') {
         return value
       }
 
@@ -289,7 +419,7 @@ function proxied(instance: Record<string | symbol, unknown>, advised: AdvisedMet
         entry = {
           method,
           wrapper: function (...args: unknown[]) {
-            return executeChain(proxy, method, prop, args, aspects, cls)
+            return executeChain(proxy, method, prop, args, advice)
           },
         }
         wrappers.set(prop, entry)
@@ -302,11 +432,21 @@ function proxied(instance: Record<string | symbol, unknown>, advised: AdvisedMet
 
 function buildMethodMap(
   instance: unknown,
-  entries: ResolvedEntry[],
-  descriptor: BindingDescriptor,
+  entries: WeavingEntry[],
+  ctx: ResolutionContext,
   cls: AnyClass,
-): Map<string | symbol, MethodAspect[]> {
-  const map = new Map<string | symbol, MethodAspect[]>()
+  // What the class the binding names gives, when these are what the instance's own class adds to it.
+  named: MethodMap | undefined,
+  aspectOf: (entry: WeavingEntry) => Advice['aspect'],
+): MethodMap {
+  const map: MethodMap = new Map()
+  const all = entries.map(entry => ({
+    entry,
+    cls,
+    container: ctx.container,
+    added: named !== undefined,
+    aspect: aspectOf(entry),
+  }))
   const hasPredicates = entries.some(e => typeof e.methods === 'function')
   const hasNulls = entries.some(e => e.methods === null)
 
@@ -333,20 +473,22 @@ function buildMethodMap(
   }
 
   for (const method of candidates) {
-    const aspects: MethodAspect[] = []
-    for (const e of entries) {
-      if (e.methods === null) {
-        aspects.push(e.aspect)
-      } else if (typeof e.methods === 'function') {
-        if (e.methods(method, descriptor, cls)) {
-          aspects.push(e.aspect)
-        }
-      } else if (e.methods.has(method)) {
-        aspects.push(e.aspect)
+    const given = named?.get(method) ?? []
+    const advice: Advice[] = []
+    for (const a of all) {
+      const { methods } = a.entry
+      if (includes(given, a)) {
+        continue
+      }
+      const selected =
+        typeof methods === 'function' ? methods(method, ctx, cls) : methods === null || methods.has(method)
+      // An aspect runs once, however many of its pointcuts select the method.
+      if (selected && !includes(advice, a)) {
+        advice.push(a)
       }
     }
-    if (aspects.length > 0) {
-      map.set(method, aspects)
+    if (advice.length > 0) {
+      map.set(method, advice)
     }
   }
 
@@ -358,10 +500,9 @@ function executeChain(
   method: Function,
   methodName: string | symbol,
   args: unknown[],
-  aspects: MethodAspect[],
-  cls: AnyClass,
+  advice: readonly Advice[],
 ): unknown {
-  return runStep(target, method, methodName, aspects, cls, 0, args)
+  return runStep(target, method, methodName, advice, 0, args)
 }
 
 // Each aspect gets its own join point, whose proceed resumes at the step after that aspect however often it is
@@ -370,13 +511,17 @@ function runStep(
   target: any,
   method: Function,
   methodName: string | symbol,
-  aspects: MethodAspect[],
-  cls: AnyClass,
+  advice: readonly Advice[],
   i: number,
   a: unknown[],
 ): unknown {
-  if (i >= aspects.length) {
+  if (i >= advice.length) {
     return method.apply(target, a)
+  }
+  const { cls, aspect } = advice[i]
+  const given = aspect()
+  if (given === undefined) {
+    return runStep(target, method, methodName, advice, i + 1, a)
   }
 
   const jp: JoinPoint<any> = {
@@ -385,11 +530,11 @@ function runStep(
     ctor: cls,
     args: a,
     proceed(...n: unknown[]) {
-      return runStep(target, method, methodName, aspects, cls, i + 1, n.length ? n : jp.args)
+      return runStep(target, method, methodName, advice, i + 1, n.length ? n : jp.args)
     },
   }
 
-  return runAspect(aspects[i], jp)
+  return runAspect(given, jp)
 }
 
 function handleReturn(aspect: MethodAspect, joinPoint: JoinPoint, result: unknown): unknown {
@@ -547,11 +692,12 @@ function methodHasSuffix(suffix: string): PointcutMethodPredicate {
 
 /** Selects every method annotated with `annotation`, and every method of a class annotated with it. */
 function annotatedWith(annotation: symbol | Annotation<unknown, never>): Pointcut {
-  return pointcut(
+  const selected = pointcut(
     (_descriptor, cls) => isAnnotated(cls, annotation),
     (member, _descriptor, cls) =>
       reflect.effective(cls, annotation as Annotation<unknown, never>, member) !== undefined,
   )
+  return { ...selected, annotations: [annotation] }
 }
 
 export const $aop = {

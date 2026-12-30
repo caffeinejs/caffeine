@@ -25,6 +25,7 @@ export {
   type CookieSession,
   type CookieSessionIdentity,
   type CookieSessionStore,
+  type PrincipalValidator,
   REMEMBERED_CLAIM,
   RememberMeTokenStore,
   type StoredCookieSession,
@@ -69,6 +70,7 @@ export {
 } from './jwt/index.js'
 export { kAuthSchemeDescriptors } from './keys.js'
 export {
+  GithubAuthenticationOptionsBuilder,
   OAuth2AuthenticationHandler,
   type OAuth2AuthenticationOptions,
   OAuth2AuthenticationOptionsBuilder,

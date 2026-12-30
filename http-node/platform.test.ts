@@ -1,5 +1,5 @@
 import assert from 'node:assert'
-import { AsyncLocalStorage, createHook } from 'node:async_hooks'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { spawn } from 'node:child_process'
 import { EventEmitter, once } from 'node:events'
 import { createReadStream } from 'node:fs'
@@ -2170,25 +2170,23 @@ describe('the Node platform', () => {
     expect(answer.endsWith('\r\n\r\npart')).toBe(true)
   })
 
-  it('throws for a body whose client has left, and never calls back', () => {
+  it('refuses a body whose client has left before it was read', async () => {
     const platform = createNodePlatform(newNoopLogger())
-    const done = vi.fn()
     const incoming = new IncomingMessage(new Socket())
     incoming.destroy()
     const x = { res: new ServerResponse(incoming), body: undefined }
 
-    expect(() => platform.readBody(x, 1 * MiB, 5, done)).toThrow(ErrHTTPBadRequest)
-    expect(done).toHaveBeenCalledTimes(0)
+    await expect(platform.readBody(x, 1 * MiB, 5)).rejects.toBeInstanceOf(ErrHTTPBadRequest)
   })
 
   it('refuses a body whose length is not the one the engine declared to readBody', async () => {
     const platform = createNodePlatform(newNoopLogger())
     const outcome = Promise.withResolvers<unknown>()
     const server = createServer((_, res) => {
-      platform.readBody({ res, body: undefined }, 1 * MiB, 5, (...result) => {
-        outcome.resolve(result[0] ?? 'read')
-        res.end()
-      })
+      void platform
+        .readBody({ res, body: undefined }, 1 * MiB, 5)
+        .then(() => outcome.resolve('read'), outcome.resolve)
+        .finally(() => res.end())
     })
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     const { port } = server.address() as { port: number }
@@ -5305,47 +5303,6 @@ describe('the request body on Node', () => {
 
     expect(answer.startsWith('HTTP/1.1 413')).toBe(true)
     expect(await failed.promise).toEqual([413, 'acme'])
-  })
-
-  // A tracer that holds each resource until it hears it is over would hold the body with it.
-  it('tells async_hooks that the read of a body is over, read whole or failed', async () => {
-    const open = new Map<number, object>()
-    let ended = 0
-    const hook = createHook({
-      init: (id, type, _trigger, resource) => {
-        if (type === 'caffeine.http.body') {
-          open.set(id, resource)
-        }
-      },
-      destroy: id => {
-        if (open.delete(id)) {
-          ended++
-        }
-      },
-    })
-    const routes = new Router('/b')
-    routes
-      .post('/read')
-      .bodyLimit(4 * Byte)
-      .handler(ctx => ctx.req.body())
-    const { port } = await serve(routes)
-    const send = (body: string): Promise<string> =>
-      raw(
-        port,
-        `POST /b/read HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n${body.length}\r\n${body}\r\n0\r\n\r\n`,
-        /\r\n\r\n/,
-      )
-
-    hook.enable()
-    try {
-      expect((await send('ping')).startsWith('HTTP/1.1 200')).toBe(true)
-      expect((await send('hello')).startsWith('HTTP/1.1 413')).toBe(true)
-      await new Promise(resolve => setImmediate(resolve))
-    } finally {
-      hook.disable()
-    }
-
-    expect([open.size, ended]).toEqual([0, 2])
   })
 
   // The body fails once the timeout's answer has left, in an event of the stream: a throw there would end the process.

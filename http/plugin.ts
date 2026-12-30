@@ -1,7 +1,6 @@
 import type { BootstrapKit } from '@caffeinejs/application'
-import type { Container, ContextKey, NamedToken } from '@caffeinejs/di'
+import type { Container, NamedToken } from '@caffeinejs/di'
 
-import type { IContext } from './context.js'
 import type { RequestHookMethods, ServerHookMethods } from './core/lifecycle/lifecycle.js'
 import type { RouteMatcherFactory } from './core/matcher/matcher.js'
 import type { AnyRouter } from './core/routing/programmatic/programmatic.js'
@@ -38,13 +37,6 @@ export interface ScopedServer<C = unknown>
   readonly address: ServerAddress | undefined
 
   /**
-   * The key of the current request's {@link IContext} in the async context:
-   * `storage.getStore()?.get(server.contextKey)`, with the container's `ContextStorage`. `undefined` in code no request
-   * started.
-   */
-  readonly contextKey: ContextKey<IContext>
-
-  /**
    * Serves routers nested in this scope, from its {@link prefix}, under its guards and plugins. A router already served
    * at that place is served once.
    */
@@ -60,10 +52,7 @@ export interface ScopedServer<C = unknown>
  * The server an `onRoute` hook is handed, scoped to the route's own place: its identity, and `mount`, which registers
  * the routers at once.
  */
-export interface RouteScopeServer extends Pick<
-  ScopedServer,
-  'name' | 'basePath' | 'prefix' | 'matcher' | 'address' | 'contextKey'
-> {
+export interface RouteScopeServer extends Pick<ScopedServer, 'name' | 'basePath' | 'prefix' | 'matcher' | 'address'> {
   /**
    * Serves routers as {@link ScopedServer.mount} does, registered at once: `onRoute` hooks run for their routes too, so
    * a hook that mounts on every route it sees mounts without end.
