@@ -6,7 +6,7 @@ import {
   compileInjectionResolvers,
   type UnresolvedInjection,
 } from './_compile.js'
-import { buildAOPInterceptors, buildWeavingMap, kAspectLabel, type MethodAspect } from './aop.js'
+import { buildWeaving, kAspectLabel, type MethodAspect, type Weaving, weavingInterceptor } from './aop.js'
 import { AspectSpec } from './aspect_spec.js'
 import { newBinding, Binding, configurationOf, receivedBindings, selectedBindings } from './binding.js'
 import { BindingSpec, kBuildBinding } from './binding_spec.js'
@@ -136,7 +136,7 @@ export class CaffeineIoC implements Container {
   private _sortedAsyncEntries: [InjectionToken, Binding][] = []
   private _aspectScopeCache: Set<NamedToken<Scope>> | null = null
   // The aspects compile wove into each class; start-up orders async bindings by the same map.
-  private _weavingMap: ReturnType<typeof buildWeavingMap> | undefined
+  private _weavingMap: Weaving['byClass'] | undefined
   private _hasRequestScope = false
   private _contextStorage: ContextStorage | undefined
   private _hasAsync = false
@@ -1502,15 +1502,12 @@ export class CaffeineIoC implements Container {
     checkAspects(aspects ?? [])
 
     if (aspects !== undefined) {
-      this._weavingMap = buildWeavingMap(this)
-      const aopInterceptors = buildAOPInterceptors(this, this._weavingMap)
+      const weaving = buildWeaving(this)
+      this._weavingMap = weaving.byClass
       for (const [key, binding] of this.registry.entries()) {
-        const ctor = binding.type ?? (typeof key === 'function' ? (key as Function) : null)
-        if (ctor) {
-          const interceptor = aopInterceptors.get(ctor)
-          if (interceptor) {
-            binding.interceptors.unshift(interceptor)
-          }
+        const interceptor = weavingInterceptor(weaving, { key, binding }, () => this._startupFailure !== undefined)
+        if (interceptor !== undefined) {
+          binding.interceptors.unshift(interceptor)
         }
       }
     }
@@ -1863,7 +1860,7 @@ export class CaffeineIoC implements Container {
   private asyncReach(
     start: Binding,
     asyncKeys: Map<Binding, InjectionToken>,
-    weaving: ReturnType<typeof buildWeavingMap> | undefined,
+    weaving: Weaving['byClass'] | undefined,
   ): InjectionToken[] {
     const reached: InjectionToken[] = []
     const seen = new Set<Binding>([start])

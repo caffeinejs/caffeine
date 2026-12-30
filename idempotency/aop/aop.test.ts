@@ -1,11 +1,12 @@
 import { createApplication, type Application } from '@caffeinejs/application'
-import { $aop, CaffeineIoC, Scopes, token, type JoinPoint, type MethodAspect } from '@caffeinejs/di'
+import { $aop, type BindingSpec, CaffeineIoC, Scopes, token, type JoinPoint, type MethodAspect } from '@caffeinejs/di'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { IdempotencyContext } from '../context.js'
 import { ErrIdempotencyConfiguration } from '../errors.js'
 import { Idempotency } from '../feature.js'
 import { IdempotencyService, IIdempotencyService } from '../idempotency.js'
+import { IdempotencyStore } from '../store.js'
 import { MemoryIdempotencyStore } from '../store/memory/memory.js'
 import { Idempotent } from './aop.js'
 
@@ -501,6 +502,47 @@ describe('@Idempotent', () => {
   })
 })
 
+// The container cannot name the class of an instance a function or a value supplies: left unwoven, a retried payment is
+// charged twice.
+describe('@Idempotent on an instance the container did not build', () => {
+  const kPayments = token<Payments>('test:supplied-payments')
+  const ways: Array<[string, (t: BindingSpec<Payments>) => unknown]> = [
+    ['toFunction', t => t.toFunction(() => new Payments())],
+    ['toFactory', t => t.toFactory(() => new Payments())],
+    ['toValue', t => t.toValue(new Payments())],
+    ['toAsyncFactory', t => t.toAsyncFactory(async () => new Payments())],
+  ]
+
+  it.each(ways)('runs the body once for a class bound under itself or under a token with %s', async (_way, supply) => {
+    for (const key of [Payments, kPayments]) {
+      const app = await boot([], undefined, a => a.container.bind(key, supply as never))
+      const payments = app.container.get<Payments>(key)
+
+      expect([await payments.charge('o1', 10), await payments.charge('o1', 10)]).toEqual(['o1:10:1', 'o1:10:1'])
+      expect(payments.runs).toBe(1)
+    }
+  })
+
+  // The store waits for a pool that resolves after the payments: start-up must neither fail nor leave them bare.
+  it('runs the body once when the store needs an async binding that resolves later', async () => {
+    const kPool = token<MemoryIdempotencyStore>('test:pool')
+    const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(
+      Idempotency(i => i.store(IdempotencyStore)),
+    )
+    app.container.bind(kPayments, t => t.toAsyncFactory(async () => new Payments()))
+    app.container.bind(kPool, t => t.toAsyncFactory(async () => new MemoryIdempotencyStore()))
+    app.container.bind(IdempotencyStore, t => t.toFunction(pool => pool, [kPool]))
+    opened.push(app)
+    await app.bootstrap()
+    const payments = app.container.get(kPayments)
+
+    await payments.charge('o1', 10)
+    await payments.charge('o1', 10)
+
+    expect(payments.runs).toBe(1)
+  })
+})
+
 describe('@Idempotent at start-up', () => {
   // Left unwoven, the method would run every retry unprotected.
   it('refuses to start when an @Idempotent method names an instance that is not installed', async () => {
@@ -547,6 +589,8 @@ describe('@Idempotent at start-up', () => {
     const binds: Array<(app: Application) => void> = [
       app => app.container.bind(kPayments, t => t.toClass(Payments)),
       app => app.container.bind(Payments, t => t.toSelf().lifetime(Scopes.TRANSIENT)),
+      app => app.container.bind(Payments, t => t.toFunction(() => new Payments())),
+      app => app.container.bind(kPayments, t => t.toFunction(() => new Payments())),
     ]
 
     for (const bind of binds) {

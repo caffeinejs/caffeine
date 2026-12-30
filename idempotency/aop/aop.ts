@@ -107,7 +107,7 @@ export function idempotentAspectName(instance: string): NamedToken<IdempotentAsp
 export function idempotentPointcut(instance: string, isInstalled: (instance: string) => boolean): Pointcut {
   const instanceOf = (options: StoredIdempotentOptions): string => options.instance ?? DEFAULT_INSTANCE
 
-  return $aop.pointcut(
+  const selected = $aop.pointcut(
     (_descriptor, cls) => {
       const methods = [...reflect.members(cls, Idempotent)]
       for (const [member, options] of methods) {
@@ -124,6 +124,7 @@ export function idempotentPointcut(instance: string, isInstalled: (instance: str
       return options !== undefined && instanceOf(options) === instance
     },
   )
+  return { ...selected, annotations: [Idempotent] }
 }
 
 function notInstalled(method: string, instance: string): ErrIdempotencyConfiguration {

@@ -167,7 +167,7 @@ describe('ResilienceRegistry.on', () => {
     const events: ResilienceEvent[] = []
     registry.on(e => events.push(e))
     const di = new CaffeineIoC({ decorators: false })
-    di.aspect(ResilienceAspect, a => a.toValue(new ResilienceAspect(registry)).pointcuts(resiliencePointcut))
+    di.aspect(ResilienceAspect, a => a.toValue(new ResilienceAspect(registry)).pointcuts(resiliencePointcut(registry)))
     di.bind(Inventory, t => t.toSelf())
     await di.init()
 

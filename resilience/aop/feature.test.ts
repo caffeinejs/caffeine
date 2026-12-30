@@ -1,5 +1,5 @@
-import { createApplication, ErrFeatureAlreadyInstalled, type Feature } from '@caffeinejs/application'
-import { CaffeineIoC, Scopes } from '@caffeinejs/di'
+import { type Application, createApplication, ErrFeatureAlreadyInstalled, type Feature } from '@caffeinejs/application'
+import { type BindingSpec, CaffeineIoC, Scopes, token } from '@caffeinejs/di'
 import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -408,6 +408,155 @@ describe('Resilience() at bootstrap', () => {
     expect((error as Error).message).toContain("Define it with Resilience(r => r.preset('inventroy', p => ...))")
   })
 
+  it('fails for a class that a factory or a value supplies, as for one the container builds', async () => {
+    const supplied: Array<(app: Application) => unknown> = [
+      app => app.container.bind(Misnamed, t => t.toFunction(() => new Misnamed())),
+      app => app.container.bind(Misnamed, t => t.toValue(new Misnamed())),
+    ]
+
+    for (const bind of supplied) {
+      const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(
+        Resilience(inventory),
+      )
+      bind(app)
+      opened.push(() => app.close())
+
+      await expect(app.bootstrap()).rejects.toBeInstanceOf(ErrInvalidOption)
+    }
+  })
+
+  describe('for a class only its instance tells', () => {
+    class Waiting {
+      @Bulkhead('waiting')
+      @TimeLimiter('waiting')
+      async call(): Promise<string> {
+        return 'ok'
+      }
+    }
+
+    class Recovering {
+      @Fallback('cached')
+      async call(): Promise<string> {
+        throw new Error('down')
+      }
+
+      async cached(): Promise<string> {
+        return 'cached'
+      }
+    }
+
+    // A class-level annotation reaches only the methods declared with `async`, and this class has none.
+    @Resilient('inventroy')
+    class Unreached {
+      call(): Promise<string> {
+        return Promise.resolve('ok')
+      }
+    }
+
+    const kClient = token<{ call(): Promise<string> }>('client')
+
+    const waiting = (r: ResilienceBuilder) =>
+      inventory(r).preset('waiting', p =>
+        p.timeLimiter({ timeoutDuration: Second }).bulkhead({ maxConcurrentCalls: 1, maxWaitDuration: Second }),
+      )
+
+    function supply(bind: (t: BindingSpec<{ call(): Promise<string> }>) => unknown): Application {
+      const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(Resilience(waiting))
+      app.container.bind(kClient, t => void bind(t))
+      opened.push(() => app.close())
+      return app
+    }
+
+    it.each<[string, (t: BindingSpec<{ call(): Promise<string> }>) => unknown]>([
+      ['a function whose class names a preset nothing defines', t => t.toFunction(() => new Misnamed())],
+      ['a value whose class names a preset nothing defines', t => t.toValue(new Misnamed())],
+      [
+        'an async factory whose class names a preset nothing defines',
+        t => t.toAsyncFactory(async () => new Misnamed()),
+      ],
+      ['a function whose @Fallback names a method the class lacks', t => t.toFunction(() => new MissingFallback())],
+      ['a function whose bulkhead may outwait its time limiter', t => t.toFunction(() => new Waiting())],
+      [
+        'a function whose class-level preset nothing defines reaches no method',
+        t => t.toFunction(() => new Unreached()),
+      ],
+    ])('fails: %s', async (_way, bind) => {
+      await expect(supply(bind).bootstrap()).rejects.toBeInstanceOf(ErrInvalidOption)
+    })
+
+    // Start-up checks the class the key names, which is sound.
+    it('fails when a class key gets an instance of a subclass that names a preset nothing defines', async () => {
+      class Gateway {
+        @Retry('inventory')
+        async pay(): Promise<string> {
+          return 'paid'
+        }
+      }
+      class Stripe extends Gateway {
+        @CircuitBreaker('inventroy')
+        async refund(): Promise<string> {
+          return 'refunded'
+        }
+      }
+      const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(
+        Resilience(inventory),
+      )
+      app.container.bind(Gateway, t => t.toFunction(() => new Stripe()))
+      opened.push(() => app.close())
+
+      await expect(app.bootstrap()).rejects.toBeInstanceOf(ErrInvalidOption)
+    })
+
+    // The second way out that the refusal of a long wait names.
+    it('starts when the application orders the bulkhead outside the time limiter it may outwait', async () => {
+      const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(
+        Resilience(r => waiting(r).order(['retry', 'circuitBreaker', 'rateLimiter', 'bulkhead', 'timeLimiter'])),
+      )
+      app.container.bind(kClient, t => t.toFunction(() => new Waiting()))
+      opened.push(() => app.close())
+      await app.bootstrap()
+
+      await expect(app.container.get(kClient).call()).resolves.toBe('ok')
+    })
+
+    // Its class is known only once its function has run, which start-up does not do.
+    it.each<[string, (t: BindingSpec<{ call(): Promise<string> }>) => unknown]>([
+      ['lazy', t => t.toFunction(() => new Misnamed()).lazy()],
+      ['transient', t => t.toFunction(() => new Misnamed()).lifetime(Scopes.TRANSIENT)],
+    ])('refuses each %s instance when it is created', async (_way, bind) => {
+      const app = supply(bind)
+      await app.bootstrap()
+
+      for (let i = 0; i < 2; i++) {
+        expect(() => app.container.get(kClient)).toThrow(ErrInvalidOption)
+      }
+    })
+
+    it('registers its fallback once', async () => {
+      const app = supply(t => t.toFunction(() => new Recovering()))
+      await app.bootstrap()
+
+      for (let i = 0; i < 2; i++) {
+        await expect(app.container.get(kClient).call()).resolves.toBe('cached')
+      }
+      expect(app.container.get(ResilienceRegistry).fallbacks()).toHaveLength(1)
+    })
+
+    // What a TestContainer does with an application: it takes its bindings, not its running container.
+    it('weaves it in a container restored from an application that has closed', async () => {
+      const app = supply(t => t.toFunction(() => new Recovering()))
+      await app.bootstrap()
+      const snapshot = app.container.snapshot()
+      await app.close()
+      const di = new CaffeineIoC({ decorators: false })
+      di.restore(snapshot)
+      opened.push(() => di.dispose())
+      await di.init()
+
+      await expect(di.get(kClient).call()).resolves.toBe('cached')
+    })
+  })
+
   it('fails when a @Fallback names a method its class lacks', async () => {
     const error = await boot(Resilience(inventory), MissingFallback).catch((reason: unknown) => reason)
 
@@ -553,6 +702,36 @@ describe('Resilience() and transports', () => {
     )
   })
 
+  it('retries an entrypoint that a factory supplies under its class, once a transport checks it', async () => {
+    let runs = 0
+    class Desk {
+      @Retry('inventory')
+      async open(): Promise<string> {
+        runs++
+        if (runs === 1) {
+          throw new Error('down')
+        }
+        return 'opened'
+      }
+    }
+    const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(Resilience(inventory))
+    app.container.bind(Desk, t => t.toFunction(() => new Desk()).labels(kService, kEntrypoint))
+    app.container.bind(GRPCTransport, t => t.toSelf().extends(ResilienceTransport))
+    opened.push(() => app.close())
+    await app.bootstrap()
+
+    await expect(app.container.get(Desk).open()).resolves.toBe('opened')
+    expect(runs).toBe(2)
+  })
+
+  it('refuses a retried entrypoint that a factory supplies under its class', async () => {
+    const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(Resilience(inventory))
+    app.container.bind(StockService, t => t.toFunction(() => new StockService()).labels(kService, kEntrypoint))
+    opened.push(() => app.close())
+
+    await expect(app.bootstrap()).rejects.toBeInstanceOf(ErrInvalidOption)
+  })
+
   it('leaves a retried entrypoint to the transport that claims its label', async () => {
     const app = await serve(true, StockService)
 
@@ -658,7 +837,7 @@ describe('Resilience() and the client errors of a transport', () => {
     }
   }
 
-  async function serve() {
+  async function serve(supply: (t: BindingSpec<Storefront>) => BindingSpec<Storefront> = t => t.toClass(Storefront)) {
     const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(
       Resilience(r =>
         r.preset('inventory', p =>
@@ -668,7 +847,7 @@ describe('Resilience() and the client errors of a transport', () => {
         ),
       ),
     )
-    app.container.bind(Storefront, t => t.toSelf().labels(kService, kEntrypoint))
+    app.container.bind(Storefront, t => supply(t as BindingSpec<Storefront>).labels(kService, kEntrypoint))
     app.container.bind(Catalog, t => t.toSelf())
     app.container.bind(GRPCTransport, t => t.toSelf().extends(ResilienceTransport))
     opened.push(() => app.close())
@@ -677,16 +856,71 @@ describe('Resilience() and the client errors of a transport', () => {
   }
 
   // One client asking for what does not exist must neither multiply the work nor count against the dependency.
-  it('runs an entrypoint once on an error its transport calls a client error, and leaves the breaker untouched', async () => {
-    const app = await serve()
-    const storefront = app.container.get(Storefront)
-    const breaker = app.container.get(ResilienceRegistry).circuitBreaker('inventory')
+  it.each<[string, (t: BindingSpec<Storefront>) => BindingSpec<Storefront>]>([
+    ['the container builds', t => t.toClass(Storefront)],
+    ['a function supplies', t => t.toFunction(() => new Storefront())],
+  ])(
+    'runs once an entrypoint %s on its transport’s client error, and leaves the breaker untouched',
+    async (_way, supply) => {
+      const app = await serve(supply)
+      const storefront = app.container.get(Storefront)
+      const breaker = app.container.get(ResilienceRegistry).circuitBreaker('inventory')
 
-    const error = await storefront.item(app.container.get(Catalog), 'missing').catch((reason: unknown) => reason)
+      const error = await storefront.item(app.container.get(Catalog), 'missing').catch((reason: unknown) => reason)
 
-    expect(error).toBeInstanceOf(ErrNotFound)
-    expect(storefront.attempts).toBe(1)
-    expect(breaker.metrics().bufferedCalls).toBe(0)
+      expect(error).toBeInstanceOf(ErrNotFound)
+      expect(storefront.attempts).toBe(1)
+      expect(breaker.metrics().bufferedCalls).toBe(0)
+    },
+  )
+
+  // Start-up checks an entrypoint by the class its binding names. A retry only the instance's class carries was never
+  // checked: it would replay a request its transport did not clear.
+  it('leaves unwoven an entrypoint whose class start-up could not check', async () => {
+    const down = new Error('down')
+    let runs = 0
+    class Desk {
+      async open(): Promise<string> {
+        runs++
+        throw down
+      }
+    }
+    class RetriedDesk extends Desk {
+      @Retry('inventory')
+      override async open(): Promise<string> {
+        return super.open()
+      }
+    }
+    const kDesk = token<Desk>('desk')
+
+    for (const key of [Desk, kDesk]) {
+      runs = 0
+      const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(
+        Resilience(inventory),
+      )
+      app.container.bind(key, t => t.toFunction(() => new RetriedDesk()).labels(kEntrypoint))
+      opened.push(() => app.close())
+      await app.bootstrap()
+
+      await expect(app.container.get<Desk>(key).open()).rejects.toBe(down)
+      expect(runs).toBe(1)
+    }
+  })
+
+  it('starts an entrypoint whose binding hides a class that names a preset nothing defines', async () => {
+    class Desk {
+      @Retry('inventroy')
+      async open(): Promise<string> {
+        return 'opened'
+      }
+    }
+    const kDesk = token<Desk>('desk')
+    const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(Resilience(inventory))
+    app.container.bind(kDesk, t => t.toFunction(() => new Desk()).labels(kEntrypoint))
+    opened.push(() => app.close())
+    await app.bootstrap()
+
+    await expect(app.container.get(kDesk).open()).resolves.toBe('opened')
   })
 
   // The classification belongs to the entrypoint's own calls: a client class it calls keeps its policies whole.

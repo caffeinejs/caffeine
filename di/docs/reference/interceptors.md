@@ -110,10 +110,13 @@ di.aspect(LoggingAspect, t => t.toSelf([Logger]).pointcuts($aop.forClass(UserSer
 
 - An aspect is a singleton. Inject a shorter-lived dependency with `$i.provide`.
 - Of several aspects on one method, the one with the lowest `@Order` is the outermost.
+- An aspect runs once per call, however many of its pointcuts select the method.
 - Only methods are intercepted, not getters or functions a getter returns.
 - An instance that takes no new property, such as a frozen one, is wrapped in a proxy, on which a method that uses a
   private member (`#field`) fails.
 - A selected method that an instance defines itself as neither writable nor configurable cannot be intercepted: resolving
   the instance fails with `ErrInvalidAspect`.
-- An object that two containers resolve runs the aspects of the first one only.
-- An aspect that is reset serves the instances built afterwards. An instance built before keeps the old one.
+- Give each container its own object. One that two containers resolve can run the aspects of the other container, or
+  none once that one is disposed.
+- An aspect that is reset serves the instances built afterwards. An instance the container built before keeps
+  the old one.

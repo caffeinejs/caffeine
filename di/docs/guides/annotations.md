@@ -313,6 +313,58 @@ class AuditAspect implements MethodAspect {
 }
 ```
 
+It covers every class the container builds, and every instance that a function, a `@Provides` method or a value
+supplies, whatever key it is bound under:
+
+```ts
+import { token } from '@caffeinejs/di'
+
+class Payments {
+  @Audited()
+  charge() {}
+}
+
+const kPayments = token<Payments>('payments')
+
+di.bind(kPayments, t => t.toFunction(() => new Payments()))
+```
+
+A supplied instance is not advised when:
+
+- its class neither carries the annotation nor extends one that does, as with an object literal;
+- it is frozen, unless a `@Provides` method declares its class;
+- the call comes during start-up, before an async binding the aspect needs has resolved.
+
+Give each container its own object. One that two containers resolve can run the aspects of the other container, or
+none once that one is disposed.
+
+A pointcut you write with `$aop.pointcut` tests such an instance only when it lists the annotations it reads:
+`{ ...$aop.pointcut(isAudited), annotations: [Audited] }`.
+
+### Leave what an aspect calls without its annotation
+
+An aspect also advises the calls its own hooks make. When a hook calls a method that carries the annotation the aspect
+selects, the aspect calls itself without end:
+
+```ts
+class Trail {
+  @Audited() // wrong: AuditAspect saves through this method
+  async save(method: string | symbol) {}
+}
+
+@Aspect([$aop.annotatedWith(Audited)], [Trail])
+class AuditAspect implements MethodAspect {
+  constructor(private readonly trail: Trail) {}
+
+  async after(joinPoint: JoinPoint) {
+    await this.trail.save(joinPoint.methodName)
+  }
+}
+```
+
+A hook that calls it before its first `await` fails with a `RangeError`. After an `await`, the calls go on without end
+and nothing reports it.
+
 ## Use a symbol as the key
 
 A symbol works as a key too. Give the value type at the read:
