@@ -1,8 +1,7 @@
-import { CaffeineIoC, contextKey, ErrNoResolutionForKey, ErrOutOfScope, Scopes, token } from '@caffeinejs/di'
+import { CaffeineIoC, ErrNoResolutionForKey, ErrOutOfScope, Scopes, token } from '@caffeinejs/di'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication, type WebApplication } from './application.js'
-import type { IContext } from './context.js'
 import { ErrConfiguration } from './core/error/common.js'
 import { hookPlugin, type HookBatch } from './core/lifecycle/batch.js'
 import { findMyWayMatcher } from './core/matcher/find_my_way.js'
@@ -212,7 +211,6 @@ describe('PluginSlot', () => {
       basePath: '/api',
       matcher: findMyWayMatcher,
       address: () => undefined,
-      contextKey: contextKey<IContext>('test'),
     })
 
     expect({ name: slot.name, basePath: slot.basePath, prefix: slot.prefix, address: slot.address }).toEqual({
@@ -235,7 +233,6 @@ describe('mount while the server registers its routes', () => {
       basePath: '',
       matcher: findMyWayMatcher,
       address: () => undefined,
-      contextKey: contextKey<IContext>('test'),
     }
   }
 

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { getEventListeners } from 'node:events'
 
 import { Millisecond, Second } from '@caffeinejs/std/duration'
@@ -114,6 +115,27 @@ describe('rate limiter', () => {
 
     await expect(run(quota.wrap(operation('d')))).resolves.toBe('d')
     expect(quota.metrics().availablePermissions).toBe(1)
+  })
+
+  // One timer starts every waiting call: what a caller keeps in its async context must not be mixed up.
+  it('runs a call that waited in the async context of its own caller', async () => {
+    const caller = new AsyncLocalStorage<string>()
+    const quota = limiterOf({ limitForPeriod: 1, maxWaitDuration: 2 * Second })
+    const seen: Array<[string, string | undefined]> = []
+    const operation = (id: string) => async () => {
+      seen.push([id, caller.getStore()])
+    }
+
+    const calls = ['a', 'b', 'c'].map(id => caller.run(id, () => run(quota.wrap(operation(id)))))
+    expect(quota.metrics().waitingCalls).toBe(2)
+    await vi.advanceTimersByTimeAsync(2 * Second)
+    await Promise.all(calls)
+
+    expect(seen).toEqual([
+      ['a', 'a'],
+      ['b', 'b'],
+      ['c', 'c'],
+    ])
   })
 
   it('makes a call wait for the next period when its permit comes within maxWaitDuration, first come first served', async () => {

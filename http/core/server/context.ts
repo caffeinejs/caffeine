@@ -1,6 +1,6 @@
 import type { ConfigSnapshot, ConfigStore } from '@caffeinejs/application/config'
 import type { Logger } from '@caffeinejs/application/logger'
-import { contextKey, type ContextStorage, ExecutionContext } from '@caffeinejs/di'
+import type { ContextKey } from '@caffeinejs/di'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 
 import { resolveAppURL } from '../../base_path.js'
@@ -27,7 +27,7 @@ import type { ErrorHandlerProvider } from '../error/handler.js'
 import { ErrHTTPBadRequest } from '../error/http.js'
 import { newProblem } from '../error/problem.js'
 import type { ValidationSlot } from '../error/validation.js'
-import { asError, isThenable, type SendPayload, type ValueEntry } from '../lifecycle/lifecycle.js'
+import { isThenable, type SendPayload, type ValueEntry } from '../lifecycle/lifecycle.js'
 import { kNoRouteOptions, type RouteOptions } from '../routing/options.js'
 import type { Route } from '../routing/route.js'
 import type { AuthenticationState } from '../security/auth/authentication_state.js'
@@ -48,16 +48,22 @@ import {
   onStreamError,
   REPRESENTATION_HEADERS,
   shapeAnswer,
+  Unwritten,
 } from './answer.js'
 import { contentTooLarge, ErrRequestBodyConsumed, limitStream, refusableBody } from './body.js'
+import type { BodyParserEntry } from './body_parser.js'
 import { configurationError, kindOf, sendProblem } from './error.js'
-import type { BodyDone, ContextPlatform, ServerPlatform } from './platform.js'
+import type { Pipeline } from './pipeline.js'
+import type { ContextPlatform, ServerPlatform } from './platform.js'
 import { Bare, parseQuery } from './query.js'
 import type { RouteStore } from './server.js'
 import { HEADER_NAME, type ResolvedServerSettings } from './settings.js'
 
 /** On `ContextRequest`: the {@link BodyDecoder} of the request's body, if any. */
 export const kDecodeBody = Symbol('caffeine.http.decode-body')
+
+/** On `ContextRequest`: the parser picked for the request's body, before it is read. */
+export const kBodyParser = Symbol('caffeine.http.body-parser')
 
 /** On `ContextRequest`: what is known of the request's multipart body. */
 export const kMultipartBody = Symbol('caffeine.http.multipart-body')
@@ -73,36 +79,27 @@ export interface BodyDecoder {
 /** On `Context`: the engine's `Set-Cookie` writer. */
 export const kAppendCookies = Symbol('caffeine.http.cookies.append')
 
-// Marks the frame a request's timeout is answered in: what tells it from the handler that timed out, which writes to
-// the same context. The mark is never the context: a timer that captured the frame would keep the request.
-const kTimeoutAnswer = contextKey<object>('@caffeinejs/http:timeout-answer')
-
 /** What every context of one server shares. */
 export interface ServerShared extends Pick<
   ResolvedServerSettings,
   'application' | 'trustProxy' | 'requestIDHeader' | 'bodyLimit'
 > {
   readonly correlationID: CorrelationIDProvider
+  /** The slot of each request's frame that holds its context. */
+  readonly contextKey: ContextKey<Context>
   readonly store: ConfigStore<unknown>
   readonly logger: Logger
   /**
-   * Observes background work: the promise it returns settles once `work` has, and never rejects.
+   * Observes background work, and logs its failure.
    *
    * @throws ErrWaitUntilClosed when `open` is `false`, or once the server has drained or was forced to close.
    */
-  readonly trackWork: (
-    work: Promise<unknown>,
-    reqId: string,
-    open: boolean,
-    host?: ServerContext['waitUntil'],
-  ) => Promise<void>
+  readonly trackWork: (work: Promise<unknown>, reqId: string, open: boolean, host?: ServerContext['waitUntil']) => void
   readonly errors: ErrorHandlerProvider
   readonly options: Required<GlobalErrorHandlerOptions>
   readonly encodeProblem: ProblemEncoder
   /** `undefined` when the cookie feature is off. */
   readonly cookies: ServerCookies<Context> | undefined
-  /** `undefined` when the container has none. */
-  readonly storage: ContextStorage | undefined
   readonly responderKit: ResponderKit
   /** Adds the headers the routes' constraints read to `Vary`. */
   readonly constraints: Pick<CompiledConstraints, 'vary'>
@@ -110,16 +107,10 @@ export interface ServerShared extends Pick<
 
 type Params = Readonly<Record<string, string | undefined>>
 
-/** What keeps a request in its frame until a task `waitUntil` registered settles. */
-export interface WorkKeeper {
-  keep(observed: Promise<unknown>): void
-}
-
 function serverView(
   ctx: Context,
   trackWork: ServerShared['trackWork'],
   lifetime: 'local' | ServerContext['waitUntil'],
-  keeper: WorkKeeper,
 ): ServerContext {
   const view = {
     get remoteAddress() {
@@ -133,9 +124,7 @@ function serverView(
   const host = lifetime === 'local' ? undefined : lifetime
   return Object.assign(view, {
     waitUntil(work: Promise<unknown>): void {
-      // A registration refused throws here, and is never kept. Kept through what observes the task: subscribing to the
-      // task again would start a lazy one twice.
-      keeper.keep(trackWork(work, ctx.req.id, !ctx.responded && !ctx.expired, host))
+      trackWork(work, ctx.req.id, !ctx.responded && !ctx.expired, host)
     },
   })
 }
@@ -196,8 +185,10 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   readonly #params: Params
   readonly #query: string
   readonly #store: RouteStore
-  /** Keeps the request in its frame until a `waitUntil` task settles. */
-  readonly #keeper: WorkKeeper
+  /** What runs the request. */
+  readonly pipeline: Pipeline
+  /** Why the request is refused before it is routed. */
+  readonly refusal: Error | undefined
   readonly #acceptsWork: boolean
 
   #req?: ContextRequest
@@ -209,22 +200,16 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
 
   #status = 200
   readonly #headers: Record<string, string | string[]> = new Bare()
-  #payload: SendPayload | HeldStream | undefined
+  #payload: SendPayload | HeldStream | Unwritten | undefined
   /** The Node stream the answer held before {@link payload} read it as web bytes. */
   #held: HeldStream | undefined
   #answered = false
   #responded = false
-  #scopeEnded = false
   #expired = false
-  /** The mark of the frame the timeout is answered in, once it fired. */
-  #timeoutAnswer: object | undefined
-  #onAnswered: (() => void) | undefined
   #connectionFields = false
   #trailers: Map<string, TrailerValue> | undefined
   /** While `onBeforeSerialization` or `onSend` hooks run: the status and headers may still be written. */
   #sending = false
-  /** The async `onBeforeSerialization` hooks over the answer, until they have settled. */
-  #serializing: Promise<void> | undefined
   #returned = false
   /** Whether the `onSend` hook running now wrote `Content-Length`. */
   #lengthWritten = false
@@ -239,6 +224,8 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   /** What runs when the client leaves, each until it is removed. */
   #onLeave?: Array<(reason: unknown) => void>
   #unlinked = false
+  /** What stops the client leaving from aborting {@link signal}. */
+  #unlinkSignal?: () => void
   /** Why `ctx.signal` aborts, before it was first read: the first reason given. */
   #abortReason?: { readonly reason: unknown };
 
@@ -256,8 +243,9 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     params: Params,
     query: string,
     store: RouteStore,
-    keeper: WorkKeeper,
-    acceptsWork = true,
+    pipeline: Pipeline,
+    acceptsWork: boolean,
+    refusal: Error | undefined,
   ) {
     this.#shared = shared
     this.#platform = platform
@@ -270,8 +258,9 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     this.#params = params
     this.#query = query
     this.#store = store
-    this.#keeper = keeper
+    this.pipeline = pipeline
     this.#acceptsWork = acceptsWork
+    this.refusal = refusal
   }
 
   get req(): ContextRequest {
@@ -290,6 +279,11 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
       this.#store.input?.route ?? '',
       this,
     ))
+  }
+
+  /** Whether the answer goes out without its body. */
+  get isHead(): boolean {
+    return this.#method === 'HEAD'
   }
 
   /** The limit the request's body is held to: the route's, or the server's where no route says. */
@@ -323,7 +317,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
         } else {
           binding = lifetime
         }
-        this.#server = serverView(this, this.#shared.trackWork, binding, this.#keeper)
+        this.#server = serverView(this, this.#shared.trackWork, binding)
       } catch (reason) {
         this.#serverFailure = { reason }
         throw reason
@@ -390,9 +384,16 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     return this.#store.hooks.onBeforeSerialization
   }
 
-  /** Settles once the async `onBeforeSerialization` hooks over the answer have, and fails as they do; `undefined` for none. */
-  get serializing(): Promise<void> | undefined {
-    return this.#serializing
+  /** The value the answer is to be written from as JSON, once the `onBeforeSerialization` hooks have run over it. */
+  get unwritten(): Unwritten | undefined {
+    const payload = this.#payload
+    return payload instanceof Unwritten ? payload : undefined
+  }
+
+  /** Writes `value` as JSON, in place of {@link unwritten}: under the status and the type the hooks left. */
+  write(value: unknown): void {
+    const write = this.serializerFor(this.#status, this.getHeader('content-type') ?? 'application/json')
+    this.#payload = write === undefined ? JSON.stringify(value) : write(value)
   }
 
   /**
@@ -403,31 +404,29 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     return this.#returned
   }
 
-  /** What runs a function in the request's frame as it is now. */
-  requestFrame(): <R>(fn: () => R) => R {
-    const storage = this.#shared.storage
-    const frame = storage?.getStore()
-    return <R>(fn: () => R): R => (storage === undefined || frame === undefined ? fn() : storage.run(frame, fn))
-  }
-
   /** @see {@link IContext.signal} */
   get signal(): AbortSignal {
     if (this.#signal === undefined) {
-      const controller = new AbortController()
-      this.#signal = controller
+      this.#signal = new AbortController()
 
       if (this.#abortReason !== undefined) {
-        controller.abort(this.#abortReason.reason)
-      } else if (!this.#unlinked) {
-        // From here on, the client leaving aborts it.
-        const left = this[kClientLeft]()
-        if (left !== undefined) {
-          controller.abort(left.reason)
-        }
+        this.#signal.abort(this.#abortReason.reason)
+      } else {
+        this.linkSignal()
       }
     }
 
     return this.#signal.signal
+  }
+
+  /** From here on, the client leaving aborts {@link signal}, once it was read, in the async context of this call. */
+  linkSignal(): void {
+    const controller = this.#signal
+    if (controller === undefined || this.#unlinked) {
+      return
+    }
+    this.#unlinkSignal?.()
+    this.#unlinkSignal = this[kOnClientLeave](reason => controller.abort(reason))
   }
 
   [kClientLeft](): { readonly reason: unknown } | undefined {
@@ -446,14 +445,23 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
       listener(over.reason)
       return ignore
     }
-    // Listed before the platform is asked: a client already gone calls it at once, and the watch stays for it though
-    // the request is over.
+    let tell!: (reason: unknown) => void
+    const told = new Promise<unknown>(resolve => {
+      tell = resolve
+    })
+    // Listed before the platform is asked: the watch then stays for it though the request is over.
     this.#onLeave ??= []
-    this.#onLeave.push(listener)
-    this[kClientLeft]()
+    this.#onLeave.push(tell)
+    const gone = this[kClientLeft]()
+    if (gone !== undefined) {
+      listener(gone.reason)
+      return ignore
+    }
+    // Called from here, in its caller's async context, wherever the platform tells of it from.
+    void told.then(listener)
     return () => {
       const listeners = this.#onLeave
-      const at = listeners?.indexOf(listener) ?? -1
+      const at = listeners?.indexOf(tell) ?? -1
       if (at !== -1) {
         listeners!.splice(at, 1)
       }
@@ -473,6 +481,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
 
   [kUnlinkClient](): void {
     this.#unlinked = true
+    this.#unlinkSignal?.()
     this.#stopWatchingIfIdle()
   }
 
@@ -495,9 +504,6 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
       reason: reason === undefined ? new DOMException('This operation was aborted', 'AbortError') : reason,
     }
     this.#left = left
-    if (!this.#unlinked) {
-      this.#signal?.abort(left.reason)
-    }
     const listeners = this.#onLeave
     this.#onLeave = undefined
     this.#stopWatchingIfIdle()
@@ -613,12 +619,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
         'Pass a function that returns the value once the body is sent, such as () => hash.digest("hex")',
       )
     }
-    // In the request's frame as it is now, or in none: the answer, and so the trailer, may be sent from another one.
-    const storage = this.#shared.storage
-    const frame = storage?.getStore() ?? ExecutionContext.ROOT
-    ;(this.#trailers ??= new Map<string, TrailerValue>()).set(lower, payload =>
-      storage === undefined ? value(payload) : storage.run(frame, () => value(payload)),
-    )
+    ;(this.#trailers ??= new Map<string, TrailerValue>()).set(lower, value)
     return this
   }
 
@@ -704,6 +705,9 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   get payload(): SendPayload | undefined {
     const payload = this.#payload
 
+    if (payload instanceof Unwritten) {
+      return undefined
+    }
     if (payload instanceof HeldStream) {
       this.#held = payload
       const bytes = payload.bytes(this)
@@ -751,15 +755,6 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     }
   }
 
-  /** Whether this request's scope is over. */
-  get scopeEnded(): boolean {
-    return this.#scopeEnded
-  }
-
-  markScopeEnded(): void {
-    this.#scopeEnded = true
-  }
-
   /** Answers with `body` under `status`, whatever the status of a `Response` given as `body`. */
   answerWithStatus(body: unknown, status: number): this {
     return this.#send('body', body, status)
@@ -777,26 +772,11 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     this.#expired = true
   }
 
-  /**
-   * Runs `answer`, which answers the request's timeout, in a frame of its own: a write from another frame, such as the
-   * handler's, is then late.
-   */
-  answerTimeout(frame: ExecutionContext | undefined, answer: () => void): void {
-    const storage = this.#shared.storage
-    if (storage === undefined || frame === undefined) {
-      answer()
-      return
-    }
-
-    const mark = {}
-    this.#timeoutAnswer = mark
-    storage.run(frame.with(kTimeoutAnswer, mark), answer)
-  }
-
   /** Lets the status and headers be written again, but not the body. */
-  openSending(): void {
+  openSending(): this {
     this.#sending = true
     this.#lengthWritten = false
+    return this
   }
 
   closeSending(): void {
@@ -824,25 +804,17 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
    */
   startError(err: Error): void {
     this.#payload = undefined
-    this.#serializing = undefined
     this.#answered = false
     this.closeSending()
     for (const name of REPRESENTATION_HEADERS) {
-      delete this.#headers[name]
+      if (this.#headers[name] !== undefined) {
+        delete this.#headers[name]
+      }
     }
 
     const status = this.#status
     if (status === 204 || status === 205 || (status >= 300 && status < 400)) {
       this.#status = errorStatus(err)
-    }
-  }
-
-  /** Calls `callback` once the request is answered, at once if it already is. */
-  onAnswered(callback: () => void): void {
-    if (this.#answered) {
-      callback()
-    } else {
-      this.#onAnswered = callback
     }
   }
 
@@ -876,8 +848,8 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   #queueCookie(op: CookieOperation, name: string, value: string, opts: CookieSerializeOptions | undefined): this {
     // Too late once handed to the platform, or once the cookies of an error's answer failed to sign with no error handler
     // left to ask: the 500 that answers then gets no cookie pass. Any other failure reopens the jar for the next error
-    // handler's answer. Too late as well for a handler that timed out: the jar is the timeout's answer's.
-    const late = this.#responded || this[kCookieFlush] === 'failed' || this.#overtaken()
+    // handler's answer.
+    const late = this.#responded || this[kCookieFlush] === 'failed'
     const secure = this.req.protocol === 'https'
 
     requireCookies(this.#shared.cookies, `${op} cookies`).queue(this, op, name, value, opts, { secure, late })
@@ -886,28 +858,13 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
 
   #markAnswered(): void {
     this.#answered = true
-    const callback = this.#onAnswered
-    this.#onAnswered = undefined
-    callback?.()
+    this.pipeline.answered()
   }
 
-  // Whether the timeout is being answered, and by another frame than this one.
-  #overtaken(): boolean {
-    const mark = this.#timeoutAnswer
-    if (mark === undefined) {
-      return false
-    }
-
-    const frame = this.#shared.storage?.getStore()
-    // A write from outside every frame is not late: what answers the timeout may write from a callback that lost its
-    // own.
-    return frame !== undefined && frame.get(kTimeoutAnswer) !== mark
-  }
-
-  // A write once the request is answered cannot reach the answer: it is final at `ctx.body`. Nor can one of a handler
-  // that timed out, even while `onSend` runs over the timeout's answer.
+  // A write once the request is answered cannot reach the answer: it is final at `ctx.body`, but for the hooks that run
+  // over it.
   #late(method: string): boolean {
-    if (!this.#overtaken() && (!this.#answered || this.#sending)) {
+    if (!this.#answered || this.#sending) {
       return false
     }
 
@@ -916,7 +873,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   }
 
   #alreadyAnswered(): boolean {
-    if (!this.#answered && !this.#overtaken()) {
+    if (!this.#answered) {
       return false
     }
 
@@ -930,7 +887,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   /** Answers with an error status, and with the problem a thrown `ErrHTTP` renders to when no `body` is given. */
   #fail(statusCode: number, code: string, method: string, body?: unknown): this {
     // `#send` refuses a late answer, with the one warning.
-    if (body !== undefined || this.#answered || this.#overtaken()) {
+    if (body !== undefined || this.#answered) {
       return this.#send(method, body, statusCode)
     }
 
@@ -970,57 +927,18 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
       return this
     }
 
-    const status = this.#status
-    const hooked = this.beforeSerialization.length > 0
-    if (hooked) {
-      // Answered already for the `onBeforeSerialization` hooks, which write the status and headers and do not answer.
-      this.#answered = true
+    // Shaped first: an answer that cannot be sent at all throws with nothing written, and the context stays unanswered.
+    const payload = shapeAnswer(this, body, statusCode !== undefined, statusCode ?? this.#status)
+    if (statusCode !== undefined) {
+      this.status(statusCode)
+    }
+    this.#payload = payload
+    if (payload instanceof Unwritten) {
+      // Its hooks write the status and headers, and do not answer.
       this.openSending()
-    }
-
-    // Shaped first, but for the status those hooks read: an answer that cannot be sent at all throws with nothing written,
-    // and the context stays unanswered for a catch handler to answer instead.
-    let payload: ReturnType<typeof shapeAnswer>
-    try {
-      if (hooked && statusCode !== undefined) {
-        this.status(statusCode)
-      }
-      payload = shapeAnswer(this, body, statusCode !== undefined, statusCode ?? this.#status)
-      if (!hooked && statusCode !== undefined) {
-        this.status(statusCode)
-      }
-    } catch (err) {
-      if (hooked) {
-        this.#status = status
-        this.#answered = false
-        this.closeSending()
-      }
-      throw err
-    }
-
-    if (isThenable(payload)) {
-      this.#serialize(payload)
-    } else {
-      this.#payload = payload
-      this.closeSending()
     }
     this.#markAnswered()
     return this
-  }
-
-  // Answers with what `writing` settles with, once it has: the engine waits for it.
-  #serialize(writing: PromiseLike<SendPayload>): void {
-    const serializing: Promise<void> = Promise.resolve(writing).then(payload => {
-      // Another answer may have taken its place.
-      if (this.#serializing === serializing) {
-        this.#serializing = undefined
-        this.#payload = payload
-        this.closeSending()
-      }
-    })
-    // Heard here: the engine may start to wait only after it has failed.
-    serializing.catch(noop)
-    this.#serializing = serializing
   }
 }
 
@@ -1151,6 +1069,9 @@ export class ContextRequest implements IRequest<
   /** Decodes the body as the route reads it, when set: the limit then holds both the encoded and the decoded bytes. */
   [kDecodeBody]: BodyDecoder | undefined;
 
+  /** What reads the body once it is whole, picked by its `Content-Type`. */
+  [kBodyParser]: BodyParserEntry | undefined;
+
   /** The multipart body's `Content-Type`, or the body once `multipartBody(ctx)` built it. */
   [kMultipartBody]: unknown
 
@@ -1193,31 +1114,15 @@ export class ContextRequest implements IRequest<
   }
 
   /**
-   * Reads the body whole, held to the route's limit, and calls `done` as {@link ServerPlatform.readBody} does.
+   * The bytes of the body, once they have all come, held to the route's limit.
    *
    * @throws ErrRequestBodyConsumed when something started reading the body first.
    * @throws ErrHTTPContentTooLarge when the body declares more than the limit.
    */
-  readBodyBytes(done: BodyDone): void {
-    const declared = this.#assertReadable()
+  bodyBytes(): Promise<Uint8Array> {
+    const bytes = this.#platform.readBody(this.#native, this.#limit, this.#assertReadable())
     const decoder = this[kDecodeBody]
-
-    if (decoder === undefined) {
-      this.#platform.readBody(this.#native, this.#limit, declared, done)
-      return
-    }
-
-    this.#platform.readBody(this.#native, this.#limit, declared, (err, bytes) => {
-      if (err !== undefined) {
-        done(err, undefined)
-        return
-      }
-
-      decoder.bytes(bytes, this.#limit).then(
-        decoded => done(undefined, decoded),
-        (failure: unknown) => done(asError(failure), undefined),
-      )
-    })
+    return decoder === undefined ? bytes : bytes.then(encoded => decoder.bytes(encoded, this.#limit))
   }
 
   /**

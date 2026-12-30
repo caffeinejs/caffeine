@@ -5,15 +5,16 @@ import type { StandardSchemaV1 } from '@standard-schema/spec'
 import { ErrHTTPBadRequest, ErrHTTPUnsupportedMediaType } from '../error/http.js'
 import { mediaTypeEssence } from '../error/serializer.js'
 import { ErrRequestValidation, type ValidationSlot } from '../error/validation.js'
-import { andThen, asError, isThenable, type ValueEntry } from '../lifecycle/lifecycle.js'
+import { isThenable } from '../lifecycle/lifecycle.js'
 import type { MultipartLimits } from '../multipart/body.js'
 import type { IRoute } from '../routing/route.js'
 import type { BodyMode } from '../routing/spec.js'
 import { applySlotPolicy, lowerCaseHeaders } from '../validation/slots.js'
 import { BODY_METHODS, isBodyLimit } from './body.js'
 import type { BodyParserEntry, BodyParserTable } from './body_parser.js'
-import { kDecodeBody, kMultipartBody, type Context, type ContextRequest } from './context.js'
+import { kBodyParser, kDecodeBody, kMultipartBody, type Context, type ContextRequest } from './context.js'
 import { configurationError } from './error.js'
+import type { Step } from './pipeline.js'
 import type { ResolvedServerSettings } from './settings.js'
 
 /** The slots in the order a request is validated. */
@@ -21,6 +22,8 @@ const VALIDATION_SLOTS: readonly ValidationSlot[] = ['params', 'body', 'querystr
 
 /** What one route reads of its request, compiled once while it registers. */
 export interface RouteInput {
+  /** Whether one of the route's methods carries a body. */
+  readonly reads: boolean
   /** How the body is read: `parse` by its Content-Type, or as the route's `bodyAs` says. */
   readonly body: 'parse' | BodyMode
   /** The route's `bodyLimit`, else the server's. */
@@ -101,6 +104,7 @@ export function compileRouteInput(
   }
 
   return {
+    reads: route.method.some(method => BODY_METHODS.has(method.toUpperCase())),
     body: route.bodyAs ?? 'parse',
     limit: route.bodyLimit ?? settings.bodyLimit,
     parsers,
@@ -131,14 +135,24 @@ function slotValidator(
 }
 
 /**
- * Reads the request's body as the route asks for it: `true` when it is still to come, and `done` is then called once it
- * is stored or has failed.
+ * What reads and parses the body of a request as its route asks for it, and keeps it on the request.
  *
  * @throws ErrHTTPBadRequest, ErrHTTPUnsupportedMediaType, ErrHTTPContentTooLarge, ErrRequestBodyConsumed for a body
- *   refused before it is read; `done` is called with the same.
+ *   refused.
  */
-export function readBody(ctx: Context, input: RouteInput, done: (err?: Error) => void): boolean {
+export function bodySteps(input: RouteInput): readonly Step[] {
+  return input.reads ? [ctx => readBody(ctx, input), parseBody] : []
+}
+
+// The bytes of the body, once they have come, or their stream; `undefined` for none.
+function readBody(
+  ctx: Context,
+  input: RouteInput,
+): Promise<Uint8Array | undefined> | ReadableStream<Uint8Array> | undefined {
   const req = ctx.req
+  if (!BODY_METHODS.has(req.method)) {
+    return undefined
+  }
   const type = req.header('content-type')
 
   if (type === undefined) {
@@ -146,37 +160,18 @@ export function readBody(ctx: Context, input: RouteInput, done: (err?: Error) =>
       throw new ErrHTTPBadRequest('A QUERY request must carry a Content-Type')
     }
     if (!req.hasBody()) {
-      return false
+      return undefined
     }
     if (input.body === 'parse') {
-      // A Content-Length or a Transfer-Encoding says the request has a body (RFC 9112 §6.3), and a coding says it carries
-      // bytes. With neither, as over HTTP/2, which may end an empty stream with a DATA frame, it is told from none by
-      // reading it.
-      const declared =
-        req.header('content-length') !== undefined ||
-        req.header('transfer-encoding') !== undefined ||
-        req[kDecodeBody] !== undefined
-      const any = input.parsers.any
-      if (any !== undefined) {
-        return parseWith(ctx, any, done, !declared)
-      }
-      if (declared) {
-        throw new ErrHTTPUnsupportedMediaType('The request has a body but no Content-Type')
-      }
-      return readBytes(req, done, bytes => {
-        if (bytes.byteLength > 0) {
-          throw new ErrHTTPUnsupportedMediaType('The request has a body but no Content-Type')
-        }
-      })
+      return readUntyped(req, input.parsers.any)
     }
   }
 
   switch (input.body) {
     case 'stream':
-      req.setSlot('body', req.bodyStream())
-      return false
+      return req.bodyStream()
     case 'buffer':
-      return readBytes(req, done, bytes => req.setSlot('body', bytes))
+      return req.bodyBytes()
     case 'parse': {
       const essence = mediaTypeEssence(type!)
       // Read by `multipartBody(ctx)`, from the handler or `multipart()`'s onBeforeHandler hook.
@@ -184,140 +179,96 @@ export function readBody(ctx: Context, input: RouteInput, done: (err?: Error) =>
         // The type it classified, which multipartBody(ctx) and multipart()'s hook take when the wire header is the same.
         // Never over a body an earlier hook built.
         req[kMultipartBody] ??= type
-        return false
+        return undefined
       }
 
       const entry = input.parsers.match(type!, essence)
       if (entry === undefined) {
         throw new ErrHTTPUnsupportedMediaType(`Unsupported media type "${essence}"`)
       }
-      return parseWith(ctx, entry, done, false)
+      return readFor(req, entry)
     }
   }
 }
 
-// Reads the body whole and hands it to `store`, whose throw or rejection is a failure of the body too.
-function readBytes(
+// A body sent with no Content-Type: `any` is the parser that takes every type, if the route has one.
+function readUntyped(
   req: ContextRequest,
-  done: (err?: Error) => void,
-  store: (bytes: Uint8Array) => void | PromiseLike<void>,
-): true {
-  req.readBodyBytes((err, bytes) => {
-    if (err !== undefined) {
-      done(err)
-      return
-    }
+  any: BodyParserEntry | undefined,
+): Promise<Uint8Array | undefined> | ReadableStream<Uint8Array> {
+  // A Content-Length or a Transfer-Encoding says the request has a body (RFC 9112 §6.3), and a coding says it carries
+  // bytes. With neither, as over HTTP/2, which may end an empty stream with a DATA frame, it is told from none by reading
+  // it.
+  const declared =
+    req.header('content-length') !== undefined ||
+    req.header('transfer-encoding') !== undefined ||
+    req[kDecodeBody] !== undefined
+  if (any !== undefined && (declared || any.body === 'stream')) {
+    return readFor(req, any)
+  }
+  if (declared) {
+    throw new ErrHTTPUnsupportedMediaType('The request has a body but no Content-Type')
+  }
 
-    let stored: void | PromiseLike<void>
-    try {
-      stored = store(bytes)
-    } catch (failure) {
-      done(asError(failure))
-      return
+  return req.bodyBytes().then(bytes => {
+    if (bytes.byteLength === 0) {
+      return undefined
     }
-    whenStored(stored, done)
+    if (any === undefined) {
+      throw new ErrHTTPUnsupportedMediaType('The request has a body but no Content-Type')
+    }
+    req[kBodyParser] = any
+    return bytes
   })
-  return true
 }
 
-// Calls `done` once `stored` has settled: at once when it is no promise.
-function whenStored(stored: void | PromiseLike<void>, done: (err?: Error) => void): void {
-  if (isThenable(stored)) {
-    Promise.resolve(stored).then(
-      () => done(),
-      (failure: unknown) => done(asError(failure)),
-    )
-  } else {
-    done()
+// The body as `entry` takes it, which `parseBody` then hands to it.
+function readFor(req: ContextRequest, entry: BodyParserEntry): Promise<Uint8Array> | ReadableStream<Uint8Array> {
+  req[kBodyParser] = entry
+  return entry.body === 'stream' ? req.bodyStream() : req.bodyBytes()
+}
+
+// Keeps what `readBody` read on the request, parsed when a parser takes it.
+function parseBody(ctx: Context): void | PromiseLike<void> {
+  const { value } = ctx.pipeline
+  if (value === undefined) {
+    return
+  }
+  const entry = ctx.req[kBodyParser]
+  const body = entry === undefined ? value : entry.parse(ctx, value as never)
+  return isThenable(body) ? keepLater(ctx, body) : keepBody(ctx, body)
+}
+
+function keepLater(ctx: Context, body: PromiseLike<unknown>): Promise<void> {
+  return Promise.resolve(body).then(parsed => keepBody(ctx, parsed))
+}
+
+function keepBody(ctx: Context, body: unknown): void {
+  // Not once the timeout fired: the error handlers answer the request as it was then.
+  if (!ctx.expired) {
+    ctx.req.setSlot('body', body)
   }
 }
 
-// Hands `entry` the body as it asked for it and stores what it answers with. Whether the request waits for
-// `done`. With `unlessEmpty`, a body of no bytes is left unparsed: nothing declared it. No parser starts on a
-// body that arrives once the first pass is over, and what one settles with after that pass is dropped.
-function parseWith(ctx: Context, entry: BodyParserEntry, done: (err?: Error) => void, unlessEmpty: boolean): boolean {
-  const req = ctx.req
-  const keep = (value: unknown): void => {
-    if (!ctx.expired) {
-      req.setSlot('body', value)
-    }
-  }
-
-  if (entry.body === 'stream') {
-    const kept = andThen(entry.parse(ctx, req.bodyStream()), keep)
-    if (!isThenable(kept)) {
-      return false
-    }
-    whenStored(kept, done)
-    return true
-  }
-
-  return readBytes(req, done, bytes =>
-    ctx.expired || (unlessEmpty && bytes.byteLength === 0) ? undefined : andThen(entry.parse(ctx, bytes), keep),
-  )
-}
-
-/**
- * Runs the `onBeforeValidation` entries, each handed the body as the one before it left it: a promise only when an
- * entry answers with one.
- */
-export function runBeforeValidation(
-  ctx: Context,
-  entries: readonly ValueEntry<Context>[],
-  from = 0,
-): void | PromiseLike<void> {
-  for (let i = from; i < entries.length; i++) {
-    if (ctx.sent || ctx.expired) {
-      return
-    }
-
-    const result = entries[i](ctx, ctx.req.body())
-
-    if (isThenable(result)) {
-      return andThen(result, settled => {
-        replaceBody(ctx, settled)
-        return runBeforeValidation(ctx, entries, i + 1)
-      })
-    }
-
-    replaceBody(ctx, result)
-  }
-}
-
-// The context is what its chained methods return, never a body. A form left unread has no body to replace, and
-// a request whose first pass is over takes no late one.
-function replaceBody(ctx: Context, value: unknown): void {
-  if (value !== undefined && value !== ctx && !ctx.expired && ctx.req[kMultipartBody] === undefined) {
+/** Keeps what an `onBeforeValidation` hook returned as the body: the next step after each. */
+export function replaceBody(ctx: Context): void {
+  const { value } = ctx.pipeline
+  // The context is what its chained methods return, never a body. A form left unread has no body to replace.
+  if (value !== undefined && value !== ctx && ctx.req[kMultipartBody] === undefined) {
     ctx.req.setSlot('body', value)
   }
 }
 
 /**
- * Validates each slot, writing what validation produced back onto the request: a promise only when a validator answers
- * with one.
+ * What validates each slot of a request, and writes what validation produced back onto it.
  *
- * @throws ErrRequestValidation for a slot that fails its schema; a promise rejects with the same.
+ * @throws ErrRequestValidation for a slot that fails its schema.
  */
-export function validate(ctx: Context, input: RouteInput, from = 0): void | PromiseLike<void> {
-  const validators = input.validators
-
-  for (let i = from; i < validators.length; i++) {
-    if (ctx.expired) {
-      return
-    }
-
-    const [slot, schema] = validators[i]
+export function validationSteps(input: RouteInput): readonly Step[] {
+  return input.validators.map(([slot, schema]): Step => ctx => {
     const result = schema['~standard'].validate(slotValue(ctx, slot))
-
-    if (isThenable(result)) {
-      return andThen(result, settled => {
-        settle(ctx, input, slot, settled)
-        return validate(ctx, input, i + 1)
-      })
-    }
-
-    settle(ctx, input, slot, result)
-  }
+    return isThenable(result) ? settleLater(ctx, input, slot, result) : settle(ctx, input, slot, result)
+  })
 }
 
 // The value a validator works on: a copy of the params, query and headers, as a validator converts in place, so a
@@ -334,6 +285,15 @@ function slotValue(ctx: Context, slot: ValidationSlot): unknown {
     case 'body':
       return ctx.req.body()
   }
+}
+
+function settleLater(
+  ctx: Context,
+  input: RouteInput,
+  slot: ValidationSlot,
+  result: PromiseLike<StandardSchemaV1.Result<unknown>>,
+): Promise<void> {
+  return Promise.resolve(result).then(settled => settle(ctx, input, slot, settled))
 }
 
 function settle(ctx: Context, input: RouteInput, slot: ValidationSlot, result: StandardSchemaV1.Result<unknown>): void {

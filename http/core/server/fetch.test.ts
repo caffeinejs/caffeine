@@ -1,6 +1,6 @@
 import { getEventListeners } from 'node:events'
 
-import { Byte, type ByteSize } from '@caffeinejs/std/bytes'
+import { Byte } from '@caffeinejs/std/bytes'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../../application.js'
@@ -416,35 +416,20 @@ describe('the body on fetchPlatform', () => {
     expect(fetchPlatform.bodyConsumed(held)).toBe(true)
   })
 
-  // The body `readBody` calls back with, or a rejection with its failure.
-  function bodyOf(request: Request, limit: ByteSize): Promise<Uint8Array> {
-    return new Promise((resolve, reject) => {
-      fetchPlatform.readBody(request, limit, undefined, (err, bytes) =>
-        err === undefined ? resolve(bytes) : reject(err),
-      )
-    })
-  }
-
   it('reads a body whole', async () => {
-    expect(new TextDecoder().decode(await bodyOf(post('ping'), 10 * Byte))).toBe('ping')
+    const bytes = await fetchPlatform.readBody(post('ping'), 10 * Byte, undefined)
+
+    expect(new TextDecoder().decode(bytes)).toBe('ping')
   })
 
-  // The engine sets up what a waiting request needs once `readBody` has returned.
-  it('calls back once, after it has returned, with the bytes of an empty body', async () => {
-    const calls: unknown[] = []
-    let returned = false
+  it('reads the bytes of an empty body', async () => {
+    const bytes = await fetchPlatform.readBody(post(null), 10 * Byte, undefined)
 
-    fetchPlatform.readBody(new Request('http://localhost/', { method: 'POST' }), 10 * Byte, undefined, (err, bytes) => {
-      calls.push({ returned, err, size: bytes?.byteLength })
-    })
-    returned = true
-    await new Promise(resolve => setImmediate(resolve))
-
-    expect(calls).toEqual([{ returned: true, err: undefined, size: 0 }])
+    expect(bytes.byteLength).toBe(0)
   })
 
   it('refuses a body bringing more than the limit', async () => {
-    await expect(bodyOf(post('x'.repeat(11)), 10 * Byte)).rejects.toMatchObject({
+    await expect(fetchPlatform.readBody(post('x'.repeat(11)), 10 * Byte, undefined)).rejects.toMatchObject({
       statusCode: 413,
     })
   })

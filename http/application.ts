@@ -368,13 +368,13 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   }
 
   /**
-   * Adds a synchronous hook that runs for every request as soon as its context exists. Use its `ctx`: nothing
-   * request-scoped can be injected yet.
+   * Adds what every request to the application's own server runs inside, from its first hook to its last: see
+   * {@link ServerHookMethods.wrap}.
    *
    * @throws ErrApplicationStarted when {@link bootstrap} has already started.
    */
-  onContext(fn: HookFn<'onContext', C>): this {
-    return this.#hook('onContext', fn)
+  wrap(fn: HookFn<'wrap', C>): this {
+    return this.#hook('wrap', fn)
   }
 
   /**

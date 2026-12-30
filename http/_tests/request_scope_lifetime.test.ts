@@ -1,11 +1,11 @@
 import { Readable } from 'node:stream'
 
 import { newNoopLogger } from '@caffeinejs/application/logger'
-import { CaffeineIoC, type ContextKey, ContextStorage, type ExecutionContext, Scopes } from '@caffeinejs/di'
+import { CaffeineIoC, ContextStorage, Scopes } from '@caffeinejs/di'
 import { describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication } from '../application.js'
-import { type IContext, Router } from '../index.js'
+import { Router } from '../index.js'
 import { adapter } from '../platform/adapter.testkit.js'
 
 /** The request scope lives as long as the response, not as long as the handler's promise. */
@@ -70,6 +70,40 @@ describe('request scope lifetime', () => {
     expect(await res.json()).toEqual({ same: true, destroyed: false })
 
     await app.close()
+  })
+
+  it('ends the request, and settles next, though the context storage fails as the scope ends', async () => {
+    const { Session, newApp } = fixture()
+    const thrown = new Error('no frame')
+    const error = vi.fn()
+    const over = Promise.withResolvers<void>()
+    const router = new Router('/scope-fails')
+    router
+      .get('/')
+      .inject(i => ({ session: i.provide(Session) }))
+      .handler((_ctx, deps) => String(deps.session.get().id))
+    const app = newApp()
+      .logger(b => b.use({ ...newNoopLogger(), error }))
+      .onRequestEnd(() => {
+        vi.spyOn(app.container.get(ContextStorage), 'run').mockImplementationOnce(() => {
+          throw thrown
+        })
+      })
+      .wrap(() => async next => {
+        await next()
+        over.resolve()
+      })
+      .mount(router)
+    await app.bootstrap()
+
+    const res = await app.request('/scope-fails')
+    const text = await res.text()
+    await over.promise
+    await app.close()
+
+    expect([res.status, text]).toEqual([200, '1'])
+    expect(error).toHaveBeenCalledTimes(1)
+    expect((error.mock.calls[0]![0] as { err: unknown }).err).toBe(thrown)
   })
 
   it('keeps the request scope alive while the response streams', async () => {
@@ -253,80 +287,4 @@ describe('request scope lifetime', () => {
 
     await app.close()
   })
-
-  // The request scope's destroy hooks still belong to the request: it stays in its frame until they are done, and goes
-  // then, whether they fail, and whether the line that reports the failure can be logged.
-  it.each([
-    ['succeeds', false, false],
-    ['throws', true, false],
-    ['throws, with a logger that throws too', true, true],
-  ])(
-    'keeps the request in its frame until an async destroy hook that %s has finished, then lets it go',
-    async (_case, fails, loggerFails) => {
-      const held = Promise.withResolvers<void>()
-      const finished = Promise.withResolvers<void>()
-      const slot = {} as { key: ContextKey<IContext>; store: ContextStorage }
-      let served: unknown
-      let during: unknown
-      let frame: ExecutionContext | undefined
-
-      class Session {
-        readonly id = 1
-      }
-      const container = new CaffeineIoC()
-      container.bind(Session, t =>
-        t
-          .toSelf()
-          .lifetime(Scopes.REQUEST)
-          .preDestroy(async () => {
-            try {
-              await held.promise
-              during = slot.store.getStore()?.get(slot.key)
-              frame = slot.store.getStore()
-              if (fails) {
-                throw new Error('cannot close the session')
-              }
-            } finally {
-              finished.resolve()
-            }
-          }),
-      )
-      const error = vi.fn(() => {
-        if (loggerFails) {
-          throw new Error('log transport failed')
-        }
-      })
-
-      const router = new Router('/scope-teardown-waits')
-      router
-        .get('/')
-        .inject(i => ({ session: i.provide(Session) }))
-        .handler((ctx, deps) => {
-          served = ctx
-          return { id: deps.session.get().id }
-        })
-
-      const app = createWebApplication({ adapter: adapter(), container })
-        .logger(b => b.use({ ...newNoopLogger(), error }))
-        .use(({ server, container: kit }) => {
-          slot.key = server.contextKey
-          slot.store = kit.get(ContextStorage)
-        })
-        .mount(router)
-      await app.bootstrap()
-
-      try {
-        expect((await app.request('/scope-teardown-waits')).status).toBe(200)
-        held.resolve()
-        await finished.promise
-        await new Promise(resolve => setImmediate(resolve))
-
-        expect(during).toBe(served)
-        expect(frame!.get(slot.key)).toBe(undefined)
-      } finally {
-        held.resolve()
-        await app.close()
-      }
-    },
-  )
 })

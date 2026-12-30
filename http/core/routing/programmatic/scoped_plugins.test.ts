@@ -1,8 +1,7 @@
 import { newNoopLogger } from '@caffeinejs/application/logger'
-import { contextKey, type Container } from '@caffeinejs/di'
+import type { Container } from '@caffeinejs/di'
 import { describe, expect, it } from 'vitest'
 
-import type { IContext } from '../../../context.js'
 import { type HTTPPlugin, type HTTPSetupContext } from '../../../plugin.js'
 import { PluginSlot, type SlotIdentity } from '../../../plugin_slot.js'
 import { ErrConfiguration } from '../../error/common.js'
@@ -17,7 +16,6 @@ const identity: SlotIdentity = {
   basePath: '',
   matcher: findMyWayMatcher,
   address: () => undefined,
-  contextKey: contextKey<IContext>('test'),
 }
 
 const server = new PluginSlot()

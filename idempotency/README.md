@@ -277,7 +277,8 @@ bytes a retry replays. `status` defaults to the one the route declares, else 200
 
 In a service method the execution is `IdempotencyContext.execution`, the innermost idempotent call's; in a request it is
 `HTTPIdempotencyContext.execution`, the request's own, read before the handler's first `await`. A service that is also
-called outside every request takes the execution as a parameter instead of injecting `HTTPIdempotencyContext`.
+called outside every request takes the execution as a parameter instead of injecting `HTTPIdempotencyContext`. An
+application with no context storage cannot inject it either: its handler builds one with `new HTTPIdempotencyContext(ctx)`.
 
 Once the transactional `complete` succeeds, the transaction decides. The value returned, or the response that goes
 out, is not stored over it, and a rollback lets the lease lapse so a retry runs the work again. In a request that

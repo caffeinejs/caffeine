@@ -1,4 +1,4 @@
-import { token, type ContextKey } from '@caffeinejs/di'
+import { token } from '@caffeinejs/di'
 import { expectTypeOf } from 'vitest'
 
 import { cors } from './core/cors/cors.js'
@@ -7,7 +7,6 @@ import {
   type HTTPPlugin,
   type HTTPPluginConfigurer,
   type HTTPSetupContext,
-  type IContext,
   type ScopedServer,
 } from './index.js'
 
@@ -53,9 +52,6 @@ server.use('stamp')
 server.use(() => cors())
 // @ts-expect-error A plugin takes no path
 server.use('/a', probed)
-
-// The slot of the request frame, typed on what hooks receive.
-expectTypeOf(server.contextKey).toEqualTypeOf<ContextKey<IContext>>()
 
 // A body parser added through a plugin's server is typed as the application's is.
 server.bodyParser('a/b', (_ctx, body) => {

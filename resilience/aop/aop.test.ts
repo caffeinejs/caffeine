@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+
 import {
   $aop,
   $i,
@@ -941,6 +943,29 @@ describe('attempts on the container’s context storage', () => {
     expect(target.sessions[0]).toBe(own1)
     expect(target.sessions[1]).toBe(own2)
     expect(own1).not.toBe(own2)
+  })
+
+  // Outside a request nothing but the bulkhead can keep it: a trace, or a message's own values, lives there.
+  it('runs a call a bulkhead queued in its own caller’s async context, with no request open', async () => {
+    const caller = new AsyncLocalStorage<string>()
+    const seen: Array<string | undefined> = []
+    const held = Promise.withResolvers<void>()
+    class Consumer {
+      @Bulkhead('queued')
+      async consume(): Promise<void> {
+        seen.push(caller.getStore())
+        await held.promise
+      }
+    }
+    const { di, registry } = await containerWith(c => c.bind(Consumer, t => t.toSelf()), definitions, { storage: true })
+    const consumer = di.get(Consumer)
+
+    const calls = ['m1', 'm2'].map(message => caller.run(message, () => consumer.consume()))
+    expect(registry.bulkhead('queued').metrics().queuedCalls).toBe(1)
+    held.resolve()
+    await Promise.all(calls)
+
+    expect(seen).toEqual(['m1', 'm2'])
   })
 })
 

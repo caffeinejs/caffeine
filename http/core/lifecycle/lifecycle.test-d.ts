@@ -12,6 +12,7 @@ import type {
   HookName,
   RequestHookMethods,
   RequestHookName,
+  RequestWrapper,
   SendPayload,
   ServerHookMethods,
   ServerHooks,
@@ -30,35 +31,43 @@ expectTypeOf<Parameters<HookFn<'onReady'>>>().toEqualTypeOf<[HTTPSetupContext<un
 expectTypeOf<Parameters<HookFn<'onListen'>>>().toEqualTypeOf<[HTTPSetupContext<unknown>]>()
 expectTypeOf<Parameters<HookFn<'onBeforeClose'>>>().toEqualTypeOf<[HTTPSetupContext<unknown>]>()
 
-/** `onContext` carries the application's configuration type on its context as on its kit, and returns nothing. */
+/** `wrap` carries the application's configuration type on its context as on its kit, and returns what the request runs in. */
 interface AppConfig {
   app: { name: string }
 }
-expectTypeOf<Parameters<HookFn<'onContext', AppConfig>>>().toEqualTypeOf<
+expectTypeOf<Parameters<HookFn<'wrap', AppConfig>>>().toEqualTypeOf<
   [IContext<Record<never, never>, AppConfig>, HTTPSetupContext<AppConfig>]
 >()
-expectTypeOf<ReturnType<HookFn<'onContext'>>>().toEqualTypeOf<void>()
+expectTypeOf<ReturnType<HookFn<'wrap'>>>().toEqualTypeOf<RequestWrapper>()
 
 expectTypeOf<Parameters<HookFn<'onRequest'>>[0]['platform']>().toEqualTypeOf<ContextPlatform>()
 
-/** An `onRequest` hook may return what the rest of the request runs in, which returns what `next` did. */
+/** An `onRequest` hook may return what the rest of the request runs in, which returns a promise of its end. */
 const storage = new AsyncLocalStorage<number>()
 export const wraps: HookFn<'onRequest'> = () => next => storage.run(1, next)
 export const wrapsLater: HookFn<'onRequest'> = async () => next => storage.run(1, next)
-// @ts-expect-error -- it never calls next
-export const forgets: HookFn<'onRequest'> = () => () => undefined
-// @ts-expect-error -- it returns a promise of what next returned
-export const wrapsAsync: HookFn<'onRequest'> = () => async next => next()
-// @ts-expect-error -- no other point takes one
+export const wrapsAsync: HookFn<'onRequest'> = () => async next => {
+  await next()
+}
+// @ts-expect-error -- it returns no promise: it lost the one next returned
+export const forgets: HookFn<'onRequest'> = () => next => void next()
+// @ts-expect-error -- no later point takes one
 export const elsewhere: HookFn<'onBeforeHandler'> = () => next => next()
+
+/** A `wrap` hook always returns one, at once. */
+export const wrapsAll: HookFn<'wrap'> = () => next => storage.run(1, next)
+// @ts-expect-error -- it returns nothing to run the request in
+export const wrapsNothing: HookFn<'wrap'> = () => undefined
+// @ts-expect-error -- it returns a promise
+export const wrapsAllLater: HookFn<'wrap'> = async () => next => next()
 
 // @ts-expect-error -- preValidation is not a hook point
 type _NotAHook = HookFn<'preValidation'>
 
-/** Every point has a method of its own name, and every point starts with "on". */
+/** Every point has a method of its own name, and every point but `wrap` starts with "on". */
 expectTypeOf<keyof RequestHookMethods>().toEqualTypeOf<RequestHookName>()
 expectTypeOf<keyof ServerHookMethods>().toEqualTypeOf<keyof ServerHooks>()
-expectTypeOf<HookName>().toExtend<`on${string}`>()
+expectTypeOf<HookName>().toExtend<`on${string}` | 'wrap'>()
 
 /** An `onRoute` hook writes the route's options and adds its hooks, and reads what the route compiled. */
 declare const definition: RouteDefinition

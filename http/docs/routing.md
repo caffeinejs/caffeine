@@ -179,10 +179,25 @@ In the order a request meets them:
 - A controller's hook method runs only for a request that reached the controller, so not for one an earlier hook answered.
 - In `onRequestAborted`, `ctx.signal.reason` tells an answer that failed from a client that left.
 
-### Running a request inside a callback
+### Running a request inside a function
 
-An `onRequest` hook may return a function, at once or from a promise. The rest of the request then runs inside it, as
-`AsyncLocalStorage` needs:
+`wrap` returns the function a request runs inside, as `AsyncLocalStorage` needs:
+
+```ts
+app.wrap(ctx => next => tenancy.run(ctx.req.header('x-tenant'), next))
+```
+
+The function is called once. `next` runs the request, and its promise settles once the last hook has run:
+
+```ts
+app.wrap(ctx => async next => {
+  const start = performance.now()
+  await next()
+  record(ctx.route?.url, performance.now() - start)
+})
+```
+
+An `onRequest` hook may return one too, at once or from a promise. It covers what follows that hook:
 
 ```ts
 app.onRequest(async ctx => {
@@ -191,10 +206,16 @@ app.onRequest(async ctx => {
 })
 ```
 
-- It calls `next` once, before it returns, and returns what `next` returned.
-- The `onRequest` hooks before this one, the answer to a timeout and `onRequestAborted` run outside it.
-- Under `node()`, the `onResponse` and `onRequestEnd` hooks of a streamed answer can run outside it, or inside that of another
-  request. Keep what they read on `ctx.vars`.
+- All the server runs for the request is inside: hooks, guards, the handler, the error handlers, the answer to a timeout, the
+  reads of a generator and the trailers.
+- Return the promise of `next`, or one that waits for it. It never rejects.
+- The function may wait before it calls `next`: the timeout of the route covers that wait. Or it answers with
+  `ctx.body(...)`, and does not call `next`. A request it does neither for fails with `ErrConfiguration`.
+- When the function throws, the error handlers answer. Once the request is answered, what it throws is logged.
+- The first `wrap` added is the outermost, and those of the server are around those of a router.
+- Two kinds of code run outside: what another request calls, such as `ctx.notFound()` in the listener of an event, and the
+  `pull` of a `ReadableStream` the application built.
+- A variable set before `next` holds only until the request first waits. Enter an `AsyncLocalStorage`, or use `ctx.vars`.
 
 ### Replacing the body
 
@@ -216,14 +237,14 @@ app.onRequest(async ctx => {
 | `onRoute`       | For each route, after the plugins have run. Synchronous                   | Start-up fails                               |
 | `onReady`       | Once the server is built, before it serves a request                      | Start-up fails                               |
 | `onListen`      | In the background once every server listens: `run()` does not wait for it | Logged                                       |
-| `onContext`     | For each request as soon as its context exists. Synchronous               | The error handlers answer                    |
+| `wrap`          | For each request as soon as its context exists                            | The error handlers answer                    |
 | `onBeforeClose` | Once the server begins to close, with requests still in flight            | The next hooks run, and `close()` reports it |
 | `onClose`       | Once every request in flight has been answered                            | The next hooks run, and `close()` reports it |
 
 - `onListen` does not run on a server that never listens, such as one under no adapter. `close()` does not wait for it: a hook
   that opens something awaits it in `onClose`.
-- `onContext` runs in the context the request arrived in, such as the span of an instrumentation: keep what it reads on
-  `ctx.vars`.
+- `wrap` returns the function the request [runs inside](#running-a-request-inside-a-function). It is called in the context the
+  request arrived in, such as the span of an instrumentation.
 
 ### Changing a route at start-up
 

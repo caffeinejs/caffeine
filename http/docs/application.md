@@ -121,9 +121,8 @@ app.correlationID(ctx => ctx.req.header('traceparent')?.split('-')[1] ?? crypto.
 - `ctx.vars` inherits nothing but `get` and `set`: test for an entry with `Object.hasOwn(ctx.vars, 'tenant')`. The file that
   augments `ContextVariableMap` needs an `import` or an `export`, or its block replaces the package's types.
 - Inside a request, `IContext` can be injected. In a request scope that serves no HTTP request, it is `undefined`.
-- `storage.getStore()?.get(server.contextKey)`, with the container's `ContextStorage`, gives a plugin the context of the
-  request that started the running code. It still does after the answer has gone, while a task registered with
-  `ctx.server.waitUntil(...)` runs. Request-scoped services do not last that long: their scope ends with the response.
+- A task registered with `ctx.server.waitUntil(...)` may outlive the request scope, which ends with the response: resolve what is
+  request-scoped before that.
 - Cookies set with `ctx.cookie(...)` appear in `ctx.getHeaders()` from the first `onSend` hook on.
 - A callback that keeps running after a handler timeout checks `ctx.expired` before it writes to the response.
 - The type of `ctx.config` comes from `.configType<C>()` on the router.

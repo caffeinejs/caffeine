@@ -8,7 +8,7 @@ import { ErrCallRefused, refusal } from '../errors.js'
 import { Options } from '../options.js'
 import type { CallContext, Operation, Wrapper } from '../policy.js'
 import { clampDelay, type Clock } from '../timers.js'
-import { type Waiter, Waiters } from '../waiters.js'
+import { inWaitersContext, type Waiter, Waiters } from '../waiters.js'
 
 /**
  * A rate limiter refused the call, and the operation did not run. `retryAfter` is how long until the permit the call
@@ -291,7 +291,7 @@ export class RateLimiter implements Wrapper {
       return new Promise<T>((resolve, reject) => {
         const call: WaitingCall<T, I> = {
           ctx,
-          inner,
+          inner: inWaitersContext(inner),
           input,
           resolve,
           reject,

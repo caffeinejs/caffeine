@@ -205,8 +205,7 @@ export interface IContext<
    *
    * @throws ErrInvalidCookie when a browser would drop or misread the cookie.
    * @throws ErrCookieConfiguration when it is to be signed and there is no secret to sign with.
-   * @throws ErrCookieTooLate when it can no longer go out, as once the response's headers are sent or the handler has
-   *   timed out.
+   * @throws ErrCookieTooLate when it can no longer go out, as once the response's headers are sent.
    * @throws ErrCookiesDisabled when the server has cookies off.
    */
   cookie(name: string, value: string, opts?: CookieSerializeOptions): this
@@ -216,7 +215,7 @@ export interface IContext<
    * browser drops only the cookie they match.
    *
    * @throws ErrInvalidCookie when a browser would ignore the deletion.
-   * @throws ErrCookieTooLate when the response's headers are already sent, or the handler has timed out.
+   * @throws ErrCookieTooLate when the response's headers are already sent.
    * @throws ErrCookiesDisabled when the server has cookies off.
    */
   deleteCookie(name: string, opts?: CookieSerializeOptions): this

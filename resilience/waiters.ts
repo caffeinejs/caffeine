@@ -1,3 +1,18 @@
+interface AsyncHooks {
+  readonly AsyncLocalStorage: { bind<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R }
+}
+
+// Asked for at run time: a runtime may have no such module, and an import of it would fail there.
+const hooks = (globalThis as { process?: { getBuiltinModule?: (id: string) => unknown } }).process?.getBuiltinModule?.(
+  'node:async_hooks',
+) as AsyncHooks | undefined
+
+// `fn`, run in the async context of whoever waits: another call, or a timer, lets it through. As it is where the runtime
+// has no `node:async_hooks`.
+export function inWaitersContext<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
+  return hooks === undefined ? fn : hooks.AsyncLocalStorage.bind(fn)
+}
+
 // A call waiting for a strategy to let it through, linked into a FIFO queue it can leave from anywhere in O(1), as an
 // abort or an expired wait does.
 export interface Waiter {
