@@ -100,7 +100,14 @@ services:
     ports:
       - '127.0.0.1:${CAFFEINE_E2E_KAFKA_SPRING_PORT:-${CAFFEINE_E2E_PORT_PREFIX:-}8082}:8082'
     healthcheck:
-      test: ['CMD', 'wget', '-qO-', 'http://localhost:8082/actuator/health']
+      # The image has no curl and no wget.
+      test:
+        [
+          'CMD',
+          'bash',
+          '-c',
+          'exec 3<>/dev/tcp/localhost/8082 && printf "GET /actuator/health HTTP/1.0\r\n\r\n" >&3 && grep -q "^HTTP/1.1 200" <&3',
+        ]
       interval: 5s
       timeout: 5s
       retries: 24

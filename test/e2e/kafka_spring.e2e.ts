@@ -342,8 +342,8 @@ describe.skipIf(!up)('kafka with a Spring application', { timeout: 60_000 }, () 
 
       const records = await recorder.arrived(FROM_ABORTED, 1)
       expect(records.map(record => record.value)).toEqual([ORDER])
-      // The aborted record and the marker that aborts it are before it in the log.
-      expect(records[0]?.offset).toBe(2n)
+      // The aborted record is before it in the log. The marker that aborts it can come after: Kafka writes it later.
+      expect(records[0]?.offset).toBeGreaterThan(0n)
     })
   })
 
