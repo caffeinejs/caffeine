@@ -85,6 +85,8 @@ app.use(kAuditPlugin)
 - The hooks a plugin adds run in the order the plugins and the `on…` calls are written.
 - A feature is not a plugin. Install it with `.install(...)`, and check for it in a plugin with
   `context.hasFeature(name)`.
+- A plugin that waits for longer than `pluginTimeout`, 10 seconds by default, fails start-up. Add its `onClose` hook
+  before the wait: `close()` then runs it.
 - `context.server` adds and mounts only while the plugin runs. In an `onRoute` hook, mount with the `server` the hook is
   handed.
 - A router mounted by a plugin is not in `app.routeGroups`. A generated OpenAPI document lists its routes unless the router

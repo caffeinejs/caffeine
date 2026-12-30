@@ -1,5 +1,5 @@
 import type { ByteSize } from '@caffeinejs/std/bytes'
-import { formatDuration, type Duration } from '@caffeinejs/std/duration'
+import { formatDuration, Second, type Duration } from '@caffeinejs/std/duration'
 
 import type { ServerContext } from '../../context.js'
 import type { ConstraintStrategy } from '../constraints/constraints.js'
@@ -18,6 +18,11 @@ export interface ServerSettings {
    * No limit by default; a route's `@Timeout` wins.
    */
   handlerTimeout?: Duration
+  /**
+   * How long each plugin and each `onReady` hook may take before start-up fails with `ErrPluginTimeout`. Defaults to
+   * 10 seconds; `0` waits indefinitely.
+   */
+  pluginTimeout?: Duration
   /** The matcher routes are registered in. Defaults to {@link findMyWayMatcher}. */
   matcher?: RouteMatcherFactory
   /** Constraint strategies routes may name besides `version` and `host`. One of either name replaces the built-in. */
@@ -66,6 +71,8 @@ export interface ListeningServerSettings extends Omit<ServerSettings, 'trustProx
 /** The settings shared by all server engines, with every default filled in. */
 export interface ResolvedServerSettings {
   readonly handlerTimeout: Duration | undefined
+  /** `0` waits indefinitely. */
+  readonly pluginTimeout: Duration
   readonly matcher: RouteMatcherFactory
   readonly constraints: readonly ConstraintStrategy<unknown>[]
   readonly trustProxy: TrustProxy | undefined
@@ -94,6 +101,8 @@ const FETCH_APPLICATION: ApplicationKind = {
 /** The longest duration a timer can wait out. */
 export const MAX_TIMEOUT: Duration = 2_147_483_647
 
+const DEFAULT_PLUGIN_TIMEOUT: Duration = 10 * Second
+
 /** Whether `value` is a duration a timer can wait out: above 0, and at most {@link MAX_TIMEOUT}. */
 export function isTimeout(value: unknown): value is Duration {
   return typeof value === 'number' && value > 0 && value <= MAX_TIMEOUT
@@ -101,6 +110,7 @@ export function isTimeout(value: unknown): value is Duration {
 
 const SETTINGS = [
   'handlerTimeout',
+  'pluginTimeout',
   'matcher',
   'constraints',
   'trustProxy',
@@ -173,6 +183,7 @@ export function resolveServerSettings(
   // `trustProxy` and `requestIDHeader` are read as given: an adapter that listens takes a wider `trustProxy`.
   const {
     handlerTimeout,
+    pluginTimeout,
     matcher,
     constraints,
     trustProxy,
@@ -198,6 +209,14 @@ export function resolveServerSettings(
       `Cannot set handlerTimeout to "${String(handlerTimeout)}": it must be a duration above 0 and at most ${formatDuration(MAX_TIMEOUT)}`,
       'Write a positive duration, such as 30 * Second',
       'Leave handlerTimeout out for no limit',
+    )
+  }
+
+  if (pluginTimeout !== undefined && pluginTimeout !== 0 && !isTimeout(pluginTimeout)) {
+    throw configurationError(
+      `Cannot set pluginTimeout to "${String(pluginTimeout)}": it must be 0, or a duration above 0 and at most ${formatDuration(MAX_TIMEOUT)}`,
+      'Write a positive duration, such as 30 * Second',
+      'Write 0 for no limit',
     )
   }
 
@@ -269,6 +288,7 @@ export function resolveServerSettings(
 
   return {
     handlerTimeout,
+    pluginTimeout: pluginTimeout ?? DEFAULT_PLUGIN_TIMEOUT,
     matcher: matcher ?? findMyWayMatcher,
     constraints: strategies,
     trustProxy: compileTrustProxy(trustProxy, application),

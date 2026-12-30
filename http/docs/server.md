@@ -9,6 +9,9 @@ The callback given to `.server(...)` returns them. When `.server(...)` is called
 setting by setting, and an object such as `listen` is merged key by key.
 
 - `handlerTimeout` runs from the `onRequest` hooks to the first chunk of a streamed answer.
+- `pluginTimeout` limits each plugin and each `onReady` hook, 10 seconds by default. Past it, start-up fails with
+  `ErrPluginTimeout`; `0` turns it off. A listener has its own. On Cloudflare Workers, an application started at module
+  scope needs `0` when a plugin or an `onReady` hook waits for something: no timer can be set there.
 - `constraints` adds strategies to `version` and `host`. One named `version` or `host` replaces the built-in.
 - `schemaCompiler` compiles the validators of TypeBox request schemas and the serializers of every response schema. A
   Standard Schema of a request slot validates itself.

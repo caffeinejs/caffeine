@@ -18,6 +18,7 @@ function setup(): { identity: SlotIdentity; server: PluginSlot; context: HTTPSet
     matcher: findMyWayMatcher,
     address: () => undefined,
     added: [],
+    pluginTimeout: 0,
   }
   const server = new PluginSlot()
   server.forServer(identity)

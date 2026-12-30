@@ -134,6 +134,7 @@ export class ServerSet {
       matcher: hosting.settings.matcher,
       address: () => entry.server?.address,
       added,
+      pluginTimeout: hosting.settings.pluginTimeout,
     }
     slot.forServer(identity)
     const context: HTTPSetupContext = { ...base, server: slot }

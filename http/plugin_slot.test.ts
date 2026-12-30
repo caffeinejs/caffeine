@@ -212,6 +212,7 @@ describe('PluginSlot', () => {
       matcher: findMyWayMatcher,
       address: () => undefined,
       added: [],
+      pluginTimeout: 0,
     })
 
     expect({ name: slot.name, basePath: slot.basePath, prefix: slot.prefix, address: slot.address }).toEqual({
@@ -235,6 +236,7 @@ describe('mount while the server registers its routes', () => {
       matcher: findMyWayMatcher,
       address: () => undefined,
       added: [],
+      pluginTimeout: 0,
     }
   }
 
