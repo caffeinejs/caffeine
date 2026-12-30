@@ -131,6 +131,13 @@ example\:distlock: ## run the distlock example (Redis in Docker): two replicas s
 	@npm run build
 	@cd examples/09-distlock && ../../node_modules/.bin/tsx index.ts
 
+.PHONY: example\:schedule
+example\:schedule: export REDIS_URL ?= redis://localhost:$(or $(CAFFEINE_E2E_REDIS_PORT),$(CAFFEINE_E2E_PORT_PREFIX)6379)
+example\:schedule: ## run the schedule example (Redis in Docker): two replicas share their scheduled jobs
+	@docker compose -f test/services/redis/docker-compose.yml up -d --wait redis
+	@npm run build
+	@cd examples/10-schedule && ../../node_modules/.bin/tsx index.ts
+
 help::
 	@printf "\033[36m%-20s\033[0m %s\n" "example:petstore" "run the petstore example (Postgres, Prometheus, Tempo, Grafana in Docker; app on host at http://localhost:9999)"
 	@printf "\033[36m%-20s\033[0m %s\n" "example:petstore-devtools" "run the devtools UI for a running petstore example (UI at http://127.0.0.1:9091)"
@@ -142,3 +149,4 @@ help::
 	@printf "\033[36m%-20s\033[0m %s\n" "example:blog" "run the blog example in dev mode (rebuilds and reloads on every change; http://127.0.0.1:9020)"
 	@printf "\033[36m%-20s\033[0m %s\n" "example:react-ssr" "run the React SSR example in dev mode (live editing; http://127.0.0.1:9030)"
 	@printf "\033[36m%-20s\033[0m %s\n" "example:distlock" "run the distlock example (Redis in Docker): two replicas share one lock"
+	@printf "\033[36m%-20s\033[0m %s\n" "example:schedule" "run the schedule example (Redis in Docker): two replicas share their scheduled jobs"

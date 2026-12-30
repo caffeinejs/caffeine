@@ -91,7 +91,7 @@ function cronSettings(definition: CronDefinition, config: ConfigSnapshot<unknown
 function everySettings(definition: EveryDefinition, config: ConfigSnapshot<unknown>) {
   const given = definition.interval === undefined ? {} : { interval: definition.interval }
   // One by one: an object shared with a cron job may carry its settings.
-  const { interval, paused, maxRuns, startAt, stopAt, protect, unref, context } = settle<EverySettings<any>>(
+  const { interval, paused, maxRuns, startAt, stopAt, protect, unref, context, lock } = settle<EverySettings<any>>(
     given,
     definition.options,
     config,
@@ -108,7 +108,7 @@ function everySettings(definition: EveryDefinition, config: ConfigSnapshot<unkno
 
   return {
     expression: every.expression,
-    options: { paused, maxRuns, stopAt, protect, unref, context, ...every.options, timezone: 'UTC' },
+    options: { paused, maxRuns, stopAt, protect, unref, context, lock, ...every.options, timezone: 'UTC' },
   }
 }
 

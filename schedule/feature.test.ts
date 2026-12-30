@@ -1,10 +1,12 @@
 import { createApplication, ErrFeatureAlreadyInstalled } from '@caffeinejs/application'
-import { Injectable, type OnDestroy, Profile } from '@caffeinejs/di'
+import { CaffeineIoC, Injectable, type OnDestroy, Profile, token } from '@caffeinejs/di'
 import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { Every, ScheduledJobs } from './decorators.js'
-import { Schedule } from './feature.js'
+import { ErrScheduleConfiguration } from './errors.js'
+import { Schedule, type ScheduleConfigurer } from './feature.js'
+import { MemoryLock } from './lock.testkit.js'
 import { RecordingLogger } from './log.testkit.js'
 import { type RunContext, Scheduler } from './scheduler.js'
 
@@ -36,6 +38,64 @@ function fakeTime(): void {
 }
 
 describe('Schedule', () => {
+  describe('lock', () => {
+    const kLock = token<MemoryLock>(Symbol('lock'))
+
+    function lockedApp(configure: ScheduleConfigurer, lock?: MemoryLock) {
+      const container = new CaffeineIoC({ decorators: false })
+      if (lock !== undefined) {
+        container.bind(kLock, t => t.toValue(lock))
+      }
+      const app = createApplication({ container, logger: false })
+        .install(Schedule(configure))
+        .shutdown(s => s.drainDelay(0).signals(false))
+      opened.push(() => app.close())
+
+      return app
+    }
+
+    it('fails start-up when nothing is bound under the key of the lock', async () => {
+      const error: unknown = await lockedApp(s => s.lock(kLock))
+        .bootstrap()
+        .catch((e: unknown) => e)
+
+      expect(error).toBeInstanceOf(ErrScheduleConfiguration)
+      expect(error).toMatchObject({ code: 'ERR_SCHEDULE_CONFIGURATION' })
+    })
+
+    it('fails start-up on lock options that cannot work, also in an application without a job', async () => {
+      const error: unknown = await lockedApp(s => s.lock(kLock, { ttl: 0 }), new MemoryLock())
+        .bootstrap()
+        .catch((e: unknown) => e)
+
+      expect(error).toBeInstanceOf(ErrScheduleConfiguration)
+    })
+
+    it('takes the lock bound under the key for each run, with the options given beside it', async () => {
+      const lock = new MemoryLock()
+      const app = lockedApp(s => s.lock(kLock, { ttl: 90 * Second }), lock)
+      await app.run()
+      const scheduler = app.container.get(Scheduler)
+      scheduler.add('a', '0 3 1 1 *', () => {})
+
+      await expect(scheduler.trigger('a')).resolves.toEqual({ executed: true })
+
+      expect(lock.taken).toEqual([{ key: 'a', ttl: 90 * Second }])
+    })
+
+    it('takes no lock that is bound but was not asked for', async () => {
+      const lock = new MemoryLock()
+      const app = lockedApp(() => {}, lock)
+      await app.run()
+      const scheduler = app.container.get(Scheduler)
+      scheduler.add('a', '0 3 1 1 *', () => {})
+
+      await scheduler.trigger('a')
+
+      expect(lock.taken).toEqual([])
+    })
+  })
+
   it('runs no job until the application runs', async () => {
     let runs = 0
 

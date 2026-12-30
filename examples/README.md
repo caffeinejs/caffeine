@@ -15,5 +15,6 @@ application architectures.
 7. [@caffeinejs/example-blog](07-blog): VitePress blog served as HTML and Markdown, with precompressed assets and a rebuild-on-save dev loop
 8. [@caffeinejs/example-react-ssr](08-react-ssr): React pages rendered by Caffeine controllers, hydrated in the browser, with Vite for live editing and the build
 9. [@caffeinejs/example-distlock](09-distlock): Shop that runs as two replicas and shares Redis locks: a job run once per window, sales one at a time, and a stale write refused by its fencing token
+10. [@caffeinejs/example-schedule](10-schedule): Scheduled jobs in two replicas that share a lock on Redis: one runs each report, both warm their cache, and a long import is never started twice
 
 <!-- examples:end -->

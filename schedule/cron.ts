@@ -9,6 +9,7 @@ import {
 } from 'croner'
 
 import { refused } from './errors.js'
+import type { JobLockOptions } from './lock.js'
 
 /** A scheduled job, as croner runs it: pause it, list its next runs or describe it. */
 export type CronJob<T = any> = Cron<T>
@@ -24,6 +25,8 @@ export interface CronOptions<T = undefined> extends Omit<
 > {
   /** The least time between two runs, such as `15 * Minute`. */
   interval?: Duration
+  /** How this job uses the lock of the application. `false` runs it in every replica. */
+  lock?: false | JobLockOptions
 }
 
 // The units of `*/n`, with how many make up the next one.
@@ -37,7 +40,7 @@ const UNITS = [
 export function newCron(
   name: string,
   expression: CronExpression,
-  { interval, ...options }: CronOptions<any>,
+  { interval, lock: _lock, ...options }: CronOptions<any>,
   timezone?: string,
 ): CronJob {
   // croner counts in seconds and drops the rest, so half a second would be no interval at all.

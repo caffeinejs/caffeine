@@ -9,9 +9,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Cron, type CronSettings, Every, type EverySettings, ScheduledJobs } from './decorators.js'
 import { ErrScheduleConfiguration } from './errors.js'
 import { Schedule, type ScheduleConfigurer } from './feature.js'
+import { MemoryLock } from './lock.testkit.js'
 import { type RunContext, Scheduler } from './scheduler.js'
 
 const NOW = Date.UTC(2026, 11, 29, 10, 0)
+const kLock = token<MemoryLock>(Symbol('lock'))
 
 const schema = $t.Object(
   {
@@ -38,6 +40,8 @@ interface Options {
   schedule?: ScheduleConfigurer<AppConfig>
   tree?: Record<string, unknown>
   lazy?: boolean
+  /** Bound under `kLock`. */
+  lock?: MemoryLock
 }
 
 const opened: Array<() => Promise<unknown>> = []
@@ -50,11 +54,15 @@ afterEach(async () => {
   }
 })
 
-function newApp({ profile, schedule, tree = {}, lazy }: Options) {
+function newApp({ profile, schedule, tree = {}, lazy, lock }: Options) {
   const config = newConfiguration(schema)
     .source(new InlineConfigSource({ app: tree }))
     .build().config
-  const app = createApplication({ container: new CaffeineIoC({ profiles: [profile], lazy }), config })
+  const container = new CaffeineIoC({ profiles: [profile], lazy })
+  if (lock !== undefined) {
+    container.bind(kLock, t => t.toValue(lock))
+  }
+  const app = createApplication({ container, config })
     .install(Schedule<AppConfig>(schedule))
     .shutdown(s => s.drainDelay(0).signals(false))
   opened.push(() => app.close())
@@ -337,6 +345,50 @@ describe('planJobs settings', () => {
     await scheduler.trigger(name)
     expect(received).toHaveLength(1)
     expect(received[0]).toBe(context)
+  })
+})
+
+describe('planJobs locks', () => {
+  it('takes the lock options of a job from its decorator, or from the configuration', async () => {
+    @ScheduledJobs()
+    @Profile('lock-options')
+    class Jobs {
+      @Cron('cron', '* * * * *', { lock: { ttl: Minute } })
+      cron(): void {}
+
+      @Every('every', Minute, { lock: { ttl: 2 * Minute } })
+      every(): void {}
+
+      @Cron('free', '* * * * *', { lock: false })
+      free(): void {}
+
+      @Every('switched', Minute, (job, { config }: Kit) => {
+        job.lock = config.app.on === true ? {} : false
+      })
+      switched(): void {}
+    }
+    void Jobs
+
+    const lock = new MemoryLock()
+    await run({ profile: 'lock-options', schedule: s => s.lock(kLock), lock, tree: { on: false } })
+    await vi.advanceTimersByTimeAsync(Minute)
+
+    expect(lock.taken).toEqual([
+      { key: 'cron', ttl: Minute },
+      { key: 'every', ttl: 2 * Minute },
+    ])
+  })
+
+  it('refuses a hold that is not a duration at start-up', async () => {
+    @ScheduledJobs()
+    @Profile('wrong-hold')
+    class Jobs {
+      @Every('a', Minute, { lock: { hold: -1 } })
+      run(): void {}
+    }
+    void Jobs
+
+    await refused({ profile: 'wrong-hold', schedule: s => s.lock(kLock), lock: new MemoryLock() })
   })
 })
 
