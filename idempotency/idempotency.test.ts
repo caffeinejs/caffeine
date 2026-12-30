@@ -1230,6 +1230,28 @@ describe('IdempotencyService.run with a transactional completion', () => {
     expect(fn).toHaveBeenCalledTimes(2)
   })
 
+  it('gives the call that runs again after a rollback the key hash of the first, and another scope a different one', async () => {
+    const hashes: string[] = []
+    const fn = async (e: IdempotentExecution<string>): Promise<string> => {
+      hashes.push(e.keyHash)
+      const tx = staging.begin()
+      await e.complete('committed', { transaction: tx })
+      tx.rollback()
+      throw new Error('after rollback')
+    }
+
+    await caught(service.run('k1', fn, { scope: 'a' }))
+    await vi.advanceTimersByTimeAsync(lockTTL + 1 * Millisecond)
+    await caught(service.run('k1', fn, { scope: 'a' }))
+    await caught(service.run('k1', fn, { scope: 'b' }))
+
+    expect(hashes).toHaveLength(3)
+    expect(hashes[0]).toMatch(/^[0-9a-f]{64}$/)
+    expect(hashes[1]).toBe(hashes[0])
+    expect(hashes[2]).toMatch(/^[0-9a-f]{64}$/)
+    expect(hashes[2]).not.toBe(hashes[0])
+  })
+
   it('refuses a duplicate when the function stored its failure in a new transaction after a rollback', async () => {
     const fn = vi.fn(async (e: IdempotentExecution<string>) => {
       const first = staging.begin()

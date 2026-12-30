@@ -70,7 +70,10 @@ export function HTTPIdempotent(options: HTTPIdempotentOptions | false = {}) {
 
 /** The execution of a protected request, from {@link HTTPIdempotencyContext}. */
 export interface HTTPIdempotentExecution {
+  /** The key of the request. Two callers may send the same one: give a payment provider `keyHash` instead. */
   readonly key: string
+  /** The same on every retry, and different for each scope: the idempotency key to send to a payment provider. */
+  readonly keyHash: string
   /** Aborted when the lease is found taken over, or when `maxLockHold` passes. Advice: nothing is cancelled for you. */
   readonly signal: AbortSignal
   /**

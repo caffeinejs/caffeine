@@ -591,6 +591,7 @@ function httpExecution(
 ): HTTPIdempotentExecution {
   return {
     key: execution.key,
+    keyHash: execution.keyHash,
     signal: execution.signal,
     // Async, so every refusal, a body JSON cannot write included, comes back as a rejection.
     async complete(body, options = {}) {

@@ -2682,6 +2682,128 @@ describe('HTTPIdempotencyContext', () => {
     expect(container.has(HTTPIdempotencyContext)).toBe(false)
     await container.dispose()
   })
+
+  it('gives a retry the key hash of the first try, and another caller or another key a different one', async () => {
+    const hashes: string[] = []
+    const router = new Router('')
+    router
+      .post('/charges')
+      .config({ idempotency: { storeIf: () => false } })
+      .handler(ctx => {
+        hashes.push(executionIn(ctx)!.keyHash)
+        return { id: 1 }
+      })
+    const { app } = await start([router], { plugin: i => i.scope(ctx => ctx.req.header('x-tenant')) })
+
+    await post(app, '/charges', {}, { 'idempotency-key': 'k1', 'x-tenant': 'a' })
+    await post(app, '/charges', {}, { 'idempotency-key': 'k1', 'x-tenant': 'a' })
+    await post(app, '/charges', {}, { 'idempotency-key': 'k1', 'x-tenant': 'b' })
+    await post(app, '/charges', {}, { 'idempotency-key': 'k2', 'x-tenant': 'a' })
+
+    const sha256 = expect.stringMatching(/^[0-9a-f]{64}$/)
+    expect(hashes).toEqual([sha256, sha256, sha256, sha256])
+    expect(hashes[1]).toBe(hashes[0])
+    expect(new Set(hashes).size).toBe(3)
+  })
+
+  it('keeps the key hash of two callers apart while both requests of one key run at once', async () => {
+    const seen = new Map<string, (string | undefined)[]>()
+    const both = latch()
+    const router = new Router('')
+    router
+      .post('/charges')
+      .config({ idempotency: {} })
+      .handler(async ctx => {
+        const execution = executionIn(ctx)!
+        const before = execution.keyHash
+        const tenant = ctx.req.header('x-tenant')!
+        seen.set(tenant, [before])
+        if (seen.size === 2) {
+          both.open()
+        }
+        await both.promise
+        seen.set(tenant, [before, execution.keyHash, executionIn(ctx)?.keyHash])
+        return { id: tenant }
+      })
+    const { app } = await start([router], { plugin: i => i.scope(ctx => ctx.req.header('x-tenant')) })
+
+    await Promise.all(
+      ['a', 'b'].map(tenant => post(app, '/charges', {}, { 'idempotency-key': 'k1', 'x-tenant': tenant })),
+    )
+
+    const [a, b] = [seen.get('a')!, seen.get('b')!]
+    expect(a[0]).toMatch(/^[0-9a-f]{64}$/)
+    expect(b[0]).toMatch(/^[0-9a-f]{64}$/)
+    expect(new Set(a)).toEqual(new Set([a[0]]))
+    expect(new Set(b)).toEqual(new Set([b[0]]))
+    expect(a[0]).not.toBe(b[0])
+  })
+
+  it('gives the instance that takes a cut request over the key hash of the first try', async () => {
+    const lockTTL = 3 * Second
+    const store = new CountingStore()
+    const started = latch()
+    const hashes: (string | undefined)[] = []
+    const charges = (work: () => Promise<unknown>) => {
+      const router = new Router('')
+      router
+        .post('/charges')
+        .config({ idempotency: {} })
+        .handler(ctx => {
+          hashes.push(executionIn(ctx)?.keyHash)
+          return work()
+        })
+      return router
+    }
+    const plugin = (i: IdempotencyHTTPBuilder) => void i.scope(ctx => ctx.req.header('x-tenant'))
+    const first = await start(
+      [
+        charges(() => {
+          started.open()
+          return new Promise<never>(() => {})
+        }),
+      ],
+      { store, lockTTL, plugin, before: a => a.shutdown(s => s.shutdownTimeout(50 * Millisecond)) },
+    )
+    const second = await start([charges(async () => ({ id: 1 }))], { store, lockTTL, plugin })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const headers = { 'idempotency-key': 'k1', 'x-tenant': 'a' }
+
+    void post(first.app, '/charges', {}, headers).catch(() => {})
+    await started.promise
+    const closing = first.app.close()
+    await vi.advanceTimersByTimeAsync(50)
+    await closing
+    opened.splice(opened.indexOf(first.app), 1)
+    await vi.advanceTimersByTimeAsync(lockTTL)
+    const taken = await post(second.app, '/charges', {}, headers)
+
+    expect(taken.status).toBe(200)
+    expect(hashes).toHaveLength(2)
+    expect(hashes[0]).toMatch(/^[0-9a-f]{64}$/)
+    expect(hashes[1]).toBe(hashes[0])
+  })
+
+  it('tells callers apart in the key hash by the scope of the route, over a plugin that shares its keys', async () => {
+    const hashes: (string | undefined)[] = []
+    const router = new Router('')
+    router
+      .post('/charges')
+      .config({ idempotency: { scope: (ctx: IContext) => ctx.req.header('x-tenant') } })
+      .handler(ctx => {
+        hashes.push(executionIn(ctx)?.keyHash)
+        return { id: 1 }
+      })
+    const { app } = await start([router], { plugin: i => i.scope(false) })
+
+    await post(app, '/charges', {}, { 'idempotency-key': 'k1', 'x-tenant': 'a' })
+    await post(app, '/charges', {}, { 'idempotency-key': 'k1', 'x-tenant': 'b' })
+
+    expect(hashes).toHaveLength(2)
+    expect(hashes[0]).toMatch(/^[0-9a-f]{64}$/)
+    expect(hashes[1]).toMatch(/^[0-9a-f]{64}$/)
+    expect(hashes[1]).not.toBe(hashes[0])
+  })
 })
 
 // A trace names each hook after its function: one with no name says nothing about the plugin that was slow.
