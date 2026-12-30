@@ -12,6 +12,7 @@ import {
   createWebApplication,
   ErrHTTPForbidden,
   ErrHTTPNotFound,
+  ErrHTTPServiceUnavailable,
   ErrInvalidPayloadType,
   Get,
   IContext,
@@ -128,6 +129,9 @@ function brokenSend(broken: { on: boolean }): HTTPPlugin {
     })
   }
 }
+
+/** What a handler throws when it never reached the payment provider. */
+class ProviderUnreachable extends Error {}
 
 interface Start {
   store?: CountingStore
@@ -446,6 +450,251 @@ describe('idempotency()', () => {
     expect(await second.text()).toBe(firstBody)
     expect(second.headers.get('idempotent-replayed')).toBe('true')
     expect(runs).toEqual({ sticky: 1, retried: 2 })
+  })
+
+  it('runs the retry of the one failure storeIf releases, and replays any other', async () => {
+    const runs = { unreachable: 0, charged: 0 }
+    const router = new Router('')
+    router
+      .post('/unreachable')
+      .config({ idempotency: { storeIf: (_ctx, error) => !(error instanceof ProviderUnreachable) } })
+      .handler(() => {
+        runs.unreachable++
+        if (runs.unreachable === 1) {
+          throw new ProviderUnreachable('no connection')
+        }
+
+        return { ok: true }
+      })
+    router
+      .post('/charged')
+      .config({ idempotency: { storeIf: (_ctx, error) => !(error instanceof ProviderUnreachable) } })
+      .handler(() => {
+        runs.charged++
+        throw new Error('failed after the provider took the money')
+      })
+    const { app } = await start([router])
+
+    const unreachable = await post(app, '/unreachable', {}, { 'idempotency-key': 'k1' })
+    const released = await post(app, '/unreachable', {}, { 'idempotency-key': 'k1' })
+    const charged = await post(app, '/charged', {}, { 'idempotency-key': 'k2' })
+    const replayed = await post(app, '/charged', {}, { 'idempotency-key': 'k2' })
+
+    expect([unreachable.status, released.status, released.headers.get('idempotent-replayed')]).toEqual([500, 200, null])
+    expect([charged.status, replayed.status, replayed.headers.get('idempotent-replayed')]).toEqual([500, 500, 'true'])
+    expect(runs).toEqual({ unreachable: 2, charged: 1 })
+  })
+
+  it('hands the plugin storeIf the error the handler threw, and undefined for a 503 it answered', async () => {
+    const failure = new Error('charge failed')
+    const seen: unknown[] = []
+    const router = new Router('')
+    router
+      .post('/thrown')
+      .config({ idempotency: {} })
+      .handler(() => {
+        throw failure
+      })
+    router
+      .post('/answered')
+      .config({ idempotency: {} })
+      .handler(ctx => ctx.status(503).body({ reason: 'closed for the night' }))
+    const { app } = await start([router], {
+      plugin: i =>
+        i.scope(false).storeIf((_ctx, error) => {
+          seen.push(error)
+          return true
+        }),
+    })
+
+    await post(app, '/thrown', {}, { 'idempotency-key': 'k1' })
+    await post(app, '/answered', {}, { 'idempotency-key': 'k2' })
+
+    expect(seen).toHaveLength(2)
+    expect(seen[0]).toBe(failure)
+    expect(seen[1]).toBe(undefined)
+  })
+
+  it('hands storeIf the error of an onSend hook that failed a response the handler had answered', async () => {
+    const failure = new Error('cannot sign the response')
+    const seen: unknown[] = []
+    const store = new SettlingStore()
+    const failing: HTTPPlugin = ({ server }) => {
+      server.onSend(async () => {
+        throw failure
+      })
+    }
+    const { app } = await start([payments({ runs: 0 })], {
+      store,
+      before: a => a.use(failing),
+      plugin: i =>
+        i.scope(false).storeIf((_ctx, error) => {
+          seen.push(error)
+          return true
+        }),
+    })
+
+    await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
+    await store.settled.promise
+
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toBe(failure)
+  })
+
+  it('gives storeIf the error of its own request when another of the route fails beside it', async () => {
+    const seen = new Map<string | undefined, unknown>()
+    const failure = new Error('charge failed')
+    const started = latch()
+    const held = latch()
+    const storeIf = (ctx: IContext, error?: Error) => {
+      seen.set(ctx.req.header('idempotency-key'), error)
+      return true
+    }
+    const router = new Router('')
+    router
+      .post('/payments')
+      .config({ idempotency: { storeIf } })
+      .handler(async ctx => {
+        if (ctx.req.header('idempotency-key') === 'fails') {
+          throw failure
+        }
+
+        started.open()
+        await held.promise
+        return { ok: true }
+      })
+    const { app } = await start([router])
+
+    const answered = post(app, '/payments', {}, { 'idempotency-key': 'answers' })
+    await started.promise
+    await post(app, '/payments', {}, { 'idempotency-key': 'fails' })
+    held.open()
+    await answered
+
+    expect(seen.size).toBe(2)
+    expect(seen.get('fails')).toBe(failure)
+    expect(seen.get('answers')).toBe(undefined)
+  })
+
+  it('hands storeIf what kept the answer of a handler from being written', async () => {
+    const failure = new Error('the export stopped')
+    const circular: Record<string, unknown> = {}
+    circular['self'] = circular
+    const seen: unknown[] = []
+    const router = new Router('')
+    router
+      .post('/circular')
+      .config({ idempotency: {} })
+      .handler(() => circular)
+    router
+      .post('/stream')
+      .config({ idempotency: {} })
+      .handler(
+        () =>
+          new Readable({
+            read() {
+              this.destroy(failure)
+            },
+          }),
+      )
+    const { app } = await start([router], {
+      plugin: i =>
+        i.scope(false).storeIf((_ctx, error) => {
+          seen.push(error)
+          return true
+        }),
+    })
+
+    await post(app, '/circular', {}, { 'idempotency-key': 'k1' })
+    await post(app, '/stream', {}, { 'idempotency-key': 'k2' })
+
+    expect(seen).toHaveLength(2)
+    expect(seen[0]).toBeInstanceOf(TypeError)
+    expect(seen[1]).toBe(failure)
+  })
+
+  it('hands storeIf the error the handler threw, not the answer an error handler gave for it', async () => {
+    const failure = new ProviderUnreachable('no connection')
+    const seen: { status: number; error: unknown }[] = []
+    const router = new Router('')
+    router
+      .post('/payments')
+      .config({ idempotency: {} })
+      .handler(() => {
+        throw failure
+      })
+    const { app } = await start([router], {
+      profiles: ['idempotency-unreachable-handler'],
+      before: a => a.errorHandling(e => e.globalHandlers(UnreachableHandler)),
+      plugin: i =>
+        i.scope(false).storeIf((ctx, error) => {
+          seen.push({ status: ctx.statusCode, error })
+          return true
+        }),
+    })
+
+    await post(app, '/payments', {}, { 'idempotency-key': 'k1' })
+
+    expect(seen).toHaveLength(1)
+    expect(seen[0].status).toBe(424)
+    expect(seen[0].error).toBe(failure)
+  })
+
+  it('hands storeIf the timeout of a handler that timed out', async () => {
+    const started = latch()
+    const seen: unknown[] = []
+    const router = new Router('')
+    router
+      .post('/timed')
+      .timeout(1 * Second)
+      .config({ idempotency: {} })
+      .handler(async () => {
+        started.open()
+        await new Promise<never>(() => {})
+      })
+    const { app } = await start([router], {
+      plugin: i =>
+        i.scope(false).storeIf((_ctx, error) => {
+          seen.push(error)
+          return true
+        }),
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    const pending = post(app, '/timed', {}, { 'idempotency-key': 'k1' })
+    await started.promise
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    await pending
+
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toBeInstanceOf(ErrHTTPServiceUnavailable)
+  })
+
+  // The error answer then passes, so the plugin's last onSend settles the record, not onRequestEnd.
+  it('runs the handler again when storeIf releases every failure and an onSend hook failed once', async () => {
+    const counter = { runs: 0 }
+    const broken = { on: true }
+    const failsOnce: HTTPPlugin = ({ server }) => {
+      server.onSend(async (_ctx, payload) => {
+        if (broken.on) {
+          broken.on = false
+          throw new Error('cannot sign the response')
+        }
+
+        return payload
+      })
+    }
+    const { app } = await start([payments(counter)], {
+      before: a => a.use(failsOnce),
+      plugin: i => i.scope(false).storeIf((_ctx, error) => error === undefined),
+    })
+
+    const first = await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
+    const retry = await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
+
+    expect(first.status).toBe(500)
+    expect([retry.status, retry.headers.get('idempotent-replayed')]).toEqual([201, null])
+    expect(counter.runs).toBe(2)
   })
 
   it('refuses the retry of a request whose storeIf threw, without running the handler again', async () => {
@@ -1984,6 +2233,15 @@ class ReusedHandler implements ErrorHandler<ErrHTTPIdempotencyKeyReused> {
   }
 }
 
+@Profile('idempotency-unreachable-handler')
+@Catch(ProviderUnreachable)
+class UnreachableHandler implements ErrorHandler<ProviderUnreachable> {
+  handle(ctx: IContext): ActionResult {
+    ctx.status(424)
+    return { handled: true }
+  }
+}
+
 let controllerRuns = { post: 0, get: 0, open: 0 }
 
 @Profile('idempotency-controller')
@@ -2007,6 +2265,16 @@ class OrdersController {
   open(): ActionResult {
     controllerRuns.open++
     return { ok: true }
+  }
+}
+
+@Profile('idempotency-store-if-controller')
+@Controller('/charges')
+class ChargesController {
+  @HTTPIdempotent({ storeIf: (_ctx, error) => !(error instanceof ProviderUnreachable) })
+  @Post('/')
+  create(): ActionResult {
+    throw new ProviderUnreachable('no connection')
   }
 }
 
@@ -2058,7 +2326,16 @@ class InvoicesController {
   }
 }
 
-void [ReusedHandler, OrdersController, UploadsController, LooseUploadsController, BadTTLController, InvoicesController]
+void [
+  ReusedHandler,
+  UnreachableHandler,
+  OrdersController,
+  ChargesController,
+  UploadsController,
+  LooseUploadsController,
+  BadTTLController,
+  InvoicesController,
+]
 
 describe('@HTTPIdempotent', () => {
   it('on a controller protects its unsafe routes only, and false on a method leaves it open', async () => {
@@ -2076,6 +2353,20 @@ describe('@HTTPIdempotent', () => {
     expect([firstGet.status, secondGet.status]).toEqual([200, 200])
     expect(controllerRuns.get).toBe(2)
     expect(controllerRuns.open).toBe(2)
+  })
+
+  it('releases the failure its own storeIf names, where the storeIf of the plugin stores everything', async () => {
+    const { app, store } = await start([], {
+      profiles: ['idempotency-store-if-controller'],
+      plugin: i => i.scope(false).storeIf(() => true),
+    })
+
+    await post(app, '/charges', {}, { 'idempotency-key': 'k1' })
+    const retry = await post(app, '/charges', {}, { 'idempotency-key': 'k1' })
+
+    expect([retry.status, retry.headers.get('idempotent-replayed')]).toEqual([500, null])
+    // Each request claimed the key: the route is protected, and the first one released it.
+    expect(store.acquires).toBe(2)
   })
 })
 
@@ -2829,6 +3120,7 @@ it('names every hook idempotency() adds after itself', async () => {
 
   expect(asked.toSorted()).toEqual([
     'onBeforeHandler idempotency',
+    'onError idempotency',
     'onRequestEnd idempotency',
     'onSend idempotency',
     'onSend idempotency',
