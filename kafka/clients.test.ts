@@ -1530,6 +1530,25 @@ describe('header codec', () => {
   })
 })
 
+describe('default value serializer', () => {
+  const write = defaultSerializers.value!
+
+  it.each([null, undefined])('writes %s as no value, so that a compacted topic deletes the key', value => {
+    expect(write(value)).toBe(undefined)
+  })
+
+  it.each([0, '', false, { id: null }])('writes %j as JSON, not as a missing value', value => {
+    expect(write(value)).toEqual(Buffer.from(JSON.stringify(value)))
+  })
+
+  it("leaves null and undefined to an application's own value serializer", () => {
+    const { serializers } = producerOptions(resolve({ serializers: { value: value => Buffer.from(String(value)) } }))
+
+    expect(serializers?.value?.(null)).toEqual(Buffer.from('null'))
+    expect(serializers?.value?.(undefined)).toEqual(Buffer.from('undefined'))
+  })
+})
+
 describe('default value deserializer', () => {
   const read = (text: string): unknown =>
     (defaultDeserializers.value as (data?: Buffer) => unknown)(Buffer.from(text, 'utf8'))

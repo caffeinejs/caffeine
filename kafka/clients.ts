@@ -40,10 +40,16 @@ import {
 import { ErrKafkaAuthentication, ErrKafkaSchemaFetch, ErrKafkaTopicProvisioning } from './errors.js'
 import { KafkaClientOwner } from './observability/observability.js'
 
+/** Writes a value as JSON, and a missing one as a tombstone. */
+function jsonValueSerializer(value: unknown): Buffer | undefined {
+  // The library writes null as the JSON text `null`, which deletes nothing from a compacted topic.
+  return value === null || value === undefined ? undefined : jsonSerializer(value)
+}
+
 /** Default producer serializers: string keys and JSON values. */
 export const defaultSerializers: KafkaSerializers = {
   key: stringSerializer,
-  value: jsonSerializer,
+  value: jsonValueSerializer,
 }
 
 // A `__proto__` key refuses the value; a `constructor` key is data like any other.

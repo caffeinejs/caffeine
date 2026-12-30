@@ -341,6 +341,8 @@ export class Checkout {
 - `send`, `sendMessage` and `sendBatch` resolve with `offsets`, one entry for each partition written: the offset of the
   first record there. Under `acks: 'none'` there are none.
 - A failed send rejects with `ErrKafkaSend`. Some of its `records` may have been written; the `cause` is the library's error.
+- The default JSON serializer sends a `null` value as a tombstone, a record without a value, which makes a compacted topic
+  delete its key. A listener gets `undefined` for it.
 - A record that names no `partition` goes to the one the Java client picks for its key. Without a key, records take the
   partitions in turn.
 - Retry and dead-letter forwards use a second producer, with the same `maxBufferedMessages` and `maxBufferedSize`. A

@@ -2,11 +2,13 @@ import { randomUUID } from 'node:crypto'
 import { connect } from 'node:net'
 
 import { createApplication } from '@caffeinejs/application'
+import { $t } from '@caffeinejs/application/schema'
 import { Profile } from '@caffeinejs/di'
 import {
   ErrKafkaAuthentication,
   ErrKafkaBatchRecord,
   ErrKafkaDeserialization,
+  ErrKafkaInvalidValue,
   ErrKafkaSend,
   ErrKafkaTopicProvisioning,
   IKafkaAdmin,
@@ -59,6 +61,7 @@ import { KafkaInstrumentation } from '@platformatic/kafka-opentelemetry'
 import { afterAll, beforeAll, describe, expect, it, type TestContext } from 'vitest'
 
 import {
+  CODEC_BITS,
   committedOffset,
   createTopics,
   deleteTopics,
@@ -134,12 +137,12 @@ const LAG = `caffeine-e2e-lag-${RUN}`
 const READY = `caffeine-e2e-ready-${RUN}`
 const BATCH_SIZE = `caffeine-e2e-batch-size-${RUN}`
 const BATCH_PARTIAL = `caffeine-e2e-batch-partial-${RUN}`
+const NO_VALUE = `caffeine-e2e-no-value-${RUN}`
+const NO_VALUE_READ = `caffeine-e2e-no-value-read-${RUN}`
 // Never created by the suite: the broker creates it for the send that names it.
 const AUTOCREATE = `caffeine-e2e-autocreate-${RUN}`
 const CODECS = ['none', 'gzip', 'snappy', 'lz4', 'zstd'] as const satisfies readonly KafkaCompression[]
 const codecTopic = (codec: KafkaCompression): string => `caffeine-e2e-codec-${codec}-${RUN}`
-// The codec id a record batch carries in the low three bits of its attributes.
-const CODEC_BITS: Record<KafkaCompression, number> = { none: 0, gzip: 1, snappy: 2, lz4: 3, zstd: 4 }
 
 // Profiles keep each application to its own handlers: the suite app runs `SourceConsumer`, the delivery apps
 // `DeliveryConsumer`, and the start-position app that must fail `StartFailConsumer` alone.
@@ -284,6 +287,54 @@ class DeserConsumer {
   @KafkaListener({ topics: DESER })
   onRecord(): void {
     deserListenerRuns++
+  }
+}
+
+// Collects values, and resolves `all` with them once `last` is one of them.
+function valuesUntil(last: unknown) {
+  const values: unknown[] = []
+  const { promise: all, resolve } = Promise.withResolvers<unknown[]>()
+  const add = (value: unknown): void => {
+    values.push(value)
+    if (value === last) {
+      resolve(values)
+    }
+  }
+  return { add, all }
+}
+
+// Each listener reads the whole topic, in a group of its own.
+@KafkaHandler()
+@Profile('kafka-no-value')
+class NoValueConsumer {
+  readonly unchecked = valuesUntil(1)
+  readonly refusing = valuesUntil(1)
+  readonly accepting = valuesUntil(1)
+
+  @KafkaListener({ topics: NO_VALUE_READ, groupID: `caffeine-e2e-no-value-unchecked-${RUN}` })
+  @KafkaParams(k => [k.context()])
+  onUnchecked(ctx: KafkaContext): void {
+    this.unchecked.add(ctx.value)
+  }
+
+  @KafkaListener({
+    topics: NO_VALUE_READ,
+    groupID: `caffeine-e2e-no-value-refusing-${RUN}`,
+    schema: { value: $t.Integer() },
+  })
+  @KafkaParams(k => [k.context()])
+  onRefusing(ctx: KafkaContext): void {
+    this.refusing.add(ctx.value)
+  }
+
+  @KafkaListener({
+    topics: NO_VALUE_READ,
+    groupID: `caffeine-e2e-no-value-accepting-${RUN}`,
+    schema: { value: $t.Integer(), tombstones: true },
+  })
+  @KafkaParams(k => [k.context()])
+  onAccepting(ctx: KafkaContext): void {
+    this.accepting.add(ctx.value)
   }
 }
 
@@ -735,6 +786,8 @@ describe.skipIf(!up)('kafka', () => {
         LOST_ACK_PER_SEND_OFF,
         STREAMED,
         NO_ACKS,
+        NO_VALUE,
+        NO_VALUE_READ,
         ...CODECS.map(codecTopic),
       ],
       1,
@@ -1806,6 +1859,60 @@ describe.skipIf(!up)('kafka', () => {
       expect(Buffer.compare(record.value as Buffer, bytes)).toBe(0)
       expect(deserListenerRuns).toBe(0)
       expect(await committedOffset(group, DESER)).toBe(1n)
+    })
+  })
+
+  describe('records without a value', () => {
+    it('writes null and undefined as no value, whichever method sends them', async context => {
+      const producing = secureApp(context, 'kafka-producer', `caffeine-e2e-no-value-${RUN}`, k =>
+        k.brokers(KAFKA_BROKER),
+      )
+      await producing.run()
+      const kafkaProducer = producing.container.get<KafkaProducer>(KafkaProducer)
+      const record = (value: unknown): KafkaOutboundMessage => ({ topic: NO_VALUE, key: 'k', value })
+
+      await kafkaProducer.send(NO_VALUE, null, { key: 'k' })
+      await kafkaProducer.send(NO_VALUE, undefined, { key: 'k' })
+      await kafkaProducer.sendMessage(record(null))
+      await kafkaProducer.sendBatch([record(0), record(null), record(''), record(undefined), record(false)])
+      const stream = kafkaProducer.asStream()
+      stream.write(record(null))
+      stream.write(record('last'))
+      await stream.close()
+
+      const records = await readRecords(NO_VALUE, 10, context)
+      expect(records.map(({ value }) => value?.toString())).toEqual([
+        undefined,
+        undefined,
+        undefined,
+        '0',
+        undefined,
+        '""',
+        undefined,
+        'false',
+        undefined,
+        '"last"',
+      ])
+    })
+
+    it('gives a listener undefined for a null, which a schema refuses without tombstones', async context => {
+      const refused = Promise.withResolvers<{ error: unknown; record: KafkaMessage }>()
+      const reading = secureApp(context, 'kafka-no-value', `caffeine-e2e-no-value-read-${RUN}`, k =>
+        k.brokers(KAFKA_BROKER).recoverer((record, error) => refused.resolve({ error, record })),
+      )
+      await reading.run()
+      const kafkaProducer = reading.container.get<KafkaProducer>(KafkaProducer)
+
+      await kafkaProducer.send(NO_VALUE_READ, null)
+      await kafkaProducer.send(NO_VALUE_READ, 1)
+
+      const handler = reading.container.get(NoValueConsumer)
+      expect(await handler.unchecked.all).toEqual([undefined, 1])
+      expect(await handler.accepting.all).toEqual([undefined, 1])
+      expect(await handler.refusing.all).toEqual([1])
+      const { error, record } = await refused.promise
+      expect(error).toBeInstanceOf(ErrKafkaInvalidValue)
+      expect(record.offset).toBe(0n)
     })
   })
 

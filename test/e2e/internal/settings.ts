@@ -27,6 +27,8 @@ export const PORTS = {
   kafkaProxied: port('KAFKA_PROXIED', 9096),
   kafkaProxy: port('KAFKA_PROXY', 9097),
   kafkaSecure: port('KAFKA_SECURE', 9094),
+  /** The Spring application that exchanges records with the Kafka specs. */
+  kafkaSpring: port('KAFKA_SPRING', 8082),
   oauthserver: port('OAUTHSERVER', 9000),
   postgres: port('POSTGRES', 5432),
   redis: port('REDIS', 6379),

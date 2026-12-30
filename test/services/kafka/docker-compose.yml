@@ -4,7 +4,8 @@
 # unsigned tokens for OAUTHBEARER) and the public test identity @caffeinejs/testing ships (start.sh), and plaintext on
 # 9096 advertised as 9097, where an e2e spec runs a proxy that loses a response on purpose. The schema registry (8081)
 # reaches the broker on an internal listener, since the plaintext one advertises `localhost`, and stays up while a spec
-# restarts the broker. `documents` holds a Java application (documents/) that a spec runs to exchange records with one.
+# restarts the broker. `documents` holds a Java application (documents/) that a spec runs to exchange records with one,
+# and `spring` (8082) is a Spring Kafka application (spring/) that a spec drives over HTTP.
 # Those are the default ports: each has a variable, which `.env.example` lists.
 name: ${CAFFEINE_E2E_PROJECT:-caffeine}-kafka
 services:
@@ -89,3 +90,17 @@ services:
   documents:
     build: ./documents
     init: true
+
+  spring:
+    image: caffeine-e2e-kafka-spring:local
+    build: ./spring
+    depends_on:
+      kafka:
+        condition: service_healthy
+    ports:
+      - '127.0.0.1:${CAFFEINE_E2E_KAFKA_SPRING_PORT:-${CAFFEINE_E2E_PORT_PREFIX:-}8082}:8082'
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://localhost:8082/actuator/health']
+      interval: 5s
+      timeout: 5s
+      retries: 24

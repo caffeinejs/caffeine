@@ -1,0 +1,29 @@
+server:
+  port: 8082
+
+spring:
+  application:
+    name: kafkaspring
+  kafka:
+    bootstrap-servers: kafka:9098
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JacksonJsonSerializer
+    consumer:
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JacksonJsonDeserializer
+      properties:
+        allow.auto.create.topics: false
+        # A record Spring did not write has no `__TypeId__` header.
+        spring.json.value.default.type: io.caffeinejs.kafkaspring.Order
+        spring.json.trusted.packages: io.caffeinejs.kafkaspring
+    template:
+      observation-enabled: true
+    listener:
+      observation-enabled: true
+
+management:
+  tracing:
+    sampling:
+      probability: 1.0

@@ -193,12 +193,12 @@ test-e2e: ## run the e2e against a real Spring Authorization Server, Config Serv
 		exit $$status
 
 .PHONY: kafka-up
-kafka-up: ## spin up a single-node Kafka broker and a schema registry locally (Docker)
+kafka-up: ## spin up a single-node Kafka broker, a schema registry and a Spring application locally (Docker)
 	@docker compose -f test/services/kafka/docker-compose.yml up --build -d --wait
 	@docker compose -f test/services/kafka/docker-compose.yml ps --format 'table {{.Service}}\t{{.Ports}}'
 
 .PHONY: kafka-down
-kafka-down: ## stop the local Kafka broker and schema registry
+kafka-down: ## stop the local Kafka broker, schema registry and Spring application
 	@docker compose -f test/services/kafka/docker-compose.yml down
 
 # .

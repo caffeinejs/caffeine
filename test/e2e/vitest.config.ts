@@ -18,7 +18,8 @@ import { PORTS } from './internal/settings.js'
 // (idempotency_payments.e2e.ts), and the distlock backend on the same server (distlock/backend/postgres, two specs), and
 // the Kafka producer and topic provisioning against the dockerized Kafka
 // (test/services/kafka, kafka.e2e.ts), its schema registry support against the dockerized Confluent schema registry
-// (kafka_schema_registry.e2e.ts), and BullMQ against the dockerized Redis and PostgreSQL (bullmq.e2e.ts). Specs skip
+// (kafka_schema_registry.e2e.ts) and its exchanges with a Spring Kafka application (test/services/kafka/spring,
+// kafka_spring.e2e.ts), and BullMQ against the dockerized Redis and PostgreSQL (bullmq.e2e.ts). Specs skip
 // when their service is not up, unless CAFFEINE_E2E_STRICT=1, which fails them instead, and tests that take more than
 // half a minute each skip unless CAFFEINE_E2E_LONG=1. `npm run test:e2e:bun` runs the caching Redis and the distlock
 // specs under Bun, on the stores for Bun's own Redis client. Every port comes from internal/settings.ts, and

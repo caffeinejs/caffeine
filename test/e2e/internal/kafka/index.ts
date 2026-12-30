@@ -4,6 +4,7 @@ import { connect, createServer, type Socket } from 'node:net'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
+import type { KafkaCompression } from '@caffeinejs/kafka'
 import { type Duration, Minute, Second } from '@caffeinejs/std/duration'
 import {
   Admin,
@@ -187,6 +188,9 @@ export async function latestOffset(topic: string, partitions: number[] = [0]): P
     await admin.close()
   }
 }
+
+/** The codec id a record batch carries in the low three bits of its attributes. */
+export const CODEC_BITS: Record<KafkaCompression, number> = { none: 0, gzip: 1, snappy: 2, lz4: 3, zstd: 4 }
 
 /**
  * The record batches of partition 0 of `topic` as the broker stores them, with their producer id and attributes (the
