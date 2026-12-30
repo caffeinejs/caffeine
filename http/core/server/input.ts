@@ -1,5 +1,5 @@
 import { type AnySchema, hasFileSchema, isStandardSchema, isTypeBoxSchema } from '@caffeinejs/application/schema'
-import type { ByteSize } from '@caffeinejs/std/bytes'
+import { type ByteSize, KiB } from '@caffeinejs/std/bytes'
 import type { StandardSchemaV1 } from '@standard-schema/spec'
 
 import { ErrHTTPBadRequest, ErrHTTPUnsupportedMediaType } from '../error/http.js'
@@ -9,16 +9,21 @@ import { isThenable } from '../lifecycle/lifecycle.js'
 import type { MultipartLimits } from '../multipart/body.js'
 import type { IRoute } from '../routing/route.js'
 import type { BodyMode } from '../routing/spec.js'
+import { stopAtFirstFailure } from '../validation/first_failure.js'
 import { applySlotPolicy, lowerCaseHeaders } from '../validation/slots.js'
 import { BODY_METHODS, isBodyLimit } from './body.js'
 import type { BodyParserEntry, BodyParserTable } from './body_parser.js'
-import { kBodyParser, kDecodeBody, kMultipartBody, type Context, type ContextRequest } from './context.js'
+import { kBodyParser, kBodySize, kDecodeBody, kMultipartBody, type Context, type ContextRequest } from './context.js'
 import { configurationError } from './error.js'
 import type { Step } from './pipeline.js'
 import type { ResolvedServerSettings } from './settings.js'
 
 /** The slots in the order a request is validated. */
 const VALIDATION_SLOTS: readonly ValidationSlot[] = ['params', 'body', 'querystring', 'headers']
+
+// The largest body whose every issue is reported. A few bytes of a list can break every field its items require, so past
+// this the issues would cost far more than the body.
+const EVERY_ISSUE_UP_TO: ByteSize = 4 * KiB
 
 /** What one route reads of its request, compiled once while it registers. */
 export interface RouteInput {
@@ -32,6 +37,8 @@ export interface RouteInput {
   readonly parsers: BodyParserTable
   /** Each slot to validate, in validation order: params, body, querystring, headers. */
   readonly validators: readonly (readonly [ValidationSlot, StandardSchemaV1])[]
+  /** What validates a large body instead, when its schema would report every issue. */
+  readonly largeBody: StandardSchemaV1 | undefined
   /** The route in failures, e.g. `POST /pets`. */
   readonly route: string
 }
@@ -109,6 +116,7 @@ export function compileRouteInput(
     limit: route.bodyLimit ?? settings.bodyLimit,
     parsers,
     validators,
+    largeBody: isStandardSchema(route.schema?.body) ? stopAtFirstFailure(route.schema.body) : undefined,
     route: name,
   }
 }
@@ -232,8 +240,10 @@ function readFor(req: ContextRequest, entry: BodyParserEntry): Promise<Uint8Arra
 function parseBody(ctx: Context): void | PromiseLike<void> {
   const { value } = ctx.pipeline
   if (value === undefined) {
+    ctx.req[kBodySize] = 0
     return
   }
+  ctx.req[kBodySize] = value instanceof Uint8Array ? value.byteLength : undefined
   const entry = ctx.req[kBodyParser]
   const body = entry === undefined ? value : entry.parse(ctx, value as never)
   return isThenable(body) ? keepLater(ctx, body) : keepBody(ctx, body)
@@ -266,9 +276,16 @@ export function replaceBody(ctx: Context): void {
  */
 export function validationSteps(input: RouteInput): readonly Step[] {
   return input.validators.map(([slot, schema]): Step => ctx => {
-    const result = schema['~standard'].validate(slotValue(ctx, slot))
+    const validator = slot === 'body' && isLarge(ctx) ? (input.largeBody ?? schema) : schema
+    const result = validator['~standard'].validate(slotValue(ctx, slot))
     return isThenable(result) ? settleLater(ctx, input, slot, result) : settle(ctx, input, slot, result)
   })
+}
+
+// A body read as a stream may be any size.
+function isLarge(ctx: Context): boolean {
+  const size = ctx.req[kBodySize]
+  return size === undefined || size > EVERY_ISSUE_UP_TO
 }
 
 // The value a validator works on: a copy of the params, query and headers, as a validator converts in place, so a

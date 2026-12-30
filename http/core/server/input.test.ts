@@ -790,6 +790,152 @@ describe('validating the request', () => {
   })
 })
 
+// A Zod schema reports an issue for each field each item leaves out, so a list of empty objects costs far more to report
+// than to send.
+describe('an invalid body for a schema that reports every issue', () => {
+  const fields = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`f${i}`, z.string()]))
+  const list = z.array(z.object(fields))
+  const contact = z.object({ name: z.string(), age: z.number(), active: z.boolean(), note: z.string().optional() })
+  const padding = 'x'.repeat(5000)
+
+  function route(body: StandardSchemaV1) {
+    return new Router('/b')
+      .post('/')
+      .schema({ body })
+      .handler(ctx => ctx.req.body())
+  }
+
+  // The place in the body each error names.
+  async function pointersOf(res: Response): Promise<string[]> {
+    expect(res.status).toBe(422)
+    return ((await problem(res)).errors as { source: { pointer: string } }[]).map(error => error.source.pointer)
+  }
+
+  it('answers a large list of empty objects with its first error', async () => {
+    const served = await serve(route(list))
+
+    expect(await pointersOf(await json(served, '/b', Array(2000).fill({})))).toEqual(['/0/f0'])
+  })
+
+  it('counts the decoded bytes of a compressed body', async () => {
+    app = createWebApplication().use(decompression()).mount(route(list))
+    await app.bootstrap()
+    const sent = gzipSync(JSON.stringify(Array(2000).fill({})))
+    const headers = { 'content-type': 'application/json', 'content-encoding': 'gzip' }
+
+    expect(sent.byteLength).toBeLessThan(1000)
+    expect(await pointersOf(await post(app, '/b', sent, headers))).toEqual(['/0/f0'])
+  })
+
+  it('answers with the first error when a parser took the body as a stream, whose size is not known', async () => {
+    app = createWebApplication()
+      .bodyParser('application/x-list', async (_ctx, body) => new Response(body).json(), { body: 'stream' })
+      .mount(route(list))
+    await app.bootstrap()
+
+    expect(await pointersOf(await post(app, '/b', '[{},{}]', { 'content-type': 'application/x-list' }))).toEqual([
+      '/0/f0',
+    ])
+  })
+
+  it('reports every error of a body a hook supplied where the client sent none', async () => {
+    app = createWebApplication()
+      .onBeforeValidation(() => ({ name: 1, age: 'x', active: 'x' }))
+      .mount(route(contact))
+    await app.bootstrap()
+
+    const res = await app.fetch(new Request('http://localhost/b', { method: 'POST' }))
+
+    expect(await pointersOf(res)).toEqual(['/name', '/age', '/active'])
+  })
+
+  it('hands the handler what the schema makes of a large valid body', async () => {
+    const schema = z.object({ note: z.string().transform(text => text.length), page: z.number().default(1) })
+    const served = await serve(route(schema))
+
+    const res = await json(served, '/b', { note: padding, extra: true })
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ note: 5000, page: 1 })
+  })
+
+  it('waits for an asynchronous rule on a large body', async () => {
+    const schema = z.object({ name: z.string().refine(async name => name === 'free'), note: z.string() })
+    const served = await serve(route(schema))
+
+    expect((await json(served, '/b', { name: 'free', note: padding })).status).toBe(200)
+    expect(await pointersOf(await json(served, '/b', { name: 'taken', note: padding }))).toEqual(['/name'])
+  })
+
+  it('leaves a schema of another library to report what it finds', async () => {
+    const other: StandardSchemaV1 = {
+      '~standard': {
+        version: 1,
+        vendor: 'test',
+        validate: () => ({ issues: [{ message: 'a' }, { message: 'b' }] }),
+      },
+    }
+    const served = await serve(route(other))
+
+    expect(await pointersOf(await json(served, '/b', { note: padding }))).toHaveLength(2)
+  })
+
+  it.each([
+    [4096, ['/name', '/age', '/active']],
+    [4097, ['/name']],
+  ])('answers a body of %i bytes that breaks 3 fields with the errors %j', async (size, reported) => {
+    const served = await serve(route(contact))
+    const broken = { name: 1, age: 'x', active: 'x', note: '' }
+    const body = JSON.stringify({ ...broken, note: 'x'.repeat(size - JSON.stringify(broken).length) })
+
+    expect(body).toHaveLength(size)
+    expect(await pointersOf(await post(served, '/b', body, { 'content-type': 'application/json' }))).toEqual(reported)
+  })
+
+  it('answers a large body with its first error when another of its fields has an asynchronous rule', async () => {
+    const schema = z.object({ name: z.string().refine(async name => name === 'free'), items: list })
+    const served = await serve(route(schema))
+
+    const res = await json(served, '/b', { name: 'free', items: Array(2000).fill({}) })
+
+    expect(await pointersOf(res)).toEqual(['/items/0/f0'])
+  })
+
+  it('reports every error of the query string sent with a large body', async () => {
+    const querystring = z.object({ page: z.string(), size: z.string() })
+    const router = new Router('/b')
+      .post('/')
+      .schema({ body: z.object({ note: z.string() }), querystring })
+      .handler(() => 'ok')
+    const served = await serve(router)
+
+    const res = await json(served, '/b', { note: padding })
+
+    expect(res.status).toBe(400)
+    expect((await problem(res)).errors).toHaveLength(2)
+  })
+
+  it('hands the error handlers what a transform throws on a large body', async () => {
+    const thrown = new Error('transform failed')
+    const failures: unknown[] = []
+    const schema = z.object({
+      note: z.string().transform((): string => {
+        throw thrown
+      }),
+    })
+    app = createWebApplication()
+      .onError((_ctx, err) => void failures.push(err))
+      .mount(route(schema))
+    await app.bootstrap()
+
+    const res = await json(app, '/b', { note: padding })
+
+    expect(res.status).toBe(500)
+    expect(failures).toHaveLength(1)
+    expect(failures[0]).toBe(thrown)
+  })
+})
+
 describe('a body that names no Content-Type', () => {
   /** A chunked POST to `/b` on a listening app, its head written by hand to a socket: `answered` resolves with the status code. */
   async function openPost(
