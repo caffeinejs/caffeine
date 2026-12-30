@@ -23,8 +23,9 @@ export interface ServerSettings {
   /** Constraint strategies routes may name besides `version` and `host`. One of either name replaces the built-in. */
   constraints?: readonly ConstraintStrategy<unknown>[]
   /**
-   * Whether `X-Forwarded-Host` and `X-Forwarded-Proto` from any peer decide `ctx.req.host` and `ctx.req.protocol`.
-   * Defaults to `false`: set it to `true` only when every request comes through a proxy you trust.
+   * Whether `X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto` from any peer decide `ctx.req.ip`,
+   * `ctx.req.ips`, `ctx.req.host` and `ctx.req.protocol`. Defaults to `false`: set it to `true` only when every request
+   * comes through a proxy you trust.
    */
   trustProxy?: boolean
   /**
@@ -57,8 +58,9 @@ export interface ServerSettings {
 /** Settings shared by listening adapters, which know each request's peer and own its background work. */
 export interface ListeningServerSettings extends Omit<ServerSettings, 'trustProxy' | 'fetchWaitUntil'> {
   /**
-   * Which peers' `X-Forwarded-Host` and `X-Forwarded-Proto` decide `ctx.req.host` and `ctx.req.protocol`, none by
-   * default. Name the proxies, as in `['loopback', '10.0.0.0/8']`: `true` trusts any peer, a client included.
+   * Which peers' `X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto` decide `ctx.req.ip`, `ctx.req.ips`,
+   * `ctx.req.host` and `ctx.req.protocol`, none by default. Name the proxies, as in `['loopback', '10.0.0.0/8']`: `true`
+   * trusts any peer, a client included.
    */
   trustProxy?: boolean | string | readonly string[]
 }

@@ -58,6 +58,7 @@ import type { ContextPlatform, ServerPlatform } from './platform.js'
 import { Bare, parseQuery } from './query.js'
 import type { RouteStore } from './server.js'
 import { HEADER_NAME, type ResolvedServerSettings } from './settings.js'
+import { clientAddress, forwardedAddresses } from './trust.js'
 
 /** On `ContextRequest`: the {@link BodyDecoder} of the request's body, if any. */
 export const kDecodeBody = Symbol('caffeine.http.decode-body')
@@ -1209,6 +1210,20 @@ export class ContextRequest implements IRequest<
   /** @see {@link IRequest.protocol} */
   get protocol(): string {
     return this.#forwarded('x-forwarded-proto')?.toLowerCase() ?? this.#platform.protocol(this.#native)
+  }
+
+  /** @see {@link IRequest.ip} */
+  get ip(): string | undefined {
+    return clientAddress(this.#ctx.remoteAddress, this.wireHeader('x-forwarded-for'), this.#shared.trustProxy)
+  }
+
+  /** @see {@link IRequest.ips} */
+  get ips(): string[] | undefined {
+    const trust = this.#shared.trustProxy
+
+    return trust === undefined
+      ? undefined
+      : forwardedAddresses(this.#ctx.remoteAddress, this.wireHeader('x-forwarded-for'), trust)
   }
 
   /** @see {@link IRequest.body} */
