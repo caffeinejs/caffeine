@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Every, ScheduledJobs } from './decorators.js'
 import { Schedule } from './feature.js'
 import { RecordingLogger } from './log.testkit.js'
-import { type ScheduledRun, Scheduler } from './scheduler.js'
+import { type RunContext, Scheduler } from './scheduler.js'
 
 const opened: Array<() => Promise<unknown>> = []
 
@@ -145,7 +145,7 @@ describe('Schedule', () => {
     @Profile('aborts')
     class Jobs {
       @Every('a', Second)
-      run(run: ScheduledRun): Promise<void> {
+      run(run: RunContext): Promise<void> {
         signal = run.signal
         return new Promise(resolve => run.signal.addEventListener('abort', () => resolve()))
       }

@@ -13,7 +13,7 @@ import {
 } from '@caffeinejs/di'
 
 import { refused } from './errors.js'
-import type { ScheduledRun } from './scheduler.js'
+import type { RunContext } from './scheduler.js'
 
 const kJobErrors = Symbol('caffeine:schedule:job_errors')
 
@@ -21,7 +21,7 @@ const kJobErrors = Symbol('caffeine:schedule:job_errors')
 export interface JobErrorHandler<E extends Error = Error> {
   // A property, not a method: a method's parameter is compared both ways, and a class that takes fewer errors than it
   // declares would compile.
-  readonly handle: (run: ScheduledRun, error: E) => void | Promise<void>
+  readonly handle: (run: RunContext, error: E) => void | Promise<void>
 }
 
 /** A handler class, or a name given to one with `@Named`. */
@@ -44,7 +44,7 @@ type ErrorOf<T extends ErrorTypes> = T extends readonly Ctor<Error>[]
  * class AlertOnFailure {
  *   constructor(private readonly alerts: Alerts) {}
  *
- *   async handle(run: ScheduledRun, error: ErrTimeout | ErrRefused) {
+ *   async handle(run: RunContext, error: ErrTimeout | ErrRefused) {
  *     await this.alerts.send(run.name, error)
  *   }
  * }
@@ -67,7 +67,7 @@ export function JobErrorHandler(errors: ErrorTypes, dependencies: Injection[] = 
   }
 }
 
-type Failed<This, E> = (this: This, run: ScheduledRun, error: E) => void | Promise<void>
+type Failed<This, E> = (this: This, run: RunContext, error: E) => void | Promise<void>
 type OnError<E> = <This>(
   target: Failed<This, E>,
   context: ClassMethodDecoratorContext<This, Failed<This, E>> & { readonly static: false; readonly private: false },
@@ -80,7 +80,7 @@ type OnError<E> = <This>(
  * @example
  * ```ts
  * @OnJobError(ErrNoData)
- * noData(run: ScheduledRun, error: ErrNoData) {}
+ * noData(run: RunContext, error: ErrNoData) {}
  * ```
  */
 export const OnJobError = createAnnotation.on('method')((...types: Ctor<Error>[]) => types, {
@@ -165,7 +165,7 @@ function add(
 /** Hands a failure to its handler, or logs it. Resolves to the error the run failed with. */
 export async function handleFailure(
   error: unknown,
-  run: ScheduledRun,
+  run: RunContext,
   own: readonly ErrorHandlers[],
   shared: ErrorHandlers,
   log: Logger,

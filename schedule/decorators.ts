@@ -11,7 +11,7 @@ import {
 import type { Duration } from '@caffeinejs/std/duration'
 
 import type { CronExpression, CronOptions } from './cron.js'
-import type { ScheduledRun } from './scheduler.js'
+import type { RunContext } from './scheduler.js'
 
 /** The label every `@ScheduledJobs` class carries. */
 export const kScheduledJobs = Symbol.for('@caffeinejs/schedule:jobs')
@@ -26,7 +26,7 @@ export const kScheduledJobs = Symbol.for('@caffeinejs/schedule:jobs')
  *   constructor(private readonly reports: Reports) {}
  *
  *   @Cron('reports.nightly', '0 3 * * *')
- *   async nightly(run: ScheduledRun) {}
+ *   async nightly(run: RunContext) {}
  * }
  * ```
  */
@@ -81,9 +81,9 @@ export interface EveryDefinition {
   readonly options?: EveryOptions<any> | EveryConfigurer<any, any>
 }
 
-type Method<This, T> = (this: This, run: ScheduledRun, context: T) => unknown
+type Method<This, T> = (this: This, run: RunContext, context: T) => unknown
 
-/** A decorator for a public instance method that takes a {@link ScheduledRun}, then the job's context. */
+/** A decorator for a public instance method that takes a {@link RunContext}, then the job's context. */
 export type JobMethod<T = undefined> = <This>(
   target: Method<This, T>,
   context: ClassMethodDecoratorContext<This, Method<This, T>> & { readonly static: false; readonly private: false },
@@ -116,7 +116,7 @@ interface EveryDecorator {
  * @example
  * ```ts
  * @Cron('reports.nightly', '0 3 * * *')
- * async nightly(run: ScheduledRun) {}
+ * async nightly(run: RunContext) {}
  *
  * @Cron('digest', (job, { config }: Pick<FeatureConfigureKit<AppConfig>, 'config'>) => {
  *   job.expression = config.app.digest.cron

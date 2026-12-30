@@ -8,9 +8,9 @@ import {
   Cron,
   Every,
   JobErrorHandler,
+  type RunContext,
   Schedule,
   ScheduledJobs,
-  type ScheduledRun,
   Scheduler,
   type TriggerResult,
 } from '@caffeinejs/schedule'
@@ -49,27 +49,27 @@ class ShopJobs {
   constructor(private readonly shop: string) {}
 
   @Every('stock', 5 * Minute)
-  stock({ name }: ScheduledRun): Promise<void> {
+  stock({ name }: RunContext): Promise<void> {
     return call(this.shop, name)
   }
 
   @Cron('backup', '30 1 * * *')
-  backup({ name }: ScheduledRun): Promise<void> {
+  backup({ name }: RunContext): Promise<void> {
     return call(this.shop, name)
   }
 
   @Cron('report', '0 3 * * *')
-  report({ name }: ScheduledRun): Promise<void> {
+  report({ name }: RunContext): Promise<void> {
     return call(this.shop, name)
   }
 
   @Cron('invoices', '0 6 L * *')
-  invoices({ name }: ScheduledRun): Promise<void> {
+  invoices({ name }: RunContext): Promise<void> {
     return call(this.shop, name)
   }
 
   @Cron('digest', '0 9 * * MON-FRI')
-  digest({ name }: ScheduledRun): Promise<void> {
+  digest({ name }: RunContext): Promise<void> {
     return call(this.shop, name)
   }
 }
@@ -80,7 +80,7 @@ void ShopJobs
 class PageOnCall {
   constructor(private readonly pager: string) {}
 
-  async handle(run: ScheduledRun): Promise<void> {
+  async handle(run: RunContext): Promise<void> {
     const res = await fetch(`${this.pager}/${run.name}`, { method: 'POST' })
     await res.arrayBuffer()
   }

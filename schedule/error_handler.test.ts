@@ -8,7 +8,7 @@ import { JobErrorHandler, type JobErrorHandlerRef, OnJobError, UseJobErrorHandle
 import { ErrScheduleConfiguration } from './errors.js'
 import { Schedule, type ScheduleConfigurer } from './feature.js'
 import { RecordingLogger } from './log.testkit.js'
-import { type ScheduledRun, Scheduler } from './scheduler.js'
+import { type RunContext, Scheduler } from './scheduler.js'
 
 // Run by `trigger` alone.
 const NEVER_SOON = '0 3 1 1 *'
@@ -56,7 +56,7 @@ function shared(profile: string, errors: Ctor<Error>, label: string, ran: Array<
   @JobErrorHandler(errors)
   @Profile(profile)
   class Shared {
-    handle(_run: ScheduledRun, error: Error): void {
+    handle(_run: RunContext, error: Error): void {
       ran.push([label, error])
     }
   }
@@ -101,7 +101,7 @@ describe('error handlers order', () => {
       }
 
       @OnJobError(places.own ?? ErrUnused)
-      failed(_run: ScheduledRun, error: Error): void {
+      failed(_run: RunContext, error: Error): void {
         ran.push(['own', error])
       }
     }
@@ -181,7 +181,7 @@ describe('error handlers outcome', () => {
       }
 
       @OnJobError(ErrBase)
-      failed(_run: ScheduledRun, error: ErrBase): void {
+      failed(_run: RunContext, error: ErrBase): void {
         seen.push(error)
       }
     }
@@ -329,7 +329,7 @@ describe('error handlers outcome', () => {
     class AlertOnFailure {
       constructor(private readonly alerts: Alerts) {}
 
-      handle(run: ScheduledRun, error: ErrBase): void {
+      handle(run: RunContext, error: ErrBase): void {
         this.alerts.sent.push([run.name, error])
       }
     }
@@ -359,24 +359,24 @@ describe('error handlers outcome', () => {
   })
 
   it('keeps a handler attached to one job from the other jobs of the class, and gives it the run of the job', async () => {
-    const seen: ScheduledRun[] = []
+    const seen: RunContext[] = []
 
     @JobErrorHandler(Error)
     @Profile('one-job')
     class Attached {
-      handle(run: ScheduledRun): void {
+      handle(run: RunContext): void {
         seen.push(run)
       }
     }
 
-    let given: ScheduledRun | undefined
+    let given: RunContext | undefined
 
     @ScheduledJobs()
     @Profile('one-job')
     class Jobs {
       @UseJobErrorHandler(Attached)
       @Cron('with', NEVER_SOON)
-      with(run: ScheduledRun): void {
+      with(run: RunContext): void {
         given = run
         throw new ErrBase('with')
       }
@@ -408,14 +408,14 @@ describe('error handlers outcome', () => {
     @Profile('shutdown')
     class Jobs {
       @Cron('a', NEVER_SOON)
-      run({ signal }: ScheduledRun): Promise<void> {
+      run({ signal }: RunContext): Promise<void> {
         return new Promise((_, reject) => {
           signal.addEventListener('abort', () => reject(new ErrBase('cut short')))
         })
       }
 
       @OnJobError(ErrBase)
-      failed(run: ScheduledRun): void {
+      failed(run: RunContext): void {
         aborted.push(run.signal.aborted)
       }
     }
@@ -515,7 +515,7 @@ describe('error handlers outcome', () => {
     @UseJobErrorHandler(attached)
     class Base {
       @OnJobError(ErrBase)
-      failed(_run: ScheduledRun, error: ErrBase): void {
+      failed(_run: RunContext, error: ErrBase): void {
         ran.push(['own', error])
       }
     }

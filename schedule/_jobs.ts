@@ -14,9 +14,9 @@ import {
 } from './decorators.js'
 import { type ErrorHandlers, ownHandlers, sharedHandlers, UseJobErrorHandler } from './error_handler.js'
 import { refused } from './errors.js'
-import type { CaffeineScheduler, ScheduledRun } from './scheduler.js'
+import type { CaffeineScheduler, RunContext } from './scheduler.js'
 
-type Instance = Record<string | symbol, (run: ScheduledRun, second: any) => any>
+type Instance = Record<string | symbol, (run: RunContext, second: any) => any>
 
 /** Gives the scheduler the jobs of every `@ScheduledJobs` class, without building any. */
 export function planJobs(

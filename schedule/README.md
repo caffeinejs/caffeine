@@ -17,7 +17,7 @@ application:
 ```ts
 import { createApplication } from '@caffeinejs/application'
 import { Injectable } from '@caffeinejs/di'
-import { Cron, Every, Schedule, ScheduledJobs, type ScheduledRun } from '@caffeinejs/schedule'
+import { Cron, Every, type RunContext, Schedule, ScheduledJobs } from '@caffeinejs/schedule'
 import { Minute } from '@caffeinejs/std/duration'
 
 @Injectable()
@@ -32,7 +32,7 @@ class ReportJobs {
   constructor(private readonly reports: Reports) {}
 
   @Cron('reports.nightly', '0 3 * * *')
-  async nightly(run: ScheduledRun) {
+  async nightly(run: RunContext) {
     await this.reports.build({ signal: run.signal })
   }
 
@@ -158,17 +158,17 @@ other interval, such as `7 * Minute`:
 The `context` of a job's options is the second argument of its method, and the two types must agree:
 
 ```ts
-import { Cron, type CronSettings, ScheduledJobs, type ScheduledRun } from '@caffeinejs/schedule'
+import { Cron, type CronSettings, type RunContext, ScheduledJobs } from '@caffeinejs/schedule'
 
 @ScheduledJobs()
 class RegionJobs {
   @Cron('reports.eu', '0 3 * * *', { context: { region: 'eu' } })
-  async europe(run: ScheduledRun, { region }: { region: string }) {}
+  async europe(run: RunContext, { region }: { region: string }) {}
 
   @Cron('reports.us', '0 9 * * *', (job: CronSettings<{ region: string }>) => {
     job.context = { region: 'us' }
   })
-  async america(run: ScheduledRun, { region }: { region: string }) {}
+  async america(run: RunContext, { region }: { region: string }) {}
 }
 ```
 
@@ -246,9 +246,9 @@ import {
   Cron,
   JobErrorHandler,
   OnJobError,
+  type RunContext,
   Schedule,
   ScheduledJobs,
-  type ScheduledRun,
   UseJobErrorHandler,
 } from '@caffeinejs/schedule'
 
@@ -265,14 +265,14 @@ class Alerts {
 class AlertOnFailure {
   constructor(private readonly alerts: Alerts) {}
 
-  async handle(run: ScheduledRun, error: ErrTimeout | ErrRefused) {
+  async handle(run: RunContext, error: ErrTimeout | ErrRefused) {
     await this.alerts.send(run.name, error)
   }
 }
 
 @JobErrorHandler(ErrRefused)
 class IgnoreRefused {
-  handle(run: ScheduledRun, error: ErrRefused) {}
+  handle(run: RunContext, error: ErrRefused) {}
 }
 
 @UseJobErrorHandler(AlertOnFailure)
@@ -286,7 +286,7 @@ class ImportJobs {
   async prices() {}
 
   @OnJobError(ErrNoData)
-  noData(run: ScheduledRun, error: ErrNoData) {
+  noData(run: RunContext, error: ErrNoData) {
     throw new Error(`Job ${run.name} found no data`, { cause: error })
   }
 }
@@ -374,6 +374,20 @@ or its name is used again. Besides `pause`, `resume` and `nextRuns`, a job has:
 | `runsLeft()`                    | How many planned runs `maxRuns` leaves.                                     |
 | `isRunning()`, `isBusy()`       | Whether the job has a run planned, and whether it is running now.           |
 | `isStopped()`                   | Whether the job is stopped for good.                                        |
+
+A `Scheduler` is iterable, and gives each job with its name:
+
+```ts
+import type { Scheduler } from '@caffeinejs/schedule'
+
+function printNextRuns(scheduler: Scheduler): void {
+  for (const [name, job] of scheduler) {
+    console.log(name, job.nextRun())
+  }
+}
+```
+
+`console.log` of the scheduler or of a job prints a short summary, without the job's `context`.
 
 To check an expression before you add it, such as one a user typed, call croner's `validate`:
 

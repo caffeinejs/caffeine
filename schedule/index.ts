@@ -12,4 +12,4 @@ export {
 export { JobErrorHandler, type JobErrorHandlerRef, OnJobError, UseJobErrorHandler } from './error_handler.js'
 export { ErrSchedule, ErrScheduleConfiguration, ErrScheduleUnknownJob } from './errors.js'
 export { Schedule, type ScheduleBuilder, type ScheduleConfigurer } from './feature.js'
-export { type JobFunction, type ScheduledRun, Scheduler, type TriggerResult } from './scheduler.js'
+export { type JobFunction, type RunContext, Scheduler, type TriggerResult } from './scheduler.js'

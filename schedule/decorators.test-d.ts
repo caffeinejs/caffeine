@@ -3,7 +3,7 @@ import { Lifetime, Scopes } from '@caffeinejs/di'
 import { Day, type Duration, Minute } from '@caffeinejs/std/duration'
 
 import { type CronSettings, Cron, Every, ScheduledJobs } from './decorators.js'
-import type { ScheduledRun } from './scheduler.js'
+import type { RunContext } from './scheduler.js'
 
 /** What `@ScheduledJobs`, `@Cron` and `@Every` take and where they go. Only the types check it: `npm run test:typecheck`. */
 
@@ -17,7 +17,7 @@ type Region = { region: string }
 
 class Jobs {
   @Cron('reports.nightly', '0 3 * * *')
-  async nightly(run: ScheduledRun): Promise<void> {
+  async nightly(run: RunContext): Promise<void> {
     void run.signal
   }
 
@@ -51,7 +51,7 @@ class Jobs {
   typedByArgument(): void {}
 
   @Cron('context', '0 3 * * *', { context: { region: 'eu' } })
-  takesContext(_run: ScheduledRun, { region }: Region): void {
+  takesContext(_run: RunContext, { region }: Region): void {
     void region
   }
 
@@ -62,12 +62,12 @@ class Jobs {
     job.expression = config.app.digest.cron
     job.context = { region: config.app.digest.region }
   })
-  contextByParameter(_run: ScheduledRun, _context: Region): void {}
+  contextByParameter(_run: RunContext, _context: Region): void {}
 
   @Cron<AppConfig, Region>('context.argument', '0 3 * * *', (job, { config }) => {
     job.context = { region: config.app.digest.region }
   })
-  contextByArgument(_run: ScheduledRun, _context: Region): void {}
+  contextByArgument(_run: RunContext, _context: Region): void {}
 
   @Cron('once', new Date(0))
   once(): void {}
@@ -109,11 +109,11 @@ class Jobs {
 
   // @ts-expect-error — an interval's method needs a context and none is given.
   @Every('a', Minute)
-  everyWithoutContext(_run: ScheduledRun, _context: Region): void {}
+  everyWithoutContext(_run: RunContext, _context: Region): void {}
 
   // @ts-expect-error — the context of an interval is of another type.
   @Every('a', Minute, { context: { region: 1 } })
-  everyOtherContext(_run: ScheduledRun, _context: Region): void {}
+  everyOtherContext(_run: RunContext, _context: Region): void {}
 
   // @ts-expect-error — a job receives a run first.
   @Cron('a', '0 3 * * *')
@@ -157,23 +157,23 @@ class Jobs {
 
   // @ts-expect-error — the context is of another type.
   @Cron('a', '0 3 * * *', { context: { region: 1 } })
-  otherContext(_run: ScheduledRun, _context: Region): void {}
+  otherContext(_run: RunContext, _context: Region): void {}
 
   @Cron('a', (job: CronSettings<Region>) => {
     // @ts-expect-error — the context is of another type.
     job.context = { region: 1 }
   })
-  otherContextWritten(_run: ScheduledRun, _context: Region): void {}
+  otherContextWritten(_run: RunContext, _context: Region): void {}
 
   // @ts-expect-error — the method needs a context and none is given.
   @Cron('a', '0 3 * * *')
-  missingContext(_run: ScheduledRun, _context: Region): void {}
+  missingContext(_run: RunContext, _context: Region): void {}
 
   // @ts-expect-error — the method needs a context and the callback names none.
   @Cron('a', '0 3 * * *', (_job, _kit: Kit) => {
     /* Only the types are checked. */
   })
-  missingContextWithCallback(_run: ScheduledRun, _context: Region): void {}
+  missingContextWithCallback(_run: RunContext, _context: Region): void {}
 
   @Cron('a', (job, _kit: Kit) => {
     // @ts-expect-error — a callback that sets a context names its type.
