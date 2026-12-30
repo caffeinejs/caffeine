@@ -25,6 +25,7 @@ export {
   type CookieSession,
   type CookieSessionIdentity,
   type CookieSessionStore,
+  type PrincipalValidator,
   REMEMBERED_CLAIM,
   RememberMeTokenStore,
   type StoredCookieSession,
