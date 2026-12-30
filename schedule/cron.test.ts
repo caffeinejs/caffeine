@@ -1,3 +1,5 @@
+import { inspect } from 'node:util'
+
 import { Day, type Duration, Hour, Minute, Second } from '@caffeinejs/std/duration'
 import { Cron as Croner, scheduledJobs } from 'croner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -257,7 +259,72 @@ describe('everyCron', () => {
     expect(job.nextRuns(2).map(date => date.toISOString())).toEqual(expected)
   })
 
+  it('prints the interval of a job no expression can say', () => {
+    expect(inspect(every(7 * Minute), { breakLength: Infinity })).toContain("interval: '7m0s'")
+  })
+
   it('takes an interval no expression can say with a stopAt that has passed', () => {
     expect(every(7 * Minute, undefined, { stopAt: '2026-01-01T00:00:00' }).nextRun()).toBeNull()
+  })
+})
+
+describe('newCron job', () => {
+  it('prints the job without its context or the internals of croner', () => {
+    const job = newCron('a', '0 3 * * *', { context: { token: 'secret' } }, 'UTC')
+
+    expect(inspect(job, { breakLength: Infinity })).toBe(
+      "CronJob { name: 'a', expression: '0 3 * * *', nextRun: 2026-12-30T03:00:00.000Z, running: false, busy: false }",
+    )
+  })
+
+  it('prints the date of a job that runs once', () => {
+    const job = newCron('a', new Date(NOW + Day), {}, 'UTC')
+
+    expect(inspect(job, { breakLength: Infinity })).toBe(
+      "CronJob { name: 'a', expression: 2026-12-30T10:00:00.000Z, nextRun: 2026-12-30T10:00:00.000Z, running: false, busy: false }",
+    )
+  })
+
+  it('equals the same job made with croner, and not one of another expression', () => {
+    const croner = (expression: string) => {
+      const bare = new Croner(expression, { timezone: 'UTC', protect: true })
+      bare.name = 'a'
+
+      return bare
+    }
+    const job = newCron('a', '0 3 * * *', {}, 'UTC')
+
+    expect(job).toEqual(croner('0 3 * * *'))
+    expect(job).not.toEqual(croner('0 4 * * *'))
+  })
+
+  it('keeps the debug view of a job out of a copy of it and off the class of croner', () => {
+    const copy = Object.assign({}, newCron('a', '0 3 * * *', {}, 'UTC'))
+
+    expect(Object.getOwnPropertySymbols(copy)).toEqual([])
+
+    const bare = new Croner('0 3 * * *')
+    expect(inspect(bare)).toBe(inspect(bare, { customInspect: false }))
+  })
+
+  it('writes a job to JSON as croner does', () => {
+    const options = { context: { region: 'eu' }, timezone: 'UTC', protect: true }
+    const bare = new Croner('0 3 * * *', options)
+    bare.name = 'a'
+
+    expect(JSON.parse(JSON.stringify(newCron('a', '0 3 * * *', options)))).toEqual(JSON.parse(JSON.stringify(bare)))
+  })
+
+  it('prints a job by its name alone past the depth asked for', () => {
+    const job = newCron('a', '0 3 * * *', {}, 'UTC')
+
+    expect(inspect({ job }, { depth: 0 })).toBe('{ job: [CronJob] }')
+    expect(inspect({ job }, { depth: 1 })).toContain("name: 'a'")
+  })
+
+  it('prints a job in color when the caller asks for it', () => {
+    const job = newCron('a', '0 3 * * *', {}, 'UTC')
+
+    expect(inspect(job, { colors: true })).toContain(inspect('0 3 * * *', { colors: true }))
   })
 })

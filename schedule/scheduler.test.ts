@@ -1,10 +1,12 @@
+import { inspect } from 'node:util'
+
 import { Day, type Duration, Hour, MAX_TIMER_DELAY, Minute, Second } from '@caffeinejs/std/duration'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ErrorHandlers } from './error_handler.js'
 import { ErrScheduleConfiguration, ErrScheduleUnknownJob } from './errors.js'
 import { RecordingLogger } from './log.testkit.js'
-import { CaffeineScheduler, type JobFunction, type ScheduledRun } from './scheduler.js'
+import { CaffeineScheduler, type JobFunction, type RunContext } from './scheduler.js'
 
 const START = Date.UTC(2026, 11, 29, 10, 2)
 
@@ -380,6 +382,114 @@ describe('CaffeineScheduler jobs', () => {
     expect(skipped[0]).toBe(job)
     running.release()
   })
+
+  it('iterates over each job with its name, in the order they were added', () => {
+    const { scheduler: s } = scheduler()
+    const b = s.add('b', NEVER_SOON, () => {})
+    const a = s.add('a', NEVER_SOON, () => {})
+
+    expect([...s].map(([name]) => name)).toEqual(['b', 'a'])
+    expect(new Map(s).get('a')).toBe(a)
+    expect(new Map(s).get('b')).toBe(b)
+  })
+
+  it('names itself Scheduler when converted to a string', () => {
+    const { scheduler: s } = scheduler()
+
+    expect(String(s)).toBe('[object Scheduler]')
+  })
+
+  it('prints its state and its jobs', async () => {
+    const print = (value: unknown) => inspect(value, { breakLength: Infinity })
+    const { scheduler: s } = scheduler()
+    const job = s.add('a', '0 3 * * *', () => {})
+
+    expect(print(s)).toBe(`Scheduler { running: false, jobs: Map(1) { 'a' => ${print(job)} } }`)
+
+    s.start()
+
+    expect(print(s)).toBe(`Scheduler { running: true, jobs: Map(1) { 'a' => ${print(job)} } }`)
+    expect(print(job)).toContain('running: true, busy: false')
+    await s.stop(Second)
+  })
+
+  it('visits the jobs it holds as each loop begins, and all of them when the loop removes them', () => {
+    const { scheduler: s } = scheduler()
+    const names = () => [...s].map(([name]) => name)
+    s.add('a', NEVER_SOON, () => {})
+    expect(names()).toEqual(['a'])
+
+    s.add('b', NEVER_SOON, () => {})
+    s.add('c', NEVER_SOON, () => {})
+    s.remove('a')
+    expect(names()).toEqual(['b', 'c'])
+
+    for (const [name] of s) {
+      s.remove(name)
+    }
+    expect(names()).toEqual([])
+  })
+
+  it('keeps the context of a job out of everything printed during its run', async () => {
+    const printed: string[] = []
+    const { scheduler: s } = scheduler()
+    s.add(
+      'a',
+      '* * * * *',
+      run => {
+        for (const value of [run, run.job, s, [...s], s.jobs, new Error('failed', { cause: run })]) {
+          printed.push(inspect(value, { depth: Infinity, breakLength: Infinity }))
+        }
+      },
+      { context: { token: 'secret' } },
+    )
+    s.start()
+    await vi.advanceTimersByTimeAsync(Minute)
+
+    expect(printed).toHaveLength(6)
+    for (const text of printed) {
+      expect(text.replaceAll(/\s+/g, ' ')).toMatch(/CronJob \{ name: 'a'.* running: true, busy: true \}/)
+      expect(text).not.toContain('secret')
+    }
+  })
+
+  it('prints the run that comes next, and changes no run by printing', async () => {
+    const runs: number[] = []
+    const next: string[] = []
+    const { scheduler: s } = scheduler()
+    const job = s.add(
+      'a',
+      '* * * * * *',
+      () => {
+        runs.push(Date.now())
+        next.push(inspect(job).match(/nextRun: (\S+),/)![1]!)
+      },
+      { interval: 7 * Minute, startAt: new Date(at(10, 0)) },
+    )
+    s.start()
+    for (let i = 0; i < 26; i++) {
+      inspect(s)
+      await vi.advanceTimersByTimeAsync(Minute)
+    }
+
+    expect(runs).toEqual([at(10, 7), at(10, 14), at(10, 21), at(10, 28)])
+    expect(next.map(Date.parse)).toEqual([at(10, 14), at(10, 21), at(10, 28), at(10, 35)])
+    await s.stop(Second)
+  })
+
+  it('hides its jobs past the depth asked for', () => {
+    const { scheduler: s } = scheduler()
+    s.add('a', NEVER_SOON, () => {})
+
+    const print = (value: unknown, depth: number | null) => inspect(value, { depth, breakLength: Infinity })
+
+    expect(print(s, 0)).toBe('Scheduler { running: false, jobs: [Map] }')
+    expect(print({ s }, 0)).toBe('{ s: [Scheduler] }')
+    expect(print({ s }, 1)).toBe('{ s: Scheduler { running: false, jobs: [Map] } }')
+    expect(print({ s }, 2)).toBe("{ s: Scheduler { running: false, jobs: Map(1) { 'a' => [CronJob] } } }")
+    expect(print({ s }, null)).toBe(`{ s: ${print(s, null)} }`)
+    expect(print(s, null)).toContain("name: 'a'")
+  })
 })
 
 describe('CaffeineScheduler trigger', () => {
@@ -553,7 +663,7 @@ describe('CaffeineScheduler trigger', () => {
   })
 
   it('gives the job its name, its croner job and a signal of its own for each run', async () => {
-    const seen: ScheduledRun[] = []
+    const seen: RunContext[] = []
     const { scheduler: s } = scheduler()
     const job = s.add('a', NEVER_SOON, run => void seen.push(run))
     s.start()
@@ -670,7 +780,7 @@ describe('CaffeineScheduler stop', () => {
   it('waits for the error handler of an aborted job, for the 2 seconds it has', async () => {
     const handling = Promise.withResolvers<void>()
     const aborted: boolean[] = []
-    const handler = (run: ScheduledRun) => {
+    const handler = (run: RunContext) => {
       aborted.push(run.signal.aborted)
       return handling.promise
     }

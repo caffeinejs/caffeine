@@ -1,3 +1,5 @@
+import { inspect, type InspectContext } from 'node:util'
+
 import type { Logger } from '@caffeinejs/application/logger'
 import { token } from '@caffeinejs/di'
 import { type Duration, Second } from '@caffeinejs/std/duration'
@@ -10,7 +12,7 @@ import { ErrScheduleUnknownJob, refused } from './errors.js'
 const ABORT_GRACE: Duration = 2 * Second
 
 /** What a job receives first. */
-export interface ScheduledRun {
+export interface RunContext {
   readonly name: string
   /** Aborts when the application cannot wait for the job any longer. Pass it to what the job calls. */
   readonly signal: AbortSignal
@@ -18,14 +20,14 @@ export interface ScheduledRun {
 }
 
 /** The work of a job. `context` is the `context` of its options. */
-export type JobFunction<T = undefined> = (run: ScheduledRun, context: T) => unknown
+export type JobFunction<T = undefined> = (run: RunContext, context: T) => unknown
 
 export interface TriggerResult {
   /** `false` when the job did not run: it was already running, or the application is not. */
   readonly executed: boolean
 }
 
-export interface Scheduler {
+export interface Scheduler extends Iterable<[name: string, job: CronJob]> {
   /** Every job, by its name. */
   readonly jobs: ReadonlyMap<string, CronJob>
   /**
@@ -82,6 +84,22 @@ export class CaffeineScheduler implements Scheduler {
 
   get jobs(): ReadonlyMap<string, CronJob> {
     return new Map([...this.#entries].map(([name, { job }]) => [name, job]))
+  }
+
+  get [Symbol.toStringTag](): string {
+    return 'Scheduler'
+  }
+
+  [Symbol.iterator](): IterableIterator<[name: string, job: CronJob]> {
+    return this.jobs[Symbol.iterator]()
+  }
+
+  [inspect.custom](depth: number, options: InspectContext): string {
+    if (depth < 0) {
+      return options.stylize('[Scheduler]', 'special')
+    }
+
+    return `Scheduler ${inspect({ running: this.#running, jobs: this.jobs }, { ...options, depth })}`
   }
 
   add<T = undefined>(
@@ -199,7 +217,7 @@ export class CaffeineScheduler implements Scheduler {
 
   async #call(
     work: JobFunction<any>,
-    run: ScheduledRun,
+    run: RunContext,
     context: unknown,
     handlers: readonly ErrorHandlers[],
   ): Promise<void> {

@@ -1,3 +1,5 @@
+import { inspect, type InspectContext } from 'node:util'
+
 import { Day, type Duration, formatDuration, Hour, Minute, Second } from '@caffeinejs/std/duration'
 import {
   Cron,
@@ -80,7 +82,31 @@ export function newCron(
     ])
   }
 
+  // Hidden, so that a copy or a loop over the job's keys does not see it.
+  Object.defineProperty(job, inspect.custom, {
+    value: (depth: number, options: InspectContext) => describeJob(job, depth, options),
+  })
+
   return job
+}
+
+// Without the job's `context`, which may hold a secret.
+function describeJob(job: CronJob, depth: number, options: InspectContext): string {
+  if (depth < 0) {
+    return options.stylize('[CronJob]', 'special')
+  }
+
+  const state = {
+    name: job.name,
+    expression: job.getPattern() ?? job.getOnce(),
+    // In seconds on a croner job, and 0 when it has none.
+    ...(job.options.interval ? { interval: formatDuration(job.options.interval * Second) } : {}),
+    nextRun: job.nextRun(),
+    running: job.isRunning(),
+    busy: job.isBusy(),
+  }
+
+  return `CronJob ${inspect(state, { ...options, depth })}`
 }
 
 // Whether the expression has any date at all, past or future: a job that has ended is no mistake.

@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 
 import { createApplication } from '@caffeinejs/application'
 import { Injectable, type OnDestroy } from '@caffeinejs/di'
-import { Every, Schedule, ScheduledJobs, type ScheduledRun } from '@caffeinejs/schedule'
+import { Every, type RunContext, Schedule, ScheduledJobs } from '@caffeinejs/schedule'
 import { Second } from '@caffeinejs/std/duration'
 
 /**
@@ -26,7 +26,7 @@ class ImportJobs {
   constructor(readonly storage: Storage) {}
 
   @Every('import', Second)
-  async run({ signal }: ScheduledRun): Promise<void> {
+  async run({ signal }: RunContext): Promise<void> {
     print('started')
 
     if (process.argv.includes('--endless')) {

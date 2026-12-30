@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Cron, type CronSettings, Every, type EverySettings, ScheduledJobs } from './decorators.js'
 import { ErrScheduleConfiguration } from './errors.js'
 import { Schedule, type ScheduleConfigurer } from './feature.js'
-import { type ScheduledRun, Scheduler } from './scheduler.js'
+import { type RunContext, Scheduler } from './scheduler.js'
 
 const NOW = Date.UTC(2026, 11, 29, 10, 0)
 
@@ -293,7 +293,7 @@ describe('planJobs settings', () => {
   @Profile('settings')
   class Jobs {
     @Cron('cron.options', '0 3 * * *', cron)
-    cronOptions(_run: ScheduledRun, given: typeof context): void {
+    cronOptions(_run: RunContext, given: typeof context): void {
       received.push(given)
     }
 
@@ -301,12 +301,12 @@ describe('planJobs settings', () => {
       'cron.callback',
       (job: CronSettings<typeof context>) => void Object.assign(job, cron, { expression: '0 3 * * *' }),
     )
-    cronCallback(_run: ScheduledRun, given: typeof context): void {
+    cronCallback(_run: RunContext, given: typeof context): void {
       received.push(given)
     }
 
     @Every('every.options', 5 * Minute, every)
-    everyOptions(_run: ScheduledRun, given: typeof context): void {
+    everyOptions(_run: RunContext, given: typeof context): void {
       received.push(given)
     }
 
@@ -314,7 +314,7 @@ describe('planJobs settings', () => {
       'every.callback',
       (job: EverySettings<typeof context>) => void Object.assign(job, every, { interval: 5 * Minute }),
     )
-    everyCallback(_run: ScheduledRun, given: typeof context): void {
+    everyCallback(_run: RunContext, given: typeof context): void {
       received.push(given)
     }
   }

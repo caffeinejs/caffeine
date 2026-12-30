@@ -2,7 +2,7 @@ import { token } from '@caffeinejs/di'
 
 import { Cron, ScheduledJobs } from './decorators.js'
 import { JobErrorHandler, OnJobError, UseJobErrorHandler } from './error_handler.js'
-import type { ScheduledRun } from './scheduler.js'
+import type { RunContext } from './scheduler.js'
 
 /** What the error handler decorators take and where they go. Only the types check it: `npm run test:typecheck`. */
 
@@ -22,7 +22,7 @@ class Alerts {
 
 @JobErrorHandler(ErrA)
 class ForOne {
-  handle(_run: ScheduledRun, error: ErrA): void {
+  handle(_run: RunContext, error: ErrA): void {
     void error.a
   }
 }
@@ -31,7 +31,7 @@ class ForOne {
 class ForTwo {
   constructor(private readonly alerts: Alerts) {}
 
-  async handle(_run: ScheduledRun, error: ErrA | ErrB): Promise<void> {
+  async handle(_run: RunContext, error: ErrA | ErrB): Promise<void> {
     this.alerts.send(error)
   }
 }
@@ -53,7 +53,7 @@ class Jobs {
   run(): void {}
 
   @OnJobError(ErrA, ErrB)
-  two(_run: ScheduledRun, _error: ErrA | ErrB): void {}
+  two(_run: RunContext, _error: ErrA | ErrB): void {}
 
   @OnJobError(Error)
   all(): void {}
@@ -62,7 +62,7 @@ class Jobs {
 // @ts-expect-error — the handler takes fewer errors than it declares.
 @JobErrorHandler([ErrA, ErrB])
 class Narrow {
-  handle(_run: ScheduledRun, _error: ErrA): void {
+  handle(_run: RunContext, _error: ErrA): void {
     /* Only the types are checked. */
   }
 }
@@ -100,7 +100,7 @@ class Returning {
 class Refused {
   // @ts-expect-error — the method takes fewer errors than it declares.
   @OnJobError(ErrA, ErrB)
-  narrow(_run: ScheduledRun, _error: ErrA): void {}
+  narrow(_run: RunContext, _error: ErrA): void {}
 
   // @ts-expect-error — the method receives the run first.
   @OnJobError(ErrA)
