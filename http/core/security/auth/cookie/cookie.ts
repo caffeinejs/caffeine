@@ -5,6 +5,7 @@ import { type Duration, Second, truncate } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
 import type { IContext } from '../../../../context.js'
+import { isPlainFunction } from '../../../../plain_function.js'
 import type { CookieSerializeOptions } from '../../../cookie/options.js'
 import { Claim, Identity, Principal } from '../../identity.js'
 import { buildCredentialPrincipal, hasCurrentStamp, type UserProvider } from '../credentials/index.js'
@@ -35,6 +36,7 @@ import {
 import { openSession, openSessionRef, sealSession, sealSessionRef } from './_session_cookie.js'
 import type { CookieAuthenticationOptions } from './cookie_options.js'
 import { assertValidSession, type CookieSession } from './cookie_session_store.js'
+import type { PrincipalValidator } from './principal_validator.js'
 import type { RememberMeTokenStore } from './remember_me_token_store.js'
 
 /**
@@ -80,6 +82,7 @@ export class CookieAuthenticationHandler
   #rememberStore: Provider<RememberMeTokenStore> | undefined
   #userProvider: Provider<UserProvider> | undefined
   #localRoleClaimType = 'roles'
+  #principalValidator: Provider<PrincipalValidator> | undefined
 
   constructor(name: string, options: CookieAuthenticationOptions) {
     super(options)
@@ -96,6 +99,11 @@ export class CookieAuthenticationHandler
     this.#rememberStore = store
     this.#userProvider = userProvider
     this.#localRoleClaimType = roleClaimType
+  }
+
+  /** Gives the scheme the validator that `validatePrincipal` names by its container key. */
+  setPrincipalValidator(validator: Provider<PrincipalValidator>): void {
+    this.#principalValidator = validator
   }
 
   #durable(): boolean {
@@ -166,7 +174,13 @@ export class CookieAuthenticationHandler
 
   async #validate(ctx: IContext, principal: Principal): Promise<Principal | null> {
     const validate = this.options.validatePrincipal
-    return validate === undefined ? principal : validate(ctx, principal)
+    if (validate === undefined) {
+      return principal
+    }
+
+    return isPlainFunction(validate)
+      ? validate(ctx, principal)
+      : this.#principalValidator!.get().validate(ctx, principal)
   }
 
   /**

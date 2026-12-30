@@ -12,6 +12,7 @@ import {
 import { errMessage } from '@caffeinejs/std/err'
 
 import { IContext } from '../../../context.js'
+import { isPlainFunction } from '../../../plain_function.js'
 import type { PrincipalMapper } from '../identity.js'
 import { BasicAuthenticationHandler } from './basic/basic.js'
 import { BasicAuthenticationOptionsBuilder } from './basic/basic_options.js'
@@ -668,14 +669,28 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
     }
 
     // Durable remember-me needs a server-side token store, and a user provider to reload the user on refresh.
-    if (handler instanceof CookieAuthenticationHandler && handler.options.rememberMe) {
-      return t.toFunction(
-        (store, users) => {
-          handler.setRememberDeps(store, users, this.#localRoleClaimType())
-          return handler
-        },
-        [$i.provide(RememberMeTokenStore), $i.provide(UserProvider)],
-      )
+    if (handler instanceof CookieAuthenticationHandler) {
+      const { rememberMe, validatePrincipal } = handler.options
+      const validatorKey = isPlainFunction(validatePrincipal) ? undefined : validatePrincipal
+
+      if (rememberMe || validatorKey !== undefined) {
+        return t.toFunction(
+          (store, users, validator) => {
+            if (store !== undefined && users !== undefined) {
+              handler.setRememberDeps(store, users, this.#localRoleClaimType())
+            }
+            if (validator !== undefined) {
+              handler.setPrincipalValidator(validator)
+            }
+            return handler
+          },
+          [
+            rememberMe ? $i.provide(RememberMeTokenStore) : $i.just(undefined),
+            rememberMe ? $i.provide(UserProvider) : $i.just(undefined),
+            validatorKey === undefined ? $i.just(undefined) : $i.provide(validatorKey),
+          ],
+        )
+      }
     }
 
     if (handler instanceof RemoteAuthenticationHandler) {

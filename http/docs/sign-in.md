@@ -15,10 +15,26 @@ await auth.persist(ctx, 'Cookie', new AuthenticationTicket(principal, 'Cookie', 
 Without a session store, the cookie is the whole session. Signing out clears it from the browser that answers, and a
 copy of it stays valid until it expires. Two options give the server a say:
 
-| Option                   | What it does                                                                                                                                                                                                                 |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `validatePrincipal(...)` | Runs for each session a request presents, and for a user restored by remember-me. Return a principal to accept it or replace it, or `null` to end the session. Keep it cheap: compare a version instead of loading the user. |
-| `sessionStore(store)`    | Keeps the session on the server, so `revoke` and `CookieSessionStore.removeBySubject` end it at once. The principal must have a `sub` claim.                                                                                 |
+| Option                   | What it does                                                                                                                                                                                                                                   |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `validatePrincipal(...)` | Takes a function or the container key of a `PrincipalValidator`. Runs for each session a request presents, and for a user restored by remember-me. Return a principal to accept it or replace it, or `null` to end the session. Keep it cheap. |
+| `sessionStore(store)`    | Keeps the session on the server, so `revoke` and `CookieSessionStore.removeBySubject` end it at once. The principal must have a `sub` claim.                                                                                                   |
+
+A check that needs dependencies is a class. Bind it, and hand its key to `validatePrincipal(...)`:
+
+```ts
+@Injectable([Users])
+class SessionValidator implements PrincipalValidator {
+  constructor(private readonly users: Users) {}
+
+  async validate(_ctx: IContext, principal: Principal): Promise<Principal | null> {
+    const user = await this.users.findById(String(principal.findFirst('sub')?.value))
+    return user && hasCurrentStamp(principal, user) ? principal : null
+  }
+}
+
+auth.addCookie(o => o.sessionSecret(secret).validatePrincipal(SessionValidator))
+```
 
 ### Paths
 
