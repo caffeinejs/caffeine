@@ -1,7 +1,7 @@
 import { once } from 'node:events'
 import { connect as http2Connect, type ClientHttp2Session } from 'node:http2'
 import { connect as netConnect, createServer, type AddressInfo, type Server as NetServer, type Socket } from 'node:net'
-import { connect as tlsConnect, type TLSSocket } from 'node:tls'
+import { connect as tlsConnect } from 'node:tls'
 
 import { type Feature, kFeatureConfigure, kFeatureName, kFeatureStop } from '@caffeinejs/application'
 import { newNoopLogger, type Logger } from '@caffeinejs/application/logger'
@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { trackConnections } from './connections.js'
 import { node, type NodeAdapter } from './node.js'
+import { reading } from './socket.testkit.js'
 
 const { key, cert } = testTLS()
 
@@ -53,21 +54,6 @@ async function start(router: AnyRouter, settings: object = {}, budget = 5 * Seco
   open = app
   const { address } = await app.run({ host: '127.0.0.1', port: 0 })
   return { app, port: address.port, origin: address.origin }
-}
-
-/** Reads what arrives on `socket` until `done` says it is all there. */
-function reading(socket: Socket | TLSSocket, done: (received: string) => boolean): Promise<string> {
-  socket.setEncoding('utf8')
-  return new Promise(resolve => {
-    let received = ''
-    socket.on('data', (chunk: string) => {
-      received += chunk
-      if (done(received)) {
-        resolve(received)
-      }
-    })
-    socket.on('close', () => resolve(received))
-  })
 }
 
 function h2(path: string, session: ClientHttp2Session): Promise<number> {

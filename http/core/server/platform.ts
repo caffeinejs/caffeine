@@ -17,6 +17,9 @@ export interface NodeContextPlatform {
 /** What `ctx.platform` is: narrow on `name` to reach a runtime's own members. */
 export type ContextPlatform = FetchContextPlatform | NodeContextPlatform
 
+/** The response of a hijacked request, as far as the engine reads it: other code answers on it. */
+export type HijackedResponse = Pick<ServerResponse, 'statusCode' | 'headersSent'>
+
 /** The trailer fields of an answer: their names, known before the body, and their values, computed after it. */
 export interface ResponseTrailers {
   /** Lower-case, as the `Trailer` field announces them. */
@@ -120,4 +123,9 @@ export interface ServerPlatform<N, P extends ContextPlatform, R> {
    * platform that cannot: `respond` is then handed web bytes.
    */
   respondStream?(native: N, head: ResponseHead, stream: object, hooks: SendHooks): R
+  /**
+   * Lets other code answer on the response of `native`, which is returned, and calls `hooks.sent` once that has closed.
+   * Leave it out on a platform that has no such response.
+   */
+  hijack?(native: N, hooks: SendHooks): HijackedResponse
 }
