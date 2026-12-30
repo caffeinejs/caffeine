@@ -14,11 +14,11 @@ npm install -E -D vite
 
 Install every `@caffeinejs/*` package at the same exact version: [Versioning](https://github.com/caffeinejs/caffeine/blob/main/docs/versioning.md).
 
-| Import                     | What it holds                                     |
-| -------------------------- | ------------------------------------------------- |
-| `@caffeinejs/vite`         | `vite()`, `frontEnd()`, `ViteBuilder`, `FrontEnd` |
-| `@caffeinejs/vite/plugin`  | `caffeine()`, `caffeineStatic()`                  |
-| `@caffeinejs/vite/modules` | `caffeineVite()`                                  |
+| Import                     | What it holds                                                  |
+| -------------------------- | -------------------------------------------------------------- |
+| `@caffeinejs/vite`         | `vite()`, `frontEnd()`, `viteCSP()`, `ViteBuilder`, `FrontEnd` |
+| `@caffeinejs/vite/plugin`  | `caffeine()`, `caffeineStatic()`                               |
+| `@caffeinejs/vite/modules` | `caffeineVite()`                                               |
 
 The application half never loads Vite in production, so `vite` is a development dependency. The package accepts Vite 8.
 
@@ -140,8 +140,8 @@ not go through Vite. The server module is loaded through Vite on each request, s
   same moment can leave Vite listening until a second Ctrl+C.
 - Vite ends the process on `SIGTERM`. It installs its own handler, which can cut a request or an `onClose` hook short.
 - A component's own CSS applies once the scripts run, not before.
-- A `helmet()` Content-Security-Policy blocks the page's scripts, since they come from another origin. Allow Vite's
-  origin in it.
+- A `helmet()` Content-Security-Policy blocks the page's scripts, since they come from another origin: pass the policy
+  through [`viteCSP()`](#vitecsp).
 
 Start-up fails, naming the fix, when `vite.config.ts` has no `caffeine()`, when its `build.outDir` is not the folder
 `outDir(...)` names, or when Vite is not installed. Production never reads `vite.config.ts`, so these are checked
@@ -161,6 +161,52 @@ refuse a request, such as `csrf()`.
 | `preloads` | URLs of the scripts `scripts` import, for `<link rel="modulepreload">`. Empty in development          |
 
 `S` is the type of the module, such as `typeof ServerEntry`. It is not checked: without it, `server` is `unknown`.
+
+## `viteCSP()`
+
+`viteCSP(csp, options)` takes the Content-Security-Policy meant for `helmet()` and returns it with Vite's development
+server allowed. `true` stands for the default policy of `helmet()`, and `false` stays off.
+
+```ts
+import { createWebApplication, helmet } from '@caffeinejs/http'
+import { node } from '@caffeinejs/http-node'
+import { vite, viteCSP } from '@caffeinejs/vite'
+
+/** `dev` is a setting of the application. */
+export function buildApp(dev: boolean) {
+  return createWebApplication({ adapter: node() })
+    .use(helmet(h => h.contentSecurityPolicy(viteCSP({ directives: { 'img-src': ["'self'", 'https:'] } }, { dev }))))
+    .use(vite(v => v.dev(dev)))
+}
+```
+
+| Option   | Default                | What it sets                                                                                                                     |
+| -------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `dev`    | none, it is required   | Whether Vite serves the front end. Give `v.dev(...)` the same value. `false` changes nothing                                     |
+| `origin` | `'http://localhost:*'` | Where the browser reaches Vite, as a source of the policy. Set it when `vite.config.ts` moves Vite, as in `'http://127.0.0.1:*'` |
+
+Never pass `dev: true` in production: a page could then run scripts from any port of the visitor's machine.
+
+With `dev: true`, the policy changes in these ways:
+
+- `script-src`, `style-src`, `font-src`, `img-src`, `media-src` and `connect-src` allow Vite's address, and so do
+  `script-src-elem` and `style-src-elem` when the policy has them.
+- `connect-src` also allows the socket that brings an edit to the page, and `worker-src` allows `blob:`, for the worker
+  that reloads the page after a restart.
+- `upgrade-insecure-requests` is left out, unless `origin` is an `https:` address: a browser would ask for Vite's files
+  over HTTPS.
+
+The sources you wrote stay. Another function that takes and returns a policy can wrap this one, or be wrapped by it.
+
+It does not cover these cases:
+
+- **A route's own policy.** Pass the policy of the plugin. A route whose `helmet` option rewrites one of these directives
+  replaces what was added to it.
+- **Styles without `'unsafe-inline'`.** Vite adds `<style>` tags to the page. When `style-src` carries a nonce or leaves
+  `'unsafe-inline'` out, the page needs `<meta property="csp-nonce" nonce="…">` with the nonce of the request.
+- **`'strict-dynamic'`.** A browser then ignores addresses in `script-src`, so the script tags need the nonce, as they do
+  in production.
+- **A socket on another host.** When `server.ws` in `vite.config.ts` moves it, add its address to `connect-src`.
 
 ## `caffeine()`
 
@@ -220,7 +266,8 @@ export default defineConfig({
 `server.host` makes Vite listen on every address, `server.origin` is the address the scripts load from, and
 `server.cors` allows the application's origin to load them. `server.strictPort` keeps Vite on the port `origin` names:
 without it, Vite takes another port when that one is busy, and the page runs scripts from whatever holds it. Vite's
-default allows any page served from this machine to read its files.
+default allows any page served from this machine to read its files. With a `helmet()` policy, give
+[`viteCSP()`](#vitecsp) the same address as `origin`.
 
 ## What to know
 
