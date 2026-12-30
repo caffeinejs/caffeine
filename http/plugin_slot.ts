@@ -1,9 +1,11 @@
 import type { NamedToken } from '@caffeinejs/di'
+import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
 import { ErrConfiguration } from './core/error/common.js'
 import { HookBatch } from './core/lifecycle/batch.js'
 import { HookAdder, kAddBodyParser, kAddHook, type HookFn, type HookName } from './core/lifecycle/lifecycle.js'
+import { withinPluginTimeout } from './core/lifecycle/plugin_timeout.js'
 import type { RouteMatcherFactory } from './core/matcher/matcher.js'
 import type { AnyRouter } from './core/routing/programmatic/programmatic.js'
 import type { BodyParserMethods, BodyParserOp } from './core/server/body_parser.js'
@@ -28,6 +30,8 @@ export interface SlotIdentity {
   readonly address: () => ServerAddress | undefined
   /** Every batch the server's plugins added, in the order they added them, those of a plugin that failed included. */
   readonly added: HookBatch[]
+  /** How long each plugin of the server may take; `0` waits indefinitely. */
+  readonly pluginTimeout: Duration
   /** What a `mount` is handed to while the server registers its routes, unset otherwise. */
   late?: (slot: PluginSlot, routers: readonly AnyRouter[]) => void
 }
@@ -156,7 +160,8 @@ export class PluginSlot extends HookAdder<any> implements ScopedServer<any> {
 
     try {
       const plugin = typeof target === 'function' ? target : context.container.get(target)
-      await plugin(own)
+      // A slot that belongs to no server has no limit.
+      await withinPluginTimeout(() => plugin(own), this.#identity?.pluginTimeout ?? 0, `${pluginName(target)} ${where}`)
     } finally {
       this.#running = undefined
       server.close()
@@ -284,6 +289,12 @@ class EntryServer extends HookAdder<any> implements ScopedServer<any> {
     assertOpen(this.#open, name)
     this.#slot[kAddBodyParser](name, op)
   }
+}
+
+/** `target` as a message names it. */
+function pluginName(target: PluginTarget): string {
+  const name = typeof target === 'function' ? target.name : String(target)
+  return name === '' ? 'a plugin with no name' : `plugin "${name}"`
 }
 
 function slotClosed(operation: Operation): ErrConfiguration {

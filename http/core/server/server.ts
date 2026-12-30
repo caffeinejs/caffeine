@@ -5,7 +5,7 @@ import { formatDuration, type Duration } from '@caffeinejs/std/duration'
 
 import { stripBasePath } from '../../base_path.js'
 import { ErrWaitUntilClosed, type IContext, type ServerContext } from '../../context.js'
-import type { RouteScopeServer } from '../../plugin.js'
+import type { RouteScopeServer, ScopedServer } from '../../plugin.js'
 import { compileConstraints, type CompiledConstraints } from '../constraints/derive.js'
 import { kCookieSettings } from '../cookie/keys.js'
 import { ServerCookies, type CookieWriter } from '../cookie/server_cookies.js'
@@ -17,6 +17,7 @@ import { kErrorHandlingOptions } from '../error/keys.js'
 import type { GuardTarget } from '../guards/guard.js'
 import { closeHooks, type HookBatch } from '../lifecycle/batch.js'
 import { asError, isThenable } from '../lifecycle/lifecycle.js'
+import { withinPluginTimeout } from '../lifecycle/plugin_timeout.js'
 import { callOnRoute, groupOf, openDefinition, routeOf, type RouteDefinition } from '../lifecycle/route_definition.js'
 import { ErrRouteConflict, type DerivedConstraints, type RouteMatch, type RouteMatcher } from '../matcher/matcher.js'
 import { joinRoutePath } from '../routing/paths.js'
@@ -283,9 +284,12 @@ export class HTTPServer {
 
   /** Runs every `onReady` hook. */
   async ready(): Promise<void> {
+    const limit = this.#input.settings.pluginTimeout
+
     for (const batch of this.#batches) {
       for (const onReady of batch.onReady) {
-        await onReady(batch.kit)
+        const name = onReady.name === '' ? 'an onReady hook with no name' : `onReady hook "${onReady.name}"`
+        await withinPluginTimeout(() => onReady(batch.kit), limit, `${name} ${placeOf(batch.kit.server)}`)
       }
     }
   }
@@ -660,4 +664,10 @@ function handlerStep(route: RouteDefinition, handle: (req: Context, res: Context
 
     return handle(ctx, ctx)
   }
+}
+
+/** Where `server` is, as a message names it. */
+function placeOf({ name, prefix }: ScopedServer): string {
+  const server = name === undefined ? "on the application's own server" : `on listener "${name}"`
+  return prefix === '' ? server : `${server}, under "${prefix}"`
 }
