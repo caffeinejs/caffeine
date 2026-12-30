@@ -381,14 +381,14 @@ describe('WebApplication.close()', () => {
     const hanging = createWebApplication({ adapter: adapter() })
       .logger(l => l.disable())
       .shutdown(s => s.drainDelay(0).shutdownTimeout(20 * Second))
+      .onClose(() => {
+        trace.push('second')
+        last.resolve()
+      })
       .onClose(async () => {
         started.resolve()
         await held.promise
         trace.push('first')
-      })
-      .onClose(() => {
-        trace.push('second')
-        last.resolve()
       })
     await hanging.bootstrap()
 

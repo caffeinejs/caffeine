@@ -171,8 +171,8 @@ describe('ServerSet teardown', () => {
     expect([(err as Error).message, closed]).toEqual(['router plugin failed', ['server']])
   })
 
-  // A router's place keeps its hooks in the order they run, so a failed start-up closes them as a normal close would.
-  it("runs a router plugin's onClose in step order after a failed start-up", async () => {
+  // A failed start-up closes a router's plugins in the order a normal close would.
+  it("runs a router plugin's onClose in reverse after a failed start-up, a nested plugin's first", async () => {
     const closed: string[] = []
     const parent: HTTPPlugin = ({ server }) => {
       server.onClose(() => void closed.push('A'))
@@ -187,7 +187,77 @@ describe('ServerSet teardown', () => {
     await expect(app.bootstrap()).rejects.toThrow('boom')
     await app.close()
 
-    expect(closed).toEqual(['A', 'B', 'C'])
+    expect(closed).toEqual(['B', 'C', 'A'])
+  })
+
+  // Every plugin has registered by the time an `onRoute` hook runs, and no engine is there to close them.
+  it('runs every onClose, the last one added first, when an onRoute hook fails start-up', async () => {
+    const closed: string[] = []
+    const boom = new Error('boom')
+    const parent: HTTPPlugin = ({ server }) => {
+      server.use(({ server: inner }) => {
+        inner.onClose(() => void closed.push('nested'))
+      })
+      server.onClose(() => void closed.push('parent'))
+    }
+    const app = createWebApplication({ adapter: adapter() })
+      .use(parent)
+      .onRoute(() => {
+        throw boom
+      })
+      .mount(
+        new Router('/r')
+          .use(({ server }) => {
+            server.onClose(() => void closed.push('router'))
+          })
+          .get('/', () => 'r'),
+      )
+
+    await expect(app.bootstrap()).rejects.toBe(boom)
+    await app.close()
+
+    expect(closed).toEqual(['router', 'nested', 'parent'])
+  })
+
+  // What an earlier plugin opened may still be in use by the hook that hangs.
+  it('holds back the onClose hooks added before one that hangs after a failed start-up, not those after it', async () => {
+    const trace: string[] = []
+    const started = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    const last = Promise.withResolvers<void>()
+    const boom = new Error('boom')
+    const app = createWebApplication({ adapter: adapter() })
+      .logger(l => l.disable())
+      .shutdown(s => s.drainDelay(0).shutdownTimeout(20 * Second))
+      .onClose(() => {
+        trace.push('added before')
+        last.resolve()
+      })
+      .onClose(async () => {
+        started.resolve()
+        await held.promise
+        trace.push('hung')
+      })
+      .onClose(() => void trace.push('added after'))
+      .use(() => {
+        throw boom
+      })
+    await expect(app.bootstrap()).rejects.toBe(boom)
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const closing = app.close()
+      await started.promise
+      await vi.advanceTimersByTimeAsync(20 * Second)
+      await expect(closing).resolves.toBeUndefined()
+      expect(trace).toEqual(['added after'])
+    } finally {
+      vi.useRealTimers()
+      held.resolve()
+    }
+
+    await last.promise
+    expect(trace).toEqual(['added after', 'hung', 'added before'])
   })
 
   // A plugin that registered its `onClose` before it failed holds what it opened too: its own hook runs, once.
@@ -274,19 +344,21 @@ describe('ServerSet teardown', () => {
 
   // Every close that fails is reported, not the first alone: a failed start-up's close logs what its teardown hit.
   it('reports every onClose that failed after start-up failed', async () => {
+    const first = new Error('first')
+    const second = new Error('second')
     const failing =
-      (message: string): HTTPPlugin =>
+      (failure: Error): HTTPPlugin =>
       ({ server }) => {
         server.onClose(() => {
-          throw new Error(message)
+          throw failure
         })
       }
     const errors = vi.fn()
     const logger: Logger = { ...newNoopLogger(), error: errors }
     const app = createWebApplication({ adapter: adapter() })
       .logger(b => b.use(logger))
-      .use(failing('first'))
-      .use(failing('second'))
+      .use(failing(first))
+      .use(failing(second))
       .mount(
         new Router('/r')
           .use(() => {
@@ -300,7 +372,9 @@ describe('ServerSet teardown', () => {
 
     const logged = errors.mock.calls.map(([fields]) => (fields as { err: unknown }).err)
     const aggregate = logged.find((err): err is AggregateError => err instanceof AggregateError)
-    expect(aggregate?.errors.map((err: Error) => err.message)).toEqual(['first', 'second'])
+    expect(aggregate?.errors).toHaveLength(2)
+    expect(aggregate?.errors[0]).toBe(second)
+    expect(aggregate?.errors[1]).toBe(first)
   })
 })
 

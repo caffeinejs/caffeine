@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { HTTPSetupContext } from '../../plugin.js'
-import { HookBatch } from './batch.js'
+import { closeHooks, HookBatch } from './batch.js'
 
 const kit = {} as HTTPSetupContext
 
@@ -27,5 +27,25 @@ describe('HookBatch', () => {
 
     expect(batch.wrap).toEqual([hook])
     expect(batch.request.onRequest).toEqual([])
+  })
+})
+
+describe('closeHooks', () => {
+  it('gives the onClose hooks last added first, each with the kit of its batch', async () => {
+    const kits = [{}, {}] as HTTPSetupContext[]
+    const seen: [name: string, kit: HTTPSetupContext][] = []
+    const [one, two] = kits.map(kit => new HookBatch(kit)) as [HookBatch, HookBatch]
+    one.add('onClose', kit => void seen.push(['a', kit]))
+    one.add('onClose', kit => void seen.push(['b', kit]))
+    two.add('onClose', kit => void seen.push(['c', kit]))
+    two.add('onClose', kit => void seen.push(['d', kit]))
+
+    for (const hook of closeHooks([one, two])) {
+      await hook()
+    }
+
+    expect(seen.map(([name]) => name)).toEqual(['d', 'c', 'b', 'a'])
+    // By identity: two empty kits are equal by value.
+    expect(seen.map(([, kit]) => kits.indexOf(kit))).toEqual([1, 1, 0, 0])
   })
 })

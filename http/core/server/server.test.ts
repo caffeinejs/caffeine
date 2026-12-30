@@ -1785,6 +1785,84 @@ describe('HTTPServer', () => {
     app = undefined
   })
 
+  // What a plugin opened may be used by those added after it: they close first.
+  it("runs the onClose hook added last first, a router plugin's before the server's", async () => {
+    const trace: string[] = []
+    const closing =
+      (...names: string[]): HTTPPlugin =>
+      ({ server }) => {
+        for (const name of names) {
+          server.onClose(() => void trace.push(name))
+        }
+      }
+    const router = new Router('/s').use(closing('router')).mount(new Router('/child').use(closing('child')))
+    const served = await serve(router, a =>
+      a
+        .use(closing('first', 'second'))
+        .onClose(() => void trace.push('app'))
+        .use(closing('later')),
+    )
+
+    await served.close()
+
+    expect(trace).toEqual(['child', 'router', 'later', 'app', 'second', 'first'])
+    app = undefined
+  })
+
+  it("runs onBeforeClose in the order written, a nested plugin's hooks at the place of its use, each with its own kit", async () => {
+    const trace: string[] = []
+    const ownKit: boolean[] = []
+    const around =
+      (name: string, nested?: HTTPPlugin): HTTPPlugin =>
+      context => {
+        const { server } = context
+        const step =
+          (at: string): HookFn<'onBeforeClose'> =>
+          kit => {
+            trace.push(`${name} ${at}`)
+            ownKit.push(kit === context)
+          }
+        server.onBeforeClose(step('first'))
+        if (nested !== undefined) {
+          server.use(nested)
+        }
+        server.onBeforeClose(step('last'))
+      }
+    const served = await serve(new Router('/s').use(around('router')), a => a.use(around('parent', around('nested'))))
+
+    await served.close()
+
+    expect(trace).toEqual(['parent first', 'nested first', 'nested last', 'parent last', 'router first', 'router last'])
+    expect(ownKit).toEqual([true, true, true, true, true, true])
+    app = undefined
+  })
+
+  it('reports the failure of the onClose hook added last when several fail', async () => {
+    const err1 = new Error('first')
+    const err2 = new Error('second')
+    const trace: string[] = []
+    const served = await serve(new Router('/s'), a =>
+      a
+        .logger(l => l.disable())
+        .onClose(() => {
+          trace.push('first')
+          throw err1
+        })
+        .onClose(() => {
+          trace.push('second')
+          throw err2
+        }),
+    )
+
+    const failure = await served.close().catch((e: unknown) => e)
+
+    expect(failure).toBeInstanceOf(AggregateError)
+    expect((failure as AggregateError).errors).toHaveLength(1)
+    expect((failure as AggregateError).errors[0]).toBe(err2)
+    expect(trace).toEqual(['second', 'first'])
+    app = undefined
+  })
+
   it('serves a request that arrives during onBeforeClose when return503OnClosing is false, with nothing in flight', async () => {
     let answer: Response | undefined
     const served = await serve(

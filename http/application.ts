@@ -220,8 +220,8 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
     this.#ownServer().fetch(request, ...runtime)
 
   /**
-   * Adds a plugin, or the plugin a container key is bound to, to the application's own server. Plugins and `on…` hooks
-   * run in the order they are added, and a plugin used twice runs twice.
+   * Adds a plugin, or the plugin a container key is bound to, to the application's own server. Plugins run in the
+   * order they are added, and a plugin used twice runs twice.
    *
    * @throws ErrApplicationStarted when {@link bootstrap} has already started.
    */
