@@ -57,8 +57,8 @@ type IdempotentDecorator<A extends unknown[], R> = <This, P extends [...A, ...un
 type StoredIdempotentOptions = IdempotentOptions<unknown[], unknown>
 
 /**
- * Claims a key for each call, so a later call with it gets the stored outcome. A retry policy on the method runs it
- * again within the call: give an effect such as a charge a key every attempt reuses.
+ * Claims a key for each call, so a later call with it gets the stored outcome. A retry policy runs the method again
+ * within the call: send a payment provider the `keyHash` of `IdempotencyContext.execution`, the same on every attempt.
  *
  * @example
  * ```ts
