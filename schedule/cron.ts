@@ -82,10 +82,9 @@ export function newCron(
     ])
   }
 
-  // Hidden, so that a copy or a loop over the job's keys does not see them.
-  Object.defineProperties(job, {
-    [Symbol.toStringTag]: { value: 'CronJob' },
-    [inspect.custom]: { value: (depth: number, options: InspectContext) => describeJob(job, depth, options) },
+  // Hidden, so that a copy or a loop over the job's keys does not see it.
+  Object.defineProperty(job, inspect.custom, {
+    value: (depth: number, options: InspectContext) => describeJob(job, depth, options),
   })
 
   return job

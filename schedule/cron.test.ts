@@ -285,17 +285,25 @@ describe('newCron job', () => {
     )
   })
 
-  it('names a job CronJob when converted to a string', () => {
-    expect(String(newCron('a', '0 3 * * *', {}, 'UTC'))).toBe('[object CronJob]')
+  it('equals the same job made with croner, and not one of another expression', () => {
+    const croner = (expression: string) => {
+      const bare = new Croner(expression, { timezone: 'UTC', protect: true })
+      bare.name = 'a'
+
+      return bare
+    }
+    const job = newCron('a', '0 3 * * *', {}, 'UTC')
+
+    expect(job).toEqual(croner('0 3 * * *'))
+    expect(job).not.toEqual(croner('0 4 * * *'))
   })
 
-  it('keeps the symbols of a job out of a copy of it and off the class of croner', () => {
+  it('keeps the debug view of a job out of a copy of it and off the class of croner', () => {
     const copy = Object.assign({}, newCron('a', '0 3 * * *', {}, 'UTC'))
 
     expect(Object.getOwnPropertySymbols(copy)).toEqual([])
 
     const bare = new Croner('0 3 * * *')
-    expect(String(bare)).toBe('[object Object]')
     expect(inspect(bare)).toBe(inspect(bare, { customInspect: false }))
   })
 
