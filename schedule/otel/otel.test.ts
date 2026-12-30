@@ -1,25 +1,29 @@
 import { newNoopLogger } from '@caffeinejs/application/logger'
-import type { Attributes } from '@opentelemetry/api'
+import { type Attributes, createNoopMeter, diag, metrics } from '@opentelemetry/api'
 import {
   AggregationTemporality,
   InMemoryMetricExporter,
   MeterProvider,
   PeriodicExportingMetricReader,
 } from '@opentelemetry/sdk-metrics'
-import { describe, expect, it, onTestFinished } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { type JobRunEvent, publishRun, ScheduleEvents } from '../events.js'
 import { CaffeineScheduler } from '../scheduler.js'
 import { instrumentSchedule } from './otel.js'
 
 /** A real SDK pipeline, collected on demand. */
-function instrument() {
+function instrument({ global = false } = {}) {
   const reader = new PeriodicExportingMetricReader({
     exporter: new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE),
     exportIntervalMillis: 3_600_000,
   })
   const meterProvider = new MeterProvider({ readers: [reader] })
-  const stop = instrumentSchedule({ meterProvider })
+  if (global) {
+    metrics.setGlobalMeterProvider(meterProvider)
+    onTestFinished(() => metrics.disable())
+  }
+  const stop = global ? instrumentSchedule() : instrumentSchedule({ meterProvider })
   onTestFinished(async () => {
     stop()
     await meterProvider.shutdown()
@@ -101,6 +105,40 @@ describe('instrumentSchedule', () => {
 
     expect((await points('schedule.runs')).map(({ value }) => value)).toEqual([1])
     expect(await points('schedule.run.duration')).toHaveLength(1)
+  })
+
+  it('uses the global provider when it is given none', async () => {
+    const { points } = instrument({ global: true })
+
+    publish({ name: 'a', outcome: 'executed', duration: 5 })
+
+    expect((await points('schedule.runs')).map(({ value }) => value)).toEqual([1])
+  })
+
+  it('reports a metric it cannot record to the diagnostics of OpenTelemetry, and fails no run', async () => {
+    const broken = new Error('exporter')
+    const meter = createNoopMeter()
+    vi.spyOn(meter, 'createCounter').mockReturnValue({
+      add: () => {
+        throw broken
+      },
+    })
+    const error = vi.fn()
+    diag.setLogger({ error, warn: vi.fn(), info: vi.fn(), debug: vi.fn(), verbose: vi.fn() })
+    const stop = instrumentSchedule({ meterProvider: { getMeter: () => meter } })
+    onTestFinished(() => {
+      stop()
+      diag.disable()
+    })
+    const scheduler = new CaffeineScheduler(newNoopLogger(), new Map(), 'UTC')
+    onTestFinished(() => scheduler.stop(0))
+    scheduler.add('a', '0 3 1 1 *', () => {})
+    scheduler.start()
+
+    await expect(scheduler.trigger('a')).resolves.toEqual({ executed: true })
+
+    expect(error).toHaveBeenCalledTimes(1)
+    expect(error.mock.calls[0]).toContain(broken)
   })
 
   it('records nothing once it is stopped', async () => {

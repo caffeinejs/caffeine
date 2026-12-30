@@ -54,8 +54,11 @@ describe('Schedule', () => {
       return app
     }
 
-    it('fails start-up when nothing is bound under the key of the lock', async () => {
-      const error: unknown = await lockedApp(s => s.lock(kLock))
+    it.each([
+      { kind: 'token', key: kLock },
+      { kind: 'class', key: MemoryLock },
+    ])('fails start-up when nothing is bound under the $kind of the lock', async ({ key }) => {
+      const error: unknown = await lockedApp(s => s.lock(key))
         .bootstrap()
         .catch((e: unknown) => e)
 
