@@ -127,6 +127,17 @@ given before any effect, such as `storeIf: ctx => ctx.statusCode !== 429`. A req
 close or a client that left cut off is never released, since its handler may still be running. `storeIf` is
 synchronous: do a lookup in the handler, where the handler timeout bounds it, and read its result in `storeIf`.
 
+Its second argument is the error that failed the request before its response was stored, if any. Throw an error of your
+own where the provider was never reached, and release only that one:
+
+```ts
+class ProviderUnreachable extends ErrHTTPServiceUnavailable {}
+
+@HTTPIdempotent({ storeIf: (_ctx, error) => !(error instanceof ProviderUnreachable) })
+```
+
+Release an error you know, never every error: a handler can fail after it charged, and so can an `onSend` hook.
+
 - The response is captured before every other `onSend` hook and stored after all of them. A replay runs each
   transform once, and `compression()` codes the first response and each replay for its own request, wherever it is
   registered. A response the handler streamed or coded itself cannot be stored: the record completes without it, and

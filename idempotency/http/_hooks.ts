@@ -43,6 +43,8 @@ export interface RequestState {
   completed: StoredResponse | undefined
   // The response as the handler answered it, before any other `onSend` hook transformed it; `'unavailable'` until then.
   captured: StoredResponse | 'unavailable'
+  // What failed the request, for `storeIf`; `undefined` while nothing did.
+  error: Error | undefined
   // This plugin's last `onSend` ran: it took charge of the execution, and `onRequestEnd` leaves it alone.
   sendRan: boolean
   // The execution is being settled. It stays open while its record is written, and a late `onSend` could otherwise
@@ -202,6 +204,7 @@ export function attachIdempotencyHooks(
         http: undefined,
         completed: undefined,
         captured: 'unavailable',
+        error: undefined,
         sendRan: false,
         settling: false,
       }
@@ -210,6 +213,13 @@ export function attachIdempotencyHooks(
     },
     { position: 'last' },
   )
+
+  route.onError(function idempotency(ctx, error) {
+    const state = stateOf(ctx)
+    if (state !== undefined) {
+      state.error = error
+    }
+  })
 
   // What to do with the execution once the response is known. User code (`storeIf`, the headers) runs here alone, so a
   // throw from it stores the response as unavailable instead of leaving the key locked: the handler ran.
@@ -223,7 +233,7 @@ export function attachIdempotencyHooks(
 
     let decision: Decision
     try {
-      const keep = storeIf?.(ctx)
+      const keep = storeIf?.(ctx, state.error)
       decision = keep === false ? 'release' : response()
       // A handler its timeout, a forced close or a client that left cut off may still be running: the key stays
       // reserved whatever storeIf says, so no retry runs beside it. An answer taken back leaves no handler running.
@@ -449,6 +459,7 @@ function replay(ctx: IContext, outcome: Extract<IdempotentAttempt<StoredResponse
     http: undefined,
     completed: undefined,
     captured: 'unavailable',
+    error: undefined,
     sendRan: false,
     settling: false,
   })
