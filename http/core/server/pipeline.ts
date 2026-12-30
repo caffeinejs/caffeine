@@ -119,8 +119,8 @@ export class Pipeline implements SendHooks, Drainable {
 
   /** What is answered in place of the route, once it has failed. */
   #failure: Failure | undefined
-  /** The payloads that `onSend` hooks replaced with a stream, which may still read them. */
-  #replaced: SendPayload[] | undefined
+  /** The streams that `onSend` hooks replaced with another, which may still read them. */
+  #replaced: ReadableStream<Uint8Array>[] | undefined
 
   /** When the route's timeout ends, until the answer is ready. */
   #deadline: number | undefined
@@ -615,10 +615,10 @@ export class Pipeline implements SendHooks, Drainable {
     const value = this.value as SendPayload | undefined
     const replaced = value !== undefined && value !== before
     if (replaced) {
-      if (value instanceof ReadableStream) {
-        ;(this.#replaced ??= []).push(before)
-      } else {
+      if (!(value instanceof ReadableStream)) {
         this.#dropBody()
+      } else if (before instanceof ReadableStream) {
+        ;(this.#replaced ??= []).push(before)
       }
       ctx.replacePayload(value)
     }
