@@ -51,7 +51,6 @@ const fromSpring = (name: string): string => `caffeine-e2e-from-spring-${name}-$
 
 const TO_HEADERS = toSpring('headers')
 const TO_TOMBSTONE = toSpring('tombstone')
-const TO_KEYS = toSpring('keys')
 const TO_REFUSED = toSpring('refused')
 const TO_TRACED = toSpring('traced')
 const FROM_HEADERS = fromSpring('headers')
@@ -59,6 +58,8 @@ const FROM_TOMBSTONE = fromSpring('tombstone')
 const FROM_REFUSED = fromSpring('refused')
 const FROM_ABORTED = fromSpring('aborted')
 const FROM_TRACED = fromSpring('traced')
+// Both sides write it, and no listener reads it: the Spring application would keep every record.
+const FROM_KEYS = fromSpring('keys')
 const REQUESTS = fromSpring('requests')
 const REPLIES = fromSpring('replies')
 // Each side's own default name for its dead letters.
@@ -200,7 +201,10 @@ class OrdersConsumer {
 @Profile('kafka-spring-traced')
 class TracedConsumer {
   @KafkaListener({ topics: FROM_TRACED })
-  onOrder(): void {}
+  @KafkaParams(k => [k.context()])
+  onOrder(ctx: Seen): void {
+    recorder.record(ctx)
+  }
 }
 
 // The Spring application reads the compose broker, which a custom one is not.
@@ -221,7 +225,7 @@ describe.skipIf(!up)('kafka with a Spring application', { timeout: 60_000 }, () 
   const producer = (): IKafkaProducer<HeaderValue> => app.container.get(IKafkaProducer<HeaderValue>())
 
   beforeAll(async () => {
-    await createTopics([TO_KEYS], 6)
+    await createTopics([FROM_KEYS], 6)
     await createTopics(
       [
         TO_HEADERS,
@@ -326,9 +330,9 @@ describe.skipIf(!up)('kafka with a Spring application', { timeout: 60_000 }, () 
       const ours: number[] = []
       const theirs: number[] = []
       for (const key of keys) {
-        const { offsets } = await producer().send(TO_KEYS, ORDER, { key })
+        const { offsets } = await producer().send(FROM_KEYS, ORDER, { key })
         ours.push(offsets![0]!.partition)
-        theirs.push((await springSend(TO_KEYS, key, ORDER)).partition)
+        theirs.push((await springSend(FROM_KEYS, key, ORDER)).partition)
       }
 
       expect(ours).toEqual(theirs)
@@ -436,6 +440,10 @@ describe.skipIf(!up)('kafka with a Spring application', { timeout: 60_000 }, () 
       const { traceID } = await springSend(FROM_TRACED, 'o-1', ORDER)
 
       expect((await ended(`process message from ${FROM_TRACED}`)).spanContext().traceId).toBe(traceID)
+      // The mapper made these headers, since `source` is text, and was given the trace header too, which it leaves as bytes.
+      const [record] = await recorder.arrived(FROM_TRACED, 1)
+      expect(record!.headers.get('source')).toBe(HEADERS.source)
+      expect(String(record!.headers.get('traceparent'))).toContain(traceID)
     })
   })
 })

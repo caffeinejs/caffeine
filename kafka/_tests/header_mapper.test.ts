@@ -2,7 +2,7 @@ import { createApplication } from '@caffeinejs/application'
 import { $t } from '@caffeinejs/application/schema'
 import { Profile } from '@caffeinejs/di'
 import { Millisecond } from '@caffeinejs/std/duration'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { FakeBroker, KafkaWithClients } from '../broker.testkit.js'
 import type { KafkaHeaderValue, KafkaMessage } from '../config.js'
@@ -132,6 +132,26 @@ class SendingConsumer {
   }
 }
 
+@KafkaHandler()
+@Profile('hm-dead')
+class MappedDeadLetters {
+  @KafkaListener({ topics: 'hm-orders-hm-g.DLT', groupID: 'hm-dead-g' })
+  onDead(message: KafkaMessage): void {
+    handled.push(message)
+  }
+}
+
+@KafkaHandler({ instance: 'dead' })
+@Profile('hm-dead')
+class RawDeadLetters {
+  readonly received: KafkaMessage[] = []
+
+  @KafkaListener({ topics: 'hm-orders-hm-g.DLT', groupID: 'hm-raw-g' })
+  onDead(message: KafkaMessage): void {
+    this.received.push(message)
+  }
+}
+
 // What each call of the listener of `hm-picks` received.
 let picked: unknown[][] = []
 
@@ -226,10 +246,11 @@ describe('a header mapper through the engine', () => {
   })
 
   it('sends a record whose headers it cannot read to recovery, once, with its bytes', async () => {
+    const read = vi.fn(failingMapper.read!)
     const calls: Array<{ record: KafkaMessage; error: unknown; ctx: RecoverContext }> = []
     const broker = await boot('hm-orders', k =>
       k
-        .headerMapper(failingMapper)
+        .headerMapper({ read })
         .retry({ attempts: 3 })
         .classifier(() => true)
         .recoverer((record, error, ctx) => void calls.push({ record, error, ctx })),
@@ -238,6 +259,7 @@ describe('a header mapper through the engine', () => {
     broker.produce({ topic: 'hm-orders', key: 'k1', value: order, headers: { bad: 'x' } })
     await broker.committedOn('hm-orders', 1)
 
+    expect(read).toHaveBeenCalledTimes(1)
     expect(handled).toEqual([])
     expect(calls).toHaveLength(1)
     const [{ record, error, ctx }] = calls
@@ -267,9 +289,10 @@ describe('a header mapper through the engine', () => {
   })
 
   it('refuses only the record of a batch whose headers it cannot read', async () => {
+    const read = vi.fn(failingMapper.read!)
     const calls: Array<{ record: KafkaMessage; error: unknown }> = []
     const broker = await boot('hm-batch', k =>
-      k.headerMapper(failingMapper).recoverer((record, error) => void calls.push({ record, error })),
+      k.headerMapper({ read }).recoverer((record, error) => void calls.push({ record, error })),
     )
 
     broker.produce({ topic: 'hm-batch', key: 'a', value: order })
@@ -277,6 +300,8 @@ describe('a header mapper through the engine', () => {
     broker.produce({ topic: 'hm-batch', key: 'c', value: order })
     await expect.poll(() => batches.flat().map(message => message.key)).toEqual(['a', 'c'])
 
+    // Once for each record of the batch, the refused one included.
+    expect(read).toHaveBeenCalledTimes(3)
     expect(headersOf(batches.flat())).toStrictEqual([new Map([['read', 'yes']]), new Map([['read', 'yes']])])
     expect(calls.map(({ record }) => [record.key, record.value])).toStrictEqual([['b', order]])
     expect((calls[0]!.error as ErrKafkaDeserialization).part).toBe('header')
@@ -503,5 +528,24 @@ describe('a header mapper through the engine', () => {
       [['a', { id: 'o-1', qty: 1 }]],
       [['e', { id: 'o-1', qty: 1 }]],
     ])
+  })
+
+  it('leaves the dead letter of headers it cannot read to an instance without it', async () => {
+    handled = []
+    const broker = new FakeBroker({ applyDeserializers: true })
+    const app = createApplication({ profiles: ['hm-orders', 'hm-dead'] })
+      .install(KafkaWithClients(broker.clients(), k => k.brokers('b').headerMapper(failingMapper).deadLetter()))
+      .install(KafkaWithClients(broker.clients(), 'dead', k => k.brokers('b')))
+    await app.run()
+    running = app
+    const { received } = app.container.get(RawDeadLetters)
+
+    broker.produce({ topic: 'hm-orders', value: order, headers: { bad: 'x' } })
+    await broker.sentTo('hm-orders-hm-g.DLT-hm-dead-g.DLT', 1)
+    await expect.poll(() => received).toHaveLength(1)
+
+    expect(handled).toEqual([])
+    expect(received[0]!.value).toEqual({ id: 'o-1' })
+    expect(received[0]!.headers.get('bad')).toEqual(Buffer.from('x'))
   })
 })

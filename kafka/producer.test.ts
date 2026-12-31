@@ -1253,6 +1253,24 @@ describe('the headers a header mapper writes', () => {
     expect((sent[0]!.messages as KafkaOutboundMessage[]).map(message => message.headers)).toStrictEqual([written])
   })
 
+  it('are made for each record of a batch from its own', async () => {
+    const { runtime, sent } = fakeRuntime({
+      headerMapper: {
+        write: headers => new Map([...headers].map(([name, value]) => [name, `written:${String(value)}`])),
+      },
+    })
+
+    await new KafkaProducer(runtime).sendBatch([
+      { topic: 'a', value: 1, headers: { source: 'app' } },
+      { topic: 'b', value: 2, headers: { source: 'job' } },
+    ])
+
+    expect((sent[0]!.messages as KafkaOutboundMessage[]).map(message => message.headers)).toStrictEqual([
+      new Map([['source', 'written:app']]),
+      new Map([['source', 'written:job']]),
+    ])
+  })
+
   it.each([
     { headers: { a: 'x' }, kind: 'an object', seen: [['a', 'x']] },
     { headers: new Map([['a', 'x']]), kind: 'a Map', seen: [['a', 'x']] },
@@ -1352,5 +1370,39 @@ describe('the headers a header mapper writes', () => {
     await new KafkaProducer(runtime).sendMessage(message)
 
     expect(sent[0]!.messages[0]).toBe(message)
+  })
+})
+
+describe('a header value that is neither text nor bytes', () => {
+  // What the `read` of a mapper without a `write` can make of a header, and a listener then sends on.
+  const tags = ['gift', 'express'] as unknown as Buffer
+  const good = { topic: 'orders', value: 1, headers: { source: 'app' } }
+  const bad = { topic: 'orders', value: 2, headers: { source: 'app', tags } }
+
+  it.each<[string, KafkaOutboundMessage[], (kafkaProducer: KafkaProducer) => Promise<unknown>]>([
+    ['send', [bad], p => p.send('orders', 2, { headers: bad.headers })],
+    ['sendMessage', [bad], p => p.sendMessage(bad)],
+    ['sendBatch, whose other records are not sent either', [good, bad], p => p.sendBatch([good, bad])],
+    ['asStream', [bad], p => pipeline(Readable.from([bad]), p.asStream())],
+  ])('fails %s, and nothing reaches the broker', async (_method, records, sending) => {
+    const reported: ErrKafkaSend[] = []
+    const { runtime } = fakeRuntime({
+      clients: defaultKafkaClients,
+      producer: { acks: -1, idempotent: false, compression: 'none', retries: 0 },
+      onSendError: error => reported.push(error),
+    })
+    const kafkaProducer = new KafkaProducer(runtime)
+    // Called for a broker that answers, and for one that does not.
+    const connected = vi.fn()
+    kafkaProducer.producer().on('client:broker:connect', connected).on('client:broker:failed', connected)
+
+    const error = await sendError(sending(kafkaProducer))
+    await kafkaProducer.close()
+
+    expect(connected).not.toHaveBeenCalled()
+    expect((error.cause as Error).cause).toBeInstanceOf(TypeError)
+    expect(error.records).toEqual(records)
+    expect(reported).toHaveLength(1)
+    expect(reported[0]).toBe(error)
   })
 })

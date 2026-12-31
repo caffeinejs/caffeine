@@ -1518,6 +1518,22 @@ describe('header codec', () => {
     expect(headerValueSerializer(undefined)).toBe(undefined)
   })
 
+  it.each([
+    ['null', null],
+    ['a Uint8Array', new Uint8Array([0, 255])],
+  ])('passes %s through, which the library writes', (_name, value) => {
+    expect(headerValueSerializer(value as never)).toBe(value)
+  })
+
+  it.each([
+    ['a list', ['gift', 'express']],
+    ['an object', { id: 't1' }],
+    ['a number', 3],
+    ['a boolean', true],
+  ])('refuses %s, which is neither text nor bytes', (_name, value) => {
+    expect(() => headerValueSerializer(value as never)).toThrow(TypeError)
+  })
+
   it('copies a consumed header value', () => {
     const bytes = Buffer.from([1, 2, 3])
 

@@ -392,11 +392,14 @@ Kafka(k =>
 
 - `read` gets every header of a record, whoever wrote it, on a retry topic the package's own too: return the ones you do
   not know as they are. When it throws, the record goes to recovery with `ErrKafkaDeserialization`.
+- A dead letter keeps the headers `read` threw on. When it throws on them again, a listener of that topic on the same
+  instance never gets the record: read the topic through a [named instance](#configure-an-instance) without the mapper.
 - `write` gets text and bytes as well as your own type: `ctx.send` and a `KafkaProducer` without a type argument send
   those. Retry and dead-letter forwards do not go through it, nor does `producer()`.
-- Inject `KafkaProducer<Tenant>` to send headers of your type, and type a record as `KafkaMessage<Order, Tenant | Buffer>`.
-- `k.header('tenant')` gives what `read` returned. `k.headerBytes('tenant')` and `headerEntries` keep the bytes, which the
-  recoverer, the dead-letter options and `k.onFailure` get too.
+- Inject `KafkaProducer<Tenant | string>` to send headers of your type and text, and type a record as
+  `KafkaMessage<Order, Tenant | Buffer>`.
+- `k.header('tenant')` gives what `read` returned, bytes as text. `k.headerBytes('tenant')` and `headerEntries` keep the
+  bytes, which the recoverer, the dead-letter options and `k.onFailure` get too.
 - An application that uses Spring Kafka names the type of each header in another one, `spring_json_header_types`. Use it
   in `read`, and add it in `write` for a listener there that needs the types.
 
