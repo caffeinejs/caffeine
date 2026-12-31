@@ -220,6 +220,17 @@ describe('the front end in development', { timeout: 30_000 }, () => {
     expect([...scripts, ...styles].map(url => url.startsWith('http://assets.test/'))).toEqual([true, true, true])
   })
 
+  it('serves from the address viteCSP() allows by default', async () => {
+    const { app } = await setUp()
+    await app.run()
+
+    const { scripts, styles } = await page()
+
+    const hosts = [...scripts, ...styles].map(url => new URL(url)).map(url => `${url.protocol}//${url.hostname}`)
+
+    expect(hosts).toEqual(['http://localhost', 'http://localhost', 'http://localhost'])
+  })
+
   it('stops at start-up without caffeine() in the Vite config', async () => {
     const { project, app } = await setUp()
     await project.write('vite.config.mjs', "export default { plugins: [], logLevel: 'silent' }\n")
