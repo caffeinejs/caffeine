@@ -145,10 +145,7 @@ export interface IContext<
   /** What each authentication scheme decided for this request, written by authentication: `user` is the outcome. */
   auth?: AuthenticationState
 
-  /**
-   * Whether this request has been answered through this context, which a hook checks before it answers. An answer
-   * written on `ctx.platform` does not set it.
-   */
+  /** Whether this request already has an answer, which a hook checks before it answers. */
   get sent(): boolean
 
   /** The route the request matched, as `onRoute` hooks saw it, or `undefined` when no route matched. */

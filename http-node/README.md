@@ -11,7 +11,8 @@ const app = createWebApplication({ adapter: node() }).mount(pets)
 await app.run({ port: 3000 })
 ```
 
-Beside `node`, the package exports the types of what it serves: `NodeAdapter`, `NodeServerSettings` (what
+Beside `node`, the package exports `hijack` and its error `ErrHijackTooLate` ([Handing over the
+response](#handing-over-the-response)), and the types of what it serves: `NodeAdapter`, `NodeServerSettings` (what
 `.server(...)` returns under `node()`), `NodeHTTPServer` (what `app.instance` is) and `NodeResponse`.
 
 ```sh
@@ -49,6 +50,53 @@ if (ctx.platform.name === 'node') {
 
 The URL of `ctx.req.raw` follows the connection and the `Host` header. Behind a proxy, read `ctx.req.host` and
 `ctx.req.protocol`, which follow `trustProxy`.
+
+## Handing over the response
+
+A library written for Node's `(req, res)` answers the request by itself. `hijack(ctx)` returns the request and response to
+hand it, and the application then sends nothing:
+
+```ts
+import type { IncomingMessage, ServerResponse } from 'node:http'
+
+import { hijack } from '@caffeinejs/http-node'
+
+router.post('/mcp', async ctx => {
+  const { incoming, outgoing } = hijack(ctx)
+  await transport.handleRequest(incoming as IncomingMessage, outgoing as ServerResponse, ctx.req.body())
+})
+```
+
+The casts are for a library that takes HTTP/1.1 alone: the type of both also covers HTTP/2.
+
+- **The library must end the response.** One it leaves open stays open until the client leaves or the server closes, and the
+  timeout of the route no longer applies.
+- Call it in a handler, an error handler or a hook. The hooks and the handler that are left do not run, and what the handler
+  returns is dropped. `onResponse` or `onRequestAborted`, and then `onRequestEnd`, run once the response is over.
+- An `onRequest` hook runs before the guards, so a library handed the response there answers callers no guard has checked.
+- The status set so far with `ctx.status(...)` is kept. `ctx.statusCode` is then the status the library writes.
+- A request the application has already answered, as with the 503 of its timeout, throws `ErrHijackTooLate`. So does a second
+  call.
+- Middleware that either answers or passes the request on may run first, on `ctx.platform`. Call `hijack(ctx)` once it has
+  answered.
+- A request sent with `app.request()` has no response to hand over, and throws `ErrConfiguration`: test such a route at the
+  address `app.run()` gives.
+
+What the application does as it sends an answer does not happen:
+
+- No header set with `ctx.header(...)`, no cookie, and no header of `cors()`, `helmet()`, `compress()` or the HTTP cache is
+  sent, `Cache-Control: no-store` included. Nor is the `Vary` of a route that a header selects, such as its version, without
+  which a shared cache can answer with another version. Set those the client needs on `outgoing`, before the library writes.
+- A route that invalidates the HTTP cache evicts nothing. Call `HTTPCacheStore.evictByTag` in the handler.
+- `ctx.server.waitUntil(...)` throws after the call. Register the work before it.
+
+The body of the request is read before the handler, so hand the library `ctx.req.body()` when it takes a parsed body. One
+that reads the request by itself needs it unread: give the route `.body('stream')`, or call `hijack` in an `onRequest` hook.
+Read `incoming` then, not `ctx.req.body()`.
+
+`bodyLimit` does not count what is read from `incoming`. On a `.body('stream')` route a request whose `Content-Length` is
+over it is still refused before the handler. An `onRequest` hook runs before that check, so the library limits the body
+itself.
 
 ## License
 
