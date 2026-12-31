@@ -13,6 +13,7 @@ import { KafkaParams } from '../decorators/kafka_params.js'
 import { ErrKafkaBatchRecord, ErrKafkaDeserialization, ErrKafkaInvalidValue } from '../errors.js'
 import type { KafkaHeaderMapper } from '../header_mapper.js'
 import type { KafkaBuilder } from '../kafka_builder.js'
+import type { KafkaFailure } from '../observability/observability.js'
 import { KafkaProducer } from '../producer.js'
 import type { RecoverContext } from '../retry/error_handling.js'
 import { IKafkaProducer, RetryHeaders } from '../symbols.js'
@@ -247,6 +248,22 @@ describe('a header mapper through the engine', () => {
     expect(record.key).toBe('k1')
     expect(record.value).toStrictEqual(order)
     expect(record.headers).toStrictEqual(new Map([['bad', Buffer.from('x')]]))
+  })
+
+  it('reports a record whose headers it cannot read with its value as read, when nothing recovers it', async () => {
+    const failures: KafkaFailure[] = []
+    const broker = await boot('hm-orders', k =>
+      k.headerMapper(failingMapper).onFailure(failure => failures.push(failure)),
+    )
+
+    broker.produce({ topic: 'hm-orders', value: order, headers: { bad: 'x' } })
+    await broker.committedOn('hm-orders', 1)
+
+    expect(handled).toEqual([])
+    expect(failures).toHaveLength(1)
+    expect((failures[0]!.error as ErrKafkaDeserialization).part).toBe('header')
+    expect(failures[0]!.record.value).toStrictEqual({ id: 'o-1' })
+    expect(failures[0]!.record.headers).toStrictEqual(new Map([['bad', Buffer.from('x')]]))
   })
 
   it('refuses only the record of a batch whose headers it cannot read', async () => {
