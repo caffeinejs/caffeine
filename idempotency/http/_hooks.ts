@@ -3,6 +3,7 @@ import {
   ErrHTTPUnsupportedMediaType,
   ErrInvalidPayloadType,
   mediaTypeEssence,
+  Responder,
   SAFE_METHODS,
   type IContext,
   type RouteDefinition,
@@ -15,7 +16,6 @@ import {
   ErrIdempotencyInFlight,
   ErrIdempotencyKeyInvalid,
   ErrIdempotencyKeyReused,
-  ErrIdempotencyLeaseLost,
   ErrIdempotencyRecordUnreadable,
   ErrIdempotencyStore,
 } from '../errors.js'
@@ -36,6 +36,8 @@ import type { HTTPIdempotentExecution, HTTPIdempotentOptions, PluginSettings } f
 // What one request carries between its `onBeforeHandler` and its `onSend` hooks.
 export interface RequestState {
   execution: IdempotentExecution<StoredResponse> | undefined
+  // What the handler returned, when it is a promise, until it settles in time: a timeout leaves it running.
+  handler: Promise<unknown> | undefined
   replayed: boolean
   http: HTTPIdempotentExecution | undefined
   // The response `HTTPIdempotencyContext.execution.complete` stored: what goes out, under its status, and what a retry
@@ -200,6 +202,7 @@ export function attachIdempotencyHooks(
       const execution = attempt.execution
       const state: RequestState = {
         execution,
+        handler: undefined,
         replayed: false,
         http: undefined,
         completed: undefined,
@@ -213,6 +216,27 @@ export function attachIdempotencyHooks(
     },
     { position: 'last' },
   )
+
+  const handler = route.handler
+  route.handler = ctx => {
+    const result = handler(ctx)
+    const state = stateOf(ctx)
+    if (state === undefined || !isThenable(result)) {
+      return result
+    }
+
+    // One promise for the server and for the record: a query builder runs its query each time it is awaited.
+    const running = Promise.resolve(result)
+    const settled = (): void => {
+      // In time: only a handler the timeout overtook has a result to store later.
+      if (!ctx.expired) {
+        state.handler = undefined
+      }
+    }
+    state.handler = running
+    void running.then(settled, settled)
+    return running
+  }
 
   route.onError(function idempotency(ctx, error) {
     const state = stateOf(ctx)
@@ -235,8 +259,8 @@ export function attachIdempotencyHooks(
     try {
       const keep = storeIf?.(ctx, state.error)
       decision = keep === false ? 'release' : response()
-      // A handler its timeout, a forced close or a client that left cut off may still be running: the key stays
-      // reserved whatever storeIf says, so no retry runs beside it. An answer taken back leaves no handler running.
+      // A handler its timeout, a forced close or a client that left cut off may still be running, or have had its
+      // effect: the key stays reserved whatever storeIf says. An answer taken back leaves no handler running.
       if (decision === 'release' && ctx.signal.aborted) {
         decision = 'unavailable'
       }
@@ -259,6 +283,44 @@ export function attachIdempotencyHooks(
         return execution.completeWithoutOutcome()
       default:
         return execution.complete(decision)
+    }
+  }
+
+  // The timeout answered while the handler works: the key stays in flight, and what the handler returns is stored in
+  // place of the 503.
+  const settleLate = async (
+    ctx: IContext,
+    state: RequestState,
+    execution: IdempotentExecution<StoredResponse>,
+  ): Promise<void> => {
+    let value: unknown
+    try {
+      value = await state.handler
+    } catch {
+      // The server logs what the handler failed with.
+      return execution.state === 'open' ? settle(ctx, state, execution, () => state.captured) : undefined
+    }
+
+    // The handler completed it itself, or the lease was taken over.
+    if (execution.state !== 'open') {
+      return
+    }
+
+    // Neither is a body: the handler answered through the context, or returned a file or a stream to send. Nor is a value
+    // stored that no response schema would filter.
+    if (value === ctx || value instanceof Responder || missesSchema(route)) {
+      return execution.completeWithoutOutcome()
+    }
+
+    try {
+      await state.http!.complete(value)
+    } catch (error) {
+      // Not JSON: the work ran, so a retry is refused.
+      if (execution.state === 'open') {
+        await execution.completeWithoutOutcome()
+      }
+
+      throw error
     }
   }
 
@@ -313,7 +375,8 @@ export function attachIdempotencyHooks(
   )
 
   // Last among the onSend hooks: the record is written only once every other hook took the response, so one that
-  // fails after it cannot leave a stored response the client never received.
+  // fails after it cannot leave a stored response the client never received. A handler still at work after its timeout
+  // has it written later.
   route.onSend(
     async function idempotency(ctx) {
       const state = stateOf(ctx)
@@ -326,16 +389,24 @@ export function attachIdempotencyHooks(
         return
       }
 
-      await settle(ctx, state, execution, () => state.completed ?? state.captured).catch((error: unknown) => {
-        // The response goes out as it is; the execution's state decides what a retry receives.
+      // The response goes out as it is; the execution's state decides what a retry receives.
+      const warn = (error: unknown): void => {
         deps.logger.warn({ err: error, keyHash: execution.keyHash }, `Cannot store the response of "${where}"`)
-      })
+      }
+
+      if (ctx.expired && ctx.signal.aborted && state.handler !== undefined) {
+        void settleLate(ctx, state, execution).catch(warn)
+        return
+      }
+
+      await settle(ctx, state, execution, () => state.completed ?? state.captured).catch(warn)
     },
     { position: 'last' },
   )
 
   // Runs once for every request, whatever answered it. An answered request whose execution is still unsettled is one
-  // whose `onSend` never ran, such as when an earlier `onSend` hook threw: the handler may have run, so a retry is
+  // whose handler still works after its timeout, which the last `onSend` left to `settleLate`, or one whose last
+  // `onSend` never ran, such as when an earlier `onSend` hook threw: the handler may have run, so a retry is
   // refused, not run again, after a handler timeout, a client that left and a forced shutdown alike, once the request
   // was answered; `storeIf` answering false releases the key only for a request nothing cut off. A request nothing
   // answered was cut by a forced shutdown: its work may still be running, so the record is left to the lease, which
@@ -361,6 +432,13 @@ export function attachIdempotencyHooks(
       deps.logger.warn({ err: error, keyHash: execution.keyHash }, `Cannot settle the record of "${where}"`)
     }
   })
+}
+
+// Whether the route has a response schema for a success its handler picks, and none for the status it declares.
+function missesSchema(route: RouteDefinition): boolean {
+  const statuses = Object.keys(route.schema?.response ?? {}).map(status => status.toLowerCase())
+  const own = [String(route.statusCode ?? 200), '2xx', 'default']
+  return statuses.some(status => status.startsWith('2')) && !statuses.some(status => own.includes(status))
 }
 
 // An execution this request claimed that nothing has settled yet; `undefined` for a replay or an unprotected request.
@@ -455,6 +533,7 @@ function replay(ctx: IContext, outcome: Extract<IdempotentAttempt<StoredResponse
 
   setState(ctx, {
     execution: undefined,
+    handler: undefined,
     replayed: true,
     http: undefined,
     completed: undefined,
@@ -606,13 +685,6 @@ function httpExecution(
     signal: execution.signal,
     // Async, so every refusal, a body JSON cannot write included, comes back as a rejection.
     async complete(body, options = {}) {
-      // The timeout answered the request: its 503 is on its way, and a payment committed now would contradict it.
-      if (ctx.expired) {
-        throw new ErrIdempotencyLeaseLost()
-      }
-
-      // Read once: the expiry check after the write must ask about the transaction the write went out with.
-      const { transaction } = options
       const status = options.status ?? route.statusCode ?? 200
       // Replayed, another would be refused: the work would be committed with a receipt no retry can receive.
       if (!Number.isInteger(status) || status < 200 || status > 599) {
@@ -644,8 +716,9 @@ function httpExecution(
         )
       }
 
-      const headers = storedHeaders(ctx.getHeaders(), replayHeaders)
-      const type = ctx.getHeader('content-type')
+      // After a timeout the context holds the headers of the 503.
+      const headers = ctx.expired ? {} : storedHeaders(ctx.getHeaders(), replayHeaders)
+      const type = ctx.expired ? route.contentType || undefined : ctx.getHeader('content-type')
       // The server refuses to send an object under such a type: a retry would replay what the first response never was.
       if (type !== undefined && !mediaTypeEssence(type).includes('json')) {
         throw new ErrIdempotencyConfiguration(
@@ -696,12 +769,7 @@ function httpExecution(
       }
 
       const response: StoredResponse = { status, headers, body: encoder.encode(json), text: true }
-      await execution.complete(response, { transaction })
-      // The timeout fired while the write was pending: its 503 is on its way, so the transaction must roll back.
-      if (transaction !== undefined && ctx.expired) {
-        throw new ErrIdempotencyLeaseLost()
-      }
-
+      await execution.complete(response, { transaction: options.transaction })
       state.completed = response
     },
   }

@@ -1107,7 +1107,7 @@ describe('IdempotencyService.run', () => {
     expect(await service.run('k1', async () => 'third')).toEqual({ value: 'completed', replayed: true })
   })
 
-  // A handler's transactional write is out when the timeout's 503 is stored: the 503 must wait for it, not be dropped.
+  // It waits for the write that is out, and is not dropped.
   it('stores a completion made while another write was out, once that write failed', async () => {
     const attempt = await service.begin<string>('k1')
     if (attempt.state !== 'acquired') {
@@ -1396,8 +1396,7 @@ describe('IdempotencyService.run with a transactional completion', () => {
     expect(fn).toHaveBeenCalledTimes(2)
   })
 
-  // A handler's transactional write is out when the timeout's 503 is completed: the 503 waits for it, and once it
-  // succeeded the transaction decides, so the 503 is not written over it.
+  // Once a transactional write succeeded the transaction decides, so a completion that waited is not written over it.
   it('leaves the record to a transactional write that landed while a later completion waited', async () => {
     const gated = new GatedStore()
     const gate = latch()

@@ -80,7 +80,7 @@ export interface HTTPIdempotentExecution {
    * Stores, now, the JSON response a retry will receive. With `transaction`, the record commits or rolls back with it:
    * pass the client that ran `BEGIN`, never the pool, and roll back when the call rejects, whatever the error.
    *
-   * @throws `ErrIdempotencyLeaseLost` once the handler timeout answered the request, or when the lease was taken over.
+   * @throws `ErrIdempotencyLeaseLost` when the lease was taken over.
    */
   complete(body: unknown, options?: { transaction?: unknown; status?: number }): Promise<void>
 }

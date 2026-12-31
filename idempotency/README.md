@@ -124,7 +124,8 @@ Each is an RFC 9457 problem sent through the application's error handler.
 A failure is stored too: a handler that answered 500 after charging answers 500 again on retry, and does not charge
 again. `storeIf` answering `false` releases the key, so a retry runs the handler again: answer it only for a response
 given before any effect, such as `storeIf: ctx => ctx.statusCode !== 429`. A request its handler timeout, a forced
-close or a client that left cut off is never released, since its handler may still be running. `storeIf` is
+close or a client that left cut off is never released, since its handler may still be running or have had its effect: a
+retry then gets a 409. `storeIf` is
 synchronous: do a lookup in the handler, where the handler timeout bounds it, and read its result in `storeIf`.
 
 Its second argument is the error that failed the request before its response was stored, if any. Throw an error of your
@@ -280,7 +281,7 @@ Wrap the object that runs in your transaction, never the client or the pool it c
 wrapped one apart, and the record would survive a rollback.
 
 Roll the transaction back whenever `complete` rejects, whatever the error: it rejects with `ErrIdempotencyLeaseLost`
-once the handler timeout fired, or when the lease was taken over. Pass the client that ran `BEGIN`, never the pool,
+when the lease was taken over. Pass the client that ran `BEGIN`, never the pool,
 which `PostgresIdempotencyStore` refuses. In a request, the body is JSON: the route's response serializer for the
 status writes it, so a field its schema leaves out is never stored. A string, bytes, a `Blob`, a stream, a `Response`,
 a promise and a content type that is not JSON are refused. Set the response headers on the request's context before
@@ -328,14 +329,18 @@ calls to a provider, or two named instances call the same one, add a name, such 
   completion, when the work outlives `maxLockHold`, when the store is unreachable for longer than `lockTTL` while a
   duplicate arrives, and when the store cannot take the completion until `maxLockHold`. Guard such effects with a
   unique constraint on the key, as a payments table with `UNIQUE (merchant, idempotency_key)` does.
-- A handler that outlives the server's handler timeout has its 503 stored: a retry replays the 503 and the handler does
-  not run again. Its `complete` is refused from the moment the timeout fires, so a transactional handler rolls back.
-  A completion that overlaps the timeout ends otherwise:
-  - A transactional `complete` still writing is refused and the 503 is not stored: after the rollback a retry is answered
-    409 until `lockTTL` lapses, then runs.
-  - A `complete` without a transaction that is still writing stands: a retry replays it.
-  - A transactional `complete` that resolved before the timeout can still commit after it, behind the 503: a retry
-    receives the committed response.
+- A handler that outlives its handler timeout keeps its key: the client gets a 503, and a retry gets a 409 until the
+  handler ends. Then a retry gets what the handler returned, or the 503 if it failed. The value is stored as
+  `execution.complete(value)` stores it:
+  - Only a JSON value is kept. A handler that returns nothing, text or a file, or that answers through the context,
+    leaves a 409.
+  - The status is the one the route declares, and the content type is the only header. A status set with `ctx.status()`
+    is lost: to keep one, such as a 402 for a declined card, call `execution.complete(body, { status: 402 })`.
+  - No `onBeforeSerialization` hook runs over it. Keep a private field out with a response schema for the status the
+    route declares: with one for another success status only, a retry gets a 409.
+  - The handler runs again on a retry when the process ends or the application closes before it finished, or when the
+    transaction it completed in rolls back. Give every outside call a timeout: a handler that never ends holds its key
+    until `maxLockHold`.
 - An effect outside the database, such as a provider charge, commits on its own. Charge under the execution's
   [`keyHash`](#a-key-for-a-payment-provider), and look the charge up before charging again after an unknown outcome;
   the provider must keep its keys at least as long as clients retry.

@@ -45,8 +45,6 @@ interface Behavior {
   failAfterCharge?: boolean
   /** Writes the payment and completes the record in one transaction; `fail` throws after the completion. */
   transactional?: 'commit' | 'fail'
-  /** Called with the code the transactional completion rejected with. */
-  refused?: (code: string | undefined) => void
   timeout?: Duration
   /**
    * Charges under a stable key, the JSON tuple of the merchant and the key the plugin claimed, and looks the charge up
@@ -189,12 +187,7 @@ describe.skipIf(!up)('idempotent payments on PostgreSQL', { timeout: 60_000 }, (
         const written = await write(client, merchant, key, amount)
         const payment = behavior.secret ? { ...written, secret: 'card on file' } : written
         await behavior.hold?.()
-        try {
-          await execution.complete(payment, { transaction: client, status: 201 })
-        } catch (error) {
-          behavior.refused?.((error as { code?: string }).code)
-          throw error
-        }
+        await execution.complete(payment, { transaction: client, status: 201 })
         await behavior.afterComplete?.(key, client)
         if (behavior.transactional === 'fail') {
           throw new Error('Cannot answer: the receipt could not be rendered')
@@ -493,42 +486,33 @@ describe.skipIf(!up)('idempotent payments on PostgreSQL', { timeout: 60_000 }, (
     expect(await count()).toBe(1)
   })
 
-  it('timed-out handler: the 503 is replayed, and its late completion is refused and rolled back', async () => {
+  it('timed-out handler: a retry waits behind a 409, then receives the payment committed late', async () => {
     const answered = latch()
-    const refusedWith = latch()
-    let refused: string | undefined
     const app = await start({
-      behavior: {
-        transactional: 'commit',
-        timeout: 300 * Millisecond,
-        hold: () => answered.promise,
-        refused: code => {
-          refused = code
-          refusedWith.open()
-        },
-      },
+      behavior: { transactional: 'commit', timeout: 300 * Millisecond, hold: () => answered.promise },
     })
+    const charges = provider.ledger.size
 
     const first = await pay(app, 'late-1')
-    const retry = await pay(app, 'late-1')
+    const held = await pay(app, 'late-1')
     answered.open()
-    await refusedWith.promise
+    const retry = await payOnceFree(app, 'late-1')
 
     expect(first.status).toBe(503)
-    expect(retry.status).toBe(503)
+    expect(held.status).toBe(409)
+    expect(retry.status).toBe(201)
     expect(retry.headers.get('idempotent-replayed')).toBe('true')
-    expect(refused).toBe('ERR_IDEMPOTENCY_LEASE_LOST')
+    expect(await retry.json()).toEqual((await pool.query(`SELECT id, merchant, amount FROM ${payments}`)).rows[0])
+    expect(await count()).toBe(1)
     expect(runs.count).toBe(1)
-    await within(10 * Second, async () => ((await count()) === 0 ? true : undefined))
+    expect(provider.ledger.size - charges).toBe(1)
   })
 
-  // The timeout marks the request expired, then awaits its onError hooks before the 503 goes out. A handler that
-  // resumed in between committed its payment while its caller was told 503, and the retry received the 201.
-  it('timed-out handler: refused while the 503 waits on an onError hook, and its transaction rolled back', async () => {
+  // The timeout marks the request expired, then awaits its onError hooks before the 503 goes out.
+  it('timed-out handler: a payment committed while the 503 waits on an onError hook reaches the retry', async () => {
     const hookEntered = latch()
     const hookHeld = latch()
     const ended = latch()
-    let refused: string | undefined
     const app = await start({
       onError: async () => {
         hookEntered.open()
@@ -538,9 +522,6 @@ describe.skipIf(!up)('idempotent payments on PostgreSQL', { timeout: 60_000 }, (
         transactional: 'commit',
         timeout: 300 * Millisecond,
         hold: () => hookEntered.promise,
-        refused: code => {
-          refused = code
-        },
         settled: () => ended.open(),
       },
     })
@@ -552,11 +533,11 @@ describe.skipIf(!up)('idempotent payments on PostgreSQL', { timeout: 60_000 }, (
     const first = await pending
     const retry = await pay(app, 'late-2')
 
-    expect(refused).toBe('ERR_IDEMPOTENCY_LEASE_LOST')
     expect(first.status).toBe(503)
-    expect(retry.status).toBe(503)
+    expect(retry.status).toBe(201)
     expect(retry.headers.get('idempotent-replayed')).toBe('true')
-    expect(await count()).toBe(0)
+    expect(await retry.json()).toEqual((await pool.query(`SELECT id, merchant, amount FROM ${payments}`)).rows[0])
+    expect(await count()).toBe(1)
     expect(runs.count).toBe(1)
     expect(provider.ledger.size - charges).toBe(1)
   })

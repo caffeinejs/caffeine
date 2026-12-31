@@ -27,6 +27,7 @@ import {
   type WebApplication,
 } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
+import { Attachment } from '@caffeinejs/http/attachment'
 import { compression } from '@caffeinejs/http/compress'
 import { multipart, multipartBody } from '@caffeinejs/http/multipart'
 import { KiB } from '@caffeinejs/std/bytes'
@@ -640,8 +641,10 @@ describe('idempotency()', () => {
     expect(seen[0].error).toBe(failure)
   })
 
-  it('hands storeIf the timeout of a handler that timed out', async () => {
+  it('hands storeIf the timeout once a timed-out handler failed', async () => {
+    const store = new SettlingStore()
     const started = latch()
+    const gate = latch()
     const seen: unknown[] = []
     const router = new Router('')
     router
@@ -650,9 +653,11 @@ describe('idempotency()', () => {
       .config({ idempotency: {} })
       .handler(async () => {
         started.open()
-        await new Promise<never>(() => {})
+        await gate.promise
+        throw new Error('provider down')
       })
     const { app } = await start([router], {
+      store,
       plugin: i =>
         i.scope(false).storeIf((_ctx, error) => {
           seen.push(error)
@@ -665,7 +670,11 @@ describe('idempotency()', () => {
     await started.promise
     await vi.advanceTimersByTimeAsync(1 * Second)
     await pending
+    const whileItWorked = [...seen]
+    gate.open()
+    await store.settled.promise
 
+    expect(whileItWorked).toEqual([])
     expect(seen).toHaveLength(1)
     expect(seen[0]).toBeInstanceOf(ErrHTTPServiceUnavailable)
   })
@@ -1584,7 +1593,7 @@ describe('idempotency()', () => {
     expect(store.acquires).toBe(0)
   })
 
-  it('replays the 503 of a handler that timed out, and refuses its late completion', async () => {
+  it('answers a retry 409 while a timed-out handler works, then replays what it completed', async () => {
     const started = latch()
     const gate = latch()
     const settled = latch()
@@ -1602,7 +1611,7 @@ describe('idempotency()', () => {
         late = await executionIn(ctx)!
           .complete({ ok: true })
           .then(
-            () => undefined,
+            () => 'stored',
             (error: { code?: string }) => error.code,
           )
         settled.open()
@@ -1615,15 +1624,396 @@ describe('idempotency()', () => {
     await started.promise
     await vi.advanceTimersByTimeAsync(1 * Second)
     const first = await pending
-    const duplicate = await post(app, '/timed', {}, { 'idempotency-key': 'k1' })
+    const held = await post(app, '/timed', {}, { 'idempotency-key': 'k1' })
     gate.open()
     await settled.promise
+    const retry = await post(app, '/timed', {}, { 'idempotency-key': 'k1' })
 
     expect(first.status).toBe(503)
-    expect(duplicate.status).toBe(503)
-    expect(duplicate.headers.get('idempotent-replayed')).toBe('true')
+    expect([held.status, await codeOf(held)]).toEqual([409, 'ERR_HTTP_IDEMPOTENCY_KEY_IN_FLIGHT'])
+    expect(late).toBe('stored')
+    expect([retry.status, retry.headers.get('idempotent-replayed')]).toEqual([200, 'true'])
+    expect(await retry.json()).toEqual({ ok: true })
     expect(runs).toBe(1)
-    expect(late).toBe('ERR_IDEMPOTENCY_LEASE_LOST')
+  })
+
+  it('replays what a timed-out handler returned, under the status of the route', async () => {
+    const store = new SettlingStore()
+    const started = latch()
+    const gate = latch()
+    let runs = 0
+    const router = new Router('')
+    router
+      .post('/timed')
+      .status(201)
+      .timeout(1 * Second)
+      .config({ idempotency: {} })
+      .handler(async () => {
+        runs++
+        started.open()
+        await gate.promise
+        return { id: 'p-1' }
+      })
+    const { app } = await start([router], { store, retryAfter: 2 * Second })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    const pending = post(app, '/timed', {}, { 'idempotency-key': 'k1' })
+    await started.promise
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    const first = await pending
+    const held = await post(app, '/timed', {}, { 'idempotency-key': 'k1' })
+    gate.open()
+    await store.settled.promise
+    const retry = await post(app, '/timed', {}, { 'idempotency-key': 'k1' })
+    const inTime = await post(app, '/timed', {}, { 'idempotency-key': 'k2' })
+
+    expect(first.status).toBe(503)
+    expect([held.status, held.headers.get('retry-after')]).toEqual([409, '2'])
+    expect([retry.status, retry.headers.get('idempotent-replayed')]).toEqual([201, 'true'])
+    expect(retry.headers.get('content-type')).toBe(inTime.headers.get('content-type'))
+    expect(await retry.json()).toEqual({ id: 'p-1' })
+    // The second is the request in time.
+    expect(runs).toBe(2)
+  })
+
+  it('replays the 503 once a timed-out handler has failed', async () => {
+    const store = new SettlingStore()
+    const started = latch()
+    const gate = latch()
+    let runs = 0
+    const router = new Router('')
+    router
+      .post('/timed')
+      .timeout(1 * Second)
+      .config({ idempotency: {} })
+      .handler(async () => {
+        runs++
+        started.open()
+        await gate.promise
+        throw new Error('provider down')
+      })
+    const { app } = await start([router], { store })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    const pending = post(app, '/timed', {}, { 'idempotency-key': 'k1' })
+    await started.promise
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    const first = await pending
+    const held = await post(app, '/timed', {}, { 'idempotency-key': 'k1' })
+    gate.open()
+    await store.settled.promise
+    const retry = await post(app, '/timed', {}, { 'idempotency-key': 'k1' })
+
+    expect([first.status, held.status]).toEqual([503, 409])
+    expect([retry.status, retry.headers.get('idempotent-replayed')]).toEqual([503, 'true'])
+    expect(await hexOf(retry)).toBe(await hexOf(first))
+    expect(runs).toBe(1)
+  })
+
+  it.each<[string, (ctx: IContext) => unknown]>([
+    ['nothing', () => undefined],
+    ['text', () => 'paid'],
+    ['the context it answered through', ctx => ctx.body({ ok: true })],
+    ['a file', () => Attachment(new Blob(['receipt']))],
+  ])('refuses the retry of a timed-out handler that returned %s', async (_, answer) => {
+    const store = new SettlingStore()
+    const started = latch()
+    const gate = latch()
+    let runs = 0
+    const router = new Router('')
+    router
+      .post('/timed')
+      .timeout(1 * Second)
+      .config({ idempotency: {} })
+      .handler(async ctx => {
+        runs++
+        started.open()
+        await gate.promise
+        return answer(ctx) as ActionResult
+      })
+    const { app } = await start([router], { store })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    const pending = post(app, '/timed', {}, { 'idempotency-key': 'k1' })
+    await started.promise
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    await pending
+    gate.open()
+    await store.settled.promise
+    const retry = await post(app, '/timed', {}, { 'idempotency-key': 'k1' })
+
+    expect([retry.status, await codeOf(retry)]).toEqual([409, 'ERR_HTTP_IDEMPOTENCY_RESPONSE_UNAVAILABLE'])
+    expect(runs).toBe(1)
+  })
+
+  it('replays a late completion under its own status, with no header of the handler or of the 503', async () => {
+    const store = new SettlingStore()
+    const started = latch()
+    const gate = latch()
+    const router = new Router('')
+    router
+      .post('/timed')
+      .timeout(1 * Second)
+      .config({ idempotency: {} })
+      .handler(async ctx => {
+        ctx.header('location', '/payments/1').header('x-trace', 'before')
+        started.open()
+        await gate.promise
+        const declined = { declined: true }
+        await executionIn(ctx)!.complete(declined, { status: 402 })
+        return declined
+      })
+    const { app } = await start([router], {
+      store,
+      plugin: i => i.scope(false).replayHeaders('x-trace', 'x-failed'),
+      before: a =>
+        a.onError(ctx => {
+          ctx.header('x-failed', 'yes')
+        }),
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    const pending = post(app, '/timed', {}, { 'idempotency-key': 'k1' })
+    await started.promise
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    const first = await pending
+    gate.open()
+    await store.settled.promise
+    const retry = await post(app, '/timed', {}, { 'idempotency-key': 'k1' })
+
+    expect([first.status, first.headers.get('x-failed')]).toEqual([503, 'yes'])
+    expect([retry.status, await retry.json()]).toEqual([402, { declined: true }])
+    expect(retry.headers.get('content-type')).toBe('application/json; charset=utf-8')
+    expect(['location', 'x-trace', 'x-failed'].map(name => retry.headers.get(name))).toEqual([null, null, null])
+  })
+
+  it('replays a late response under the JSON type the route declares', async () => {
+    const store = new SettlingStore()
+    const started = latch()
+    const gate = latch()
+    const router = new Router('')
+    router
+      .post('/timed')
+      .produces('application/vnd.x+json')
+      .timeout(1 * Second)
+      .config({ idempotency: {} })
+      .handler(async () => {
+        started.open()
+        await gate.promise
+        return { ok: true }
+      })
+    const { app } = await start([router], { store })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    const pending = post(app, '/timed', {}, { 'idempotency-key': 'k1' })
+    await started.promise
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    const first = await pending
+    gate.open()
+    await store.settled.promise
+    const retry = await post(app, '/timed', {}, { 'idempotency-key': 'k1' })
+    const inTime = await post(app, '/timed', {}, { 'idempotency-key': 'k2' })
+
+    expect(first.status).toBe(503)
+    expect(retry.headers.get('idempotent-replayed')).toBe('true')
+    expect(await retry.json()).toEqual({ ok: true })
+    expect(retry.headers.get('content-type')).toBe('application/vnd.x+json; charset=utf-8')
+    expect(inTime.headers.get('content-type')).toBe('application/vnd.x+json; charset=utf-8')
+  })
+
+  it('keeps what a handler completes after a forced shutdown while its lease holds', async () => {
+    const store = new SettlingStore()
+    const started = latch()
+    const gate = latch()
+    const settled = latch()
+    const counter = { runs: 0 }
+    let late: string | undefined
+    const held = new Router('')
+    held
+      .post('/payments')
+      .config({ idempotency: {} })
+      .handler(async ctx => {
+        started.open()
+        await gate.promise
+        late = await executionIn(ctx)!
+          .complete({ id: 'late' }, { status: 201 })
+          .then(
+            () => 'stored',
+            (error: { code?: string }) => error.code,
+          )
+        settled.open()
+        return { id: 'late' }
+      })
+    const first = await start([held], {
+      store,
+      before: a => a.shutdown(s => s.shutdownTimeout(50 * Millisecond)),
+    })
+    const second = await start([payments(counter)], { store })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    void post(first.app, '/payments', {}, { 'idempotency-key': 'k1' }).catch(() => {})
+    await started.promise
+    const closing = first.app.close().catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(50)
+    await closing
+    opened.splice(opened.indexOf(first.app), 1)
+    gate.open()
+    await settled.promise
+    const retry = await post(second.app, '/payments', {}, { 'idempotency-key': 'k1' })
+
+    expect(late).toBe('stored')
+    expect([retry.status, await retry.json()]).toEqual([201, { id: 'late' }])
+    expect(counter.runs).toBe(0)
+  })
+
+  it('stores a failed answer as it went out when the client left during an onSend hook, not what the handler returned', async () => {
+    const store = new SettlingStore()
+    const sending = latch()
+    let hold = true
+    let runs = 0
+    const router = new Router('')
+    router
+      .post('/payments')
+      .config({ idempotency: {} })
+      .handler(async ctx => {
+        runs++
+        ctx.status(402)
+        return { declined: true }
+      })
+    const { app } = await start([router], {
+      store,
+      before: a =>
+        a.use(({ server }) => {
+          server.onSend(async ctx => {
+            if (hold) {
+              hold = false
+              const left = once(ctx.signal, 'abort')
+              sending.open()
+              await left
+              throw ctx.signal.reason
+            }
+          })
+        }),
+    })
+
+    const client = new AbortController()
+    const pending = app
+      .request('/payments', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'idempotency-key': 'k1' },
+        body: '{}',
+        signal: client.signal,
+      })
+      .catch(() => undefined)
+    await sending.promise
+    client.abort()
+    await pending
+    await store.settled.promise
+    const retry = await post(app, '/payments', {}, { 'idempotency-key': 'k1' })
+
+    expect([retry.status, retry.headers.get('idempotent-replayed')]).toEqual([500, 'true'])
+    expect(runs).toBe(1)
+  })
+
+  // A query builder runs its query each time it is awaited.
+  it('awaits once what a handler returns, and stores it after a timeout', async () => {
+    const store = new SettlingStore()
+    const started = latch()
+    const gate = latch()
+    let queries = 0
+    const router = new Router('')
+    router
+      .post('/query')
+      .timeout(1 * Second)
+      .config({ idempotency: {} })
+      .handler(
+        () =>
+          ({
+            // oxlint-disable-next-line unicorn/no-thenable
+            then(resolve: (value: unknown) => void) {
+              queries++
+              started.open()
+              void gate.promise.then(() => resolve({ ok: true }))
+            },
+          }) as unknown as ActionResult,
+      )
+    const { app } = await start([router], { store })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    const pending = post(app, '/query', {}, { 'idempotency-key': 'k1' })
+    await started.promise
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    const first = await pending
+    gate.open()
+    await store.settled.promise
+    const retry = await post(app, '/query', {}, { 'idempotency-key': 'k1' })
+
+    expect(first.status).toBe(503)
+    expect([retry.status, await retry.json()]).toEqual([200, { ok: true }])
+    expect(queries).toBe(1)
+  })
+
+  // The hook may be what takes a private field out.
+  it('replays the 503 when the handler returned in time and an onBeforeSerialization hook ran past the timeout', async () => {
+    const hooked = latch()
+    const router = new Router('')
+    router
+      .post('/timed')
+      .timeout(1 * Second)
+      .config({ idempotency: {} })
+      .handler(async () => ({ ok: true, secret: 's' }))
+    const { app } = await start([router], {
+      before: a =>
+        a.use(({ server }) => {
+          server.onBeforeSerialization(async (_ctx, value) => {
+            if ((value as { secret?: string }).secret !== undefined) {
+              hooked.open()
+              await new Promise<never>(() => {})
+            }
+          })
+        }),
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    const pending = post(app, '/timed', {}, { 'idempotency-key': 'k1' })
+    await hooked.promise
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    const first = await pending
+    const retry = await post(app, '/timed', {}, { 'idempotency-key': 'k1' })
+
+    expect(first.status).toBe(503)
+    expect([retry.status, retry.headers.get('idempotent-replayed')]).toEqual([503, 'true'])
+  })
+
+  // Under the status of the route no schema applies, and the row would be stored whole.
+  it('refuses the retry when only the status the late handler set has a response schema', async () => {
+    const store = new SettlingStore()
+    const started = latch()
+    const gate = latch()
+    const router = new Router('')
+    router
+      .post('/timed')
+      .schema({ response: { 201: $t.Object({ id: $t.String() }) } })
+      .timeout(1 * Second)
+      .config({ idempotency: {} })
+      .handler(async ctx => {
+        ctx.status(201)
+        started.open()
+        await gate.promise
+        return { id: 'p-1', secret: 's' }
+      })
+    const { app } = await start([router], { store })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    const pending = post(app, '/timed', {}, { 'idempotency-key': 'k1' })
+    await started.promise
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    await pending
+    gate.open()
+    await store.settled.promise
+    const retry = await post(app, '/timed', {}, { 'idempotency-key': 'k1' })
+
+    expect([retry.status, await codeOf(retry)]).toEqual([409, 'ERR_HTTP_IDEMPOTENCY_RESPONSE_UNAVAILABLE'])
   })
 
   it('hands back a claim the handler timeout overtook, so a later request runs', async () => {
@@ -1866,9 +2256,8 @@ describe('idempotency()', () => {
     expect(counter.runs).toBe(1)
   })
 
-  // The timeout marks the request expired, then awaits the onError hooks before its 503 goes out: a handler that
-  // resumed in between committed its payment while the caller was told 503, and its retry received the 201.
-  it("refuses the completion of a handler that resumes while the timeout's onError hooks still run", async () => {
+  // The timeout marks the request expired, then awaits the onError hooks before its 503 goes out.
+  it("stores the completion of a handler that resumes while the timeout's onError hooks still run", async () => {
     const started = latch()
     const erring = latch()
     const errorHeld = latch()
@@ -1910,16 +2299,13 @@ describe('idempotency()', () => {
     const first = await pending
     const retry = await post(app, '/timed', {}, { 'idempotency-key': 'k1' })
 
-    expect(late).toBe('ERR_IDEMPOTENCY_LEASE_LOST')
+    expect(late).toBe('stored')
     expect(first.status).toBe(503)
-    expect(retry.status).toBe(503)
-    expect(retry.headers.get('idempotent-replayed')).toBe('true')
+    expect([retry.status, retry.headers.get('idempotent-replayed')]).toEqual([200, 'true'])
     expect(runs).toBe(1)
   })
 
-  // The timeout fired while the transactional write was pending: a completion that resolved let the handler commit
-  // its payment while the caller was told 503.
-  it('refuses a transactional completion whose write the handler timeout overtook', async () => {
+  it('keeps a transactional completion whose write the handler timeout overtook', async () => {
     const writing = latch()
     const writeHeld = latch()
     const settled = latch()
@@ -1939,8 +2325,6 @@ describe('idempotency()', () => {
         return super.complete(lease, outcome, ttl)
       }
     }
-    // Cleared while the write is pending: the write went out with the transaction, so the refusal still holds.
-    const options: { transaction?: object } = { transaction: {} }
     let late: string | undefined
     const router = new Router('')
     router
@@ -1949,7 +2333,7 @@ describe('idempotency()', () => {
       .config({ idempotency: {} })
       .handler(async ctx => {
         late = await executionIn(ctx)!
-          .complete({ ok: true }, options)
+          .complete({ ok: true }, { transaction: {} })
           .then(
             () => 'stored',
             (error: { code?: string }) => error.code,
@@ -1962,18 +2346,20 @@ describe('idempotency()', () => {
 
     const pending = post(app, '/timed', {}, { 'idempotency-key': 'k1' })
     await writing.promise
-    options.transaction = undefined
     await vi.advanceTimersByTimeAsync(1 * Second)
     writeHeld.open()
     await settled.promise
     const first = await pending
+    const retry = await post(app, '/timed', {}, { 'idempotency-key': 'k1' })
 
-    expect(late).toBe('ERR_IDEMPOTENCY_LEASE_LOST')
+    expect(late).toBe('stored')
     expect(first.status).toBe(503)
+    expect([retry.status, retry.headers.get('idempotent-replayed')]).toEqual([200, 'true'])
   })
 
-  // Released, the key let a retry run beside a handler the timeout cut but that may still be charging.
+  // Released, the key let a retry charge again after a handler that failed once it had charged.
   it('never releases a timed-out request, whatever storeIf answers', async () => {
+    const store = new SettlingStore()
     const started = latch()
     const gate = latch()
     let runs = 0
@@ -1984,23 +2370,24 @@ describe('idempotency()', () => {
       .config({ idempotency: { storeIf: () => false } })
       .handler(async () => {
         runs++
-        if (runs === 1) {
-          started.open()
-          await gate.promise
-        }
-        return { ok: true }
+        started.open()
+        await gate.promise
+        throw new Error('ledger down')
       })
-    const { app } = await start([router])
+    const { app } = await start([router], { store })
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
 
     const pending = post(app, '/timed', {}, { 'idempotency-key': 'k1' })
     await started.promise
     await vi.advanceTimersByTimeAsync(1 * Second)
     const first = await pending
-    const retry = await post(app, '/timed', {}, { 'idempotency-key': 'k1' })
+    const held = await post(app, '/timed', {}, { 'idempotency-key': 'k1' })
     gate.open()
+    await store.settled.promise
+    const retry = await post(app, '/timed', {}, { 'idempotency-key': 'k1' })
 
     expect(first.status).toBe(503)
+    expect([held.status, await codeOf(held)]).toEqual([409, 'ERR_HTTP_IDEMPOTENCY_KEY_IN_FLIGHT'])
     expect([retry.status, await codeOf(retry)]).toEqual([409, 'ERR_HTTP_IDEMPOTENCY_RESPONSE_UNAVAILABLE'])
     expect(runs).toBe(1)
   })
