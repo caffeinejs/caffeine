@@ -193,6 +193,18 @@ describe('CaffeineScheduler jobs', () => {
     expect(s.jobs.get('a')).toBe(first)
   })
 
+  it('refuses lock options when it has no lock, where a job may still opt out', () => {
+    const { scheduler: s } = scheduler()
+
+    for (const lock of [{ hold: Minute }, {}]) {
+      expect(() => s.add('a', NEVER_SOON, () => {}, { lock })).toThrow(ErrScheduleConfiguration)
+      expect([...s.jobs.keys()]).toEqual([])
+    }
+
+    s.add('a', NEVER_SOON, () => {}, { lock: false })
+    expect([...s.jobs.keys()]).toEqual(['a'])
+  })
+
   it('gives a job its context', async () => {
     const context = { region: 'eu' }
     const seen: unknown[] = []
@@ -891,9 +903,9 @@ describe('CaffeineScheduler trigger with a lock', () => {
       await s.trigger('a')
       // By default, half the time to the planned run.
       await vi.advanceTimersByTimeAsync(5 * Second - 1)
-      expect(lock.held('a')).toBe(true)
+      expect(lock.held('schedule:a')).toBe(true)
       await vi.advanceTimersByTimeAsync(1)
-      expect(lock.held('a')).toBe(hold !== undefined)
+      expect(lock.held('schedule:a')).toBe(hold !== undefined)
       await vi.advanceTimersByTimeAsync(5 * Second)
 
       expect(runs).toEqual([at(10, 5) - 10 * Second, ...planned])
@@ -928,15 +940,35 @@ describe('CaffeineScheduler trigger with a lock', () => {
 
   it('does not let a job overlap itself, even with protect off', async () => {
     const { run, signals, release } = held()
-    const s = replica(new MemoryLock())
+    const lock = new MemoryLock()
+    const s = replica(lock)
     s.add('a', NEVER_SOON, run, { protect: false })
     s.start()
 
     const running = s.trigger('a')
     await expect(s.trigger('a')).resolves.toEqual({ executed: false })
+    expect(lock.attempts).toHaveLength(2)
     expect(signals).toHaveLength(1)
 
     release()
     await expect(running).resolves.toEqual({ executed: true })
+  })
+
+  it('resolves only once the lock is given back', async () => {
+    const lock = new MemoryLock()
+    const gate = Promise.withResolvers<void>()
+    lock.releaseGate = gate.promise
+    const s = replica(lock, { hold: 0 })
+    s.add('a', NEVER_SOON, () => {})
+    s.start()
+
+    const running = s.trigger('a')
+    const state = watch(running)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(state.settled).toBe(false)
+
+    gate.resolve()
+    await expect(running).resolves.toEqual({ executed: true })
+    expect(lock.held('schedule:a')).toBe(false)
   })
 })

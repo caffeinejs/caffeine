@@ -18,6 +18,8 @@ export class MemoryLock implements JobLock {
   failure: unknown
   /** What `release` rejects with, while it is set. The key stays taken. */
   releaseFailure: unknown
+  /** What `release` waits for first, while it is set. */
+  releaseGate: Promise<void> | undefined
   /** What `tryAcquire` waits for first, while it is set. */
   gate: Promise<void> | undefined
   /** Why each lock is lost already when it is granted, while it is set. */
@@ -41,6 +43,7 @@ export class MemoryLock implements JobLock {
       signal: controller.signal,
       release: async () => {
         this.releases.push(key)
+        await this.releaseGate
         if (this.releaseFailure !== undefined) {
           throw this.releaseFailure
         }

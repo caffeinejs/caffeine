@@ -57,8 +57,10 @@ For work that must be retried or must survive an outage, use a queue, such as
    npm install -E @caffeinejs/distlock @redis/client
    ```
 
-2. Look for jobs that every replica needs, such as one that warms a cache in memory or cleans a local directory, and give
-   each `lock: false`. Every other job is locked in the next step.
+2. Look for jobs that every replica needs, such as one that warms a cache in memory or cleans a local directory, and
+   give each `lock: false`. Do the same for a job that only one replica adds, with `Scheduler.add`, such as a reminder
+   for one user. With a lock, it misses its only run when another replica has just run a job of that name, or when the
+   store is down. Every other job is locked in the next step.
 
 3. Give `Schedule` the key of the lock service:
 
@@ -85,14 +87,18 @@ For work that must be retried or must survive an outage, use a queue, such as
    The [distlock guide](https://github.com/caffeinejs/caffeine/blob/main/distlock/docs/distributed-locks.md#install) shows
    how to bind `DistLockBackend` to a Redis client. For a named lock service, pass `IDistLock('reports')`.
 
-The application does not start when nothing is bound under the key.
+The application does not start when nothing is bound under the key. Nor does it when a job has lock options, other than
+`lock: false`, and `Schedule` has no `.lock(...)`. An application that runs alone, such as one on a developer's machine,
+needs no store: keep `.lock(DistLock)`, and give `DistributedLock` a `new MemoryLockBackend()` from
+`@caffeinejs/distlock/backend/memory`.
 
-The lock has the name of the job. Two consequences:
+The key of a job's lock is `schedule:` and the job's name, such as `schedule:invoices.send`. Two consequences:
 
 1. Applications that share a store and have a job of the same name take each other's lock. Give each its own key prefix,
    such as `new RedisLockBackend(client, { prefix: 'shop:' })`.
-2. Code that takes a lock of that name, with `locks.withLock('invoices.send', ...)`, never runs beside the job. Inside the
-   job itself it would wait for a lock the job already has.
+2. A lock that your code takes under the job's name alone does not affect the job. To keep code from running beside the
+   job, take the key of the job: `locks.withLock('schedule:invoices.send', ...)`. Inside the job itself, that would wait
+   for a lock the job already has.
 
 ## How long the lock is kept
 
@@ -150,11 +156,17 @@ due in the two minutes after it are skipped.
 
 ## Trigger a locked job
 
-`scheduler.trigger(name)` takes the lock as a planned run does. It resolves to `{ executed: false }` when the lock is not
-granted: another replica is running the job, or a run that has ended still has its hold. A trigger at 03:00:10 does not
-run a job that ran at 03:00 and has the default hold.
+`scheduler.trigger(name)` takes the lock as a planned run does. It resolves to `{ executed: false }` when the lock is
+not granted: another replica is running the job, a run that has ended still has its hold, or this replica is shutting
+down. A trigger at 03:00:10 does not run a job that ran at 03:00 and has the default hold.
 
-A trigger shortly before a planned run does not block it by default. With a hold you set, it can.
+Give a job that code triggers, such as a sync on each webhook, `lock: { hold: 0 }`. A trigger then runs as soon as the
+run before it has ended. In return, a replica that is late can repeat a planned run of that job.
+
+A trigger shortly before a planned run does not block it by default. With a hold you set, it can. A job with a least
+time between two runs is different. It has `interval` in its options, or an `@Every`
+[interval no cron expression can say](../README.md#intervals), such as 45 seconds. There a trigger counts as a run, even
+when its lock is not granted, and that replica skips the next planned run if the interval is not over by then.
 
 ## When the store is down
 
@@ -186,10 +198,12 @@ calls.
 1. The hold lives in the process that ran the job. When the application closes, the lock is given back at once, and after
    a crash it lasts for its `ttl`. A replica that is also late can then repeat the run.
 2. A job still running when the shutdown budget ends is left behind, and its lock is given back.
-3. A shutdown whose budget is already spent can start a job that was waiting for its lock with `run.signal` aborted.
-4. A job that never ends keeps its lock for as long as its process lives, and no replica runs it.
-5. `interval` in the options of `@Cron` counts from the start of each process. Two replicas then run the job at different
+3. A replica that is shutting down skips the locked jobs that come due, and refuses a trigger of one, so that another
+   replica takes the planned runs. When no other is up, such a run is missed.
+4. A shutdown whose budget is already spent can start a job that was waiting for its lock with `run.signal` aborted.
+5. A job that never ends keeps its lock for as long as its process lives, and no replica runs it.
+6. `interval` in the options of `@Cron` counts from the start of each process. Two replicas then run the job at different
    times, and the lock does not see them meet. Give the job a `startAt`, the same in every replica. `@Every` needs none.
-6. A hold longer than about 24.8 days ends after that time.
-7. A job with no next run, such as one at a date, is held for 30 seconds by default. When you add it again under the same
+7. A hold longer than about 24.8 days ends after that time.
+8. A job with no next run, such as one at a date, is held for 30 seconds by default. When you add it again under the same
    name for a time within them, that run is skipped. Give such a job a shorter `hold`, or a name of its own each time.

@@ -139,6 +139,8 @@ The options of `@Cron` and `Scheduler.add` are those of [croner](https://croner.
 
 A `protect` function must not throw: a throw crashes the process.
 
+When `Schedule` has no lock, a job with any `lock` other than `false` is refused, at start-up or by `Scheduler.add`.
+
 ### When clocks change
 
 What happens depends on the seconds, minutes and hours of the expression.
@@ -372,7 +374,8 @@ class Admin {
   }
 
   remind() {
-    this.scheduler.add('reminder', new Date(Date.now() + Hour), run => sendReminder(run.signal))
+    // No other replica has this job, so it needs no lock.
+    this.scheduler.add('reminder', new Date(Date.now() + Hour), run => sendReminder(run.signal), { lock: false })
   }
 
   cancelReminder(): boolean {
@@ -510,8 +513,9 @@ For work that must survive a failure or a restart, use a queue, such as [`@caffe
 
 ## Shutdown
 
-When the application closes, no more runs are planned once the requests in flight have finished, or the shutdown budget is
-spent. Running jobs are waited for, and `run.signal` aborts 2 seconds before the budget ends, or at once when less is
+Once the application begins to close, it skips the runs of [locked](#every-replica-runs-every-job) jobs that come due,
+so that another replica takes them. Other jobs start until the requests in flight have finished, or the shutdown budget
+is spent. Running jobs are waited for, and `run.signal` aborts 2 seconds before the budget ends, or at once when less is
 left. A job that ignores its signal is left behind after those 2 seconds.
 
 Without a budget, `.shutdown(s => s.shutdownTimeout(0))`, jobs are waited for and never aborted.

@@ -1,4 +1,5 @@
 import { newNoopLogger } from '@caffeinejs/application/logger'
+import { Millisecond } from '@caffeinejs/std/duration'
 import { type Attributes, createNoopMeter, diag, metrics } from '@opentelemetry/api'
 import {
   AggregationTemporality,
@@ -76,6 +77,22 @@ describe('instrumentSchedule', () => {
     expect(durations[0]!.value).toMatchObject({ count: 1, sum: 1.5 })
     expect(durations[1]!.attributes).toEqual({ 'schedule.job': 'b', 'schedule.outcome': 'failed' })
     expect(durations[1]!.value).toMatchObject({ count: 1, sum: 0.25 })
+  })
+
+  it('tells apart jobs that take from milliseconds to hours', async () => {
+    const { points } = instrument()
+
+    publish({ name: 'a', outcome: 'executed', duration: 5 * Millisecond })
+
+    const [duration] = await points('schedule.run.duration')
+    expect(duration!.value).toMatchObject({
+      buckets: {
+        boundaries: [
+          0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10, 30, 60, 300, 900, 1800, 3600,
+          10_800,
+        ],
+      },
+    })
   })
 
   it('describes each metric, under the name of the package', async () => {

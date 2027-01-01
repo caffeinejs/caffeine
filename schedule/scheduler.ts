@@ -1,5 +1,6 @@
 import { inspect, type InspectContext } from 'node:util'
 
+import type { ApplicationAvailability } from '@caffeinejs/application/health'
 import type { Logger } from '@caffeinejs/application/logger'
 import { token } from '@caffeinejs/di'
 import { type Duration, Second } from '@caffeinejs/std/duration'
@@ -96,6 +97,7 @@ export class CaffeineScheduler implements Scheduler {
   readonly #timezone: string | undefined
   readonly #lock: JobLock | undefined
   readonly #lockDefaults: JobLockOptions
+  readonly #availability: ApplicationAvailability | undefined
   #running = false
 
   constructor(
@@ -104,6 +106,7 @@ export class CaffeineScheduler implements Scheduler {
     timezone: string | undefined,
     lock?: JobLock,
     lockDefaults?: JobLockOptions,
+    availability?: ApplicationAvailability,
   ) {
     checkLockOptions('Cannot lock jobs', lockDefaults ?? {})
     this.events = new ScheduleEvents(log)
@@ -112,6 +115,7 @@ export class CaffeineScheduler implements Scheduler {
     this.#timezone = timezone
     this.#lock = lock
     this.#lockDefaults = lockDefaults ?? {}
+    this.#availability = availability
   }
 
   get jobs(): ReadonlyMap<string, CronJob> {
@@ -155,6 +159,12 @@ export class CaffeineScheduler implements Scheduler {
       throw refused(`Cannot schedule job "${name}": another job has that name`, [
         'Give each job a name of its own',
         'Or remove the other job first, with Scheduler.remove',
+      ])
+    }
+    if (this.#lock === undefined && options.lock) {
+      throw refused(`Cannot schedule job "${name}": it has lock options, and Schedule has no lock`, [
+        'Give Schedule a lock, such as Schedule(s => s.lock(DistLock))',
+        'Or remove the lock options of the job',
       ])
     }
 
@@ -274,8 +284,10 @@ export class CaffeineScheduler implements Scheduler {
       if (lock === undefined) {
         await timed()
       } else {
+        // A replica that shuts down leaves the run to one with the time to finish it.
+        const closing = this.#availability?.draining === true
         // Set: only a scheduler with a lock service gives a job options for one.
-        const lease = await takeLock(this.#lock!, name, lock.ttl)
+        const lease = closing ? undefined : await takeLock(this.#lock!, name, lock.ttl)
         if (lease === undefined) {
           publishRun(this.events, { name, outcome: 'skipped' })
           return false

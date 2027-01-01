@@ -149,13 +149,13 @@ describe('how long the lock is kept', () => {
 
     scheduler.start()
     await vi.advanceTimersByTimeAsync(first - START)
-    expect(lock.held('a')).toBe(true)
+    expect(lock.held('schedule:a')).toBe(true)
 
     await vi.advanceTimersByTimeAsync(hold - 1)
-    expect(lock.held('a')).toBe(true)
+    expect(lock.held('schedule:a')).toBe(true)
 
     await vi.advanceTimersByTimeAsync(1)
-    expect(lock.held('a')).toBe(false)
+    expect(lock.held('schedule:a')).toBe(false)
   })
 
   it('never blocks the next run of a frequent job by default', async () => {
@@ -179,13 +179,13 @@ describe('how long the lock is kept', () => {
 
     scheduler.start()
     await vi.advanceTimersByTimeAsync(at(10, 2, 15) - START)
-    expect(lock.held('a')).toBe(true)
+    expect(lock.held('schedule:a')).toBe(true)
 
     await vi.advanceTimersByTimeAsync(22.5 * Second - 1)
-    expect(lock.held('a')).toBe(true)
+    expect(lock.held('schedule:a')).toBe(true)
 
     await vi.advanceTimersByTimeAsync(1)
-    expect(lock.held('a')).toBe(false)
+    expect(lock.held('schedule:a')).toBe(false)
   })
 
   it('does not keep the process alive', async () => {
@@ -199,7 +199,7 @@ describe('how long the lock is kept', () => {
     await scheduler.trigger('a')
     await scheduler.stop(10 * Second)
 
-    expect(lock.held('a')).toBe(true)
+    expect(lock.held('schedule:a')).toBe(true)
     expect(process.getActiveResourcesInfo().filter(kind => kind === 'Timeout')).toHaveLength(before)
     lock.close()
   })
@@ -212,10 +212,10 @@ describe('how long the lock is kept', () => {
 
     scheduler.start()
     await vi.advanceTimersByTimeAsync(Minute + 59 * Second - 1)
-    expect(lock.held('a')).toBe(true)
+    expect(lock.held('schedule:a')).toBe(true)
 
     await vi.advanceTimersByTimeAsync(1)
-    expect(lock.held('a')).toBe(false)
+    expect(lock.held('schedule:a')).toBe(false)
 
     await vi.advanceTimersByTimeAsync(Second)
     expect(job.runs).toEqual([at(10, 3), at(10, 4)])
@@ -227,18 +227,21 @@ describe('how long the lock is kept', () => {
     scheduler.add('own', '* * * * *', () => {}, { lock: { hold: 10 * Second, ttl: Minute } })
     scheduler.add('shared', '* * * * *', () => {})
     scheduler.add('mixed', '* * * * *', () => {}, { lock: { hold: undefined, ttl: Minute } })
+    scheduler.add('brief', '* * * * *', () => {}, { lock: { hold: 10 * Second } })
 
     scheduler.start()
     await vi.advanceTimersByTimeAsync(Minute + 10 * Second)
-    expect(['own', 'shared', 'mixed'].map(name => lock.held(name))).toEqual([false, true, true])
+    const names = ['own', 'shared', 'mixed', 'brief']
+    expect(names.map(name => lock.held(`schedule:${name}`))).toEqual([false, true, true, false])
 
     await vi.advanceTimersByTimeAsync(10 * Second)
-    expect(['own', 'shared', 'mixed'].map(name => lock.held(name))).toEqual([false, false, false])
-    expect(lock.taken).toEqual([
-      { key: 'own', ttl: Minute },
-      { key: 'shared', ttl: 2 * Minute },
-      { key: 'mixed', ttl: Minute },
-    ])
+    expect(names.map(name => lock.held(`schedule:${name}`))).toEqual([false, false, false, false])
+    expect(Object.fromEntries(lock.taken.map(({ key, ttl }) => [key, ttl]))).toEqual({
+      'schedule:own': Minute,
+      'schedule:shared': 2 * Minute,
+      'schedule:mixed': Minute,
+      'schedule:brief': 2 * Minute,
+    })
   })
 
   it('leaves the ttl to the lock service when nobody sets it', async () => {
@@ -249,7 +252,7 @@ describe('how long the lock is kept', () => {
     scheduler.start()
     await vi.advanceTimersByTimeAsync(Minute)
 
-    expect(lock.taken).toEqual([{ key: 'a', ttl: undefined }])
+    expect(lock.taken).toEqual([{ key: 'schedule:a', ttl: undefined }])
   })
 
   it('ends with the run when the hold is 0', async () => {
@@ -260,11 +263,11 @@ describe('how long the lock is kept', () => {
 
     scheduler.start()
     await vi.advanceTimersByTimeAsync(Minute)
-    expect(lock.held('a')).toBe(true)
+    expect(lock.held('schedule:a')).toBe(true)
 
     release()
     await vi.advanceTimersByTimeAsync(0)
-    expect(lock.held('a')).toBe(false)
+    expect(lock.held('schedule:a')).toBe(false)
   })
 
   it('is the hold that was set even when it blocks the next run', async () => {
@@ -289,10 +292,10 @@ describe('how long the lock is kept', () => {
     scheduler.remove('a')
 
     await vi.advanceTimersByTimeAsync(MAX_TIMER_DELAY - 1)
-    expect(lock.held('a')).toBe(true)
+    expect(lock.held('schedule:a')).toBe(true)
 
     await vi.advanceTimersByTimeAsync(1)
-    expect(lock.held('a')).toBe(false)
+    expect(lock.held('schedule:a')).toBe(false)
   })
 
   it('leaves no timer behind once the lock is given back', async () => {
@@ -303,7 +306,7 @@ describe('how long the lock is kept', () => {
     scheduler.start()
     await vi.advanceTimersByTimeAsync(Minute)
     await scheduler.stop(10 * Second)
-    expect(lock.held('a')).toBe(true)
+    expect(lock.held('schedule:a')).toBe(true)
 
     lock.close()
 
@@ -323,7 +326,7 @@ describe('a lock that fails', () => {
     await vi.advanceTimersByTimeAsync(Minute)
     expect(signals[0]!.aborted).toBe(false)
 
-    lock.lose('a', reason)
+    lock.lose('schedule:a', reason)
     expect(signals[0]!.reason).toBe(reason)
     release()
   })
@@ -360,14 +363,14 @@ describe('a lock that fails', () => {
     release()
     await vi.advanceTimersByTimeAsync(10 * Second)
 
-    expect(lock.held('a')).toBe(false)
+    expect(lock.held('schedule:a')).toBe(false)
     expect(signals[0]!.aborted).toBe(false)
   })
 
   it('gives the lock back before an error handler runs, when the hold is over', async () => {
     const lock = new MemoryLock()
     const whileHandling: boolean[] = []
-    const handlers: ErrorHandlers = new Map([[Error, () => void whileHandling.push(lock.held('a'))]])
+    const handlers: ErrorHandlers = new Map([[Error, () => void whileHandling.push(lock.held('schedule:a'))]])
     const { scheduler } = replica(lock, { hold: 0 }, handlers)
     scheduler.add('a', '* * * * *', () => {
       throw new Error('boom')
@@ -438,9 +441,9 @@ describe('a lock that fails', () => {
     expect(lock.releases).toHaveLength(hold === 0 ? 1 : 0)
     await vi.advanceTimersByTimeAsync(10 * Second)
 
-    expect(lock.releases).toEqual(['a'])
+    expect(lock.releases).toEqual(['schedule:a'])
     expect(runs).toHaveLength(1)
-    expect(lock.held('a')).toBe(true)
+    expect(lock.held('schedule:a')).toBe(true)
     expect(log.at('error')).toEqual([])
   })
 })

@@ -25,7 +25,7 @@ export class RedisConfig {
     return client
   }
 
-  // The name of a job is its lock key. The prefix keeps this application's apart from those of others on this Redis.
+  // The name of a job is in its lock key. The prefix keeps this application's apart from those of others on this Redis.
   @Provides(DistLockBackend, [kRedis])
   backend(client: RedisClientType): DistLockBackend {
     return new RedisLockBackend(client, { prefix: 'example-schedule:' })

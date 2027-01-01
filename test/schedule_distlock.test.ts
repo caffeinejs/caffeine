@@ -180,7 +180,7 @@ describe('Schedule with the DistLock of @caffeinejs/distlock', () => {
 
     expect(onTime.runs).toEqual([at(11, 0)])
     expect(behind.runs).toEqual([])
-    await expect(backend.tryAcquire('a', Second)).resolves.toBeDefined()
+    await expect(backend.tryAcquire('schedule:a', Second)).resolves.toBeDefined()
   })
 
   it('finds a lock service installed after it', async () => {
@@ -191,7 +191,7 @@ describe('Schedule with the DistLock of @caffeinejs/distlock', () => {
 
     await expect(app.container.get(Scheduler).trigger('a')).resolves.toEqual({ executed: true })
 
-    await expect(backend.tryAcquire('a', Second)).resolves.toBeUndefined()
+    await expect(backend.tryAcquire('schedule:a', Second)).resolves.toBeUndefined()
   })
 
   it('uses the named lock service it was given, and not the other one', async () => {
@@ -255,12 +255,12 @@ describe('Schedule with the DistLock of @caffeinejs/distlock', () => {
     })
     await vi.advanceTimersByTimeAsync(5 * Second - 1)
     expect(closed).toBe(false)
-    await expect(backend.tryAcquire('a', Second)).resolves.toBeUndefined()
+    await expect(backend.tryAcquire('schedule:a', Second)).resolves.toBeUndefined()
 
     await vi.advanceTimersByTimeAsync(1)
     await closing
 
-    await expect(backend.tryAcquire('a', Second)).resolves.toBeDefined()
+    await expect(backend.tryAcquire('schedule:a', Second)).resolves.toBeDefined()
   })
 
   it('runs a job with a least interval once in all, in replicas started at different times, with a shared startAt', async () => {
@@ -279,5 +279,22 @@ describe('Schedule with the DistLock of @caffeinejs/distlock', () => {
     await vi.advanceTimersByTimeAsync(55 * Minute)
 
     expect(spaced.runs).toEqual([at(10, 15), at(10, 30), at(10, 45), at(11, 0)])
+  })
+
+  it('runs a job whose name the application locks for something else', async () => {
+    const backend = new MemoryLockBackend()
+    const app = await replica(backend)
+    fakeTime()
+    const election = app.container.get(DistLock).lead('a')
+    const quick = lasting(0)
+    add(app, '* * * * *', quick.run)
+    await app.run()
+
+    await vi.advanceTimersByTimeAsync(Minute + Second)
+
+    expect(election.lock?.key).toBe('a')
+    expect(quick.runs).toEqual([at(10, 3)])
+
+    await election.stop()
   })
 })

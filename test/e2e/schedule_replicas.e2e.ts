@@ -146,7 +146,7 @@ describe.skipIf(!up)('replicas that share a lock on Redis', { timeout: 60_000 },
     return {
       replicas: await Promise.all(Array.from({ length: replicas }, () => startReplica(url, prefix))),
       /** Where Redis keeps the lock of a job. */
-      key: (name: string) => `${prefix}k:${name}`,
+      key: (name: string) => `${prefix}k:schedule:${name}`,
     }
   }
 

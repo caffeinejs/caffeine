@@ -350,6 +350,8 @@ describe('planJobs settings', () => {
 
 describe('planJobs locks', () => {
   it('takes the lock options of a job from its decorator, or from the configuration', async () => {
+    const runs: string[] = []
+
     @ScheduledJobs()
     @Profile('lock-options')
     class Jobs {
@@ -360,12 +362,16 @@ describe('planJobs locks', () => {
       every(): void {}
 
       @Cron('free', '* * * * *', { lock: false })
-      free(): void {}
+      free(): void {
+        runs.push('free')
+      }
 
       @Every('switched', Minute, (job, { config }: Kit) => {
         job.lock = config.app.on === true ? {} : false
       })
-      switched(): void {}
+      switched(): void {
+        runs.push('switched')
+      }
     }
     void Jobs
 
@@ -373,10 +379,23 @@ describe('planJobs locks', () => {
     await run({ profile: 'lock-options', schedule: s => s.lock(kLock), lock, tree: { on: false } })
     await vi.advanceTimersByTimeAsync(Minute)
 
-    expect(lock.taken).toEqual([
-      { key: 'cron', ttl: Minute },
-      { key: 'every', ttl: 2 * Minute },
-    ])
+    expect(runs.toSorted()).toEqual(['free', 'switched'])
+    expect(Object.fromEntries(lock.taken.map(({ key, ttl }) => [key, ttl]))).toEqual({
+      'schedule:cron': Minute,
+      'schedule:every': 2 * Minute,
+    })
+  })
+
+  it('refuses lock options at start-up when Schedule has no lock, so that no job runs unlocked unnoticed', async () => {
+    @ScheduledJobs()
+    @Profile('options-without-lock')
+    class Jobs {
+      @Cron('a', '* * * * *', { lock: { ttl: Minute } })
+      run(): void {}
+    }
+    void Jobs
+
+    await refused({ profile: 'options-without-lock' })
   })
 
   it('refuses a hold that is not a duration at start-up', async () => {

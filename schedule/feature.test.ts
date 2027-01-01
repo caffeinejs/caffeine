@@ -83,7 +83,7 @@ describe('Schedule', () => {
 
       await expect(scheduler.trigger('a')).resolves.toEqual({ executed: true })
 
-      expect(lock.taken).toEqual([{ key: 'a', ttl: 90 * Second }])
+      expect(lock.taken).toEqual([{ key: 'schedule:a', ttl: 90 * Second }])
     })
 
     it('takes no lock that is bound but was not asked for', async () => {
@@ -96,6 +96,34 @@ describe('Schedule', () => {
       await scheduler.trigger('a')
 
       expect(lock.taken).toEqual([])
+    })
+
+    it('leaves a run that comes due while the application closes to another replica', async () => {
+      const lock = new MemoryLock()
+      const closing = lockedApp(s => s.lock(kLock), lock)
+      const healthy = lockedApp(s => s.lock(kLock), lock)
+      closing.shutdown(s => s.drainDelay(5 * Second))
+      await closing.bootstrap()
+      await healthy.bootstrap()
+      fakeTime()
+
+      const ran: string[] = []
+      // `closing` first, so that its timer fires first.
+      for (const [name, app] of Object.entries({ closing, healthy })) {
+        await app.run()
+        app.container.get(Scheduler).add('a', '*/3 * * * * *', () => void ran.push(name))
+      }
+      const outcomes: string[] = []
+      closing.container.get(Scheduler).events.on('run', ({ outcome }) => void outcomes.push(outcome))
+
+      const closed = closing.close()
+      await vi.advanceTimersByTimeAsync(5 * Second)
+      await closed
+
+      expect(ran).toEqual(['healthy'])
+      expect(outcomes).toEqual(['skipped'])
+      // `healthy` alone asked for the lock.
+      expect(lock.attempts).toEqual(['schedule:a'])
     })
   })
 

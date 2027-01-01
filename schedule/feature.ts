@@ -7,6 +7,7 @@ import {
   kFeatureName,
   type StopKit,
 } from '@caffeinejs/application'
+import { ApplicationAvailability } from '@caffeinejs/application/health'
 import { Logger } from '@caffeinejs/application/logger'
 import { $i, type InjectionToken, Scopes, token } from '@caffeinejs/di'
 
@@ -79,6 +80,7 @@ export class ScheduleBuilder<C = unknown> extends FeatureBuilder<C> {
           $i.just(this.#timezone),
           lock === undefined ? $i.just(undefined) : kLock,
           $i.just(this.#lockDefaults),
+          ApplicationAvailability,
         ])
         .names(Scheduler)
         .lifetime(Scopes.SINGLETON)

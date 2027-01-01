@@ -5,6 +5,9 @@ import { ErrScheduleLock, refused } from './errors.js'
 
 const DEFAULT_HOLD: Duration = 30 * Second
 
+// Keeps the locks of jobs apart from the ones the application takes itself.
+const KEY_PREFIX = 'schedule:'
+
 /** A lock one run holds. */
 export interface JobLease {
   /** Aborts when the lock is lost. */
@@ -54,7 +57,7 @@ export function lockOptions(name: string, shared: JobLockOptions, own: JobLockOp
 /** Takes the lock of a job, or resolves to `undefined` when it is not granted. */
 export async function takeLock(lock: JobLock, name: string, ttl: Duration | undefined): Promise<JobLease | undefined> {
   try {
-    return await lock.tryAcquire(name, { ttl })
+    return await lock.tryAcquire(KEY_PREFIX + name, { ttl })
   } catch (cause) {
     throw new ErrScheduleLock(name, { cause })
   }
