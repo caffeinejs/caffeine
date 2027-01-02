@@ -13,6 +13,8 @@ interface ZodPart {
 
 interface ZodDef {
   type?: string
+  check?: string
+  when?: unknown
   element?: ZodPart
   items?: readonly ZodPart[]
   innerType?: ZodPart
@@ -60,10 +62,12 @@ function needsWhole(schema: ZodPart): boolean {
     const recovers = def.type === 'catch' && !('~constantCatch' in def.catchValue!)
     // Zod ends a list at an item that fails before its transform, and still runs the rules of the list.
     const endsShort = [def.element, ...(def.items ?? [])].some(isTransformed)
+    // A rule with a `when` runs on a value cut short too. Zod sets one on its own rules of length and size.
+    const runsAnyway = def.check === 'custom' && def.when !== undefined
     // Descriptors, as reading a getter may call the application: one makes a default, another a field.
     const { shape, ...members } = Object.getOwnPropertyDescriptors(def) as Record<string, PropertyDescriptor>
     const fields = fieldsOf(shape)
-    if (recovers || endsShort || def.type === 'lazy' || fields.some(field => field.get !== undefined)) {
+    if (recovers || endsShort || runsAnyway || def.type === 'lazy' || fields.some(field => field.get !== undefined)) {
       return true
     }
 
@@ -121,9 +125,8 @@ function firstFailure(schema: ZodSchema, value: unknown): Result | Promise<Resul
   try {
     parsed = schema.safeParse(value, FIRST_FAILURE)
   } catch {
-    // An asynchronous rule throws here, as in Zod's own Standard Schema validator. What still throws may be a rule
-    // handed a list cut short, so the schema itself has the last word.
-    return schema.safeParseAsync(value, FIRST_FAILURE).then(resultOf, () => schema['~standard'].validate(value))
+    // An asynchronous rule throws here, as in Zod's own Standard Schema validator. Any other error rejects below.
+    return schema.safeParseAsync(value, FIRST_FAILURE).then(resultOf)
   }
   return resultOf(parsed)
 }

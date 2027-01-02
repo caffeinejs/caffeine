@@ -74,6 +74,12 @@ describe('stopAtFirstFailure', () => {
       ['list', 0, 'f0'],
     ],
     [
+      'a list with rules of length',
+      z.array(z.object({ ...fields, f0: z.string().min(1) })).max(5000),
+      empty(1000),
+      [0, 'f0'],
+    ],
+    [
       'a list of objects with a transformed field',
       z.array(z.object({ ...fields, at: z.string().transform(Number) })),
       empty(1000),
@@ -164,7 +170,8 @@ describe('stopAtFirstFailure', () => {
     expect(validate(schema, value)).toEqual({ value: kept })
   })
 
-  // Zod ends a list at an item whose rule kept its transform from running, and still runs the rules of the list.
+  // Zod runs these rules on what it read before it stopped: a rule with a `when`, and the rules of a list that ends at an
+  // item whose own rule kept its transform from running.
   it.each<[string, StandardSchemaV1, unknown]>([
     ['transformed items', z.array(line).superRefine(listedOnce), lines],
     ['transformed items made read-only', z.array(line.readonly()).superRefine(listedOnce), lines],
@@ -182,12 +189,37 @@ describe('stopAtFirstFailure', () => {
       Array.from({ length: 501 }, (_, id) => ({ id, sku: id === 0 ? 0 : `${id}` })),
     ],
     [
+      'a list between two fields, with a rule on them that runs on a condition',
+      z
+        .object({ password: z.string(), tags: z.array(z.number()), again: z.string() })
+        .refine(({ password, again }) => password === again, {
+          when: ({ value }) => typeof (value as { password: unknown }).password === 'string',
+        }),
+      { password: 'secret', tags: ['x', ...numbers, ...numbers], again: 'secret' },
+    ],
+    [
       'what follows a transformed item of a tuple',
       z.tuple([z.string().min(1).transform(Number)], z.number()).refine(all => all.length === 601),
       ['', ...numbers, ...numbers],
     ],
   ])('gives the issues the schema does for a list with a rule: %s', async (_, schema, value) => {
     expect(await validate(schema, value)).toEqual(await schema['~standard'].validate(value))
+  })
+
+  it('calls a function that throws as often as the schema does', async () => {
+    const thrown = new Error('transform failed')
+    let calls = 0
+    const note = z.string().transform((): string => {
+      calls++
+      throw thrown
+    })
+    const schema = z.object({ note, items: z.array(z.number()) })
+    const value = { note: 'abc', items: [...numbers, ...numbers] }
+
+    await expect(schema['~standard'].validate(value)).rejects.toBe(thrown)
+    const own = calls
+    await expect(validate(schema, value)).rejects.toBe(thrown)
+    expect(calls - own).toBe(own)
   })
 
   // Calling one is for a request to do: it may not be ready at start-up, or may never end.
@@ -225,6 +257,15 @@ describe('stopAtFirstFailure', () => {
     ],
     ['one that refers to itself by a getter', Category],
     ['one with z.lazy', z.object({ list: z.lazy(() => list) })],
+    [
+      'one whose definition gives its fields by a getter',
+      new z.ZodObject({
+        type: 'object',
+        get shape() {
+          return fields
+        },
+      }),
+    ],
   ])('has none for a schema it cannot stop: %s', (_, schema) => {
     expect(stopAtFirstFailure(schema)).toBe(undefined)
   })
