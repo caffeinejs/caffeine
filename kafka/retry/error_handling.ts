@@ -134,7 +134,7 @@ export type KafkaRecoverer = (record: KafkaMessage, error: unknown, ctx: Recover
 export interface DeadLetterOptions {
   /** Target topic; defaults to `${sourceTopic}-${groupID}.DLT`. A topic named here is not created at start-up. */
   topic?: (record: KafkaMessage) => string
-  /** Extra headers to add, merged over the default exception headers. */
+  /** Extra headers, written over the record's own and the default exception headers. */
   headers?: (record: KafkaMessage, error: unknown) => Record<string, KafkaHeaderValue>
   /**
    * Adds the error's stack trace as the `x-exception-stacktrace` header. Off by default: a stack trace shows the
@@ -144,8 +144,8 @@ export interface DeadLetterOptions {
 }
 
 /**
- * A recoverer that publishes the failed record to a dead-letter topic, with headers for the error and for where the
- * record came from.
+ * A recoverer that publishes the failed record to a dead-letter topic with its headers, and with others for the error
+ * and for where the record came from.
  */
 export function deadLetterRecoverer(producer: KafkaProducer, options: DeadLetterOptions = {}): KafkaRecoverer {
   return async (record, error, ctx) => {
@@ -157,7 +157,8 @@ export function deadLetterRecoverer(producer: KafkaProducer, options: DeadLetter
       (record.topic !== ctx.sourceTopic ? record.headers.get(name)?.toString() : undefined) ?? own
     const err = error instanceof Error ? error : new Error(String(error))
 
-    const headers: Record<string, KafkaHeaderValue> = {
+    const headers: Record<string, KafkaHeaderValue | undefined> = {
+      ...Object.fromEntries(record.headers),
       'x-exception-class': err.name,
       'x-exception-message': err.message,
       'x-original-topic': ctx.sourceTopic,

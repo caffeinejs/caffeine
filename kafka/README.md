@@ -48,8 +48,8 @@ Kafka((k, { config }) => k.config(config.kafka).groupID('orders-service'))
 
 - A builder method wins over the block. One that takes an object, such as `consumer(...)`, replaces the block's whole
   value: spread it to keep it.
-- Serializers, the retry strategy, error classification, the recoverer, dead-letter options and hooks are set on the
-  builder only.
+- Serializers, the header mapper, the retry strategy, error classification, the recoverer, dead-letter options and hooks
+  are set on the builder only.
 - `sasl`, `tls` and `client` apply to the producer, every consumer and the admin client. A configuration block takes only
   PEM text, PEM files and the passphrase for `tls`; Node's other TLS options go through `k.tls(...)`.
 - `client.retries: true` retries without end, so start-up can wait without end for brokers it cannot reach.
@@ -303,8 +303,9 @@ ran: `ErrKafkaDeserialization`, `ErrKafkaInvalidValue` or `ErrKafkaInvalidRetryA
 Create the dead-letter topic yourself with blocking retry, or when you name it with `topic`. While it is missing the publish
 fails, unless `producer.autocreateTopics` has the broker create it.
 
-A dead letter keeps the key and the value as the broker sent them, but not the record's headers: copy the ones you need with
-the `headers` option. Its own headers are:
+A dead letter keeps the key, the value and the headers as the broker sent them, trace headers and any secret in them
+included; of a repeated header name, it keeps the last value. The `headers` option writes over them, and so do the
+package's own:
 
 | Header                                                          | Holds                                              |
 | --------------------------------------------------------------- | -------------------------------------------------- |
@@ -340,6 +341,8 @@ export class Checkout {
 - `send`, `sendMessage` and `sendBatch` resolve with `offsets`, one entry for each partition written: the offset of the
   first record there. Under `acks: 'none'` there are none.
 - A failed send rejects with `ErrKafkaSend`. Some of its `records` may have been written; the `cause` is the library's error.
+- The default JSON serializer sends a `null` value as a tombstone, a record without a value, which makes a compacted topic
+  delete its key. A listener gets `undefined` for it.
 - A record that names no `partition` goes to the one the Java client picks for its key. Without a key, records take the
   partitions in turn.
 - Retry and dead-letter forwards use a second producer, with the same `maxBufferedMessages` and `maxBufferedSize`. A
@@ -356,6 +359,49 @@ await pipeline(orders, kafka.asStream({ batchSize: 500 }))
 
 Its sends run in the async context the stream was opened in, not in that of each write. Open a stream that several requests
 share outside all of them, or every record carries the trace and the baggage of the request that opened it.
+
+### Headers
+
+A header is sent as text or bytes, and read as bytes. A header mapper changes that for all the headers of a record at
+once, so that it can also add, drop and rename them:
+
+```ts
+interface Tenant {
+  id: string
+}
+
+Kafka(k =>
+  k.brokers('localhost:9092').headerMapper<Tenant | Buffer>({
+    read: headers =>
+      new Map(
+        [...headers].map(([name, bytes]) => [
+          name,
+          name === 'tenant' && bytes !== undefined ? (JSON.parse(bytes.toString()) as Tenant) : bytes,
+        ]),
+      ),
+    write: headers =>
+      new Map(
+        [...headers].map(([name, value]) => [
+          name,
+          value === undefined || typeof value === 'string' || Buffer.isBuffer(value) ? value : JSON.stringify(value),
+        ]),
+      ),
+  }),
+)
+```
+
+- `read` gets every header of a record, whoever wrote it, on a retry topic the package's own too: return the ones you do
+  not know as they are. When it throws, the record goes to recovery with `ErrKafkaDeserialization`.
+- A dead letter keeps the headers `read` threw on. When it throws on them again, a listener of that topic on the same
+  instance never gets the record: read the topic through a [named instance](#configure-an-instance) without the mapper.
+- `write` gets text and bytes as well as your own type: `ctx.send` and a `KafkaProducer` without a type argument send
+  those. Retry and dead-letter forwards do not go through it, nor does `producer()`.
+- Inject `KafkaProducer<Tenant | string>` to send headers of your type and text, and type a record as
+  `KafkaMessage<Order, Tenant | Buffer>`.
+- `k.header('tenant')` gives what `read` returned, bytes as text. `k.headerBytes('tenant')` and `headerEntries` keep the
+  bytes, which the recoverer, the dead-letter options and `k.onFailure` get too.
+- An application that uses Spring Kafka names the type of each header in another one, `spring_json_header_types`. Use it
+  in `read`, and add it in `write` for a listener there that needs the types.
 
 ### Schema registry
 

@@ -280,3 +280,57 @@ builder.config({ sasl: { mechanism: 'OAUTHBEARER', token: () => 'token' } })
 
 // @ts-expect-error — nor an authenticator.
 builder.config({ sasl: { mechanism: 'PLAIN', username: 'u', password: 'p', authenticate: () => undefined } })
+
+// A header mapper names the type of the header values it reads; the bytes sent stay in `headerEntries`.
+interface Tenant {
+  id: string
+}
+type HeadersOf<T> = Map<string, T | undefined>
+expectTypeOf<kafka.KafkaMessage<unknown, Tenant>['headers']>().toEqualTypeOf<HeadersOf<Tenant>>()
+expectTypeOf<kafka.KafkaMessage<unknown, Tenant>['headerEntries']>().toEqualTypeOf<
+  Array<[string, Buffer | undefined]>
+>()
+expectTypeOf<kafka.KafkaContext<unknown, Tenant>['headers']>().toEqualTypeOf<HeadersOf<Tenant>>()
+expectTypeOf<kafka.KafkaContext<unknown, Tenant>['message']>().toEqualTypeOf<kafka.KafkaMessage<unknown, Tenant>>()
+
+builder.headerMapper({
+  read: headers => new Map([...headers].map(([name, bytes]) => [name, bytes?.toString()])),
+})
+builder.headerMapper<Tenant>({
+  write: headers =>
+    new Map(
+      [...headers].map(([name, value]) => [
+        name,
+        value === undefined || typeof value === 'string' || Buffer.isBuffer(value) ? value : JSON.stringify(value),
+      ]),
+    ),
+})
+
+// @ts-expect-error — `read` is synchronous, as a deserializer is.
+builder.headerMapper({ read: async headers => headers })
+
+// @ts-expect-error — `write` also gets the text and the bytes other sends of the instance give.
+builder.headerMapper<Tenant>({ write: (_headers: HeadersOf<Tenant>) => new Map<string, string>() })
+
+// @ts-expect-error — `write` gives what is sent: text or bytes.
+builder.headerMapper({ write: () => new Map<string, number>() })
+
+// A producer takes header values of its own type, and of text and bytes when it names none.
+declare const tenants: kafka.KafkaProducer<Tenant>
+declare const plain: kafka.KafkaProducer
+const tenant: Tenant = { id: 't1' }
+void tenants.send('orders', 1, { headers: { tenant } })
+void tenants.sendMessage({ topic: 'orders', value: 1, headers: new Map([['tenant', tenant]]) })
+void tenants.sendBatch([{ topic: 'orders', value: 1, headers: { tenant } }])
+
+// @ts-expect-error — a number is not a `Tenant`.
+void tenants.send('orders', 1, { headers: { tenant: 1 } })
+
+// @ts-expect-error — nor is it text or bytes.
+void plain.send('orders', 1, { headers: { n: 1 } })
+
+// A custom pick can name the type its mapper reads, and sees bytes when it names none.
+kafka.KafkaParams(k => [k.pick((message: kafka.KafkaMessage<unknown, Tenant>) => message.headers.get('tenant')?.id)])
+kafka.KafkaParams(k => [k.pick(message => message.headers.get('tenant')?.readInt8(0))])
+
+expectTypeOf<kafka.ErrKafkaDeserialization['part']>().toEqualTypeOf<'key' | 'value' | 'header'>()

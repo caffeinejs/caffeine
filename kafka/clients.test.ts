@@ -1518,6 +1518,22 @@ describe('header codec', () => {
     expect(headerValueSerializer(undefined)).toBe(undefined)
   })
 
+  it.each([
+    ['null', null],
+    ['a Uint8Array', new Uint8Array([0, 255])],
+  ])('passes %s through, which the library writes', (_name, value) => {
+    expect(headerValueSerializer(value as never)).toBe(value)
+  })
+
+  it.each([
+    ['a list', ['gift', 'express']],
+    ['an object', { id: 't1' }],
+    ['a number', 3],
+    ['a boolean', true],
+  ])('refuses %s, which is neither text nor bytes', (_name, value) => {
+    expect(() => headerValueSerializer(value as never)).toThrow(TypeError)
+  })
+
   it('copies a consumed header value', () => {
     const bytes = Buffer.from([1, 2, 3])
 
@@ -1527,6 +1543,25 @@ describe('header codec', () => {
 
     expect(copy).toEqual(Buffer.from([1, 2, 3]))
     expect(headerValueDeserializer(undefined)).toBe(undefined)
+  })
+})
+
+describe('default value serializer', () => {
+  const write = defaultSerializers.value!
+
+  it.each([null, undefined])('writes %s as no value, so that a compacted topic deletes the key', value => {
+    expect(write(value)).toBe(undefined)
+  })
+
+  it.each([0, '', false, { id: null }])('writes %j as JSON, not as a missing value', value => {
+    expect(write(value)).toEqual(Buffer.from(JSON.stringify(value)))
+  })
+
+  it("leaves null and undefined to an application's own value serializer", () => {
+    const { serializers } = producerOptions(resolve({ serializers: { value: value => Buffer.from(String(value)) } }))
+
+    expect(serializers?.value?.(null)).toEqual(Buffer.from('null'))
+    expect(serializers?.value?.(undefined)).toEqual(Buffer.from('undefined'))
   })
 })
 

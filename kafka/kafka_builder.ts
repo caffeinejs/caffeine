@@ -32,6 +32,7 @@ import { type KafkaSASLOptions, type KafkaTLSOptions, tlsFromConfig } from './co
 import { KafkaListenerContainer } from './consumer/consumer.js'
 import { assertHandlers, findHandlers, Handlers } from './consumer/handlers.js'
 import { type ErrKafkaSend, ErrKafkaMissingBrokers } from './errors.js'
+import type { KafkaHeaderMapper } from './header_mapper.js'
 import { KafkaHealthIndicator, type KafkaHealthOptions } from './health.js'
 import type { KafkaErrorDetail, KafkaFailure, KafkaRecordEvent } from './observability/observability.js'
 import { KafkaProducer } from './producer.js'
@@ -67,6 +68,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   #groupID?: string
   #serializers?: KafkaSerializers
   #deserializers?: KafkaDeserializers
+  #headerMapper?: KafkaHeaderMapper<any>
   #schemaRegistry?: ConfluentSchemaRegistry<any, any, any, any>
   #ackMode?: KafkaAckMode
   #drainTimeout?: Duration
@@ -197,6 +199,15 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   /** Overrides the default consumer deserializers (`{ key: string, value: json }`). */
   deserializers(deserializers: KafkaDeserializers): this {
     this.#deserializers = deserializers
+    return this
+  }
+
+  /**
+   * Maps the headers of every record the application sends and of every record a listener gets. Unset, a header is sent
+   * as text or bytes, and read as bytes.
+   */
+  headerMapper<HeaderValue>(mapper: KafkaHeaderMapper<HeaderValue>): this {
+    this.#headerMapper = mapper
     return this
   }
 
@@ -568,6 +579,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
         lagInterval: this.#lagInterval ?? this.#config?.lagInterval,
         serializers: this.#serializers,
         deserializers: this.#deserializers,
+        headerMapper: this.#headerMapper,
         schemaRegistry: this.#schemaRegistry,
         retryStrategy: this.#retryStrategy,
         notRetryable: this.#notRetryable,

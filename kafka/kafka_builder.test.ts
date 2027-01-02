@@ -200,6 +200,14 @@ describe('kafka configuration', () => {
     expect(config.onSendError).toBe(handler)
   })
 
+  it('puts the header mapper on the resolved config', async () => {
+    const mapper = { read: (headers: Map<string, Buffer | undefined>) => headers }
+
+    const config = await resolveWith(k => k.brokers('b').headerMapper(mapper))
+
+    expect(config.headerMapper).toBe(mapper)
+  })
+
   it('puts the last wrap given on the resolved config', async () => {
     const first: Parameters<KafkaBuilder['wrap']>[0] = (_event, fn) => fn()
     const second: Parameters<KafkaBuilder['wrap']>[0] = (_event, fn) => fn()

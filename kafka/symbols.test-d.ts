@@ -1,10 +1,10 @@
-import { Injectable } from '@caffeinejs/di'
+import { Injectable, type NamedToken } from '@caffeinejs/di'
 import type { Admin } from '@platformatic/kafka'
 import { expectTypeOf } from 'vitest'
 
 import type { KafkaAdmin } from './admin.js'
 import type { KafkaListenerContainer } from './consumer/consumer.js'
-import type { KafkaProducer } from './producer.js'
+import { KafkaProducer } from './producer.js'
 import { IKafkaAdmin, IKafkaListenerContainer, IKafkaProducer } from './symbols.js'
 
 /** Each key injects into a parameter of its own type and into no other. */
@@ -47,3 +47,34 @@ class AdminForProducer {
   constructor(readonly kafkaProducer: IKafkaProducer) {}
 }
 void AdminForProducer
+
+/** The type of the headers a producer sends is named where it is injected. */
+
+interface Tenant {
+  id: string
+}
+
+@Injectable([KafkaProducer, IKafkaProducer<Tenant>(), IKafkaProducer<Tenant>('orders')])
+class TenantOrders {
+  constructor(
+    readonly byClass: KafkaProducer<Tenant>,
+    readonly byKey: KafkaProducer<Tenant>,
+    readonly orders: IKafkaProducer<Tenant>,
+  ) {}
+}
+void TenantOrders
+
+@Injectable([KafkaProducer])
+class PlainOrders {
+  constructor(readonly kafkaProducer: KafkaProducer) {}
+}
+void PlainOrders
+
+// @ts-expect-error — a key that names no header type is the key of a producer of text and bytes.
+@Injectable([IKafkaProducer('orders')])
+class UntypedKey {
+  constructor(readonly kafkaProducer: KafkaProducer<Tenant>) {}
+}
+void UntypedKey
+
+expectTypeOf(IKafkaProducer()).toEqualTypeOf<NamedToken<KafkaProducer>>()

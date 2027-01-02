@@ -191,21 +191,25 @@ export class ErrKafkaInvalidRetryAttempt extends ErrKafka {
 const MAX_PATH = 128
 
 /**
- * Passed to the recoverer when a record's key or value cannot be deserialized; such a record is never retried. The
- * record's `value` then holds bytes, and {@link key} holds those of a key that failed.
+ * Passed to the recoverer when a record's key, value or headers cannot be deserialized; such a record is never retried.
+ * The record's `value` then holds bytes, and {@link key} holds those of a key that failed.
  */
 export class ErrKafkaDeserialization extends ErrKafka {
   constructor(
     topic: string,
-    /** The part that could not be deserialized. */
-    readonly part: 'key' | 'value',
+    /** The part that could not be deserialized; `header` when the `read` of the header mapper threw. */
+    readonly part: 'key' | 'value' | 'header',
     /** The key's bytes when the key failed; `null` or `undefined` for a record with no key. */
     readonly key: Buffer | null | undefined,
     options: { cause: unknown },
   ) {
     super(
-      errMessage(`Cannot deserialize the ${part} of a record from topic "${topic}"`)
-        .solutions('Set deserializers on the @KafkaListener that reads the topic to ones that read its records')
+      errMessage(`Cannot deserialize the ${part === 'header' ? 'headers' : part} of a record from topic "${topic}"`)
+        .solutions(
+          part === 'header'
+            ? 'Have the read of k.headerMapper(...) return as they are the headers it does not know'
+            : 'Set deserializers on the @KafkaListener that reads the topic to ones that read its records',
+        )
         .reference('@caffeinejs/kafka', ErrKafkaDeserialization)
         .build(),
       'ERR_KAFKA_DESERIALIZATION',

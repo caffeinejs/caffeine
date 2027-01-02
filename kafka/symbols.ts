@@ -1,6 +1,7 @@
 import { type NamedToken, token } from '@caffeinejs/di'
 
 import type { KafkaAdmin } from './admin.js'
+import type { KafkaHeaderValue } from './config.js'
 import type { KafkaListenerContainer } from './consumer/consumer.js'
 import type { KafkaProducer } from './producer.js'
 
@@ -17,15 +18,17 @@ export const RetryHeaders = {
   NOT_BEFORE: 'x-retry-not-before',
 } as const
 
-export type IKafkaProducer = KafkaProducer
+export type IKafkaProducer<HeaderValue = KafkaHeaderValue> = KafkaProducer<HeaderValue>
 
 /**
  * The key of an instance's `KafkaProducer`, the default instance's when left out:
  * `@KafkaHandler([IKafkaProducer('orders')])`, for an `IKafkaProducer` parameter. The default instance's `KafkaProducer` is
  * also bound under the `KafkaProducer` class.
  */
-export function IKafkaProducer(name: string = DEFAULT_INSTANCE): NamedToken<KafkaProducer> {
-  return token<KafkaProducer>(Symbol.for(`@caffeinejs/kafka:producer:${name}`))
+export function IKafkaProducer<HeaderValue = KafkaHeaderValue>(
+  name: string = DEFAULT_INSTANCE,
+): NamedToken<KafkaProducer<HeaderValue>> {
+  return token<KafkaProducer<HeaderValue>>(Symbol.for(`@caffeinejs/kafka:producer:${name}`))
 }
 
 export type IKafkaAdmin = KafkaAdmin

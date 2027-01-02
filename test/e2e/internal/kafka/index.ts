@@ -4,6 +4,7 @@ import { connect, createServer, type Socket } from 'node:net'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
+import type { KafkaCompression } from '@caffeinejs/kafka'
 import { type Duration, Minute, Second } from '@caffeinejs/std/duration'
 import {
   Admin,
@@ -117,11 +118,16 @@ export async function committedOffset(groupID: string, topic: string, partitions
 }
 
 /** Writes each of `values` to `topic` as it is, with no serializer, so a test can put bytes no deserializer accepts. */
-export async function produceRaw(topic: string, values: Buffer[]): Promise<void> {
+export async function produceRaw(
+  topic: string,
+  values: Buffer[],
+  headers: Record<string, string | Buffer> = {},
+): Promise<void> {
   const producer = new Producer({ clientId: 'caffeine-e2e-raw', bootstrapBrokers: [KAFKA_BROKER] })
+  const written = new Map(Object.entries(headers).map(([name, value]) => [Buffer.from(name), Buffer.from(value)]))
 
   try {
-    await producer.send({ messages: values.map(value => ({ topic, value })) })
+    await producer.send({ messages: values.map(value => ({ topic, value, headers: written })) })
   } finally {
     await producer.close()
   }
@@ -182,6 +188,9 @@ export async function latestOffset(topic: string, partitions: number[] = [0]): P
     await admin.close()
   }
 }
+
+/** The codec id a record batch carries in the low three bits of its attributes. */
+export const CODEC_BITS: Record<KafkaCompression, number> = { none: 0, gzip: 1, snappy: 2, lz4: 3, zstd: 4 }
 
 /**
  * The record batches of partition 0 of `topic` as the broker stores them, with their producer id and attributes (the

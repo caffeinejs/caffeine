@@ -64,14 +64,23 @@ jobs:
           files: |
             test/services/configserver/docker-compose.yml
             test/services/oauthserver/docker-compose.yml
+            test/services/kafka/docker-compose.yml
+          # Not `documents`, which downloads nothing: `docker compose up` builds it.
+          targets: |
+            configserver
+            oauthserver
+            spring
           load: true
           set: |
             configserver.context=test/services/configserver
             oauthserver.context=test/services/oauthserver
+            spring.context=test/services/kafka/spring
             configserver.cache-from=type=gha,scope=e2e-configserver
             configserver.cache-to=type=gha,mode=max,scope=e2e-configserver,ignore-error=true
             oauthserver.cache-from=type=gha,scope=e2e-oauthserver
             oauthserver.cache-to=type=gha,mode=max,scope=e2e-oauthserver,ignore-error=true
+            spring.cache-from=type=gha,scope=e2e-kafka-spring
+            spring.cache-to=type=gha,mode=max,scope=e2e-kafka-spring,ignore-error=true
 
       # `--no-build` fails if Bake did not load the tag, instead of rebuilding on the default driver.
       # A bare `wait` returns 0 when a child fails, and this shell has `-e`.

@@ -2,11 +2,13 @@ import { randomUUID } from 'node:crypto'
 import { connect } from 'node:net'
 
 import { createApplication } from '@caffeinejs/application'
+import { $t } from '@caffeinejs/application/schema'
 import { Profile } from '@caffeinejs/di'
 import {
   ErrKafkaAuthentication,
   ErrKafkaBatchRecord,
   ErrKafkaDeserialization,
+  ErrKafkaInvalidValue,
   ErrKafkaSend,
   ErrKafkaTopicProvisioning,
   IKafkaAdmin,
@@ -18,6 +20,7 @@ import {
   type KafkaConsumerEventPayload,
   type KafkaContext,
   KafkaHandler,
+  type KafkaHeaderMapper,
   KafkaListener,
   KafkaListenerContainer,
   type KafkaMessage,
@@ -58,6 +61,7 @@ import { KafkaInstrumentation } from '@platformatic/kafka-opentelemetry'
 import { afterAll, beforeAll, describe, expect, it, type TestContext } from 'vitest'
 
 import {
+  CODEC_BITS,
   committedOffset,
   createTopics,
   deleteTopics,
@@ -118,6 +122,8 @@ const RECOVER = `caffeine-e2e-resilience-recover-${RUN}`
 const ISOLATION = `caffeine-e2e-isolation-${RUN}`
 const SECURE = `caffeine-e2e-secure-${RUN}`
 const HEADERS = `caffeine-e2e-headers-${RUN}`
+const HEADERS_MAPPED = `caffeine-e2e-headers-mapped-${RUN}`
+const HEADERS_WRITTEN = `caffeine-e2e-headers-written-${RUN}`
 const RESTRICTED = `caffeine-e2e-restricted-${RUN}`
 const IDEMPOTENT = `caffeine-e2e-idempotent-${RUN}`
 const LOST_ACK = `caffeine-e2e-lost-ack-${RUN}`
@@ -131,12 +137,12 @@ const LAG = `caffeine-e2e-lag-${RUN}`
 const READY = `caffeine-e2e-ready-${RUN}`
 const BATCH_SIZE = `caffeine-e2e-batch-size-${RUN}`
 const BATCH_PARTIAL = `caffeine-e2e-batch-partial-${RUN}`
+const NO_VALUE = `caffeine-e2e-no-value-${RUN}`
+const NO_VALUE_READ = `caffeine-e2e-no-value-read-${RUN}`
 // Never created by the suite: the broker creates it for the send that names it.
 const AUTOCREATE = `caffeine-e2e-autocreate-${RUN}`
 const CODECS = ['none', 'gzip', 'snappy', 'lz4', 'zstd'] as const satisfies readonly KafkaCompression[]
 const codecTopic = (codec: KafkaCompression): string => `caffeine-e2e-codec-${codec}-${RUN}`
-// The codec id a record batch carries in the low three bits of its attributes.
-const CODEC_BITS: Record<KafkaCompression, number> = { none: 0, gzip: 1, snappy: 2, lz4: 3, zstd: 4 }
 
 // Profiles keep each application to its own handlers: the suite app runs `SourceConsumer`, the delivery apps
 // `DeliveryConsumer`, and the start-position app that must fail `StartFailConsumer` alone.
@@ -281,6 +287,54 @@ class DeserConsumer {
   @KafkaListener({ topics: DESER })
   onRecord(): void {
     deserListenerRuns++
+  }
+}
+
+// Collects values, and resolves `all` with them once `last` is one of them.
+function valuesUntil(last: unknown) {
+  const values: unknown[] = []
+  const { promise: all, resolve } = Promise.withResolvers<unknown[]>()
+  const add = (value: unknown): void => {
+    values.push(value)
+    if (value === last) {
+      resolve(values)
+    }
+  }
+  return { add, all }
+}
+
+// Each listener reads the whole topic, in a group of its own.
+@KafkaHandler()
+@Profile('kafka-no-value')
+class NoValueConsumer {
+  readonly unchecked = valuesUntil(1)
+  readonly refusing = valuesUntil(1)
+  readonly accepting = valuesUntil(1)
+
+  @KafkaListener({ topics: NO_VALUE_READ, groupID: `caffeine-e2e-no-value-unchecked-${RUN}` })
+  @KafkaParams(k => [k.context()])
+  onUnchecked(ctx: KafkaContext): void {
+    this.unchecked.add(ctx.value)
+  }
+
+  @KafkaListener({
+    topics: NO_VALUE_READ,
+    groupID: `caffeine-e2e-no-value-refusing-${RUN}`,
+    schema: { value: $t.Integer() },
+  })
+  @KafkaParams(k => [k.context()])
+  onRefusing(ctx: KafkaContext): void {
+    this.refusing.add(ctx.value)
+  }
+
+  @KafkaListener({
+    topics: NO_VALUE_READ,
+    groupID: `caffeine-e2e-no-value-accepting-${RUN}`,
+    schema: { value: $t.Integer(), tombstones: true },
+  })
+  @KafkaParams(k => [k.context()])
+  onAccepting(ctx: KafkaContext): void {
+    this.accepting.add(ctx.value)
   }
 }
 
@@ -582,6 +636,47 @@ class HeaderConsumer {
   }
 }
 
+interface Tenant {
+  id: string
+}
+
+// Reads and writes headers as an application that names their Java types in a header of their own does.
+const HEADER_TYPES = 'spring_json_header_types'
+const typedHeaders: KafkaHeaderMapper<Tenant | string | Buffer> = {
+  read: headers => {
+    const types = JSON.parse(headers.get(HEADER_TYPES)?.toString() ?? '{}') as Record<string, string>
+    return new Map(
+      [...headers].map(([name, bytes]): [string, Tenant | string | Buffer | undefined] => {
+        if (types[name] === undefined || bytes === undefined) {
+          return [name, bytes]
+        }
+        const text = bytes.toString()
+        return [name, types[name] === 'java.lang.String' ? text : (JSON.parse(text) as Tenant)]
+      }),
+    )
+  },
+  write: headers =>
+    new Map([
+      ...[...headers].map(([name, value]): [string, string] => [name, JSON.stringify(value)]),
+      [HEADER_TYPES, JSON.stringify(Object.fromEntries([...headers.keys()].map(n => [n, 'java.util.LinkedHashMap'])))],
+    ]),
+}
+
+// Fails the first attempt, as `HeaderConsumer` does.
+@KafkaHandler()
+@Profile('kafka-headers-mapped')
+class MappedHeaderConsumer {
+  @KafkaListener({ topics: HEADERS_MAPPED })
+  @KafkaRetry(retryTopics({ attempts: 2, backoff: { type: 'fixed', delay: 100 * Millisecond } }))
+  @KafkaParams(k => [k.header('tenant'), k.header('source'), k.headerBytes('x-bin'), k.context()])
+  async onRecord(tenant: Tenant, source: string, bytes: Buffer | undefined, ctx: KafkaContext): Promise<void> {
+    if (ctx.attempt === 1) {
+      throw new Error('read the headers again from the retry topic')
+    }
+    await recorder.record(this, HEADERS_MAPPED, `${tenant.id}|${source}|${bytes?.toString('hex')}`)
+  }
+}
+
 @KafkaHandler()
 @Profile('kafka-trace')
 class TraceConsumer {
@@ -681,6 +776,8 @@ describe.skipIf(!up)('kafka', () => {
       [
         SECURE,
         HEADERS,
+        HEADERS_MAPPED,
+        HEADERS_WRITTEN,
         RESTRICTED,
         IDEMPOTENT,
         LOST_ACK,
@@ -689,6 +786,8 @@ describe.skipIf(!up)('kafka', () => {
         LOST_ACK_PER_SEND_OFF,
         STREAMED,
         NO_ACKS,
+        NO_VALUE,
+        NO_VALUE_READ,
         ...CODECS.map(codecTopic),
       ],
       1,
@@ -1690,11 +1789,12 @@ describe.skipIf(!up)('kafka', () => {
       )
 
       await send(BYTES, 'ok', 'ok', 'ok')
-      await produceRaw(BYTES, [bytes])
+      await produceRaw(BYTES, [bytes], { tenant: 't1' })
       const [record] = await readRecords(`${BYTES}-${group}.DLT`, 1, context)
 
       expect(Buffer.compare(record!.value, bytes)).toBe(0)
       expect(Object.fromEntries(record!.headers)).toMatchObject({
+        tenant: 't1',
         'x-exception-class': 'ErrBoom',
         'x-original-topic': BYTES,
         'x-original-partition': '0',
@@ -1759,6 +1859,60 @@ describe.skipIf(!up)('kafka', () => {
       expect(Buffer.compare(record.value as Buffer, bytes)).toBe(0)
       expect(deserListenerRuns).toBe(0)
       expect(await committedOffset(group, DESER)).toBe(1n)
+    })
+  })
+
+  describe('records without a value', () => {
+    it('writes null and undefined as no value, whichever method sends them', async context => {
+      const producing = secureApp(context, 'kafka-producer', `caffeine-e2e-no-value-${RUN}`, k =>
+        k.brokers(KAFKA_BROKER),
+      )
+      await producing.run()
+      const kafkaProducer = producing.container.get<KafkaProducer>(KafkaProducer)
+      const record = (value: unknown): KafkaOutboundMessage => ({ topic: NO_VALUE, key: 'k', value })
+
+      await kafkaProducer.send(NO_VALUE, null, { key: 'k' })
+      await kafkaProducer.send(NO_VALUE, undefined, { key: 'k' })
+      await kafkaProducer.sendMessage(record(null))
+      await kafkaProducer.sendBatch([record(0), record(null), record(''), record(undefined), record(false)])
+      const stream = kafkaProducer.asStream()
+      stream.write(record(null))
+      stream.write(record('last'))
+      await stream.close()
+
+      const records = await readRecords(NO_VALUE, 10, context)
+      expect(records.map(({ value }) => value?.toString())).toEqual([
+        undefined,
+        undefined,
+        undefined,
+        '0',
+        undefined,
+        '""',
+        undefined,
+        'false',
+        undefined,
+        '"last"',
+      ])
+    })
+
+    it('gives a listener undefined for a null, which a schema refuses without tombstones', async context => {
+      const refused = Promise.withResolvers<{ error: unknown; record: KafkaMessage }>()
+      const reading = secureApp(context, 'kafka-no-value', `caffeine-e2e-no-value-read-${RUN}`, k =>
+        k.brokers(KAFKA_BROKER).recoverer((record, error) => refused.resolve({ error, record })),
+      )
+      await reading.run()
+      const kafkaProducer = reading.container.get<KafkaProducer>(KafkaProducer)
+
+      await kafkaProducer.send(NO_VALUE_READ, null)
+      await kafkaProducer.send(NO_VALUE_READ, 1)
+
+      const handler = reading.container.get(NoValueConsumer)
+      expect(await handler.unchecked.all).toEqual([undefined, 1])
+      expect(await handler.accepting.all).toEqual([undefined, 1])
+      expect(await handler.refusing.all).toEqual([1])
+      const { error, record } = await refused.promise
+      expect(error).toBeInstanceOf(ErrKafkaInvalidValue)
+      expect(record.offset).toBe(0n)
     })
   })
 
@@ -1883,6 +2037,40 @@ describe.skipIf(!up)('kafka', () => {
         .send(HEADERS, 'headers', { headers: { 'x-bin': bytes, 'x-text': 'héllo' } })
 
       expect(await recorder.received(handler, HEADERS, 1)).toEqual([`${bytes.toString('hex')}|héllo`])
+    })
+
+    it('maps the headers another client wrote, also from a retry topic', async context => {
+      const reading = secureApp(context, 'kafka-headers-mapped', `caffeine-e2e-headers-mapped-${RUN}`, k =>
+        k.brokers(KAFKA_BROKER).headerMapper(typedHeaders),
+      )
+      await reading.run()
+      const handler = reading.container.get(MappedHeaderConsumer)
+
+      await produceRaw(HEADERS_MAPPED, [Buffer.from('"mapped"')], {
+        source: 'checkout',
+        tenant: '{"id":"t1"}',
+        'x-bin': Buffer.from([0xff, 0x00]),
+        [HEADER_TYPES]: '{"source":"java.lang.String","tenant":"java.util.LinkedHashMap"}',
+      })
+
+      expect(await recorder.received(handler, HEADERS_MAPPED, 1)).toEqual(['t1|checkout|ff00'])
+    })
+
+    it('writes the headers its mapper makes, for another client to read', async context => {
+      const producing = secureApp(context, 'kafka-producer', `caffeine-e2e-headers-written-${RUN}`, k =>
+        k.brokers(KAFKA_BROKER).headerMapper(typedHeaders),
+      )
+      await producing.run()
+
+      await producing.container
+        .get(IKafkaProducer<Tenant>())
+        .send(HEADERS_WRITTEN, 'written', { headers: { tenant: { id: 't1' } } })
+
+      const [record] = await readRecords(HEADERS_WRITTEN, 1, context)
+      expect(Object.fromEntries(record!.headers)).toEqual({
+        tenant: '{"id":"t1"}',
+        [HEADER_TYPES]: '{"tenant":"java.util.LinkedHashMap"}',
+      })
     })
 
     it("creates and describes a topic through the instance's admin client", async context => {

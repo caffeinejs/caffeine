@@ -1,4 +1,5 @@
 import type { Duration } from '@caffeinejs/std/duration'
+import { errMessage } from '@caffeinejs/std/err'
 import {
   Admin,
   type BaseOptions,
@@ -40,10 +41,16 @@ import {
 import { ErrKafkaAuthentication, ErrKafkaSchemaFetch, ErrKafkaTopicProvisioning } from './errors.js'
 import { KafkaClientOwner } from './observability/observability.js'
 
+/** Writes a value as JSON, and a missing one as a tombstone. */
+function jsonValueSerializer(value: unknown): Buffer | undefined {
+  // The library writes null as the JSON text `null`, which deletes nothing from a compacted topic.
+  return value === null || value === undefined ? undefined : jsonSerializer(value)
+}
+
 /** Default producer serializers: string keys and JSON values. */
 export const defaultSerializers: KafkaSerializers = {
   key: stringSerializer,
-  value: jsonSerializer,
+  value: jsonValueSerializer,
 }
 
 // A `__proto__` key refuses the value; a `constructor` key is data like any other.
@@ -74,7 +81,21 @@ export const defaultDeserializers: KafkaDeserializers = {
 
 /** Writes a header value: text as UTF-8, bytes as they are, and a missing value as a null header. */
 export function headerValueSerializer(value?: KafkaHeaderValue): Buffer | undefined {
-  return typeof value === 'string' ? Buffer.from(value, 'utf8') : value
+  if (typeof value === 'string') {
+    return Buffer.from(value, 'utf8')
+  }
+  if (value === undefined || value === null || value instanceof Uint8Array) {
+    return value
+  }
+  // The library would write a list as if it were bytes, and find any other value only while it writes the request.
+  throw new TypeError(
+    errMessage(`Cannot send a header value of type ${typeof value}: it is neither text nor bytes`)
+      .solutions(
+        'Have the write of k.headerMapper(...) make text or a Buffer of it',
+        'Or pass it to the send as text or a Buffer',
+      )
+      .build(),
+  )
 }
 
 /** Reads a header value as a copy of its bytes, so a record held or forwarded pins no fetch buffer. */
