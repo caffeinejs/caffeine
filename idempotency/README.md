@@ -123,9 +123,10 @@ Each is an RFC 9457 problem sent through the application's error handler.
 
 A failure is stored too: a handler that answered 500 after charging answers 500 again on retry, and does not charge
 again. `storeIf` answering `false` releases the key, so a retry runs the handler again: answer it only for a response
-given before any effect, such as `storeIf: ctx => ctx.statusCode !== 429`. A request its handler timeout, a forced
-close or a client that left cut off is never released, since its handler may still be running. `storeIf` is
-synchronous: do a lookup in the handler, where the handler timeout bounds it, and read its result in `storeIf`.
+given before any effect, such as `storeIf: ctx => ctx.statusCode !== 429`. `storeIf` can release the key after the
+client has left too. The key is never released when the handler timeout or a forced close cut the handler off, or when
+the client left a response taken over with `hijack(ctx)`: the handler may still be running. `storeIf` is synchronous: do
+a lookup in the handler, where the handler timeout bounds it, and read its result in `storeIf`.
 
 Its second argument is the error that failed the request before its response was stored, if any. Throw an error of your
 own where the provider was never reached, and release only that one:
@@ -136,7 +137,9 @@ class ProviderUnreachable extends ErrHTTPServiceUnavailable {}
 @HTTPIdempotent({ storeIf: (_ctx, error) => !(error instanceof ProviderUnreachable) })
 ```
 
-Release an error you know, never every error: a handler can fail after it charged, and so can an `onSend` hook.
+Release an error you know, never every error: a handler can fail after it charged, and so can an `onSend` hook. A client
+that leaves can cause that too, when the handler passes `ctx.signal` to the provider: leaving cuts the call, not the
+charge.
 
 - The response is captured before every other `onSend` hook and stored after all of them. A replay runs each
   transform once, and `compression()` codes the first response and each replay for its own request, wherever it is
@@ -147,9 +150,9 @@ Release an error you know, never every error: a handler can fail after it charge
 - A request claims its key, or receives its replay, after every other `onBeforeHandler` hook of the route:
   authentication, guards and the access checks plugins add run on every retry, and a request one refuses claims
   nothing. An access check a later plugin adds at position `'last'` runs after it.
-- If an `onSend` hook throws, or `storeIf` throws, the response is not stored: the record completes without it, and a
-  retry is answered 409 rather than run again. `storeIf` answering `false` there still releases the key, unless the
-  request was cut off.
+- If an `onSend` hook throws before the response is stored, or `storeIf` throws, the record completes without the
+  response, and a retry is answered 409 rather than run again. `storeIf` answering `false` there still releases the key
+  while the client waits, unless the request was cut off.
 
 ## Service methods
 

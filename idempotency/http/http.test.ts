@@ -1,4 +1,6 @@
 import { once } from 'node:events'
+import type { ServerResponse } from 'node:http'
+import { connect, type Socket } from 'node:net'
 import { Readable } from 'node:stream'
 
 import { ErrFeatureNotInstalled } from '@caffeinejs/application'
@@ -26,7 +28,7 @@ import {
   type HTTPPlugin,
   type WebApplication,
 } from '@caffeinejs/http'
-import { node } from '@caffeinejs/http-node'
+import { hijack, node } from '@caffeinejs/http-node'
 import { compression } from '@caffeinejs/http/compress'
 import { multipart, multipartBody } from '@caffeinejs/http/multipart'
 import { KiB } from '@caffeinejs/std/bytes'
@@ -130,6 +132,21 @@ function brokenSend(broken: { on: boolean }): HTTPPlugin {
   }
 }
 
+/** A plugin whose `onSend` throws on the first answer only, so the error answer that replaces it passes. */
+function failingSendOnce(): HTTPPlugin {
+  let failed = false
+  return ({ server }) => {
+    server.onSend(async (_ctx, payload) => {
+      if (!failed) {
+        failed = true
+        throw new Error('cannot sign the response')
+      }
+
+      return payload
+    })
+  }
+}
+
 /** What a handler throws when it never reached the payment provider. */
 class ProviderUnreachable extends Error {}
 
@@ -183,12 +200,75 @@ function post(app: WebApplication, path: string, body: unknown, headers: Record<
   })
 }
 
+/** Sends `{}` to `path` under the key `k1`, on a socket the test destroys as a client that hangs up does. */
+async function postOnSocket(app: WebApplication, path: string): Promise<Socket> {
+  const { address } = await app.run({ host: '127.0.0.1', port: 0 })
+  const socket = connect(address!.port, '127.0.0.1')
+  socket.write(
+    `POST ${path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\nIdempotency-Key: k1\r\n\r\n{}`,
+  )
+  return socket
+}
+
+/** Sends `{}` to `path` under the key `k1`, for a client that leaves once the returned controller aborts. */
+function postAndLeave(app: WebApplication, path: string): AbortController {
+  const client = new AbortController()
+  void app
+    .request(path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'idempotency-key': 'k1' },
+      body: '{}',
+      signal: client.signal,
+    })
+    .catch(() => undefined)
+  return client
+}
+
 function latch(): { promise: Promise<void>; open(): void } {
   let open!: () => void
   const promise = new Promise<void>(resolve => {
     open = resolve
   })
   return { promise, open }
+}
+
+/** A `POST /payments` whose first run opens `started`, waits for `gate` and ends as `first` does; a later one answers. */
+function heldPayments(first: (ctx: IContext) => unknown, idempotencyOptions: object = {}) {
+  const started = latch()
+  const gate = latch()
+  const counter = { runs: 0 }
+  const router = new Router('')
+  router
+    .post('/payments')
+    .config({ idempotency: idempotencyOptions })
+    .handler(async ctx => {
+      counter.runs++
+      if (counter.runs === 1) {
+        started.open()
+        await gate.promise
+        return first(ctx)
+      }
+
+      return { ok: true }
+    })
+  return { router, started, gate, counter }
+}
+
+/** A `POST /export` that `storeIf` never keeps: it takes its response over, writes `part` and works until `gate`. */
+function takenOver() {
+  const gate = latch()
+  const counter = { runs: 0 }
+  const router = new Router('')
+  router
+    .post('/export')
+    .config({ idempotency: { storeIf: () => false } })
+    .handler(async ctx => {
+      counter.runs++
+      const outgoing = hijack(ctx).outgoing as ServerResponse
+      outgoing.write('part')
+      await gate.promise
+    })
+  return { router, gate, counter }
 }
 
 /** A logger, its children included, that records each warning's message and hands it to `onWarn`. */
@@ -673,19 +753,8 @@ describe('idempotency()', () => {
   // The error answer then passes, so the plugin's last onSend settles the record, not onRequestEnd.
   it('runs the handler again when storeIf releases every failure and an onSend hook failed once', async () => {
     const counter = { runs: 0 }
-    const broken = { on: true }
-    const failsOnce: HTTPPlugin = ({ server }) => {
-      server.onSend(async (_ctx, payload) => {
-        if (broken.on) {
-          broken.on = false
-          throw new Error('cannot sign the response')
-        }
-
-        return payload
-      })
-    }
     const { app } = await start([payments(counter)], {
-      before: a => a.use(failsOnce),
+      before: a => a.use(failingSendOnce()),
       plugin: i => i.scope(false).storeIf((_ctx, error) => error === undefined),
     })
 
@@ -739,19 +808,8 @@ describe('idempotency()', () => {
   // what the handler answered, and must not be replayed in its place.
   it('refuses the retry of a request whose onSend failed once, though the error answer then passed', async () => {
     const counter = { runs: 0 }
-    const broken = { on: true }
     const store = new SettlingStore()
-    const failsOnce: HTTPPlugin = ({ server }) => {
-      server.onSend(async (_ctx, payload) => {
-        if (broken.on) {
-          broken.on = false
-          throw new Error('cannot sign the response')
-        }
-
-        return payload
-      })
-    }
-    const { app } = await start([payments(counter)], { store, before: a => a.use(failsOnce) })
+    const { app } = await start([payments(counter)], { store, before: a => a.use(failingSendOnce()) })
 
     const first = await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
     await store.settled.promise
@@ -2003,6 +2061,199 @@ describe('idempotency()', () => {
     expect(first.status).toBe(503)
     expect([retry.status, await codeOf(retry)]).toEqual([409, 'ERR_HTTP_IDEMPOTENCY_RESPONSE_UNAVAILABLE'])
     expect(runs).toBe(1)
+  })
+
+  // How an outage often looks: the provider hangs, the client gives up first, and the handler fails after it.
+  it('runs the retry of a failure storeIf releases, though the client hung up before the handler failed', async () => {
+    const started = latch()
+    const store = new SettlingStore()
+    let runs = 0
+    const router = new Router('')
+    router
+      .post('/payments')
+      .config({ idempotency: { storeIf: (_ctx, error) => !(error instanceof ProviderUnreachable) } })
+      .handler(async ctx => {
+        runs++
+        if (runs === 1) {
+          started.open()
+          await once(ctx.signal, 'abort')
+          throw new ProviderUnreachable('no connection')
+        }
+
+        return { ok: true }
+      })
+    const { app } = await start([router], { store })
+
+    const socket = await postOnSocket(app, '/payments')
+    await started.promise
+    socket.destroy()
+    await store.settled.promise
+    const retry = await post(app, '/payments', {}, { 'idempotency-key': 'k1' })
+
+    expect([retry.status, retry.headers.get('idempotent-replayed')]).toEqual([200, null])
+    expect(runs).toBe(2)
+  })
+
+  // The client gives up first, then the handler timeout fires: the handler may still be charging.
+  it('never releases a timed-out request whose client had already left', async () => {
+    const started = latch()
+    const left = latch()
+    const gate = latch()
+    const store = new SettlingStore()
+    let runs = 0
+    const router = new Router('')
+    router
+      .post('/timed')
+      .timeout(1 * Second)
+      .config({ idempotency: { storeIf: () => false } })
+      .handler(async ctx => {
+        runs++
+        if (runs === 1) {
+          started.open()
+          await once(ctx.signal, 'abort')
+          left.open()
+          await gate.promise
+        }
+        return { ok: true }
+      })
+    const { app } = await start([router], { store })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    const client = postAndLeave(app, '/timed')
+    await started.promise
+    client.abort()
+    await left.promise
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    await store.settled.promise
+    const retry = await post(app, '/timed', {}, { 'idempotency-key': 'k1' })
+    gate.open()
+
+    expect([retry.status, await codeOf(retry)]).toEqual([409, 'ERR_HTTP_IDEMPOTENCY_RESPONSE_UNAVAILABLE'])
+    expect(runs).toBe(1)
+  })
+
+  // Taken over with hijack(), the response ends when its client leaves, while the handler may still be working.
+  it('never releases a response its handler took over and its client left, whatever storeIf answers', async () => {
+    const store = new SettlingStore()
+    const taken = takenOver()
+    const { app } = await start([taken.router], { store })
+
+    const socket = await postOnSocket(app, '/export')
+    await once(socket, 'data')
+    socket.destroy()
+    await store.settled.promise
+    const retry = await post(app, '/export', {}, { 'idempotency-key': 'k1' })
+    taken.gate.open()
+
+    expect([retry.status, await codeOf(retry)]).toEqual([409, 'ERR_HTTP_IDEMPOTENCY_RESPONSE_UNAVAILABLE'])
+    expect(taken.counter.runs).toBe(1)
+  })
+
+  // The client gave up, the handler did not: a retry runs only once the handler has ended.
+  it('refuses a retry while the handler of a client that left runs, and runs it once storeIf releases its 503', async () => {
+    const store = new SettlingStore()
+    const held = heldPayments(ctx => ctx.status(503).body({ ok: false }), {
+      storeIf: (ctx: IContext) => ctx.statusCode !== 503,
+    })
+    const { app } = await start([held.router], { store })
+
+    const client = postAndLeave(app, '/payments')
+    await held.started.promise
+    client.abort()
+    const beside = await post(app, '/payments', {}, { 'idempotency-key': 'k1' })
+    const runsBeside = held.counter.runs
+    held.gate.open()
+    await store.settled.promise
+    const retry = await post(app, '/payments', {}, { 'idempotency-key': 'k1' })
+
+    expect([beside.status, await codeOf(beside), runsBeside]).toEqual([409, 'ERR_HTTP_IDEMPOTENCY_KEY_IN_FLIGHT', 1])
+    expect([retry.status, retry.headers.get('idempotent-replayed')]).toEqual([200, null])
+    expect(held.counter.runs).toBe(2)
+  })
+
+  it('replays what the handler answered after its client left, on a route without storeIf', async () => {
+    const store = new SettlingStore()
+    const held = heldPayments(() => ({ id: 'p-1' }))
+    const { app } = await start([held.router], { store })
+
+    const client = postAndLeave(app, '/payments')
+    await held.started.promise
+    client.abort()
+    held.gate.open()
+    await store.settled.promise
+    const retry = await post(app, '/payments', {}, { 'idempotency-key': 'k1' })
+
+    expect([retry.status, retry.headers.get('idempotent-replayed')]).toEqual([200, 'true'])
+    expect(await retry.json()).toEqual({ id: 'p-1' })
+    expect(held.counter.runs).toBe(1)
+  })
+
+  // How an application keeps a failure that the client's leaving may have caused.
+  it('replays a failure that came after the client left, when storeIf keeps it for ctx.signal.aborted', async () => {
+    const store = new SettlingStore()
+    const held = heldPayments(
+      () => {
+        throw new ProviderUnreachable('no connection')
+      },
+      { storeIf: (ctx: IContext, error?: Error) => ctx.signal.aborted || !(error instanceof ProviderUnreachable) },
+    )
+    const { app } = await start([held.router], { store })
+
+    const client = postAndLeave(app, '/payments')
+    await held.started.promise
+    client.abort()
+    held.gate.open()
+    await store.settled.promise
+    const retry = await post(app, '/payments', {}, { 'idempotency-key': 'k1' })
+
+    expect([retry.status, retry.headers.get('idempotent-replayed')]).toEqual([500, 'true'])
+    expect(held.counter.runs).toBe(1)
+  })
+
+  it('refuses the retry of a request whose client left before its onSend failed once, whatever storeIf answers', async () => {
+    const store = new SettlingStore()
+    const held = heldPayments(() => ({ ok: true }), { storeIf: () => false })
+    const { app } = await start([held.router], { store, before: a => a.use(failingSendOnce()) })
+
+    const client = postAndLeave(app, '/payments')
+    await held.started.promise
+    client.abort()
+    held.gate.open()
+    await store.settled.promise
+    const retry = await post(app, '/payments', {}, { 'idempotency-key': 'k1' })
+
+    expect([retry.status, await codeOf(retry)]).toEqual([409, 'ERR_HTTP_IDEMPOTENCY_RESPONSE_UNAVAILABLE'])
+    expect(held.counter.runs).toBe(1)
+  })
+
+  // The shutdown ends the response, not the handler that took it over: another instance must not run beside it.
+  it('never releases a response its handler took over and a forced shutdown cut, whatever storeIf answers', async () => {
+    const lockTTL = 3 * Second
+    const store = new SettlingStore()
+    const taken = takenOver()
+    const first = await start([taken.router], {
+      store,
+      lockTTL,
+      before: a => a.shutdown(s => s.shutdownTimeout(50 * Millisecond)),
+    })
+    const second = await start([taken.router], { store, lockTTL })
+    const socket = await postOnSocket(first.app, '/export')
+    // The shutdown may reset the connection.
+    socket.on('error', () => {})
+    await once(socket, 'data')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    const closing = first.app.close().catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(50)
+    await closing
+    opened.splice(opened.indexOf(first.app), 1)
+    await store.settled.promise
+    await vi.advanceTimersByTimeAsync(lockTTL)
+    const retry = await post(second.app, '/export', {}, { 'idempotency-key': 'k1' })
+    taken.gate.open()
+
+    expect([retry.status, await codeOf(retry)]).toEqual([409, 'ERR_HTTP_IDEMPOTENCY_RESPONSE_UNAVAILABLE'])
+    expect(taken.counter.runs).toBe(1)
   })
 
   // Two versions of one route answer one method and path: the second version's request is another operation.

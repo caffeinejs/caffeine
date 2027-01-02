@@ -235,9 +235,11 @@ export function attachIdempotencyHooks(
     try {
       const keep = storeIf?.(ctx, state.error)
       decision = keep === false ? 'release' : response()
-      // A handler its timeout, a forced close or a client that left cut off may still be running: the key stays
-      // reserved whatever storeIf says, so no retry runs beside it. An answer taken back leaves no handler running.
-      if (decision === 'release' && ctx.signal.aborted) {
+      // A handler its timeout or a forced close cut off may still be running, and so may one that took the response
+      // over with hijack(), which skips the onSend hooks: the key stays reserved whatever storeIf says, so no retry
+      // runs beside it. A client that left aborts the request without expiring it, and an answer taken back expires it
+      // without aborting it: there storeIf decides.
+      if (decision === 'release' && ctx.signal.aborted && (ctx.expired || !state.sendRan)) {
         decision = 'unavailable'
       }
     } catch (error) {
