@@ -1,10 +1,11 @@
+import { ErrApplicationClosed } from '@caffeinejs/application'
 import { $t } from '@caffeinejs/application/schema'
 import { ErrBrewTooManyFollowUps, type Authenticator, type Interceptor } from '@caffeinejs/brewer'
-import { $i, CaffeineIoC, Scopes } from '@caffeinejs/di'
+import { $i, CaffeineIoC, Scopes, type OnDestroy } from '@caffeinejs/di'
 import { Controller, Get, Router, Guards, createWebApplication } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
 import { Guard, type GuardReturn } from '@caffeinejs/http/guards'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { newTestContainer } from '../test_container.js'
 import { ErrTestClientAlreadyReady, ErrTestClientTarget, testClient } from './index.js'
@@ -283,6 +284,25 @@ describe('testClient()', () => {
 
       expect(Object.getOwnPropertyDescriptor(container, 'resolver')).toEqual(before)
     })
+
+    it('should restore the container it was given even when the application fails to close', async () => {
+      const container = new CaffeineIoC({ decorators: false })
+      container.bind(Greeter, t => t.toSelf())
+      const before = Object.getOwnPropertyDescriptor(container, 'resolver')
+      const client = testClient(newGreet(), {
+        container,
+        inject: { greeter: {} as Greeter },
+        configure: app =>
+          void app.onClose(() => {
+            throw new Error('cannot flush')
+          }),
+      })
+      await client.$ready()
+
+      await expect(client.$close()).rejects.toBeInstanceOf(AggregateError)
+
+      expect(Object.getOwnPropertyDescriptor(container, 'resolver')).toEqual(before)
+    })
   })
 
   describe('given a builder to configure', () => {
@@ -458,6 +478,85 @@ describe('testClient()', () => {
       await expect(app.request('/pets')).rejects.toThrow()
     })
 
+    it('should close an application the test runs, even when no request went through the client', async () => {
+      const app = createWebApplication({ adapter: node(), logger: false })
+        .shutdown(s => s.drainDelay(0))
+        .mount(newPets())
+      onTestFinished(() => app.close())
+      await app.run({ port: 0, host: '127.0.0.1' })
+      const client = testClient(app)
+
+      await client.$close()
+
+      expect(app.address).toBe(undefined)
+    })
+
+    it('should close an application the test readied once the block that holds the client ends', async () => {
+      const app = createWebApplication({ adapter: node() }).mount(newPets())
+      onTestFinished(() => app.close())
+      await app.bootstrap()
+
+      {
+        await using _client = testClient(app)
+      }
+
+      await expect(app.request('/pets')).rejects.toBeInstanceOf(ErrApplicationClosed)
+    })
+
+    it('should refuse a call sent right before it closes, rather than leave an application running for it', async () => {
+      const client = testClient(newPets())
+      const sent = expect(client.pets.get()).rejects.toBeInstanceOf(ErrApplicationClosed)
+
+      await client.$close()
+
+      await sent
+    })
+
+    it('should refuse a run() still under way when it closes, and leave nothing listening', async () => {
+      const app = createWebApplication({ adapter: node(), logger: false }).mount(newPets())
+      onTestFinished(() => app.close())
+      const running = expect(app.run({ port: 0, host: '127.0.0.1' })).rejects.toBeInstanceOf(ErrApplicationClosed)
+
+      await testClient(app).$close()
+
+      await running
+      expect(app.address).toBe(undefined)
+    })
+
+    it('should tear down what a bootstrap() of the test opened before it failed', async () => {
+      let destroyed = 0
+      class Pool implements OnDestroy {
+        onDestroy(): void {
+          destroyed++
+        }
+      }
+      const container = new CaffeineIoC({ decorators: false })
+      container.bind(Pool, t => t.toSelf())
+      // Nothing binds the dependency, so the routes fail to compile once the container is up.
+      const broken = new Router('/greet').inject({ greeter: Greeter }).get('/', () => ({}))
+      const app = createWebApplication({ adapter: node(), logger: false, container }).mount(broken)
+      onTestFinished(() => app.close())
+      await expect(app.bootstrap()).rejects.toThrow()
+
+      await testClient(app).$close()
+
+      expect(destroyed).toBe(1)
+    })
+
+    it("should reject with the application's error when a hook throws while it closes", async () => {
+      const boom = new Error('cannot flush')
+      const app = createWebApplication({ adapter: node(), logger: false })
+        .mount(newPets())
+        .onClose(() => {
+          throw boom
+        })
+      await app.bootstrap()
+
+      await expect(testClient(app).$close()).rejects.toSatisfy(
+        (failure: unknown) => failure instanceof AggregateError && failure.errors[0] === boom,
+      )
+    })
+
     it('should close once, however many times it is asked', async () => {
       const client = testClient(newPets())
       await client.pets.get()
@@ -474,6 +573,8 @@ describe('testClient()', () => {
       const client = testClient(newPets())
 
       await expect(client.$close()).resolves.toBeUndefined()
+      // Closed for good, as the application's own close leaves it.
+      await expect(client.$app.bootstrap()).rejects.toBeInstanceOf(ErrApplicationClosed)
     })
   })
 })

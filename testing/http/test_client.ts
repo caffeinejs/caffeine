@@ -54,7 +54,7 @@ export interface TestClientControls {
   /** Readies the application, which the first request does otherwise. */
   $ready(): Promise<void>
 
-  /** Closes the application, if this client sent it a request or readied it. */
+  /** Closes the application for good, whoever started it. */
   $close(): Promise<void>
 
   [Symbol.asyncDispose](): Promise<void>

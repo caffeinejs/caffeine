@@ -89,7 +89,7 @@ export class Harness {
     return this.app.request(input, init)
   }
 
-  /** Closes the application if this harness readied it, and gives the container its own resolver back. */
+  /** Closes the application, and gives the container its own resolver back. */
   close(): Promise<void> {
     this.#closed ??= this.#close()
     return this.#closed
@@ -97,12 +97,10 @@ export class Harness {
 
   async #close(): Promise<void> {
     try {
-      // An application that was never readied has nothing to tear down, and closing it would run a drain and a
-      // container dispose over a container that never initialized.
       if (this.#ready !== undefined) {
         await this.#ready.catch(() => undefined)
-        await this.app.close()
       }
+      await this.app.close()
     } finally {
       this.#restoreResolver?.()
       this.#restoreResolver = undefined
