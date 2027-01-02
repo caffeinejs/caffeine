@@ -1,5 +1,6 @@
 import { inspect, type InspectContext } from 'node:util'
 
+import type { ApplicationAvailability } from '@caffeinejs/application/health'
 import type { Logger } from '@caffeinejs/application/logger'
 import { token } from '@caffeinejs/di'
 import { type Duration, Second } from '@caffeinejs/std/duration'
@@ -7,6 +8,16 @@ import { type Duration, Second } from '@caffeinejs/std/duration'
 import { type CronExpression, type CronJob, type CronOptions, newCron } from './cron.js'
 import { type ErrorHandlers, handleFailure } from './error_handler.js'
 import { ErrScheduleUnknownJob, refused } from './errors.js'
+import { publishRun, ScheduleEvents } from './events.js'
+import {
+  checkLockOptions,
+  defaultHold,
+  holdLock,
+  type JobLock,
+  type JobLockOptions,
+  lockOptions,
+  takeLock,
+} from './lock.js'
 
 // What a job gets to answer its abort, kept out of the time the application has left.
 const ABORT_GRACE: Duration = 2 * Second
@@ -14,7 +25,10 @@ const ABORT_GRACE: Duration = 2 * Second
 /** What a job receives first. */
 export interface RunContext {
   readonly name: string
-  /** Aborts when the application cannot wait for the job any longer. Pass it to what the job calls. */
+  /**
+   * Aborts when the application cannot wait for the job any longer, or when the run loses its lock. Pass it to what the
+   * job calls.
+   */
   readonly signal: AbortSignal
   readonly job: CronJob
 }
@@ -23,13 +37,18 @@ export interface RunContext {
 export type JobFunction<T = undefined> = (run: RunContext, context: T) => unknown
 
 export interface TriggerResult {
-  /** `false` when the job did not run: it was already running, or the application is not. */
+  /**
+   * `false` when the job did not run: it was already running, its lock was not granted, or the application is not
+   * running.
+   */
   readonly executed: boolean
 }
 
 export interface Scheduler extends Iterable<[name: string, job: CronJob]> {
   /** Every job, by its name. */
   readonly jobs: ReadonlyMap<string, CronJob>
+  /** Emits `run` when a run ends or is skipped. */
+  readonly events: ScheduleEvents
   /**
    * Adds a job. It starts with the application, or at once when the application is running.
    *
@@ -57,29 +76,46 @@ interface Entry {
   readonly job: CronJob
   /** What croner calls for each run. It never rejects. */
   readonly run: (job: CronJob, context: unknown) => Promise<void>
-  /** The last run, ended or not. Rejects with what it failed with. */
-  last?: Promise<void>
+  /** The last run, ended or not. Resolves to whether the job ran, and rejects with what it failed with. */
+  last?: Promise<boolean>
 }
 
 interface Run {
   readonly name: string
   readonly controller: AbortController
-  readonly done: Promise<void>
+  readonly done: Promise<boolean>
 }
 
 export class CaffeineScheduler implements Scheduler {
+  readonly events: ScheduleEvents
+
   readonly #entries = new Map<string, Entry>()
   // The runs in progress.
   readonly #runs = new Set<Run>()
   readonly #log: Logger
   readonly #handlers: ErrorHandlers
   readonly #timezone: string | undefined
+  readonly #lock: JobLock | undefined
+  readonly #lockDefaults: JobLockOptions
+  readonly #availability: ApplicationAvailability | undefined
   #running = false
 
-  constructor(log: Logger, handlers: ErrorHandlers, timezone: string | undefined) {
+  constructor(
+    log: Logger,
+    handlers: ErrorHandlers,
+    timezone: string | undefined,
+    lock?: JobLock,
+    lockDefaults?: JobLockOptions,
+    availability?: ApplicationAvailability,
+  ) {
+    checkLockOptions('Cannot lock jobs', lockDefaults ?? {})
+    this.events = new ScheduleEvents(log)
     this.#log = log
     this.#handlers = handlers
     this.#timezone = timezone
+    this.#lock = lock
+    this.#lockDefaults = lockDefaults ?? {}
+    this.#availability = availability
   }
 
   get jobs(): ReadonlyMap<string, CronJob> {
@@ -125,13 +161,23 @@ export class CaffeineScheduler implements Scheduler {
         'Or remove the other job first, with Scheduler.remove',
       ])
     }
+    if (this.#lock === undefined && options.lock) {
+      throw refused(`Cannot schedule job "${name}": it has lock options, and Schedule has no lock`, [
+        'Give Schedule a lock, such as Schedule(s => s.lock(DistLock))',
+        'Or remove the lock options of the job',
+      ])
+    }
 
+    const lock =
+      this.#lock === undefined || options.lock === false
+        ? undefined
+        : lockOptions(name, this.#lockDefaults, options.lock)
     const job = newCron(name, expression, options, this.#timezone)
     const entry: Entry = {
       job,
       run: async (_, context) => {
         const controller = new AbortController()
-        const done = this.#call(work, { name, signal: controller.signal, job }, context, handlers)
+        const done = this.#run(work, { name, signal: controller.signal, job }, controller, context, handlers, lock)
         const current: Run = { name, controller, done }
         this.#runs.add(current)
         entry.last = done
@@ -173,11 +219,10 @@ export class CaffeineScheduler implements Scheduler {
 
     const ended = job.trigger()
     // croner has called the job by now, so this is the run just started.
-    const { last } = entry
+    const last = entry.last!
     await ended
-    await last
 
-    return { executed: true }
+    return { executed: await last }
   }
 
   start(): void {
@@ -215,17 +260,48 @@ export class CaffeineScheduler implements Scheduler {
     }
   }
 
-  async #call(
+  /** Resolves to whether the job ran. */
+  async #run(
     work: JobFunction<any>,
     run: RunContext,
+    controller: AbortController,
     context: unknown,
     handlers: readonly ErrorHandlers[],
-  ): Promise<void> {
-    try {
-      await work(run, context)
-    } catch (error) {
-      throw await handleFailure(error, run, handlers, this.#handlers, this.#log)
+    lock: JobLockOptions | undefined,
+  ): Promise<boolean> {
+    const { name } = run
+    let duration: Duration | undefined
+    const timed = async (): Promise<void> => {
+      const started = performance.now()
+      try {
+        await work(run, context)
+      } finally {
+        duration = performance.now() - started
+      }
     }
+
+    try {
+      if (lock === undefined) {
+        await timed()
+      } else {
+        // A replica that shuts down leaves the run to one with the time to finish it.
+        const closing = this.#availability?.draining === true
+        // Set: only a scheduler with a lock service gives a job options for one.
+        const lease = closing ? undefined : await takeLock(this.#lock!, name, lock.ttl)
+        if (lease === undefined) {
+          publishRun(this.events, { name, outcome: 'skipped' })
+          return false
+        }
+        await holdLock(lease, lock.hold ?? defaultHold(run.job), controller, timed)
+      }
+    } catch (thrown) {
+      const error = await handleFailure(thrown, run, handlers, this.#handlers, this.#log)
+      publishRun(this.events, { name, outcome: 'failed', duration, error })
+      throw error
+    }
+    publishRun(this.events, { name, outcome: 'executed', duration })
+
+    return true
   }
 }
 

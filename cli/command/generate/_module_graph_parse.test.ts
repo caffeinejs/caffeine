@@ -101,6 +101,31 @@ describe('module graph parse', () => {
     expect(parseDecoratedClasses(text).exported).toEqual(['Emailer'])
   })
 
+  it.each(['ScheduledJobs', 'JobErrorHandler'])('registers a schedule @%s class', decorator => {
+    const text = `import { ${decorator} } from '@caffeinejs/schedule'\n@${decorator}([Reports])\nexport class Jobs {}`
+    expect(parseDecoratedClasses(text).exported).toEqual(['Jobs'])
+  })
+
+  // @UseJobErrorHandler only attaches handlers: the container does not own a class that carries nothing else.
+  it('leaves a class decorated only with @UseJobErrorHandler alone, without warning', () => {
+    const text =
+      "import { UseJobErrorHandler } from '@caffeinejs/schedule'\n@UseJobErrorHandler(Alerts)\nexport class Reports {}"
+    expect(parseDecoratedClasses(text)).toEqual({ exported: [], unexported: [], foreign: [] })
+  })
+
+  // A controller with jobs carries both decorators. Listed twice, it would be provided twice.
+  it('registers a class with two registering decorators once', () => {
+    const text = [
+      HTTP,
+      "import { ScheduledJobs } from '@caffeinejs/schedule'",
+      "@Controller('/reports', [Reports])",
+      '@ScheduledJobs([Reports])',
+      'export class ReportsController {}',
+    ].join('\n')
+
+    expect(parseDecoratedClasses(text)).toEqual({ exported: ['ReportsController'], unexported: [], foreign: [] })
+  })
+
   it('resolves an aliased and a namespaced decorator import', () => {
     const aliased = "import { Controller as Ctrl } from '@caffeinejs/http'"
     expect(parseDecoratedClasses(`${aliased}\n@Ctrl('/cats')\nexport class Cats {}`).exported).toEqual(['Cats'])

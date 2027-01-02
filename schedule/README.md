@@ -56,8 +56,31 @@ features its jobs use.
 
 ## Every replica runs every job
 
-Each process of the application runs its own schedule. With three replicas, a nightly job runs three times. Run the jobs
-in one process, or make each job safe to repeat.
+Each process of the application runs its own schedule. With three replicas, a nightly job runs three times.
+
+To run each job in one replica at a time, install a lock service and give its key to `lock`:
+
+```ts
+import { createApplication } from '@caffeinejs/application'
+import { DistLock, DistLockBackend, DistributedLock } from '@caffeinejs/distlock'
+import { Every, Schedule, ScheduledJobs } from '@caffeinejs/schedule'
+import { Minute } from '@caffeinejs/std/duration'
+
+@ScheduledJobs()
+class CacheJobs {
+  // Every replica has a cache of its own.
+  @Every('cache.warm', 5 * Minute, { lock: false })
+  async warm() {}
+}
+
+const app = createApplication()
+  .install(DistributedLock(d => d.backend(DistLockBackend)))
+  .install(Schedule(s => s.lock(DistLock)))
+```
+
+Every job is then locked, except those with `lock: false`. A job can still run twice, or miss a run, so make each safe to
+repeat. The [locking guide](https://github.com/caffeinejs/caffeine/blob/main/schedule/docs/locking.md) shows how, and how
+long a lock is kept.
 
 ## Cron expressions and timezones
 
@@ -91,13 +114,13 @@ timezone.
 ## Options
 
 The options of `@Cron` and `Scheduler.add` are those of [croner](https://croner.56k.guru). `@Every` takes `paused`,
-`maxRuns`, `startAt`, `stopAt`, `protect`, `unref` and `context`.
+`maxRuns`, `startAt`, `stopAt`, `protect`, `unref`, `context` and `lock`.
 
 | Option                | What it does                                                                                                   |
 | --------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `paused`              | The job plans no run until it is resumed. You can still trigger it.                                            |
 | `protect`             | Skips a run while the one before is running. On by default. A function is called for each planned run skipped. |
-| `maxRuns`             | The most planned runs. Each process counts its own, from zero when it starts.                                  |
+| `maxRuns`             | The most planned runs, skipped ones included. Each process counts its own, from zero when it starts.           |
 | `startAt`             | No run before this `Date` or ISO 8601 string.                                                                  |
 | `stopAt`              | No run from this `Date` or ISO 8601 string on.                                                                 |
 | `interval`            | The least time between two runs, a `Duration` in whole seconds, such as `15 * Minute`.                         |
@@ -111,9 +134,12 @@ The options of `@Cron` and `Scheduler.add` are those of [croner](https://croner.
 | `fixedTimeRule`       | Which expressions [run once when clocks change](#when-clocks-change).                                          |
 | `allowPast`           | Runs a job whose date is in the past.                                                                          |
 | `context`             | The [second argument](#context) of the job.                                                                    |
+| `lock`                | How long the [lock](#every-replica-runs-every-job) is kept, or `false` to run in every replica.                |
 | `unref`               | Lets the process exit while the job's timer is pending.                                                        |
 
 A `protect` function must not throw: a throw crashes the process.
+
+When `Schedule` has no lock, a job with any `lock` other than `false` is refused, at start-up or by `Scheduler.add`.
 
 ### When clocks change
 
@@ -312,7 +338,11 @@ handlers, and what an application's handler throws is logged.
 A failure that no handler takes is logged with the job's name. So is a thrown value that is not an `Error`, which reaches
 no handler.
 
-A run cut short by shutdown that fails reaches the handlers too, with `run.signal.aborted` set.
+A run cut short by shutdown that fails reaches the handlers too, with `run.signal.aborted` set. So does one that lost its
+lock.
+
+A run whose lock could not be taken because the lock service failed is a failure too, `ErrScheduleLock`: the job did not
+run. A run another replica has the lock for is skipped, which is no failure.
 
 ## Listing, adding and triggering jobs
 
@@ -344,7 +374,8 @@ class Admin {
   }
 
   remind() {
-    this.scheduler.add('reminder', new Date(Date.now() + Hour), run => sendReminder(run.signal))
+    // No other replica has this job, so it needs no lock.
+    this.scheduler.add('reminder', new Date(Date.now() + Hour), run => sendReminder(run.signal), { lock: false })
   }
 
   cancelReminder(): boolean {
@@ -374,6 +405,8 @@ or its name is used again. Besides `pause`, `resume` and `nextRuns`, a job has:
 | `runsLeft()`                    | How many planned runs `maxRuns` leaves.                                     |
 | `isRunning()`, `isBusy()`       | Whether the job has a run planned, and whether it is running now.           |
 | `isStopped()`                   | Whether the job is stopped for good.                                        |
+
+To croner, a run skipped for its lock has run: `currentRun()`, `previousRun()` and `runsLeft()` count it.
 
 A `Scheduler` is iterable, and gives each job with its name:
 
@@ -408,8 +441,8 @@ running. It throws `ErrScheduleConfiguration` when the job cannot work or its na
 and forgets it, and a run that has started goes on.
 
 `trigger(name)` runs a job now, even a paused one, and waits for it. It needs a running application. `executed` is
-`false`, and the job does not run, when the application is not running or the job already is. With `protect: false`, a
-running job is triggered again.
+`false`, and the job does not run, when the application is not running, the job already is, or its lock is not granted.
+With `protect: false`, a running job that is not locked is triggered again.
 
 `trigger` rejects with `ErrScheduleUnknownJob` when no job has that name. It also rejects when the job fails, even when a
 handler took the failure.
@@ -417,9 +450,59 @@ handler took the failure.
 Use `trigger`, not the job's own `trigger()`. The job's own runs beside one in progress, and after shutdown or `remove`,
 and it resolves when the job fails.
 
+## Events and metrics
+
+`scheduler.events` emits `run` each time a run ends or is skipped:
+
+```ts
+import { Injectable, type OnBootstrap } from '@caffeinejs/di'
+import { Scheduler } from '@caffeinejs/schedule'
+
+@Injectable([Scheduler])
+class RunLog implements OnBootstrap {
+  constructor(private readonly scheduler: Scheduler) {}
+
+  onBootstrap(): void {
+    this.scheduler.events.on('run', ({ name, outcome, duration, error }) => {
+      console.log(name, outcome, duration, error)
+    })
+  }
+}
+```
+
+`outcome` is one of these:
+
+| Outcome    | What happened                                                                                              |
+| ---------- | ---------------------------------------------------------------------------------------------------------- |
+| `executed` | The job ran.                                                                                               |
+| `skipped`  | The lock was not granted, as a rule because another replica has it.                                        |
+| `failed`   | The job threw, or its lock could not be taken. `error` is the failure, also when a handler has handled it. |
+
+`duration` is how long the job took, in milliseconds, and is missing when it did not start. A run due while the one before
+it is still running in the same process emits nothing: pass a function as `protect` to hear of it.
+
+`instrumentSchedule` records the same runs as OpenTelemetry metrics, for every application in the process. It needs
+`@opentelemetry/api`:
+
+```ts
+import { instrumentSchedule } from '@caffeinejs/schedule/otel'
+
+const stop = instrumentSchedule()
+```
+
+| Metric                  | Type      | Unit    | What it records                                 |
+| ----------------------- | --------- | ------- | ----------------------------------------------- |
+| `schedule.runs`         | Counter   | `{run}` | Runs, skipped ones included.                    |
+| `schedule.run.duration` | Histogram | `s`     | How long a job took. Nothing for a skipped run. |
+
+Both have the attributes `schedule.job`, the job's name, and `schedule.outcome`. A job added at run time under a name of
+its own each time, such as one with an ID in it, makes a new series each time.
+
+With replicas, add up `executed` over all of them to see that a job still runs: each replica alone skips most runs.
+
 ## How runs behave
 
-1. A job never overlaps itself, unless `protect` is `false`. A run due while the one before it is still running is
+1. A job never overlaps itself, unless `protect` is `false` and it is not locked. A run due while the one before it is still running is
    skipped.
 2. A run that is late, such as after the process was busy or the machine slept, happens once, however many were due.
 3. Runs missed while the process is down are not made up.
@@ -430,8 +513,9 @@ For work that must survive a failure or a restart, use a queue, such as [`@caffe
 
 ## Shutdown
 
-When the application closes, no more runs are planned once the requests in flight have finished, or the shutdown budget is
-spent. Running jobs are waited for, and `run.signal` aborts 2 seconds before the budget ends, or at once when less is
+Once the application begins to close, it skips the runs of [locked](#every-replica-runs-every-job) jobs that come due,
+so that another replica takes them. Other jobs start until the requests in flight have finished, or the shutdown budget
+is spent. Running jobs are waited for, and `run.signal` aborts 2 seconds before the budget ends, or at once when less is
 left. A job that ignores its signal is left behind after those 2 seconds.
 
 Without a budget, `.shutdown(s => s.shutdownTimeout(0))`, jobs are waited for and never aborted.

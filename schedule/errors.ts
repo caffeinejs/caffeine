@@ -35,6 +35,21 @@ export class ErrScheduleUnknownJob extends ErrSchedule {
   }
 }
 
+/** Thrown when a run does not happen because the lock service failed. `cause` is what it threw. */
+export class ErrScheduleLock extends ErrSchedule {
+  constructor(name: string, options: ErrorOptions) {
+    super(
+      errMessage(`Cannot run job "${name}": its lock could not be taken`)
+        .solutions('Check that the store of the lock service is reachable')
+        .reference('@caffeinejs/schedule', ErrScheduleLock)
+        .build(),
+      'ERR_SCHEDULE_LOCK',
+      options,
+    )
+    this.name = 'ErrScheduleLock'
+  }
+}
+
 export function refused(message: string, solutions: readonly string[], cause?: unknown): ErrScheduleConfiguration {
   return new ErrScheduleConfiguration(
     errMessage(message)

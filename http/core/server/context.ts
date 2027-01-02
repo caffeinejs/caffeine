@@ -54,7 +54,7 @@ import { contentTooLarge, ErrRequestBodyConsumed, limitStream, refusableBody } f
 import type { BodyParserEntry } from './body_parser.js'
 import { configurationError, kindOf, sendProblem } from './error.js'
 import type { Pipeline } from './pipeline.js'
-import type { ContextPlatform, ServerPlatform } from './platform.js'
+import type { ContextPlatform, HijackedResponse, ServerPlatform } from './platform.js'
 import { Bare, parseQuery } from './query.js'
 import type { RouteStore } from './server.js'
 import { HEADER_NAME, type ResolvedServerSettings } from './settings.js'
@@ -206,6 +206,8 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   #held: HeldStream | undefined
   #answered = false
   #responded = false
+  /** The response other code answers on, once it hijacked the request. */
+  #hijacked?: HijackedResponse
   #expired = false
   #connectionFields = false
   #trailers: Map<string, TrailerValue> | undefined
@@ -357,7 +359,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   }
 
   get statusCode(): number {
-    return this.#status
+    return this.#hijacked?.statusCode ?? this.#status
   }
 
   /** @see {@link IContext.sent} */
@@ -744,6 +746,17 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     this.#responded = true
   }
 
+  /** Leaves the answer to the code that writes `response`, under the status set so far. */
+  hijack(response: HijackedResponse): void {
+    // That code may have answered already.
+    if (!response.headersSent) {
+      response.statusCode = this.#status
+    }
+    this.#hijacked = response
+    this.#answered = true
+    this.#responded = true
+  }
+
   /** Lets another answer take the place of one the platform refused. */
   takeBack(): void {
     this.#responded = false
@@ -960,6 +973,20 @@ export function withholdValidators(ctx: IContext): () => void {
   }
 
   return ctx.req.withholdValidators()
+}
+
+/**
+ * Leaves the answer of `ctx` to other code, on a platform with `hijack`. Returns `false`, and changes nothing, for a
+ * request that has an answer.
+ */
+export function tryHijack(ctx: IContext<object, object, object, object, object, unknown>): boolean {
+  // A request a forced close cut has no answer, but nothing can be sent for it either.
+  if (!(ctx instanceof Context) || ctx.sent || ctx.responded) {
+    return false
+  }
+
+  ctx.pipeline.hijack()
+  return true
 }
 
 /** Where the path of the request target `url` ends: at its first `?` or `#`, else at its end. */

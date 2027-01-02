@@ -56,7 +56,7 @@ export type CronConfigurer<C = unknown, T = undefined> = (job: CronSettings<T>, 
 
 export type EveryOptions<T = undefined> = Pick<
   CronOptions<T>,
-  'paused' | 'maxRuns' | 'startAt' | 'stopAt' | 'protect' | 'unref' | 'context'
+  'paused' | 'maxRuns' | 'startAt' | 'stopAt' | 'protect' | 'unref' | 'context' | 'lock'
 >
 
 /** What an `@Every` callback writes: the interval and the options. */

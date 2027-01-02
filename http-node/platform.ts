@@ -169,6 +169,25 @@ export function createNodePlatform(logger: Logger): NodePlatform {
       writeHead(x.res, head.status, head.headers as OutgoingHttpHeaders)
       pipeTo(x, stream as NodeJS.ReadableStream, hooks, logger)
     },
+    hijack: (x, hooks) => {
+      const res = x.res
+      if (x.body?.stopped === true) {
+        // A refused body closes the connection after the answer, without a reset under a client still sending.
+        linger(x)
+      } else {
+        // The body is the other code's to read, or Node's to drop: the connection is Node's to keep.
+        restoreKeepAlive(x)
+      }
+      const over = (): void => hooks.sent(!cutShort(res))
+      // One already closed says so no more.
+      if (destroyed(res)) {
+        over()
+      } else {
+        // The stream's own over HTTP/2: the response has none for a HEAD that is cancelled.
+        answerOf(res).once('close', over)
+      }
+      return res
+    },
   }
 
   return platform
@@ -1243,8 +1262,11 @@ function restoreKeepAlive(x: NodeExchange): void {
 // Closed before it was sent whole, or its connection failed. On its own socket, an HTTP/1 response is sent once it has
 // finished: its end may be written while the bytes before it still wait in Node's buffer. Elsewhere, once its end is
 // written: Node reports an HTTP/2 stream the client cancelled as finished, and an in-process response closes before it
-// reports itself finished.
+// reports itself finished. An end written once the client had cancelled its stream sends nothing.
 function cutShort(res: NodeResponse): boolean {
+  if (res instanceof Http2ServerResponse && res.stream.aborted) {
+    return true
+  }
   const sent = lingers(res) ? res.writableFinished : res.writableEnded
   return !sent || (socketField(res, 'errored') ?? null) !== null
 }

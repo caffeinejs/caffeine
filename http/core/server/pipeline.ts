@@ -417,6 +417,10 @@ export class Pipeline implements SendHooks, Drainable {
     if (this.#cut !== undefined) {
       return at.fail
     }
+    // Other code answers.
+    if (this.ctx.responded) {
+      return at.respond
+    }
     // A listener of the signal may have answered since the timeout, in place of the error handlers.
     const answered = this.#at < at.failure && this.ctx.sent
     return thrown === undefined || answered ? at.answer : this.#afterFailure(thrown.reason)
@@ -438,6 +442,13 @@ export class Pipeline implements SendHooks, Drainable {
     if (this.#at < at.failure) {
       this.#interrupt(at.answered)
     }
+  }
+
+  /** Other code answers the request: what is left before that answer has gone is skipped. */
+  hijack(): void {
+    this.#stopTimer()
+    this.#interrupt(this.#store.at.respond)
+    this.ctx.hijack(this.#platform.hijack!(this.#native, this))
   }
 
   // The timeout covers the functions of the route, and the first chunk of a streamed answer.
@@ -525,8 +536,9 @@ export class Pipeline implements SendHooks, Drainable {
   // What the handler returned is the answer, unless the request has one.
   #answer(): void | Promise<void> {
     const answering = answer(this.ctx, this.value, false, true)
-    // Set last: an answer given in there points here.
-    this.#next = this.#store.at.answer
+    const { at } = this.#store
+    // Set last: an answer given in there points here. One other code gives needs nothing sent.
+    this.#next = this.ctx.responded ? at.respond : at.answer
     return answering
   }
 
@@ -648,6 +660,12 @@ export class Pipeline implements SendHooks, Drainable {
   // Sends what the context holds, under the `content-length` rules of a send and of a HEAD route.
   #respond(): void {
     const ctx = this.ctx
+    // Other code answers: there is only its end to wait for.
+    if (ctx.responded) {
+      this.#resolve?.(undefined)
+      this.#next = this.#afterRespond()
+      return
+    }
     const vary = this.#shared.constraints.vary
     if (vary !== undefined) {
       // After the hooks, so that one reading `Vary`, such as a cache's, reads what the application and its plugins wrote.

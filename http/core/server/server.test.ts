@@ -33,7 +33,7 @@ import type { HookFn, RequestWrapper } from '../lifecycle/lifecycle.js'
 import { ErrRouteConflict } from '../matcher/matcher.js'
 import { NDJSON } from '../ndjson/ndjson.js'
 import { Router } from '../routing/programmatic/programmatic.js'
-import { Context } from './context.js'
+import { Context, tryHijack } from './context.js'
 import { failing, lost, uncaughtDuring } from './failing_stream.testkit.js'
 import { fetchPlatform } from './fetch.js'
 import { type FetchAdapter, fetchAdapter, kHosting } from './hosting.js'
@@ -5349,6 +5349,128 @@ describe('HTTPServer completion', () => {
       }
 
       expect(thrown).toBe(unsendable)
+    })
+
+    // Serves one request on a platform that has `hijack`: `sent` says how the response other code answers on ended.
+    async function hijackable(
+      route: (router: Router) => AnyRouter,
+      response = { statusCode: 200, headersSent: false },
+    ) {
+      const trace: string[] = []
+      const ended = latch()
+      const engine = await serveEngine(route(new Router('/s')), {
+        configure: a =>
+          a
+            .onSend(() => void trace.push('onSend'))
+            .onResponse(() => void trace.push('onResponse'))
+            .onRequestAborted(() => void trace.push('onRequestAborted'))
+            .onRequestEnd(() => {
+              trace.push('onRequestEnd')
+              ended.release()
+            }),
+      })
+      let sent: SendHooks['sent'] | undefined
+      const respond = vi.fn((_native: Request, _head: ResponseHead, _payload: unknown, hooks: SendHooks): void => {
+        hooks.sent(true)
+      })
+      const hijack = vi.fn((_native: Request, hooks: SendHooks) => {
+        sent = hooks.sent
+        return response
+      })
+      const platform: ServerPlatform<Request, ContextPlatform, void> = { ...fetchPlatform, respond, hijack }
+      const served = engine.serve(platform, new Request('http://localhost/s'), [])
+      return { trace, ended: ended.promise, served, respond, hijack, over: (whole: boolean) => sent!(whole) }
+    }
+
+    it.each<[string, boolean, string[]]>([
+      ['whole', true, ['onResponse', 'onRequestEnd']],
+      ['cut', false, ['onRequestAborted', 'onRequestEnd']],
+    ])(
+      'a request other code answers skips what is left, and ends as its response does: %s',
+      async (_name, whole, hooks) => {
+        const { trace, ended, respond, over } = await hijackable(router =>
+          router.get('/').handler(ctx => {
+            tryHijack(ctx)
+          }),
+        )
+
+        over(whole)
+        await ended
+
+        expect(trace).toEqual(hooks)
+        expect(respond).not.toHaveBeenCalled()
+      },
+    )
+
+    it('what serving returned settles once a handler that waited leaves the answer to other code', async () => {
+      const held = latch()
+      const { ended, served, over } = await hijackable(router =>
+        router.get('/').handler(async ctx => {
+          await held.promise
+          tryHijack(ctx)
+        }),
+      )
+
+      held.release()
+
+      await expect(served).resolves.toBe(undefined)
+      over(true)
+      await ended
+    })
+
+    it('a Responder may leave the answer to other code', async () => {
+      class Elsewhere extends Responder {
+        respond(ctx: IContext): ActionResult {
+          tryHijack(ctx)
+          return 'not sent'
+        }
+      }
+      const { trace, ended, respond, over } = await hijackable(router => router.get('/').handler(() => new Elsewhere()))
+
+      over(true)
+      await ended
+
+      expect(trace).toEqual(['onResponse', 'onRequestEnd'])
+      expect(respond).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['goes on a response other code has yet to send', false, 201],
+      ['leaves the one other code has already sent', true, 204],
+    ])('the status set before %s', async (_name, headersSent, status) => {
+      const response = { statusCode: 204, headersSent }
+      let reported: number | undefined
+      const { ended, over } = await hijackable(
+        router =>
+          router.get('/').handler(ctx => {
+            ctx.status(201)
+            tryHijack(ctx)
+            reported = ctx.statusCode
+          }),
+        response,
+      )
+
+      over(true)
+      await ended
+
+      expect(response.statusCode).toBe(status)
+      expect(reported).toBe(status)
+    })
+
+    it('tryHijack changes nothing once the request is answered', async () => {
+      let taken: boolean | undefined
+      const { ended, respond, hijack } = await hijackable(router =>
+        router.get('/').handler(ctx => {
+          ctx.body('ok')
+          taken = tryHijack(ctx)
+        }),
+      )
+
+      await ended
+
+      expect(taken).toBe(false)
+      expect(respond.mock.calls.map(call => call[2])).toEqual(['ok'])
+      expect(hijack).not.toHaveBeenCalled()
     })
   })
 

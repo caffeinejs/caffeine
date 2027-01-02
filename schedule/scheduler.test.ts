@@ -4,9 +4,12 @@ import { Day, type Duration, Hour, MAX_TIMER_DELAY, Minute, Second } from '@caff
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ErrorHandlers } from './error_handler.js'
-import { ErrScheduleConfiguration, ErrScheduleUnknownJob } from './errors.js'
+import { ErrScheduleConfiguration, ErrScheduleLock, ErrScheduleUnknownJob } from './errors.js'
+import type { JobLockOptions } from './lock.js'
+import { MemoryLock } from './lock.testkit.js'
 import { RecordingLogger } from './log.testkit.js'
 import { CaffeineScheduler, type JobFunction, type RunContext } from './scheduler.js'
+import { held, recording, watch } from './scheduler.testkit.js'
 
 const START = Date.UTC(2026, 11, 29, 10, 2)
 
@@ -27,52 +30,6 @@ function scheduler(handlers: ErrorHandlers = new Map()): { scheduler: CaffeineSc
   const log = new RecordingLogger()
 
   return { scheduler: new CaffeineScheduler(log, handlers, 'UTC'), log }
-}
-
-/** A job that records the time of each run. */
-function recording(): { run: () => void; runs: number[] } {
-  const runs: number[] = []
-
-  return {
-    runs,
-    run: () => {
-      runs.push(Date.now())
-    },
-  }
-}
-
-/** A job that stays running until `release()`, or until it is aborted when `obeys` is set. */
-function held(options: { obeys?: boolean } = {}): { run: JobFunction; signals: AbortSignal[]; release: () => void } {
-  const signals: AbortSignal[] = []
-  const releases: Array<() => void> = []
-  const run: JobFunction = ({ signal }) =>
-    new Promise<void>(resolve => {
-      signals.push(signal)
-      releases.push(resolve)
-      if (options.obeys === true) {
-        signal.addEventListener('abort', () => resolve())
-      }
-    })
-
-  return {
-    run,
-    signals,
-    release: () => {
-      for (const release of releases.splice(0)) {
-        release()
-      }
-    },
-  }
-}
-
-/** Whether `promise` has settled by now. */
-function watch(promise: Promise<unknown>): { settled: boolean } {
-  const state = { settled: false }
-  void promise.finally(() => {
-    state.settled = true
-  })
-
-  return state
 }
 
 describe('CaffeineScheduler planned runs', () => {
@@ -234,6 +191,18 @@ describe('CaffeineScheduler jobs', () => {
     expect(err).toBeInstanceOf(ErrScheduleConfiguration)
     expect(err).toMatchObject({ code: 'ERR_SCHEDULE_CONFIGURATION' })
     expect(s.jobs.get('a')).toBe(first)
+  })
+
+  it('refuses lock options when it has no lock, where a job may still opt out', () => {
+    const { scheduler: s } = scheduler()
+
+    for (const lock of [{ hold: Minute }, {}]) {
+      expect(() => s.add('a', NEVER_SOON, () => {}, { lock })).toThrow(ErrScheduleConfiguration)
+      expect([...s.jobs.keys()]).toEqual([])
+    }
+
+    s.add('a', NEVER_SOON, () => {}, { lock: false })
+    expect([...s.jobs.keys()]).toEqual(['a'])
   })
 
   it('gives a job its context', async () => {
@@ -874,5 +843,132 @@ describe('CaffeineScheduler stop', () => {
 
     await expect(s.trigger('a')).resolves.toEqual({ executed: false })
     expect(runs).toEqual([])
+  })
+})
+
+describe('CaffeineScheduler trigger with a lock', () => {
+  function replica(lock: MemoryLock, defaults?: JobLockOptions): CaffeineScheduler {
+    return new CaffeineScheduler(new RecordingLogger(), new Map(), 'UTC', lock, defaults)
+  }
+
+  it('runs nothing while another replica runs the job, and runs it once the lock is free', async () => {
+    const lock = new MemoryLock()
+    const first = held()
+    const second = recording()
+    const one = replica(lock, { hold: 0 })
+    const two = replica(lock, { hold: 0 })
+    one.add('a', NEVER_SOON, first.run)
+    two.add('a', NEVER_SOON, second.run)
+    one.start()
+    two.start()
+
+    const running = one.trigger('a')
+    await expect(two.trigger('a')).resolves.toEqual({ executed: false })
+    expect(second.runs).toEqual([])
+
+    first.release()
+    await expect(running).resolves.toEqual({ executed: true })
+    await expect(two.trigger('a')).resolves.toEqual({ executed: true })
+    expect(second.runs).toHaveLength(1)
+  })
+
+  it('rejects when the lock service fails, and does not run the job', async () => {
+    const lock = new MemoryLock()
+    const { run, runs } = recording()
+    const s = replica(lock)
+    s.add('a', NEVER_SOON, run)
+    s.start()
+
+    lock.failure = new Error('store down')
+    const error: unknown = await s.trigger('a').catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(ErrScheduleLock)
+    expect((error as ErrScheduleLock).cause).toBe(lock.failure)
+    expect(runs).toEqual([])
+  })
+
+  it.each([
+    { hold: undefined, planned: [at(10, 5)] },
+    { hold: 30 * Second, planned: [] },
+  ])(
+    '10 seconds before a planned run, with a hold of $hold, leaves $planned.length of it',
+    async ({ hold, planned }) => {
+      const { run, runs } = recording()
+      const lock = new MemoryLock()
+      const s = replica(lock, { hold })
+      s.add('a', '*/5 * * * *', run)
+      s.start()
+
+      await vi.advanceTimersByTimeAsync(2 * Minute + 50 * Second)
+      await s.trigger('a')
+      // By default, half the time to the planned run.
+      await vi.advanceTimersByTimeAsync(5 * Second - 1)
+      expect(lock.held('schedule:a')).toBe(true)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(lock.held('schedule:a')).toBe(hold !== undefined)
+      await vi.advanceTimersByTimeAsync(5 * Second)
+
+      expect(runs).toEqual([at(10, 5) - 10 * Second, ...planned])
+    },
+  )
+
+  it('has stop wait for a run that is waiting for its lock, and then for its work', async () => {
+    const lock = new MemoryLock()
+    const gate = Promise.withResolvers<void>()
+    lock.gate = gate.promise
+    const { run, signals, release } = held()
+    const s = replica(lock)
+    s.add('a', NEVER_SOON, run)
+    s.start()
+    const running = s.trigger('a')
+
+    const stopping = s.stop(10 * Second)
+    const state = watch(stopping)
+    await vi.advanceTimersByTimeAsync(Second)
+    expect(signals).toHaveLength(0)
+    expect(state.settled).toBe(false)
+
+    gate.resolve()
+    await vi.advanceTimersByTimeAsync(Second)
+    expect(signals).toHaveLength(1)
+    expect(state.settled).toBe(false)
+
+    release()
+    await stopping
+    await expect(running).resolves.toEqual({ executed: true })
+  })
+
+  it('does not let a job overlap itself, even with protect off', async () => {
+    const { run, signals, release } = held()
+    const lock = new MemoryLock()
+    const s = replica(lock)
+    s.add('a', NEVER_SOON, run, { protect: false })
+    s.start()
+
+    const running = s.trigger('a')
+    await expect(s.trigger('a')).resolves.toEqual({ executed: false })
+    expect(lock.attempts).toHaveLength(2)
+    expect(signals).toHaveLength(1)
+
+    release()
+    await expect(running).resolves.toEqual({ executed: true })
+  })
+
+  it('resolves only once the lock is given back', async () => {
+    const lock = new MemoryLock()
+    const gate = Promise.withResolvers<void>()
+    lock.releaseGate = gate.promise
+    const s = replica(lock, { hold: 0 })
+    s.add('a', NEVER_SOON, () => {})
+    s.start()
+
+    const running = s.trigger('a')
+    const state = watch(running)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(state.settled).toBe(false)
+
+    gate.resolve()
+    await expect(running).resolves.toEqual({ executed: true })
+    expect(lock.held('schedule:a')).toBe(false)
   })
 })
