@@ -5,7 +5,7 @@ import type { Logger } from '@caffeinejs/application/logger'
 import { token } from '@caffeinejs/di'
 import { type Duration, Second } from '@caffeinejs/std/duration'
 
-import { type CronExpression, type CronJob, type CronOptions, newCron } from './cron.js'
+import { type CronExpression, type CronJob, type CronOptions, momentOf, newCron, type PausableCron } from './cron.js'
 import { type ErrorHandlers, handleFailure } from './error_handler.js'
 import { ErrScheduleUnknownJob, refused } from './errors.js'
 import { publishRun, ScheduleEvents } from './events.js'
@@ -65,6 +65,14 @@ export interface Scheduler extends Iterable<[name: string, job: CronJob]> {
     run: JobFunction<NoInfer<T>>,
     options?: CronOptions<T>,
   ): CronJob<T>
+  /**
+   * Gives a job another expression or date, and keeps the rest of it. Returns its new croner job: the one before it is
+   * stopped for good.
+   *
+   * @throws {@link ErrScheduleUnknownJob} when no job has that name.
+   * @throws {@link ErrScheduleConfiguration} when the expression cannot work. The job keeps its time.
+   */
+  reschedule(name: string, expression: CronExpression): CronJob
   /** Stops a job and forgets it. A run that has started goes on. `false` when no job has that name. */
   remove(name: string): boolean
   /**
@@ -78,7 +86,9 @@ export interface Scheduler extends Iterable<[name: string, job: CronJob]> {
 export const Scheduler = token<Scheduler>(Symbol.for('@caffeinejs/schedule:scheduler'))
 
 interface Entry {
-  readonly job: CronJob
+  job: PausableCron
+  /** What the job keeps when it gets another expression. */
+  readonly options: CronOptions<any>
   /** What croner calls for each run. It never rejects. */
   readonly run: (job: CronJob, context: unknown) => Promise<void>
   /** The last run, ended or not. Resolves to whether the job ran, and rejects with what it failed with. */
@@ -86,7 +96,7 @@ interface Entry {
 }
 
 interface Run {
-  readonly name: string
+  readonly entry: Entry
   readonly controller: AbortController
   readonly done: Promise<boolean>
 }
@@ -152,13 +162,14 @@ export class CaffeineScheduler implements Scheduler {
     return this.register(name, expression, run, options, [])
   }
 
-  /** `add`, for a job with error handlers of its own. */
+  /** `add`, for a job with error handlers of its own, and with options (`timing`) that another expression does not keep. */
   register(
     name: string,
     expression: CronExpression,
     work: JobFunction<any>,
     options: CronOptions<any>,
     handlers: readonly ErrorHandlers[],
+    timing?: CronOptions<any>,
   ): CronJob {
     if (this.#entries.get(name)?.job.isStopped() === false) {
       throw refused(`Cannot schedule job "${name}": another job has that name`, [
@@ -177,14 +188,23 @@ export class CaffeineScheduler implements Scheduler {
       this.#lock === undefined || options.lock === false
         ? undefined
         : lockOptions(name, this.#lockDefaults, options.lock)
-    const job = newCron(name, expression, options, this.#timezone)
+    const job = newCron(name, expression, { ...options, ...timing }, this.#timezone)
     const entry: Entry = {
       job,
-      run: async (_, context) => {
+      // A copy: the caller may use the object for another job too.
+      options: {
+        ...options,
+        startAt: momentOf(options.startAt, job),
+        stopAt: momentOf(options.stopAt, job),
+      },
+      run: async (job, context) => {
         const controller = new AbortController()
-        const done = this.#run(work, { name, signal: controller.signal, job }, controller, context, handlers, lock)
-        const current: Run = { name, controller, done }
+        const { promise: done, resolve } = Promise.withResolvers<boolean>()
+        const current: Run = { entry, controller, done }
+        // Before the work starts: its first step may reschedule the job.
         this.#runs.add(current)
+        resolve(this.#run(work, { name, signal: controller.signal, job }, controller, context, handlers, lock))
+        // After that step, so that `trigger` gets this run and not one that step triggered.
         entry.last = done
 
         try {
@@ -200,6 +220,30 @@ export class CaffeineScheduler implements Scheduler {
     this.#entries.set(name, entry)
     if (this.#running) {
       job.schedule(entry.run)
+    }
+
+    return job
+  }
+
+  reschedule(name: string, expression: CronExpression): CronJob {
+    const entry = this.#entries.get(name)
+    if (entry === undefined) {
+      throw new ErrScheduleUnknownJob(name, 'reschedule')
+    }
+
+    const { job: old, options } = entry
+    const state = { paused: old.paused, maxRuns: old.runsLeft(), context: old.options.context }
+    // Before anything changes: this throws when the expression cannot work.
+    const job = newCron(name, expression, { ...options, ...state }, this.#timezone)
+    const inProgress = [...this.#runs].filter(run => run.entry === entry).map(run => run.done)
+    const busy = inProgress.length > 0
+    old.stop()
+    entry.job = job
+    if (this.#running) {
+      job.schedule(busy ? takeOver(entry.run, inProgress) : entry.run)
+      if (busy) {
+        void job.trigger()
+      }
     }
 
     return job
@@ -254,7 +298,7 @@ export class CaffeineScheduler implements Scheduler {
       return
     }
 
-    const names = () => [...this.#runs].map(run => run.name)
+    const names = () => [...this.#runs].map(run => run.entry.job.name)
     this.#log.warn({ jobs: names() }, 'Cannot wait longer for the running jobs: aborting them')
     for (const { controller } of this.#runs) {
       controller.abort()
@@ -308,6 +352,19 @@ export class CaffeineScheduler implements Scheduler {
     publishRun(this.events, { name, outcome: 'executed', duration })
 
     return true
+  }
+}
+
+/** Calls `run`, after a first call that lasts as long as `inProgress`, so that `protect` and `trigger` see those. */
+function takeOver(run: Entry['run'], inProgress: readonly Promise<boolean>[]): Entry['run'] {
+  let first = true
+
+  return async (job, context) => {
+    if (!first) {
+      return run(job, context)
+    }
+    first = false
+    await Promise.allSettled(inProgress)
   }
 }
 

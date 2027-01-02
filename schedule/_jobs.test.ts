@@ -7,6 +7,7 @@ import { Cron as Croner } from 'croner'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { Cron, type CronSettings, Every, type EverySettings, ScheduledJobs } from './decorators.js'
+import { OnJobError } from './error_handler.js'
 import { ErrScheduleConfiguration } from './errors.js'
 import { Schedule, type ScheduleConfigurer } from './feature.js'
 import { MemoryLock } from './lock.testkit.js'
@@ -512,6 +513,71 @@ describe('planJobs paused jobs', () => {
     cronJob('paused-wrong', 'nonsense', { paused: true })
 
     await refused({ profile: 'paused-wrong' })
+  })
+})
+
+describe('planJobs rescheduled jobs', () => {
+  const schedule: ScheduleConfigurer<AppConfig> = s => s.timezone('Asia/Tokyo')
+
+  it('gives an interval job an expression in place of its interval, in the timezone of the application', async () => {
+    everyJob('rescheduled-interval', 7 * Minute)
+
+    const scheduler = await run({ profile: 'rescheduled-interval', schedule })
+
+    const job = scheduler.reschedule('a', '*/5 * * * *')
+    expect(job.nextRuns(3).map(date => date.toISOString())).toEqual([
+      '2026-12-29T10:05:00.000Z',
+      '2026-12-29T10:10:00.000Z',
+      '2026-12-29T10:15:00.000Z',
+    ])
+
+    scheduler.reschedule('a', '0 12 * * *')
+    expect(nextRuns(scheduler)).toEqual({ a: '2026-12-30T03:00:00.000Z' })
+  })
+
+  it('keeps the moments an interval job starts and stops at, which are read in UTC', async () => {
+    @ScheduledJobs()
+    @Profile('rescheduled-dates')
+    class Jobs {
+      @Every('a', Minute, { startAt: '2026-12-29T11:00:00', stopAt: '2026-12-29T12:00:00' })
+      run(): void {}
+    }
+    void Jobs
+
+    const scheduler = await run({ profile: 'rescheduled-dates', schedule })
+
+    const job = scheduler.reschedule('a', '*/30 * * * *')
+    expect(job.nextRuns(5).map(date => date.toISOString())).toEqual([
+      '2026-12-29T11:00:00.000Z',
+      '2026-12-29T11:30:00.000Z',
+    ])
+  })
+
+  it('keeps the error handlers of its class', async () => {
+    const err = new Error('boom')
+    const handled: unknown[] = []
+
+    @ScheduledJobs()
+    @Profile('rescheduled-handlers')
+    class Jobs {
+      @Cron('a', '0 3 * * *')
+      run(): void {
+        throw err
+      }
+
+      @OnJobError(Error)
+      failed(_run: RunContext, error: Error): void {
+        handled.push(error)
+      }
+    }
+    void Jobs
+
+    const scheduler = await run({ profile: 'rescheduled-handlers' })
+    scheduler.reschedule('a', '0 4 * * *')
+
+    await expect(scheduler.trigger('a')).rejects.toBe(err)
+    expect(handled).toHaveLength(1)
+    expect(handled[0]).toBe(err)
   })
 })
 

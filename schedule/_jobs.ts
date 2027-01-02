@@ -65,7 +65,7 @@ export function planJobs(
       }
       owners.set(name, owner)
 
-      const { expression, options } = settings()
+      const { expression, options, timing } = settings()
 
       classHandlers ??= [
         ownHandlers(type, () => provider.get()),
@@ -76,7 +76,8 @@ export function planJobs(
         ...classHandlers,
       ]
 
-      scheduler.register(name, expression, (run, context) => provider.get()[method]!(run, context), options, handlers)
+      const work = (run: RunContext, context: unknown) => provider.get()[method]!(run, context)
+      scheduler.register(name, expression, work, options, handlers, timing)
     }
   }
 }
@@ -85,7 +86,7 @@ function cronSettings(definition: CronDefinition, config: ConfigSnapshot<unknown
   const given = definition.expression === undefined ? {} : { expression: definition.expression }
   const { expression, ...options } = settle<CronSettings<any>>(given, definition.options, config)
 
-  return { expression, options }
+  return { expression, options, timing: undefined }
 }
 
 function everySettings(definition: EveryDefinition, config: ConfigSnapshot<unknown>) {
@@ -108,7 +109,8 @@ function everySettings(definition: EveryDefinition, config: ConfigSnapshot<unkno
 
   return {
     expression: every.expression,
-    options: { paused, maxRuns, stopAt, protect, unref, context, lock, ...every.options, timezone: 'UTC' },
+    options: { paused, maxRuns, startAt, stopAt, protect, unref, context, lock },
+    timing: { ...every.options, timezone: 'UTC' },
   }
 }
 

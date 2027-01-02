@@ -369,6 +369,10 @@ class Admin {
     this.scheduler.jobs.get(name)?.resume()
   }
 
+  move(name: string, expression: string): Date | null {
+    return this.scheduler.reschedule(name, expression).nextRun()
+  }
+
   upcoming(name: string): Date[] | undefined {
     return this.scheduler.jobs.get(name)?.nextRuns(3)
   }
@@ -440,6 +444,17 @@ It accepts an expression that matches no date, which `add` refuses.
 running. It throws `ErrScheduleConfiguration` when the job cannot work or its name is taken. `remove(name)` stops a job
 and forgets it, and a run that has started goes on.
 
+`reschedule(name, expression)` gives a job another expression or date, and keeps everything else: its options, its
+timezone, its error handlers, a pause, and the runs `maxRuns` leaves. A job whose date has passed runs again at the new
+one. An `@Every` job can be given an expression, which is read in the timezone of the application. `reschedule` throws
+`ErrScheduleUnknownJob` when no job has that name, and `ErrScheduleConfiguration` when the expression cannot work. The job
+then keeps its time.
+
+It returns a new croner job and stops the one before, so take the job from `jobs` each time: `run.job` of a run in
+progress is the old one too. The `currentRun()`, `previousRun()` and `interval` of the new one start over. A run in
+progress goes on, and `protect` counts it for the new times too. Only this process changes, until it restarts: with
+replicas, reschedule the job in each.
+
 `trigger(name)` runs a job now, even a paused one, and waits for it. It needs a running application. `executed` is
 `false`, and the job does not run, when the application is not running, the job already is, or its lock is not granted.
 With `protect: false`, a running job that is not locked is triggered again.
@@ -447,8 +462,8 @@ With `protect: false`, a running job that is not locked is triggered again.
 `trigger` rejects with `ErrScheduleUnknownJob` when no job has that name. It also rejects when the job fails, even when a
 handler took the failure.
 
-Use `trigger`, not the job's own `trigger()`. The job's own runs beside one in progress, and after shutdown or `remove`,
-and it resolves when the job fails.
+Use `trigger`, not the job's own `trigger()`. The job's own runs beside one in progress, and after shutdown, `remove` or
+`reschedule`, and it resolves when the job fails.
 
 ## Events and metrics
 

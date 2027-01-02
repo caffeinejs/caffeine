@@ -654,6 +654,464 @@ describe('CaffeineScheduler trigger', () => {
   })
 })
 
+describe('CaffeineScheduler reschedule', () => {
+  it.each([
+    { time: 'expression', expression: '*/5 * * * *', expected: [at(10, 5), at(10, 10)] },
+    { time: 'date', expression: new Date(at(10, 7)), expected: [at(10, 7)] },
+  ])('runs a job at its new $time, and no more at its old one', async ({ expression, expected }) => {
+    const { run, runs } = recording()
+    const { scheduler: s } = scheduler()
+    const old = s.add('a', '* * * * *', run)
+    s.start()
+
+    const job = s.reschedule('a', expression)
+    await vi.advanceTimersByTimeAsync(10 * Minute)
+
+    expect(runs).toEqual(expected)
+    expect(s.jobs.get('a')).toBe(job)
+    expect(old.isStopped()).toBe(true)
+  })
+
+  it('waits for start() with its new time', async () => {
+    const { run, runs } = recording()
+    const { scheduler: s } = scheduler()
+    s.add('a', '* * * * *', run)
+
+    s.reschedule('a', '*/5 * * * *')
+    await vi.advanceTimersByTimeAsync(5 * Minute)
+    expect(runs).toEqual([])
+
+    s.start()
+    await vi.advanceTimersByTimeAsync(5 * Minute)
+
+    expect(runs).toEqual([at(10, 10)])
+  })
+
+  it('reads the new expression in the timezone of the job', () => {
+    const { scheduler: s } = scheduler()
+    s.add('a', NEVER_SOON, () => {}, { timezone: 'Asia/Tokyo' })
+
+    expect(s.reschedule('a', '0 12 * * *').nextRun()).toEqual(new Date(Date.UTC(2026, 11, 30, 3)))
+  })
+
+  it('keeps the context a job was added with, also when its options were used again for another job', async () => {
+    const seen: string[] = []
+    const record = (_: RunContext, region: string) => void seen.push(region)
+    const options = { context: 'eu' }
+    const { scheduler: s } = scheduler()
+    s.add('first', NEVER_SOON, record, options)
+    options.context = 'us'
+    s.add('second', NEVER_SOON, record, options)
+    s.start()
+
+    s.reschedule('first', '0 4 1 1 *')
+    await s.trigger('first')
+
+    expect(seen).toEqual(['eu'])
+  })
+
+  it('keeps the context a job was given since it was added', async () => {
+    const seen: string[] = []
+    const { scheduler: s } = scheduler()
+    const job = s.add('a', NEVER_SOON, (_, region) => void seen.push(region), { context: 'eu' })
+    job.options.context = 'us'
+    s.start()
+
+    s.reschedule('a', '0 4 1 1 *')
+    await s.trigger('a')
+
+    expect(seen).toEqual(['us'])
+  })
+
+  it('keeps a stopAt to the millisecond, also when the date it was given as has changed since', () => {
+    const stopAt = new Date(at(10, 5) + 400)
+    const { scheduler: s } = scheduler()
+    s.add('a', '* * * * *', () => {}, { stopAt, utcOffset: 0 })
+    stopAt.setTime(at(11, 0))
+
+    expect(s.reschedule('a', new Date(at(10, 5) + 300)).nextRun()).toEqual(new Date(at(10, 5) + 300))
+    expect(s.reschedule('a', new Date(at(10, 5) + 500)).nextRun()).toBeNull()
+  })
+
+  it.each([
+    { when: 'before start()', due: '* * * * *', started: false, declared: false },
+    { when: 'while it was planned', due: '* * * * *', started: true, declared: false },
+    { when: 'until its date had passed', due: new Date(at(10, 3)), started: true, declared: false },
+    { when: 'by its options, until its date had passed', due: new Date(at(10, 3)), started: true, declared: true },
+  ])('keeps a job paused $when from running until it is resumed', async ({ due, started, declared }) => {
+    const { run, runs } = recording()
+    const { scheduler: s } = scheduler()
+    const old = s.add('a', due, run, { paused: declared })
+    if (started) {
+      s.start()
+    }
+    if (!declared) {
+      old.pause()
+    }
+    await vi.advanceTimersByTimeAsync(2 * Minute)
+
+    const job = s.reschedule('a', '*/5 * * * *')
+    if (!started) {
+      s.start()
+    }
+    await vi.advanceTimersByTimeAsync(10 * Minute)
+    expect(runs).toEqual([])
+
+    job.resume()
+    await vi.advanceTimersByTimeAsync(Minute)
+
+    expect(runs).toEqual([at(10, 15)])
+  })
+
+  it.each([
+    { when: 'is still planned', due: '* * * * *' },
+    { when: 'ran at its date and ended', due: new Date(at(10, 3)) },
+  ])('runs a job declared paused and resumed since, which $when', async ({ due }) => {
+    const { run, runs } = recording()
+    const { scheduler: s } = scheduler()
+    s.add('a', due, run, { paused: true }).resume()
+    s.start()
+    await vi.advanceTimersByTimeAsync(Minute)
+    expect(runs).toEqual([at(10, 3)])
+
+    s.reschedule('a', '*/5 * * * *')
+    await vi.advanceTimersByTimeAsync(7 * Minute)
+
+    expect(runs).toEqual([at(10, 3), at(10, 5), at(10, 10)])
+  })
+
+  it.each([
+    { call: 'pause', paused: false, expected: [at(10, 3), at(10, 5)] },
+    { call: 'resume', paused: true, expected: [] },
+  ] as const)(
+    'takes no notice of a $call() that failed because the job had ended',
+    async ({ call, paused, expected }) => {
+      const { run, runs } = recording()
+      const { scheduler: s } = scheduler()
+      const old = s.add('a', new Date(at(10, 3)), run, { paused })
+      s.start()
+      await vi.advanceTimersByTimeAsync(2 * Minute)
+      expect(old[call]()).toBe(false)
+
+      s.reschedule('a', '*/5 * * * *')
+      await vi.advanceTimersByTimeAsync(Minute)
+
+      expect(runs).toEqual(expected)
+    },
+  )
+
+  it('goes on counting maxRuns', async () => {
+    const { run, runs } = recording()
+    const { scheduler: s } = scheduler()
+    s.add('a', '* * * * *', run, { maxRuns: 3 })
+    s.start()
+    await vi.advanceTimersByTimeAsync(2 * Minute)
+
+    s.reschedule('a', '*/5 * * * *')
+    await vi.advanceTimersByTimeAsync(10 * Minute)
+    expect(runs).toEqual([at(10, 3), at(10, 4), at(10, 5)])
+
+    expect(s.reschedule('a', '* * * * *').nextRun()).toBeNull()
+  })
+
+  it('starts no second run beside one in progress, planned or triggered', async () => {
+    const { run, signals, release } = held()
+    const { scheduler: s } = scheduler()
+    s.add('a', '* * * * *', run)
+    s.start()
+    await vi.advanceTimersByTimeAsync(Minute)
+    expect(signals).toHaveLength(1)
+
+    const job = s.reschedule('a', '*/2 * * * *')
+    await vi.advanceTimersByTimeAsync(3 * Minute)
+    await expect(s.trigger('a')).resolves.toEqual({ executed: false })
+
+    expect(signals).toHaveLength(1)
+    expect(signals[0]!.aborted).toBe(false)
+    expect(job.isBusy()).toBe(true)
+
+    release()
+    await vi.advanceTimersByTimeAsync(2 * Minute)
+
+    expect(signals).toHaveLength(2)
+    release()
+  })
+
+  it.each([
+    { first: 'newest', early: 1, late: 0 },
+    { first: 'oldest', early: 0, late: 1 },
+  ])('waits for every run in progress when the $first of them ends first', async ({ early, late }) => {
+    const runs: number[] = []
+    const ends: Array<() => void> = []
+    const { scheduler: s } = scheduler()
+    s.add('a', '* * * * *', () => {
+      runs.push(Date.now())
+      return new Promise<void>(resolve => ends.push(resolve))
+    })
+    s.start()
+    await vi.advanceTimersByTimeAsync(Minute)
+    // croner's own trigger ignores `protect`.
+    void s.jobs.get('a')!.trigger()
+
+    s.reschedule('a', '* * * * *')
+    ends[early]!()
+    await vi.advanceTimersByTimeAsync(Minute)
+    expect(runs).toEqual([at(10, 3), at(10, 3)])
+
+    ends[late]!()
+    await vi.advanceTimersByTimeAsync(Minute)
+    expect(runs).toEqual([at(10, 3), at(10, 3), at(10, 5)])
+  })
+
+  it('is not held back by a run of another job', async () => {
+    const { run, runs } = recording()
+    const other = held()
+    const { scheduler: s } = scheduler()
+    s.add('a', '*/5 * * * *', run)
+    s.add('b', '* * * * *', other.run)
+    s.start()
+    await vi.advanceTimersByTimeAsync(Minute)
+    expect(other.signals).toHaveLength(1)
+
+    s.reschedule('a', '* * * * *')
+    await vi.advanceTimersByTimeAsync(Minute)
+
+    expect(runs).toEqual([at(10, 4)])
+    other.release()
+  })
+
+  it('never overlaps a job that gives itself another time as it starts', async () => {
+    const runs: number[] = []
+    let running = 0
+    let most = 0
+    const { scheduler: s } = scheduler()
+    s.add('a', '* * * * *', async () => {
+      runs.push(Date.now())
+      most = Math.max(most, ++running)
+      s.reschedule('a', '* * * * *')
+      await new Promise(resolve => setTimeout(resolve, 150 * Second))
+      running--
+    })
+
+    s.start()
+    await vi.advanceTimersByTimeAsync(9 * Minute)
+
+    expect(runs).toEqual([at(10, 3), at(10, 6), at(10, 9)])
+    expect(most).toBe(1)
+  })
+
+  it('goes on at its new time after the run in progress has failed', async () => {
+    const runs: number[] = []
+    const first = Promise.withResolvers<void>()
+    const { scheduler: s } = scheduler()
+    s.add('a', '* * * * *', () => {
+      runs.push(Date.now())
+      return runs.length === 1 ? first.promise : undefined
+    })
+    s.start()
+    await vi.advanceTimersByTimeAsync(Minute)
+
+    s.reschedule('a', '*/2 * * * *')
+    // A rejection nobody handles would fail the test run.
+    first.reject(new Error('boom'))
+    await vi.advanceTimersByTimeAsync(3 * Minute)
+
+    expect(runs).toEqual([at(10, 3), at(10, 4), at(10, 6)])
+  })
+
+  it.each([
+    { when: 'before its first await', late: false },
+    { when: 'after an await', late: true },
+  ])('runs a one-off job again at the date it gives itself $when', async ({ late }) => {
+    const runs: number[] = []
+    const { scheduler: s } = scheduler()
+    s.add('a', new Date(at(10, 3)), async () => {
+      runs.push(Date.now())
+      if (late) {
+        await Promise.resolve()
+      }
+      if (runs.length < 3) {
+        s.reschedule('a', new Date(Date.now() + 2 * Minute))
+      }
+    })
+
+    s.start()
+    await vi.advanceTimersByTimeAsync(10 * Minute)
+
+    expect(runs).toEqual([at(10, 3), at(10, 5), at(10, 7)])
+  })
+
+  it('holds the lock of a run for half its new period', async () => {
+    const lock = new MemoryLock()
+    const s = new CaffeineScheduler(new RecordingLogger(), new Map(), 'UTC', lock)
+    s.add('a', '0 * * * *', () => {})
+    s.start()
+
+    s.reschedule('a', '*/10 * * * * *')
+    await vi.advanceTimersByTimeAsync(15 * Second - 1)
+    expect(lock.held('schedule:a')).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(lock.held('schedule:a')).toBe(false)
+  })
+
+  it.each(['nonsense', '0 0 30 2 *'])('leaves the job at its old time when given "%s"', async expression => {
+    const { run, runs } = recording()
+    const { scheduler: s } = scheduler()
+    const job = s.add('a', '* * * * *', run)
+    s.start()
+
+    expect(() => s.reschedule('a', expression)).toThrow(ErrScheduleConfiguration)
+    await vi.advanceTimersByTimeAsync(Minute)
+
+    expect(s.jobs.get('a')).toBe(job)
+    expect(runs).toEqual([at(10, 3)])
+  })
+
+  it('refuses a name no job has', () => {
+    const { scheduler: s } = scheduler()
+    s.add('a', NEVER_SOON, () => {})
+
+    expect(() => s.reschedule('b', NEVER_SOON)).toThrow(ErrScheduleUnknownJob)
+  })
+
+  it('has stop wait for the run of a rescheduled job, and abort it when the time left runs short', async () => {
+    const running = held({ obeys: true })
+    const { scheduler: s } = scheduler()
+    s.add('a', '* * * * *', running.run)
+    s.start()
+    await vi.advanceTimersByTimeAsync(Minute)
+    s.reschedule('a', '*/2 * * * *')
+
+    const stopped = s.stop(10 * Second)
+    const state = watch(stopped)
+    await vi.advanceTimersByTimeAsync(8 * Second - 1)
+    expect(running.signals[0]!.aborted).toBe(false)
+    expect(state.settled).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+
+    expect(running.signals[0]!.aborted).toBe(true)
+    expect(state.settled).toBe(true)
+  })
+
+  it('plans no run for a job that gives itself another time while the scheduler stops', async () => {
+    const gate = Promise.withResolvers<void>()
+    let runs = 0
+    const { scheduler: s } = scheduler()
+    s.add('a', '* * * * *', async () => {
+      runs++
+      await gate.promise
+      s.reschedule('a', '*/10 * * * * *')
+    })
+    s.start()
+    await vi.advanceTimersByTimeAsync(Minute)
+
+    const stopped = s.stop(Number.POSITIVE_INFINITY)
+    gate.resolve()
+    await stopped
+
+    expect(s.jobs.get('a')!.getPattern()).toBe('*/10 * * * * *')
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(5 * Minute)
+    expect(runs).toBe(1)
+  })
+
+  it('leaves a triggered run its own result, and reports it once', async () => {
+    const err = new Error('boom')
+    const ends = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+    const outcomes: string[] = []
+    let runs = 0
+    const { scheduler: s } = scheduler()
+    s.events.on('run', ({ outcome }) => outcomes.push(outcome))
+    s.add('a', NEVER_SOON, () => ends[runs++]!.promise)
+    s.start()
+
+    const first = s.trigger('a')
+    s.reschedule('a', '0 4 1 1 *')
+    ends[0]!.resolve()
+    await expect(first).resolves.toEqual({ executed: true })
+    await vi.advanceTimersByTimeAsync(0)
+
+    const second = s.trigger('a')
+    s.reschedule('a', NEVER_SOON)
+    ends[1]!.reject(err)
+    await expect(second).rejects.toBe(err)
+
+    expect(outcomes).toEqual(['executed', 'failed'])
+  })
+
+  it('keeps the interval of a job', async () => {
+    const { run, runs } = recording()
+    const { scheduler: s } = scheduler()
+    s.add('a', '* * * * *', run, { interval: 15 * Minute })
+    s.start()
+
+    s.reschedule('a', '*/2 * * * *')
+    await vi.advanceTimersByTimeAsync(40 * Minute)
+
+    expect(runs).toEqual([at(10, 4), at(10, 20), at(10, 36)])
+  })
+
+  it('keeps a paused job paused after the triggered run it was rescheduled during', async () => {
+    const { run, signals, release } = held()
+    const { scheduler: s } = scheduler()
+    s.add('a', '* * * * *', run, { paused: true })
+    s.start()
+    const triggered = s.trigger('a')
+
+    const job = s.reschedule('a', '*/2 * * * *')
+    release()
+    await expect(triggered).resolves.toEqual({ executed: true })
+    await vi.advanceTimersByTimeAsync(5 * Minute)
+    expect(signals).toHaveLength(1)
+
+    job.resume()
+    await vi.advanceTimersByTimeAsync(2 * Minute)
+
+    expect(signals).toHaveLength(2)
+    release()
+  })
+
+  it('lets a job with protect off run beside the run it was rescheduled during', async () => {
+    const { run, signals, release } = held()
+    const { scheduler: s } = scheduler()
+    s.add('a', '* * * * *', run, { protect: false })
+    s.start()
+    await vi.advanceTimersByTimeAsync(Minute)
+
+    s.reschedule('a', '*/2 * * * *')
+    await vi.advanceTimersByTimeAsync(Minute)
+    expect(signals).toHaveLength(2)
+
+    const triggered = s.trigger('a')
+    expect(signals).toHaveLength(3)
+    release()
+    await expect(triggered).resolves.toEqual({ executed: true })
+  })
+
+  it('goes on at its new time after a run that waited for its lock and did not get it', async () => {
+    const lock = new MemoryLock()
+    const other = await lock.tryAcquire('schedule:a', {})
+    const gate = Promise.withResolvers<void>()
+    lock.gate = gate.promise
+    const { run, runs } = recording()
+    const s = new CaffeineScheduler(new RecordingLogger(), new Map(), 'UTC', lock, { hold: 0 })
+    s.add('a', '* * * * *', run)
+    s.start()
+    await vi.advanceTimersByTimeAsync(Minute)
+
+    s.reschedule('a', '*/10 * * * * *')
+    await vi.advanceTimersByTimeAsync(10 * Second)
+    expect(lock.attempts).toHaveLength(2)
+    gate.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    await other!.release()
+    await vi.advanceTimersByTimeAsync(10 * Second)
+
+    expect(runs).toEqual([at(10, 3) + 20 * Second])
+  })
+})
+
 describe('CaffeineScheduler stop', () => {
   /** A started scheduler with one job per entry, each triggered. */
   function triggered(jobs: Record<string, JobFunction>) {

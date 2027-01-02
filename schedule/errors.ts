@@ -18,11 +18,11 @@ export class ErrScheduleConfiguration extends ErrSchedule {
   }
 }
 
-/** Thrown when a job is triggered by a name no job has. */
+/** Thrown when a job is triggered or rescheduled by a name no job has. */
 export class ErrScheduleUnknownJob extends ErrSchedule {
-  constructor(name: string) {
+  constructor(name: string, action: 'trigger' | 'reschedule' = 'trigger') {
     super(
-      errMessage(`Cannot trigger job "${name}": no job has that name`)
+      errMessage(`Cannot ${action} job "${name}": no job has that name`)
         .solutions(
           'Pass the name given to @Cron, @Every or Scheduler.add',
           'Decorate the class that declares the job with @ScheduledJobs',
