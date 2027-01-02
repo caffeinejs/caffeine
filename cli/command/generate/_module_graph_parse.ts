@@ -14,6 +14,7 @@ const REGISTERING_DECORATORS = new Map<string, Set<string>>([
   ['@caffeinejs/http', new Set(['Controller', 'Catch'])],
   ['@caffeinejs/kafka', new Set(['KafkaHandler'])],
   ['@caffeinejs/bullmq', new Set(['QueueProcessor', 'QueueEventsHandler'])],
+  ['@caffeinejs/schedule', new Set(['ScheduledJobs', 'JobErrorHandler'])],
 ])
 
 const REGISTERING_NAMES = new Set([...REGISTERING_DECORATORS.values()].flatMap(names => [...names]))
