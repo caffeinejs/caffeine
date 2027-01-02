@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ErrIdempotencyInFlight, ErrIdempotencyStore, ErrIdempotentOperationFailed } from './errors.js'
 import { IdempotencyService, IIdempotencyService, type IdempotentExecution } from './idempotency.js'
+import { MAX_TIMER_DELAY } from './options.js'
 import type {
   IdempotencyAcquireResult,
   IdempotencyClaim,
@@ -1065,9 +1066,129 @@ describe('IdempotencyService.run', () => {
     })
   }
 
-  it('refuses ttl 0 on a call, before any store call', async () => {
-    expect((await caught(service.run('k1', async () => 'v', { ttl: 0 }))).code).toBe('ERR_IDEMPOTENCY_CONFIGURATION')
-    expect(store.calls.acquire).toBe(0)
+  for (const [label, bad] of [
+    ['ttl 0', { ttl: 0 }],
+    ['lockTTL of three times the storeTimeout', { lockTTL: 3 * options.storeTimeout }],
+    ['maxLockHold longer than a timer can wait', { maxLockHold: MAX_TIMER_DELAY + 1 * Millisecond }],
+    ['retryAfter 0', { retryAfter: 0 }],
+  ] as const) {
+    it(`refuses ${label} on a call, before any store call`, async () => {
+      expect((await caught(service.run('k1', async () => 'v', bad))).code).toBe('ERR_IDEMPOTENCY_CONFIGURATION')
+      expect(store.calls.acquire).toBe(0)
+    })
+  }
+
+  it('holds the key of a call for the maxLockHold it sets, and of another for the one of the service', async () => {
+    const slow = await held('slow', 'v', { maxLockHold: 3 * options.maxLockHold })
+    const plain = await held('plain')
+
+    await vi.advanceTimersByTimeAsync(options.maxLockHold + lockTTL)
+
+    expect((await caught(service.run('slow', async () => 'second'))).code).toBe('ERR_IDEMPOTENCY_IN_FLIGHT')
+    expect(await service.run('plain', async () => 'second')).toEqual({ value: 'second', replayed: false })
+    slow.release()
+    plain.release()
+    await Promise.allSettled([slow.result, plain.result])
+  })
+
+  // The service alone would renew every 10 seconds, long after a lease of 3 seconds lapsed.
+  it('renews a call as often as its own lockTTL needs, and frees its key within that time after a crash', async () => {
+    service.onDestroy()
+    service = new IdempotencyService(store, { ...options, lockTTL: 30 * Second })
+    const other = new IdempotencyService(store, options)
+    const first = await held('k1', 'v', { lockTTL: 3 * Second })
+
+    await vi.advanceTimersByTimeAsync(9 * Second)
+    expect((await caught(other.run('k1', async () => 'second'))).code).toBe('ERR_IDEMPOTENCY_IN_FLIGHT')
+    // What a crash leaves: the lease, and nobody to renew it.
+    service.onDestroy()
+    await vi.advanceTimersByTimeAsync(3 * Second)
+
+    expect(await other.run('k1', async () => 'second')).toEqual({ value: 'second', replayed: false })
+    first.release()
+    await Promise.allSettled([first.result])
+  })
+
+  it('holds a claim that was never renewed for the lockTTL its call sets, whatever a duplicate sets', async () => {
+    const other = new IdempotencyService(store, options)
+    const first = await held('k1', 'v', { lockTTL: 30 * Second })
+    service.onDestroy()
+
+    await caught(other.run('k1', async () => 'second', { lockTTL: 3 * Second }))
+    await vi.advanceTimersByTimeAsync(30 * Second - 1 * Millisecond)
+    expect((await caught(other.run('k1', async () => 'second'))).code).toBe('ERR_IDEMPOTENCY_IN_FLIGHT')
+    await vi.advanceTimersByTimeAsync(1 * Millisecond)
+
+    expect(await other.run('k1', async () => 'second')).toEqual({ value: 'second', replayed: false })
+    first.release()
+    await Promise.allSettled([first.result])
+  })
+
+  it('tells a duplicate to wait for the retryAfter its own call sets', async () => {
+    const first = await held('k1')
+
+    const error = await caught(service.run('k1', async () => 'second', { retryAfter: 30 * Second }))
+
+    expect((error as ErrIdempotencyInFlight).retryAfter).toBe(30 * Second)
+    first.release()
+    await first.result
+  })
+
+  // maxLockHold bounds the retries of a completion too, not only the renewals of work still running.
+  it('retries a completion for the maxLockHold its call sets, longer or shorter than the one of the service', async () => {
+    store.fault('complete', 'reject')
+    await service.run('long', async () => 'v', { maxLockHold: 2 * options.maxLockHold })
+    await service.run('short', async () => 'v', { maxLockHold: 2 * lockTTL })
+
+    await vi.advanceTimersByTimeAsync(3 * lockTTL)
+    store.heal('complete')
+    expect(await service.run('short', async () => 'second')).toEqual({ value: 'second', replayed: false })
+    store.fault('complete', 'reject')
+    await vi.advanceTimersByTimeAsync(options.maxLockHold)
+    store.heal('complete')
+    await vi.advanceTimersByTimeAsync(lockTTL / 3)
+
+    expect(await service.run('long', async () => 'second')).toEqual({ value: 'v', replayed: true })
+  })
+
+  it('aborts the signal of a call at the maxLockHold it sets', async () => {
+    const first = await held('k1', 'v', { maxLockHold: 1 * Second })
+
+    await vi.advanceTimersByTimeAsync(999 * Millisecond)
+    expect(first.execution.signal.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1 * Millisecond)
+
+    expect(first.execution.signal.aborted).toBe(true)
+    first.release()
+    await first.result
+  })
+
+  it('never lets the lease of a call lapse under a slow store, with the shortest lockTTL its service takes', async () => {
+    class SlowStore extends MemoryIdempotencyStore {
+      override async extend(lease: IdempotencyLease, ttl: Duration): Promise<boolean> {
+        await new Promise(resolve => setTimeout(resolve, options.storeTimeout - 1 * Millisecond))
+        return super.extend(lease, ttl)
+      }
+    }
+    const slow = new SlowStore()
+    service.onDestroy()
+    service = new IdempotencyService(slow, { ...options, lockTTL: 30 * Second })
+    const other = new IdempotencyService(slow, options)
+    const first = await held('k1', 'v', { lockTTL: 3 * options.storeTimeout + 1 * Millisecond })
+
+    const answers = new Set<unknown>()
+    for (let i = 0; i < 200; i++) {
+      await vi.advanceTimersByTimeAsync(100 * Millisecond)
+      answers.add((await caught(other.run('k1', async () => 'second'))).code)
+    }
+
+    expect([...answers]).toEqual(['ERR_IDEMPOTENCY_IN_FLIGHT'])
+    // Renewed no more, a lease of the call's own lockTTL lapses in this time. One of the service's 30 seconds does not.
+    service.onDestroy()
+    await vi.advanceTimersByTimeAsync(4 * options.storeTimeout + 1 * Millisecond)
+    expect(await other.run('k1', async () => 'second')).toEqual({ value: 'second', replayed: false })
+    first.release()
+    await Promise.allSettled([first.result])
   })
 
   // Validated once, when the service is built: a write past that would skip every check.

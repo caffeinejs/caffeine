@@ -7,11 +7,11 @@ import {
   type HTTPPluginConfigurer,
   type HTTPSetupContext,
 } from '@caffeinejs/http'
-import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
 import { ErrIdempotencyConfiguration } from '../errors.js'
 import { DEFAULT_INSTANCE, idempotencyFeatureName, IIdempotencyService, installSolution } from '../idempotency.js'
+import type { IdempotentTimings } from '../options.js'
 import { kIdempotencyClaimed } from '../route_requirement.js'
 import { attachIdempotencyHooks, stateOf } from './_hooks.js'
 
@@ -22,7 +22,7 @@ import { attachIdempotencyHooks, stateOf } from './_hooks.js'
 export type HTTPIdempotencyScope = (ctx: IContext) => string | number | bigint | undefined
 
 /** What `@HTTPIdempotent` takes. */
-export interface HTTPIdempotentOptions {
+export interface HTTPIdempotentOptions extends IdempotentTimings {
   /** Refuses a request without a key. Defaults to the plugin's setting. */
   required?: boolean
   /**
@@ -42,7 +42,6 @@ export interface HTTPIdempotentOptions {
    * Return `false` only when the handler is safe to run again: a retry may then run it.
    */
   storeIf?: (ctx: IContext, error?: Error) => boolean
-  ttl?: Duration
   /**
    * The instance whose service claims the key, as named in `Idempotency(name, ...)`. Defaults to the plugin's; a
    * method's own options replace its controller's whole, so repeat it there.

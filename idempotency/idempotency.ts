@@ -3,7 +3,6 @@ import { channel } from 'node:diagnostics_channel'
 
 import { newNoopLogger, type Logger } from '@caffeinejs/application/logger'
 import { ExecutionContext, token, type ContextStorage, type InjectionToken, type OnDestroy } from '@caffeinejs/di'
-import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
 import { frame, unframe, type OutcomeKind } from './_envelope.js'
@@ -29,7 +28,12 @@ import {
   type IdempotencyEventBase,
   type IdempotencyEventMap,
 } from './events.js'
-import { DEFAULT_IDEMPOTENCY_OPTIONS, resolveIdempotencyOptions, type IdempotencyOptions } from './options.js'
+import {
+  DEFAULT_IDEMPOTENCY_OPTIONS,
+  resolveIdempotencyOptions,
+  type IdempotencyOptions,
+  type IdempotentTimings,
+} from './options.js'
 import { scopeParts } from './scope.js'
 import type { IdempotencyLease, IdempotencyStore } from './store.js'
 
@@ -51,7 +55,7 @@ export interface IdempotentResult<T> {
   readonly replayed: boolean
 }
 
-export interface IdempotentCallOptions<T = unknown> {
+export interface IdempotentCallOptions<T = unknown> extends IdempotentTimings {
   /** Namespaces the key. Parts are kept apart: `['a', 'bc']` and `['ab', 'c']` are different scopes. */
   scope?: string | readonly string[]
   /**
@@ -59,7 +63,6 @@ export interface IdempotentCallOptions<T = unknown> {
    * stored without one.
    */
   fingerprint?: unknown
-  ttl?: Duration
   /** How the outcome is turned into bytes. Default: {@link jsonCodec}. */
   codec?: IdempotencyCodec<T>
 }
@@ -281,7 +284,15 @@ export class IdempotencyService implements OnDestroy {
     const scope = givenScope === undefined ? [] : scopeParts(givenScope)
     const fingerprint = givenFingerprint === undefined ? '' : fingerprintOf(givenFingerprint)
     const keyHash = recordKey(scope, key)
-    const { ttl } = resolveIdempotencyOptions({ ttl: options.ttl }, this.options)
+    const resolved = resolveIdempotencyOptions(
+      {
+        ttl: options.ttl,
+        lockTTL: options.lockTTL,
+        maxLockHold: options.maxLockHold,
+        retryAfter: options.retryAfter,
+      },
+      this.options,
+    )
     const codec = (options.codec ?? jsonCodec) as IdempotencyCodec<T>
     const base: IdempotencyEventBase = { key, keyHash, scope }
     const { emit } = this.#settings
@@ -292,7 +303,7 @@ export class IdempotencyService implements OnDestroy {
       found = await storeCall(
         'acquire',
         this.options.storeTimeout,
-        signal => this.#store.acquire({ key: keyHash, owner, fingerprint, lockTTL: this.options.lockTTL }, { signal }),
+        signal => this.#store.acquire({ key: keyHash, owner, fingerprint, lockTTL: resolved.lockTTL }, { signal }),
         // The claim was cut, and the store took the lease anyway: nobody holds it, so it is handed back.
         late => {
           if (late.state === 'acquired') {
@@ -312,7 +323,7 @@ export class IdempotencyService implements OnDestroy {
 
     if (found.state === 'acquired') {
       emit('acquired', base)
-      const execution = new Execution<T>(this.#settings, base, { key: keyHash, owner }, ttl, codec)
+      const execution = new Execution<T>(this.#settings, base, { key: keyHash, owner }, resolved, codec)
       return { state: 'acquired', execution }
     }
 
@@ -324,7 +335,7 @@ export class IdempotencyService implements OnDestroy {
 
     if (found.state === 'in-flight') {
       emit('rejected', { ...base, reason: 'in-flight' })
-      throw new ErrIdempotencyInFlight(this.options.retryAfter)
+      throw new ErrIdempotencyInFlight(resolved.retryAfter)
     }
 
     const { kind, payload } = unframe(found.outcome)
@@ -462,7 +473,8 @@ class Execution<T> implements IdempotentExecution<T> {
   readonly #settings: Settings
   readonly #base: IdempotencyEventBase
   readonly #lease: IdempotencyLease
-  readonly #ttl: Duration
+  // This call's, its own timings included: `#settings.options` has the instance's alone.
+  readonly #options: Readonly<IdempotencyOptions>
   readonly #codec: IdempotencyCodec<T>
   readonly #controller = new AbortController()
 
@@ -470,7 +482,7 @@ class Execution<T> implements IdempotentExecution<T> {
     settings: Settings,
     base: IdempotencyEventBase,
     lease: IdempotencyLease,
-    ttl: Duration,
+    options: Readonly<IdempotencyOptions>,
     codec: IdempotencyCodec<T>,
   ) {
     this.key = base.key
@@ -478,7 +490,7 @@ class Execution<T> implements IdempotentExecution<T> {
     this.#settings = settings
     this.#base = base
     this.#lease = lease
-    this.#ttl = ttl
+    this.#options = options
     this.#codec = codec
 
     if (settings.destroyed) {
@@ -487,8 +499,8 @@ class Execution<T> implements IdempotentExecution<T> {
     }
 
     settings.live.add(this)
-    this.#heartbeat = startHeartbeat(settings.options.lockTTL / 3, () => this.#beat())
-    this.#hold = setTimeout(() => this.#holdExpired(), Math.ceil(settings.options.maxLockHold))
+    this.#heartbeat = startHeartbeat(options.lockTTL / 3, () => this.#beat())
+    this.#hold = setTimeout(() => this.#holdExpired(), Math.ceil(options.maxLockHold))
     this.#hold.unref()
   }
 
@@ -689,12 +701,12 @@ class Execution<T> implements IdempotentExecution<T> {
 
   // Every stored outcome, a failure included, is bounded by maxOutcomeSize; a larger one is stored as unavailable.
   #bounded(write: Write): Write {
-    if (write.bytes.byteLength <= this.#settings.options.maxOutcomeSize) {
+    if (write.bytes.byteLength <= this.#options.maxOutcomeSize) {
       return write
     }
 
     this.#settings.logger.warn(
-      { keyHash: this.keyHash, bytes: write.bytes.byteLength, maxOutcomeSize: this.#settings.options.maxOutcomeSize },
+      { keyHash: this.keyHash, bytes: write.bytes.byteLength, maxOutcomeSize: this.#options.maxOutcomeSize },
       'Cannot store the idempotent outcome: it is larger than maxOutcomeSize; a duplicate will be refused',
     )
     return this.#frame('unavailable', new Uint8Array(0))
@@ -706,12 +718,12 @@ class Execution<T> implements IdempotentExecution<T> {
 
   #write(write: Write, transaction: unknown): Promise<boolean> {
     return this.#call('complete', signal =>
-      this.#settings.store.complete(this.#lease, write.bytes, this.#ttl, { transaction, signal }),
+      this.#settings.store.complete(this.#lease, write.bytes, this.#options.ttl, { transaction, signal }),
     )
   }
 
   #call<R>(operation: IdempotencyStoreOperation, call: (signal: AbortSignal) => Promise<R>): Promise<R> {
-    return storeCall(operation, this.#settings.options.storeTimeout, call)
+    return storeCall(operation, this.#options.storeTimeout, call)
   }
 
   #completed(write: Write, transactional: boolean): void {
@@ -817,8 +829,6 @@ class Execution<T> implements IdempotentExecution<T> {
   }
 
   #extend(): Promise<boolean> {
-    return this.#call('extend', signal =>
-      this.#settings.store.extend(this.#lease, this.#settings.options.lockTTL, { signal }),
-    )
+    return this.#call('extend', signal => this.#settings.store.extend(this.#lease, this.#options.lockTTL, { signal }))
   }
 }

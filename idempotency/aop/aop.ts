@@ -10,16 +10,16 @@ import {
   reflect,
   token,
 } from '@caffeinejs/di'
-import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
 import type { IdempotencyCodec } from '../codec.js'
 import { ErrIdempotencyConfiguration } from '../errors.js'
 import { DEFAULT_INSTANCE, IdempotencyService, installSolution, type IdempotentRunOptions } from '../idempotency.js'
+import type { IdempotentTimings } from '../options.js'
 import { scopeParts } from '../scope.js'
 
 /** What `@Idempotent` takes. `A` is the method's leading parameters the callbacks read; `R` what it resolves. */
-export interface IdempotentOptions<A extends unknown[] = never[], R = unknown> {
+export interface IdempotentOptions<A extends unknown[] = never[], R = unknown> extends IdempotentTimings {
   /**
    * The key of one call, from the method's leading arguments: it may declare fewer parameters than the method.
    * Synchronous: a promise is refused.
@@ -36,7 +36,6 @@ export interface IdempotentOptions<A extends unknown[] = never[], R = unknown> {
    * key alone to decide; a value holds plain fields, never a `FormData`, a `Blob` or a promise.
    */
   fingerprint?: ((...args: A) => unknown) | false
-  ttl?: Duration
   storeIf?: NonNullable<IdempotentRunOptions<R>['storeIf']>
   codec?: IdempotencyCodec<R>
   /** The instance whose service runs the method, as named in `Idempotency(name, ...)`. Defaults to the unnamed one. */
@@ -186,6 +185,9 @@ export class IdempotentAspect implements MethodAspect {
       // Awaited only when it must be: a synchronous one is hashed before the caller can change an argument.
       fingerprint: isThenable(given) ? await given : given,
       ttl: options.ttl,
+      lockTTL: options.lockTTL,
+      maxLockHold: options.maxLockHold,
+      retryAfter: options.retryAfter,
       storeIf: options.storeIf,
       codec: options.codec,
     })

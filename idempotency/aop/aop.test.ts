@@ -1,9 +1,10 @@
 import { createApplication, type Application } from '@caffeinejs/application'
 import { $aop, type BindingSpec, CaffeineIoC, Scopes, token, type JoinPoint, type MethodAspect } from '@caffeinejs/di'
+import { Minute, Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { IdempotencyContext } from '../context.js'
-import { ErrIdempotencyConfiguration } from '../errors.js'
+import { ErrIdempotencyConfiguration, ErrIdempotencyInFlight } from '../errors.js'
 import { Idempotency } from '../feature.js'
 import { IdempotencyService, IIdempotencyService } from '../idempotency.js'
 import { IdempotencyStore } from '../store.js'
@@ -13,6 +14,7 @@ import { Idempotent } from './aop.js'
 const opened: Application[] = []
 
 afterEach(async () => {
+  vi.useRealTimers()
   for (const app of opened.splice(0)) {
     await app.close()
   }
@@ -579,6 +581,65 @@ describe('@Idempotent', () => {
     expect(other).toMatch(/^[0-9a-f]{64}$/)
     expect(otherRetried).toBe(other)
     expect(other).not.toBe(first)
+  })
+
+  it('holds the key of a method on the lock settings it sets', async () => {
+    const gate = Promise.withResolvers<void>()
+    class Reports {
+      runs = 0
+
+      @Idempotent({
+        name: 'reports.create',
+        key: (id: string) => id,
+        lockTTL: 1 * Minute,
+        maxLockHold: 1 * Minute,
+        retryAfter: 30 * Second,
+      })
+      async create(id: string): Promise<string> {
+        if (++this.runs === 1) {
+          await gate.promise
+        }
+
+        return id
+      }
+    }
+    const app = await boot([Reports])
+    const reports = app.container.get(Reports)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const outcome = () => reports.create('1').catch((error: unknown) => error)
+
+    const first = outcome()
+    const atOnce = await outcome()
+    // No longer renewed after a minute, the lease lasts the method's own lockTTL from its last renewal.
+    await vi.advanceTimersByTimeAsync(90 * Second)
+    const leased = await outcome()
+    await vi.advanceTimersByTimeAsync(30 * Second)
+    const lapsed = await outcome()
+    gate.resolve()
+    await first
+
+    expect(atOnce).toBeInstanceOf(ErrIdempotencyInFlight)
+    expect((atOnce as ErrIdempotencyInFlight).retryAfter).toBe(30 * Second)
+    expect(leased).toBeInstanceOf(ErrIdempotencyInFlight)
+    expect(lapsed).toBe('1')
+    expect(reports.runs).toBe(2)
+  })
+
+  it('rejects a call to a method whose lock settings cannot work, and does not run it', async () => {
+    class Reports {
+      runs = 0
+
+      @Idempotent({ name: 'reports.create', key: (id: string) => id, lockTTL: 15 * Second })
+      async create(id: string): Promise<string> {
+        this.runs++
+        return id
+      }
+    }
+    const app = await boot([Reports])
+    const reports = app.container.get(Reports)
+
+    expect(await codeOf(reports.create('1'))).toBe('ERR_IDEMPOTENCY_CONFIGURATION')
+    expect(reports.runs).toBe(0)
   })
 })
 

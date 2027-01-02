@@ -109,7 +109,16 @@ export function attachIdempotencyHooks(
     )
   }
 
-  const { ttl } = resolveIdempotencyOptions({ ttl: options.ttl }, deps.service.options)
+  const { ttl, lockTTL, maxLockHold, retryAfter } = resolveIdempotencyOptions(
+    {
+      ttl: options.ttl,
+      lockTTL: options.lockTTL,
+      maxLockHold: options.maxLockHold,
+      retryAfter: options.retryAfter,
+    },
+    deps.service.options,
+    `"${where}" idempotency`,
+  )
   const variant = variantOf(route, where)
   const required = options.required ?? plugin.required
   const scopeOf = options.scope ?? plugin.scope
@@ -179,6 +188,9 @@ export function attachIdempotencyHooks(
           fingerprint: [deps.listener, ctx.req.method, route.url, variant, ctx.req.param(), ctx.req.query(), body],
           codec: responseCodec,
           ttl,
+          lockTTL,
+          maxLockHold,
+          retryAfter,
         })
       } catch (error) {
         throw mapped(error)

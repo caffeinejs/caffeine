@@ -20,6 +20,9 @@ export interface IdempotencyOptions {
   maxOutcomeSize: ByteSize
 }
 
+/** The timings one route, method or call can set for itself, each in place of the instance's. */
+export type IdempotentTimings = Partial<Pick<IdempotencyOptions, 'ttl' | 'lockTTL' | 'maxLockHold' | 'retryAfter'>>
+
 export const DEFAULT_IDEMPOTENCY_OPTIONS: Readonly<IdempotencyOptions> = Object.freeze({
   ttl: 24 * Hour,
   lockTTL: 30 * Second,
@@ -96,7 +99,7 @@ export function resolveIdempotencyOptions(
   if (resolved.storeTimeout * 3 >= resolved.lockTTL) {
     throw invalid(
       `Cannot use ${subject} option storeTimeout: "${formatDuration(resolved.storeTimeout)}" is not below a third of lockTTL "${formatDuration(resolved.lockTTL)}"`,
-      'Keep storeTimeout below a third of lockTTL, such as storeTimeout 5 * Second with lockTTL 30 * Second',
+      'Raise lockTTL above three times storeTimeout, such as lockTTL 30 * Second with storeTimeout 5 * Second',
     )
   }
 
