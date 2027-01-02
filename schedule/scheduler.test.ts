@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ErrorHandlers } from './error_handler.js'
 import { ErrScheduleConfiguration, ErrScheduleLock, ErrScheduleUnknownJob } from './errors.js'
-import type { JobLockOptions } from './lock.js'
+import type { JobLock, JobLockOptions } from './lock.js'
 import { MemoryLock } from './lock.testkit.js'
 import { RecordingLogger } from './log.testkit.js'
 import { CaffeineScheduler, type JobFunction, type RunContext } from './scheduler.js'
@@ -970,5 +970,89 @@ describe('CaffeineScheduler trigger with a lock', () => {
     gate.resolve()
     await expect(running).resolves.toEqual({ executed: true })
     expect(lock.held('schedule:a')).toBe(false)
+  })
+})
+
+describe('CaffeineScheduler fencing token', () => {
+  it('is that of the lock, for the job and for the handler of its failure', async () => {
+    const tokens: Array<number | undefined> = []
+    const handlers: ErrorHandlers = new Map([[Error, run => void tokens.push(run.fencingToken)]])
+    const s = new CaffeineScheduler(new RecordingLogger(), handlers, 'UTC', new MemoryLock())
+    s.add('a', '* * * * *', run => {
+      tokens.push(run.fencingToken)
+      throw new Error('boom')
+    })
+
+    s.start()
+    await vi.advanceTimersByTimeAsync(2 * Minute)
+
+    expect(tokens).toEqual([1, 1, 2, 2])
+  })
+
+  it('stays that of its own lock after another run has taken the key', async () => {
+    const lock = new MemoryLock()
+    const tokens: Array<[by: string, token: number | undefined]> = []
+    const handlers: ErrorHandlers = new Map([[Error, run => void tokens.push(['handler', run.fencingToken])]])
+    const s = new CaffeineScheduler(new RecordingLogger(), handlers, 'UTC', lock)
+    const started = Promise.withResolvers<void>()
+    const late = Promise.withResolvers<void>()
+    let runs = 0
+    const job: JobFunction = async run => {
+      if (++runs === 1) {
+        started.resolve()
+        await late.promise
+        tokens.push(['late', run.fencingToken])
+        throw new Error('refused')
+      }
+      tokens.push(['newer', run.fencingToken])
+    }
+    s.add('a', NEVER_SOON, job, { protect: false })
+    s.start()
+
+    const first = expect(s.trigger('a')).rejects.toBeInstanceOf(Error)
+    await started.promise
+    lock.lose('schedule:a', new Error('lost'))
+    await s.trigger('a')
+    late.resolve()
+    await first
+
+    expect(tokens).toEqual([
+      ['newer', 2],
+      ['late', 1],
+      ['handler', 1],
+    ])
+  })
+
+  it('is absent for the handler of a run that could not take its lock, whatever the run before had', async () => {
+    const lock = new MemoryLock()
+    const tokens: Array<number | undefined> = []
+    const handlers: ErrorHandlers = new Map([[ErrScheduleLock, run => void tokens.push(run.fencingToken)]])
+    const s = new CaffeineScheduler(new RecordingLogger(), handlers, 'UTC', lock)
+    s.add('a', '* * * * *', run => void tokens.push(run.fencingToken))
+
+    s.start()
+    await vi.advanceTimersByTimeAsync(Minute)
+    lock.failure = new Error('store down')
+    await vi.advanceTimersByTimeAsync(Minute)
+
+    expect(tokens).toEqual([1, undefined])
+  })
+
+  const tokenless: JobLock = {
+    tryAcquire: async () => ({ signal: new AbortController().signal, release: async () => {} }),
+  }
+
+  it.each([
+    { when: 'the job takes no lock', lock: new MemoryLock(), own: false as const },
+    { when: 'the lock service has none', lock: tokenless, own: undefined },
+  ])('is absent when $when', async ({ lock, own }) => {
+    const tokens: Array<number | undefined> = []
+    const s = new CaffeineScheduler(new RecordingLogger(), new Map(), 'UTC', lock)
+    s.add('a', '* * * * *', run => void tokens.push(run.fencingToken), { lock: own })
+
+    s.start()
+    await vi.advanceTimersByTimeAsync(Minute)
+
+    expect(tokens).toEqual([undefined])
   })
 })

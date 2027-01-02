@@ -30,6 +30,11 @@ export interface RunContext {
    * job calls.
    */
   readonly signal: AbortSignal
+  /**
+   * The fencing token of the run's lock, absent when there is none. It grows with each run: send it with each write,
+   * and have the store refuse, in the same step, a number lower than the last it accepted.
+   */
+  readonly fencingToken?: number
   readonly job: CronJob
 }
 
@@ -292,6 +297,7 @@ export class CaffeineScheduler implements Scheduler {
           publishRun(this.events, { name, outcome: 'skipped' })
           return false
         }
+        run = { ...run, fencingToken: lease.fencingToken }
         await holdLock(lease, lock.hold ?? defaultHold(run.job), controller, timed)
       }
     } catch (thrown) {

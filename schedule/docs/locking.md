@@ -193,6 +193,57 @@ A replica that cannot renew its lock in time, or finds that another holder has i
 why, `ErrLockLost` with `distlock`. Another replica can start the job from then on, so pass the signal to what the job
 calls.
 
+## Fence the writes of a job
+
+The signal comes too late for a process that stood still for longer than its `ttl`, such as one on a machine that was
+suspended. When it goes on, it can write before it learns that its lock is gone. By then another replica may have run
+the job, and the late write replaces a newer one.
+
+`run.fencingToken` lets the database refuse that late write. It is a number that grows with each run that takes the job's
+lock. Add a column for it, with a default, because a row where it is `NULL` refuses every write:
+
+```sql
+ALTER TABLE stock ADD COLUMN fence bigint NOT NULL DEFAULT 0
+```
+
+Send the number with each write, and have the database compare and write in one step. `Pool` is the application's own
+PostgreSQL pool, bound in the container:
+
+```ts
+import { Cron, type RunContext, ScheduledJobs } from '@caffeinejs/schedule'
+import { Pool } from 'pg'
+
+@ScheduledJobs([Pool])
+class StockJobs {
+  constructor(private readonly pool: Pool) {}
+
+  @Cron('stock.count', '0 4 * * *')
+  async count({ fencingToken }: RunContext) {
+    const sql = 'UPDATE stock SET qty = $1, fence = $2 WHERE sku = $3 AND fence <= $2'
+    const { rowCount } = await this.pool.query(sql, [12, fencingToken, 'mug'])
+
+    if (rowCount === 0) {
+      throw new Error('the stock was not updated')
+    }
+  }
+}
+```
+
+A late write is refused once the database has accepted a higher number: it changes no row. One that lands before that is
+accepted.
+
+Three limits:
+
+1. Fence only data that one job writes. The numbers of two jobs cannot be compared, so one job can be refused while it
+   still has its lock.
+2. A run has no token when it takes no lock, or when its lock service has none. This write then changes no row, so do not
+   fence a job with `lock: false`, or the jobs of an application without `.lock(...)`.
+3. A new `MemoryLockBackend`, as after a restart, starts again at 1. A database that kept a higher number then refuses
+   the writes.
+
+The [distlock guide](https://github.com/caffeinejs/caffeine/blob/main/distlock/docs/distributed-locks.md#what-a-lease-does-not-promise)
+says when Redis and PostgreSQL can hand a number out again, which lets a late write through.
+
 ## Limits
 
 1. The hold lives in the process that ran the job. When the application closes, the lock is given back at once, and after
