@@ -257,4 +257,7 @@ says when Redis and PostgreSQL can hand a number out again, which lets a late wr
    times, and the lock does not see them meet. Give the job a `startAt`, the same in every replica. `@Every` needs none.
 7. A hold longer than about 24.8 days ends after that time.
 8. A job with no next run, such as one at a date, is held for 30 seconds by default. When you add it again under the same
-   name for a time within them, that run is skipped. Give such a job a shorter `hold`, or a name of its own each time.
+   name, or reschedule it, for a time within them, that run is skipped. Give such a job a shorter `hold`, or a name of its
+   own each time.
+9. `scheduler.reschedule(...)` changes the job in one replica. The others keep the old time, and the job runs at both
+   until you reschedule it in each. A new time within the hold of the last run is skipped.

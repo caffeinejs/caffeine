@@ -3,6 +3,7 @@ import { inspect, type InspectContext } from 'node:util'
 import { Day, type Duration, formatDuration, Hour, Minute, Second } from '@caffeinejs/std/duration'
 import {
   Cron,
+  CronDate,
   type CronFixedTimeRule as CronerFixedTimeRule,
   type CronMode as CronerMode,
   type CronOptions as CronerOptions,
@@ -36,13 +37,37 @@ const UNITS = [
   [Second, 60, '', ' * * * * *'],
 ] as const
 
+/** A croner job that says whether it is paused. */
+export class PausableCron extends Cron<any> {
+  #paused = this.options.paused === true
+
+  get paused(): boolean {
+    return this.#paused
+  }
+
+  // Both give `false` for a job that has ended, and then change nothing.
+  override pause(): boolean {
+    const done = super.pause()
+    this.#paused ||= done
+
+    return done
+  }
+
+  override resume(): boolean {
+    const done = super.resume()
+    this.#paused &&= !done
+
+    return done
+  }
+}
+
 /** A croner job that does not run yet. `timezone` is for a job that sets neither its own nor an offset. */
 export function newCron(
   name: string,
   expression: CronExpression,
   { interval, lock: _lock, ...options }: CronOptions<any>,
   timezone?: string,
-): CronJob {
+): PausableCron {
   // croner counts in seconds and drops the rest, so half a second would be no interval at all.
   if (interval !== undefined && interval % Second !== 0) {
     throw refused(`Cannot schedule job "${name}": interval "${formatDuration(interval)}" is not whole seconds`, [
@@ -50,7 +75,7 @@ export function newCron(
     ])
   }
 
-  let job: CronJob
+  let job: PausableCron
   let never: boolean
   try {
     const given: CronerOptions<any> = {
@@ -65,7 +90,7 @@ export function newCron(
       kill: undefined,
       legacyMode: undefined,
     }
-    job = new Cron(expression, given)
+    job = new PausableCron(expression, given)
     job.name = name
     // `nextRun` is also what refuses an unknown timezone.
     never = job.nextRun() === null && !matches(expression, given)
@@ -91,6 +116,11 @@ export function newCron(
   })
 
   return job
+}
+
+/** A date given to `job`, as a moment that neither a change of the object nor another timezone moves. */
+export function momentOf(date: CronOptions<any>['startAt'], job: CronJob): CronOptions<any>['startAt'] {
+  return date && new CronDate(date, job.options.timezone ?? job.options.utcOffset)
 }
 
 // Without the job's `context`, which may hold a secret.
