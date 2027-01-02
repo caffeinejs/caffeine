@@ -1109,11 +1109,12 @@ describe('IdempotencyService.run', () => {
     await Promise.allSettled([first.result])
   })
 
-  it('holds a claim that was never renewed for the lockTTL its call sets', async () => {
+  it('holds a claim that was never renewed for the lockTTL its call sets, whatever a duplicate sets', async () => {
     const other = new IdempotencyService(store, options)
     const first = await held('k1', 'v', { lockTTL: 30 * Second })
     service.onDestroy()
 
+    await caught(other.run('k1', async () => 'second', { lockTTL: 3 * Second }))
     await vi.advanceTimersByTimeAsync(30 * Second - 1 * Millisecond)
     expect((await caught(other.run('k1', async () => 'second'))).code).toBe('ERR_IDEMPOTENCY_IN_FLIGHT')
     await vi.advanceTimersByTimeAsync(1 * Millisecond)
@@ -1160,21 +1161,6 @@ describe('IdempotencyService.run', () => {
     expect(first.execution.signal.aborted).toBe(true)
     first.release()
     await first.result
-  })
-
-  it('leaves the lease of the call that runs as it is when a duplicate sets another lockTTL', async () => {
-    const other = new IdempotencyService(store, options)
-    const first = await held('k1', 'v', { lockTTL: 30 * Second })
-    service.onDestroy()
-
-    await caught(other.run('k1', async () => 'second', { lockTTL: 3 * Second }))
-    await vi.advanceTimersByTimeAsync(29 * Second)
-    expect((await caught(other.run('k1', async () => 'second'))).code).toBe('ERR_IDEMPOTENCY_IN_FLIGHT')
-    await vi.advanceTimersByTimeAsync(1 * Second)
-
-    expect(await other.run('k1', async () => 'second')).toEqual({ value: 'second', replayed: false })
-    first.release()
-    await Promise.allSettled([first.result])
   })
 
   it('never lets the lease of a call lapse under a slow store, with the shortest lockTTL its service takes', async () => {
