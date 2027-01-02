@@ -37,8 +37,8 @@ expect(res.status).toBe(200)
   classes, pass `container: new CaffeineIoC()`.
 - `$fetch(path)` sends a request the typed routes cannot express, without the client's headers, interceptors and
   authenticator.
-- Close the client with `await using` or `$close()`. It also closes an application you passed, if the client sent a request or
-  `$ready()` was called. Otherwise, close a running application yourself.
+- Close the client with `await using` or `$close()`. It also closes an application you passed, even one you started
+  yourself.
 
 ### Controllers
 
