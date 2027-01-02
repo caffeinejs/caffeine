@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 import { CaffeineIoC, Profile, token } from '@caffeinejs/di'
+import { DistLock, DistributedLock } from '@caffeinejs/distlock'
+import { MemoryLockBackend } from '@caffeinejs/distlock/backend/memory'
 import { Controller, createWebApplication, Delete, Get, Post } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
 import {
@@ -128,13 +130,23 @@ class Operations {
 }
 void Operations
 
-/** The back office, ready to run: the clock is faked between the two, before croner sets its first timer. */
-async function boot(shop: Upstream, pager: Upstream) {
+/**
+ * The back office, ready to run: the clock is faked between the two, before croner sets its first timer. Those given the
+ * same `locks` run each job in one of them.
+ */
+async function boot(shop: Upstream, pager: Upstream, locks?: MemoryLockBackend) {
   const container = new CaffeineIoC({ profiles: [PROFILE] })
   container.bind(kShop, t => t.toValue(shop.origin))
   container.bind(kPager, t => t.toValue(pager.origin))
   const app = createWebApplication({ container, adapter: node(), logger: false })
-    .install(Schedule(s => s.timezone('Europe/Lisbon').errorHandlers(PageOnCall)))
+    .install(
+      Schedule(s => {
+        s.timezone('Europe/Lisbon').errorHandlers(PageOnCall)
+        if (locks !== undefined) {
+          s.lock(DistLock)
+        }
+      }),
+    )
     // Long enough for a new version to reach its next run while this one still waits for a job.
     .shutdown(s =>
       s
@@ -143,6 +155,9 @@ async function boot(shop: Upstream, pager: Upstream) {
         .terminationGracePeriod(20 * Minute)
         .shutdownTimeout(15 * Minute),
     )
+  if (locks !== undefined) {
+    app.install(DistributedLock(d => d.backend(locks)))
+  }
   await app.bootstrap()
 
   return app
@@ -159,7 +174,7 @@ interface Scene {
 }
 
 /** Boots `replicas` applications against one shop and one pager, then stops the clock at `start`. */
-async function scene(start: string, replicas = 1): Promise<Scene> {
+async function scene(start: string, replicas = 1, locks?: MemoryLockBackend): Promise<Scene> {
   const shop = await startUpstream()
   const pager = await startUpstream()
   const apps: BackOffice[] = []
@@ -170,7 +185,7 @@ async function scene(start: string, replicas = 1): Promise<Scene> {
     await Promise.all([shop.close(), pager.close()])
   })
   for (let i = 0; i < replicas; i++) {
-    apps.push(await boot(shop, pager))
+    apps.push(await boot(shop, pager, locks))
   }
 
   return { shop, pager, clock: new DrivenClock(start), apps }
@@ -201,6 +216,21 @@ const at = (...times: string[]) => times.map(time => `2027-03-01T${time}:00.000Z
 const daily = (time: (day: number) => string) =>
   Array.from({ length: 10 }, (_, i) => `2027-03-${22 + i}T${time(22 + i)}:00.000Z`)
 
+/** What the shop is called for from 22 to 31 March 2027, when each job runs once each time it is due. */
+function expectTenDaysOfRuns(shop: Upstream): void {
+  const start = Date.UTC(2027, 2, 22)
+  expect(runs(shop, 'stock')).toEqual(
+    Array.from({ length: (10 * Day) / (5 * Minute) }, (_, i) => new Date(start + (i + 1) * 5 * Minute).toISOString()),
+  )
+  expect(runs(shop, 'report')).toEqual(daily(day => (day < 28 ? '03:00' : '02:00')))
+  // 28 March has no 01:30 in Lisbon: the job runs once, when the clocks jump to 02:00.
+  expect(runs(shop, 'backup')).toEqual(daily(day => (day < 28 ? '01:30' : day === 28 ? '01:00' : '00:30')))
+  expect(runs(shop, 'invoices')).toEqual(['2027-03-31T05:00:00.000Z'])
+  expect(runs(shop, 'digest')).toEqual(
+    daily(day => (day < 28 ? '09:00' : '08:00')).filter(time => ![0, 6].includes(new Date(time).getUTCDay())),
+  )
+}
+
 beforeAll(async () => {
   // undici builds its clock on the first fetch of the file: one built on a faked setTimeout never ticks again.
   const upstream = await startUpstream()
@@ -215,17 +245,7 @@ describe('the back office over time', () => {
 
     await clock.advance(10 * Day)
 
-    const start = Date.UTC(2027, 2, 22)
-    expect(runs(shop, 'stock')).toEqual(
-      Array.from({ length: (10 * Day) / (5 * Minute) }, (_, i) => new Date(start + (i + 1) * 5 * Minute).toISOString()),
-    )
-    expect(runs(shop, 'report')).toEqual(daily(day => (day < 28 ? '03:00' : '02:00')))
-    // 28 March has no 01:30 in Lisbon: the job runs once, when the clocks jump to 02:00.
-    expect(runs(shop, 'backup')).toEqual(daily(day => (day < 28 ? '01:30' : day === 28 ? '01:00' : '00:30')))
-    expect(runs(shop, 'invoices')).toEqual(['2027-03-31T05:00:00.000Z'])
-    expect(runs(shop, 'digest')).toEqual(
-      daily(day => (day < 28 ? '09:00' : '08:00')).filter(time => ![0, 6].includes(new Date(time).getUTCDay())),
-    )
+    expectTenDaysOfRuns(shop)
     expect(pager.arrivals).toEqual([])
   })
 
@@ -381,6 +401,53 @@ describe('deploys', () => {
     await clock.advance(5 * Minute)
 
     expect(runs(shop, 'stock')).toEqual(at('10:05', '10:25'))
+  })
+})
+
+// The clock jumps from run to run, so a lock cannot be renewed on the way: none of these holds a job across a jump. A
+// lock that is still held runs out within a minute, and the jobs are further apart. That it is given back in time is for
+// schedule/lock.test.ts and test/schedule_distlock.test.ts.
+describe('replicas that share a lock', () => {
+  it('run every job once at its times, across a change of the clocks', { timeout: 120_000 }, async () => {
+    const { shop, pager, clock, apps } = await scene('2027-03-22T00:00:00Z', 3, new MemoryLockBackend())
+    for (const app of apps) {
+      await run(app, clock)
+    }
+
+    await clock.advance(10 * Day)
+
+    expectTenDaysOfRuns(shop)
+    expect(pager.arrivals).toEqual([])
+  })
+
+  it('miss no run and repeat none while a deploy replaces them', async () => {
+    const { shop, clock, apps } = await scene('2027-03-01T10:02:00Z', 3, new MemoryLockBackend())
+    const [first, second, next] = apps as [BackOffice, BackOffice, BackOffice]
+    await run(first, clock)
+    await run(second, clock)
+    await clock.advance(10 * Minute)
+
+    await first.close()
+    await clock.advance(5 * Minute)
+    await run(next, clock)
+    await clock.advance(5 * Minute)
+    await second.close()
+    await clock.advance(10 * Minute)
+
+    expect(runs(shop, 'stock')).toEqual(at('10:05', '10:10', '10:15', '10:20', '10:25', '10:30'))
+  })
+
+  it('page once for each failure, and not once for each replica', async () => {
+    const { shop, pager, clock, apps } = await scene('2027-03-01T10:02:00Z', 3, new MemoryLockBackend())
+    for (const app of apps) {
+      await run(app, clock)
+    }
+
+    shop.setDefault({ status: 503 })
+    await clock.advance(13 * Minute)
+
+    expect(runs(shop, 'stock')).toEqual(at('10:05', '10:10', '10:15'))
+    expect(pager.arrivals.map(({ path }) => path)).toEqual(['/stock', '/stock', '/stock'])
   })
 })
 

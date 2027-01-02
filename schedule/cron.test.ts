@@ -181,6 +181,10 @@ describe('newCron options', () => {
     expect(job.nextRun()?.toISOString()).toBe('2027-01-01T03:00:00.000Z')
   })
 
+  it('keeps the lock options of the job from croner', () => {
+    expect(newCron('a', '* * * * *', { lock: { hold: 1000 } }).options).not.toHaveProperty('lock')
+  })
+
   it('does not let a job overlap itself unless told to', () => {
     expect(newCron('a', '0 3 * * *', {}).options.protect).toBe(true)
     expect(newCron('a', '0 3 * * *', { protect: false }).options.protect).toBe(false)

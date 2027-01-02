@@ -87,6 +87,36 @@ class Jobs {
   @Every('both.every', Minute)
   both(): void {}
 
+  @Cron('unlocked.cron', '0 3 * * *', { lock: false })
+  unlockedCron(): void {}
+
+  @Every('unlocked.every', Minute, { lock: false })
+  unlockedEvery(): void {}
+
+  @Cron('locked.cron', '0 3 * * *', { lock: { hold: 5 * Minute, ttl: Minute } })
+  lockedCron(): void {}
+
+  @Every('locked.every', Day, { lock: { hold: 5 * Minute } })
+  lockedEvery(): void {}
+
+  @Cron('locked.cron.configured', '0 3 * * *', (job, { config }: Kit) => {
+    job.lock = config.app.digest.on ? { hold: config.app.digest.every } : false
+  })
+  lockedCronConfigured(): void {}
+
+  @Every('locked.every.configured', Minute, (job, { config }: Kit) => {
+    job.lock = config.app.digest.on ? { ttl: config.app.digest.every } : false
+  })
+  lockedEveryConfigured(): void {}
+
+  // @ts-expect-error — a job is locked unless it opts out: there is nothing to turn on.
+  @Cron('a', '0 3 * * *', { lock: true })
+  lockedByTrue(): void {}
+
+  // @ts-expect-error — a hold is a duration, not text.
+  @Every('a', Minute, { lock: { hold: '30s' } })
+  textHold(): void {}
+
   // @ts-expect-error — an expression is text or a date.
   @Cron('a', 5)
   numberExpression(): void {}

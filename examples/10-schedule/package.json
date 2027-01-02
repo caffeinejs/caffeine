@@ -1,0 +1,19 @@
+{
+  "name": "@caffeinejs/example-schedule",
+  "description": "Scheduled jobs in two replicas that share a lock on Redis: one runs each report, both warm their cache, and a long import is never started twice",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "start": "tsx index.ts"
+  },
+  "dependencies": {
+    "@caffeinejs/application": "0.0.0",
+    "@caffeinejs/di": "0.0.0",
+    "@caffeinejs/distlock": "0.0.0",
+    "@caffeinejs/schedule": "0.0.0",
+    "@caffeinejs/std": "0.0.0",
+    "@redis/client": "^6.2.1",
+    "croner": "^11.2.1"
+  }
+}

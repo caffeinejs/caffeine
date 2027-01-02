@@ -19,7 +19,8 @@ import { PORTS } from './internal/settings.js'
 // the Kafka producer and topic provisioning against the dockerized Kafka
 // (test/services/kafka, kafka.e2e.ts), its schema registry support against the dockerized Confluent schema registry
 // (kafka_schema_registry.e2e.ts), and BullMQ against the dockerized Redis and PostgreSQL (bullmq.e2e.ts), and
-// scheduled jobs on a driven clock and in a process of their own (schedule.e2e.ts), which needs no service. Specs skip
+// scheduled jobs on a driven clock and in a process of their own (schedule.e2e.ts), which needs no service, and in
+// replicas that share a lock on the dockerized Redis (schedule_replicas.e2e.ts). Specs skip
 // when their service is not up, unless CAFFEINE_E2E_STRICT=1, which fails them instead, and tests that take more than
 // half a minute each skip unless CAFFEINE_E2E_LONG=1. `npm run test:e2e:bun` runs the caching Redis and the distlock
 // specs under Bun, on the stores for Bun's own Redis client. Every port comes from internal/settings.ts, and
@@ -71,6 +72,9 @@ export default defineConfig({
       ),
       '@caffeinejs/distlock/backend/redisbun': fileURLToPath(
         new URL('../../distlock/backend/redisbun/index.ts', import.meta.url),
+      ),
+      '@caffeinejs/distlock/backend/memory': fileURLToPath(
+        new URL('../../distlock/backend/memory/index.ts', import.meta.url),
       ),
       '@caffeinejs/distlock': fileURLToPath(new URL('../../distlock/index.ts', import.meta.url)),
       '@caffeinejs/kafka/otel': fileURLToPath(new URL('../../kafka/otel/index.ts', import.meta.url)),
