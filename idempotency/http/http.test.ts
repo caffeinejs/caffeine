@@ -32,7 +32,7 @@ import { hijack, node } from '@caffeinejs/http-node'
 import { compression } from '@caffeinejs/http/compress'
 import { multipart, multipartBody } from '@caffeinejs/http/multipart'
 import { KiB } from '@caffeinejs/std/bytes'
-import { Millisecond, Second } from '@caffeinejs/std/duration'
+import { Hour, Millisecond, Minute, Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ErrIdempotencyConfiguration, ErrIdempotencyKeyReused } from '../errors.js'
@@ -232,14 +232,14 @@ function latch(): { promise: Promise<void>; open(): void } {
   return { promise, open }
 }
 
-/** A `POST /payments` whose first run opens `started`, waits for `gate` and ends as `first` does; a later one answers. */
-function heldPayments(first: (ctx: IContext) => unknown, idempotencyOptions: object = {}) {
+/** A `POST` route whose first run opens `started`, waits for `gate` and ends as `first` does; a later one answers. */
+function heldPayments(first: (ctx: IContext) => unknown, idempotencyOptions: object = {}, path = '/payments') {
   const started = latch()
   const gate = latch()
   const counter = { runs: 0 }
   const router = new Router('')
   router
-    .post('/payments')
+    .post(path)
     .config({ idempotency: idempotencyOptions })
     .handler(async ctx => {
       counter.runs++
@@ -498,6 +498,68 @@ describe('idempotency()', () => {
     ])
     expect(byDefault.duplicate.headers.get('retry-after')).toBe('1')
     expect(advised.duplicate.headers.get('retry-after')).toBe('3')
+  })
+
+  it('holds a route on the lock settings it sets, and another on those of the instance', async () => {
+    const slow = heldPayments(
+      () => ({ ok: true }),
+      { lockTTL: 30 * Minute, maxLockHold: 3 * Hour, retryAfter: 30 * Second },
+      '/exports',
+    )
+    const plain = heldPayments(() => ({ ok: true }))
+    const { app } = await start([slow.router, plain.router], { lockTTL: 3 * Minute })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const send = (path: string) => post(app, path, {}, { 'idempotency-key': path })
+
+    const first = [send('/exports'), send('/payments')]
+    await Promise.all([slow.started.promise, plain.started.promise])
+    await vi.advanceTimersByTimeAsync(59 * Minute)
+    const beforeOneHour = [await send('/exports'), await send('/payments')]
+    await vi.advanceTimersByTimeAsync(4 * Minute)
+    const pastOneHour = [await send('/exports'), await send('/payments')]
+    await vi.advanceTimersByTimeAsync(2 * Hour)
+    // No longer renewed, the lease lasts the route's own lockTTL from its last renewal.
+    const pastThreeHours = await send('/exports')
+    await vi.advanceTimersByTimeAsync(30 * Minute)
+    const lapsed = await send('/exports')
+    slow.gate.open()
+    plain.gate.open()
+    await Promise.all(first)
+
+    expect(beforeOneHour.map(response => [response.status, response.headers.get('retry-after')])).toEqual([
+      [409, '30'],
+      [409, '1'],
+    ])
+    expect(pastOneHour.map(response => response.status)).toEqual([409, 200])
+    expect([pastThreeHours.status, lapsed.status]).toEqual([409, 200])
+    expect([slow.counter.runs, plain.counter.runs]).toEqual([2, 2])
+  })
+
+  it('aborts the signal of a handler at the maxLockHold of its route, and still replays what it answers', async () => {
+    const started = latch()
+    let signal!: AbortSignal
+    const router = new Router('')
+    router
+      .post('/slow')
+      .config({ idempotency: { maxLockHold: 2 * Second } })
+      .handler(async ctx => {
+        signal = executionIn(ctx)!.signal
+        started.open()
+        await once(signal, 'abort')
+        return { id: 1 }
+      })
+    const { app } = await start([router])
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    const first = post(app, '/slow', {}, { 'idempotency-key': 'k1' })
+    await started.promise
+    await vi.advanceTimersByTimeAsync(2 * Second - 1 * Millisecond)
+    expect(signal.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1 * Millisecond)
+
+    expect(signal.aborted).toBe(true)
+    expect((await first).status).toBe(200)
+    expect((await post(app, '/slow', {}, { 'idempotency-key': 'k1' })).headers.get('idempotent-replayed')).toBe('true')
   })
 
   it('replays a 500 the handler threw, unless storeIf keeps server errors out', async () => {
@@ -2693,6 +2755,26 @@ describe('idempotency() at start-up', () => {
   it('refuses a per-route ttl of zero', async () => {
     expect(await startupCode(start([], { profiles: ['idempotency-bad-ttl'] }))).toBe('ERR_IDEMPOTENCY_CONFIGURATION')
   })
+
+  it('starts with a per-route lockTTL just above three times the storeTimeout of its instance', async () => {
+    const { app } = await start([payments({ runs: 0 }, { lockTTL: 15 * Second + 1 * Millisecond })])
+
+    expect((await post(app, '/payments', {}, { 'idempotency-key': 'k1' })).status).toBe(201)
+  })
+
+  for (const [label, bad] of [
+    ['ttl of zero', { ttl: 0 }],
+    ['lockTTL of three times the storeTimeout of its instance', { lockTTL: 15 * Second }],
+    ['maxLockHold of zero', { maxLockHold: 0 }],
+    ['retryAfter of zero', { retryAfter: 0 }],
+  ] as const) {
+    it(`refuses a per-route ${label}, and names the route`, async () => {
+      await expect(start([payments({ runs: 0 }, bad)])).rejects.toMatchObject({
+        code: 'ERR_IDEMPOTENCY_CONFIGURATION',
+        message: expect.stringContaining('POST /payments') as string,
+      })
+    })
+  }
 })
 
 describe('idempotency() on paths a request rarely takes', () => {
@@ -3427,6 +3509,32 @@ describe('idempotency() with named instances', () => {
     expect(error).toBeInstanceOf(ErrFeatureNotInstalled)
     // The message is the only place that says which instance to install.
     expect((error as Error).message).toContain("Idempotency('ghost', ")
+  })
+
+  it('checks the lockTTL of a route against the storeTimeout of the instance it names', async () => {
+    const boot = (lockTTL: number, instance?: string) => {
+      const app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
+        .install(Idempotency(i => i.store(new CountingStore())))
+        .install(Idempotency('fast', i => i.store(new CountingStore()).storeTimeout(1 * Second)))
+        .install(
+          Idempotency('slow', i =>
+            i
+              .store(new CountingStore())
+              .lockTTL(2 * Minute)
+              .storeTimeout(30 * Second),
+          ),
+        )
+        .use(idempotency(i => i.scope(false)))
+      app.mount(payments({ runs: 0 }, { lockTTL, instance }))
+      opened.push(app)
+      return app.bootstrap()
+    }
+    const refused = { code: 'ERR_IDEMPOTENCY_CONFIGURATION' }
+
+    await expect(boot(5 * Second)).rejects.toMatchObject(refused)
+    await boot(5 * Second, 'fast')
+    await boot(1 * Minute)
+    await expect(boot(1 * Minute, 'slow')).rejects.toMatchObject(refused)
   })
 
   it('serves an application that has named installs only', async () => {

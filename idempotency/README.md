@@ -423,8 +423,22 @@ provider, or two named instances call the same one, add a short name, such as `$
 | `storeTimeout(d)`   | `storeTimeout`    | `5 * Second`  | The wait for each store call, below a third of `lockTTL`       |
 | `maxOutcomeSize(n)` | `maxOutcomeSize`  | `1 * MiB`     | Larger outcomes are not stored                                 |
 
-A setter beats the same key handed through `.config(...)`. Only `ttl` can also be set on one route, method or call.
-Record keys are SHA-256 hashes: neither the key nor the scope reaches the store.
+A setter beats the same key handed through `.config(...)`. Record keys are SHA-256 hashes: neither the key nor the scope
+reaches the store.
+
+One route, method or call can set its own `ttl`, `lockTTL`, `maxLockHold` and `retryAfter`: in `@HTTPIdempotent`, in
+`@Idempotent`, or in the options of `run` and `begin`. Each one left out comes from the instance, even when the
+controller of the method sets it:
+
+```ts
+@HTTPIdempotent({ maxLockHold: 3 * Hour, retryAfter: 30 * Second })
+```
+
+- Raise `maxLockHold`, not `lockTTL`, for work that can take longer than an hour. The lease is renewed while the work
+  runs, and a crash leaves the key taken until `lockTTL` after the claim or its last renewal.
+- `storeTimeout` and `maxOutcomeSize` stay with the instance. `storeTimeout` must be below a third of every `lockTTL`,
+  so by default one set on a route must be above 15 seconds. A protected route with a setting that cannot work fails
+  start-up, and a method or a call rejects with `ErrIdempotencyConfiguration` without running.
 
 ## Named instances
 
