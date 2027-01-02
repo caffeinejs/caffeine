@@ -212,6 +212,23 @@ describe('Schedule with the DistLock of @caffeinejs/distlock', () => {
     expect(unnamed.size).toBe(0)
   })
 
+  it('gives each run the fencing token the store granted, whichever application has it', async () => {
+    const backend = new MemoryLockBackend()
+    const one = await replica(backend)
+    const two = await replica(backend)
+    const tokens: Array<number | undefined> = []
+    for (const app of [one, two]) {
+      await app.run()
+      add(app, '0 3 1 1 *', run => void tokens.push(run.fencingToken), { lock: { hold: 0 } })
+    }
+
+    for (const app of [one, two, one]) {
+      await app.container.get(Scheduler).trigger('a')
+    }
+
+    expect(tokens).toEqual([1, 2, 3])
+  })
+
   it('aborts a run whose key the store no longer has', async () => {
     let granted: LockLease | undefined
     class Recording extends MemoryLockBackend {

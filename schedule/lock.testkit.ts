@@ -41,6 +41,7 @@ export class MemoryLock implements JobLock {
     const lease: Held = {
       controller,
       signal: controller.signal,
+      fencingToken: this.taken.length + 1,
       release: async () => {
         this.releases.push(key)
         await this.releaseGate

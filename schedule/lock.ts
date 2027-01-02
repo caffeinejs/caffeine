@@ -12,6 +12,8 @@ const KEY_PREFIX = 'schedule:'
 export interface JobLease {
   /** Aborts when the lock is lost. */
   readonly signal: AbortSignal
+  /** A number that grows each time the key is taken. Absent when the lock service has none. */
+  readonly fencingToken?: number
   release(): Promise<unknown>
 }
 
