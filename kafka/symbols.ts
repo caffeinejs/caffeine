@@ -18,17 +18,17 @@ export const RetryHeaders = {
   NOT_BEFORE: 'x-retry-not-before',
 } as const
 
-export type IKafkaProducer<HeaderValue = KafkaHeaderValue> = KafkaProducer<HeaderValue>
+export type IKafkaProducer<HeaderValue = KafkaHeaderValue, Key = string> = KafkaProducer<HeaderValue, Key>
 
 /**
  * The key of an instance's `KafkaProducer`, the default instance's when left out:
  * `@KafkaHandler([IKafkaProducer('orders')])`, for an `IKafkaProducer` parameter. The default instance's `KafkaProducer` is
  * also bound under the `KafkaProducer` class.
  */
-export function IKafkaProducer<HeaderValue = KafkaHeaderValue>(
+export function IKafkaProducer<HeaderValue = KafkaHeaderValue, Key = string>(
   name: string = DEFAULT_INSTANCE,
-): NamedToken<KafkaProducer<HeaderValue>> {
-  return token<KafkaProducer<HeaderValue>>(Symbol.for(`@caffeinejs/kafka:producer:${name}`))
+): NamedToken<KafkaProducer<HeaderValue, Key>> {
+  return token<KafkaProducer<HeaderValue, Key>>(Symbol.for(`@caffeinejs/kafka:producer:${name}`))
 }
 
 export type IKafkaAdmin = KafkaAdmin

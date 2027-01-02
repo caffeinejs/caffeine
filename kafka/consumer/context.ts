@@ -5,6 +5,7 @@ import {
   checkDuration,
   type ConsumerClient,
   type ConsumerStream,
+  type KafkaHeaderValue,
   type KafkaMessage,
   type KafkaOutboundMessage,
 } from '../config.js'
@@ -40,8 +41,8 @@ export interface KafkaContextInit {
  * One record handed to a `@KafkaListener`, through the `context()` pick of `@KafkaParams`: its metadata, `ack`, `nack`
  * and `send`.
  */
-export class KafkaContext<Value = unknown, HeaderValue = Buffer> {
-  readonly #message: KafkaMessage<Value, HeaderValue>
+export class KafkaContext<Value = unknown, HeaderValue = Buffer, Key = string> {
+  readonly #message: KafkaMessage<Value, HeaderValue, Key>
   readonly #groupID: string
   readonly #instance: string
   readonly #consumer: ConsumerClient
@@ -52,7 +53,7 @@ export class KafkaContext<Value = unknown, HeaderValue = Buffer> {
   readonly [kSignals]: ContextSignals = { acked: false, nacked: false, attempt: 1 }
 
   constructor(init: KafkaContextInit) {
-    this.#message = init.message as unknown as KafkaMessage<Value, HeaderValue>
+    this.#message = init.message as unknown as KafkaMessage<Value, HeaderValue, Key>
     this.#groupID = init.groupID
     this.#instance = init.instance
     this.#consumer = init.consumer
@@ -62,7 +63,7 @@ export class KafkaContext<Value = unknown, HeaderValue = Buffer> {
     this[kSignals].attempt = init.attempt ?? 1
   }
 
-  get message(): KafkaMessage<Value, HeaderValue> {
+  get message(): KafkaMessage<Value, HeaderValue, Key> {
     return this.#message
   }
 
@@ -83,7 +84,7 @@ export class KafkaContext<Value = unknown, HeaderValue = Buffer> {
     return this.#message.offset
   }
 
-  get key(): string | undefined {
+  get key(): Key | undefined {
     return this.#message.key
   }
 
@@ -162,9 +163,15 @@ export class KafkaContext<Value = unknown, HeaderValue = Buffer> {
   send<T = unknown>(
     topic: string,
     value: T,
-    options?: Omit<KafkaOutboundMessage, 'topic' | 'value'>,
+    options?: Omit<KafkaOutboundMessage<unknown, KafkaHeaderValue, Key | string>, 'topic' | 'value'>,
   ): Promise<ProduceResult> {
     const { key, headers, partition, timestamp, metadata } = options ?? {}
-    return this.#producer.send(topic, value, { key, headers, partition, timestamp, metadata })
+    return this.#producer.send(topic, value, {
+      key: key as string | undefined,
+      headers,
+      partition,
+      timestamp,
+      metadata,
+    })
   }
 }

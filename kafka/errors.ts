@@ -447,15 +447,15 @@ export class ErrKafkaMissingBrokers extends ErrKafka {
   }
 }
 
-/** Thrown at start when a schema registry is set together with a value serializer or deserializer of the instance. */
+/** Thrown at start when a schema registry and the instance's own serializers or deserializers set the same part. */
 export class ErrKafkaSchemaRegistryConflict extends ErrKafka {
-  constructor(option: 'serializers' | 'deserializers') {
-    const solutions = [`Remove value from k.${option}(...)`]
+  constructor(option: 'serializers' | 'deserializers', part: 'key' | 'value') {
+    const solutions = [`Remove ${part} from k.${option}(...)`]
     if (option === 'deserializers') {
       solutions.push('Set deserializers on the @KafkaListener that reads a topic without schemas')
     }
     super(
-      errMessage(`Cannot use a schema registry: ${option}.value is also set on the instance`)
+      errMessage(`Cannot use a schema registry: ${option}.${part} is also set on the instance`)
         .solutions(...solutions)
         .reference('@caffeinejs/kafka', ErrKafkaSchemaRegistryConflict)
         .build(),
@@ -499,14 +499,13 @@ function schemaFailure(cause: unknown): string {
     : `the registry answered HTTP ${status}`
 }
 
-/** A consumed value is not in the schema registry's wire format: a zero byte, then the schema id in 4 bytes. */
+/** A consumed key or value is not in the schema registry's wire format: a zero byte, then the schema id in 4 bytes. */
 export class ErrKafkaSchemaFormat extends ErrKafka {
-  constructor() {
+  constructor(part: 'key' | 'value') {
+    const example = part === 'key' ? '{ key: stringDeserializer }' : '{ value: jsonDeserializer }'
     super(
-      errMessage('Cannot deserialize the value: it is not in the schema registry wire format')
-        .solutions(
-          'Set deserializers on the @KafkaListener that reads a topic without schemas, such as { value: jsonDeserializer }',
-        )
+      errMessage(`Cannot deserialize the ${part}: it is not in the schema registry wire format`)
+        .solutions(`Set deserializers on the @KafkaListener that reads a topic without schemas, such as ${example}`)
         .reference('@caffeinejs/kafka', ErrKafkaSchemaFormat)
         .build(),
       'ERR_KAFKA_SCHEMA_FORMAT',

@@ -3,6 +3,7 @@ import type { Admin } from '@platformatic/kafka'
 import { expectTypeOf } from 'vitest'
 
 import type { KafkaAdmin } from './admin.js'
+import type { KafkaHeaderValue } from './config.js'
 import type { KafkaListenerContainer } from './consumer/consumer.js'
 import { KafkaProducer } from './producer.js'
 import { IKafkaAdmin, IKafkaListenerContainer, IKafkaProducer } from './symbols.js'
@@ -78,3 +79,26 @@ class UntypedKey {
 void UntypedKey
 
 expectTypeOf(IKafkaProducer()).toEqualTypeOf<NamedToken<KafkaProducer>>()
+
+/** So is the type of its keys. */
+
+interface OrderKey {
+  tenant: string
+  id: number
+}
+
+@Injectable([KafkaProducer, IKafkaProducer<KafkaHeaderValue, OrderKey>()])
+class KeyedOrders {
+  constructor(
+    readonly byClass: KafkaProducer<KafkaHeaderValue, OrderKey>,
+    readonly byKey: IKafkaProducer<KafkaHeaderValue, OrderKey>,
+  ) {}
+}
+void KeyedOrders
+
+// @ts-expect-error — a key that names no key type is the key of a producer of text keys.
+@Injectable([IKafkaProducer()])
+class UntypedKeyedOrders {
+  constructor(readonly kafkaProducer: KafkaProducer<KafkaHeaderValue, OrderKey>) {}
+}
+void UntypedKeyedOrders

@@ -37,6 +37,10 @@ const FORMATS = {
 
 const ORDER = { id: 'o-1', amount: 5 }
 
+// Stands for the instance's own key serializer. What it writes cannot be taken for the key as text.
+const ownKeySerializer = (key?: string): Buffer | undefined =>
+  key === undefined ? undefined : Buffer.from(`own:${key}`)
+
 // The registry object the application would hand to the builder. The Protobuf mapper names the message to use: the
 // library's default, `<topic>-value`, is not a name a `.proto` file can hold.
 function registryOn(stub: StubRegistry, options: Partial<ConfluentSchemaRegistryOptions> = {}): RegistrySerde {
@@ -47,10 +51,17 @@ function registryOn(stub: StubRegistry, options: Partial<ConfluentSchemaRegistry
       protobufTypeMapper: () => 'caffeine.test.OrderPlaced',
       ...options,
     }),
+    ownKeySerializer,
+    true,
   )
 }
 
 type Hook = (payload: never, type: never, message: never, callback: (error?: Error | null) => void) => void
+
+// The hook of a consumer that reads keys and values with the registry.
+function hookOf(serde: RegistrySerde): Hook {
+  return serde.beforeDeserialization({ key: serde.keyDeserializer, value: serde.deserializer }) as Hook
+}
 
 // What the library's stream or producer does with a hook: waits for its callback, and takes the first one only.
 function settle(hook: Hook, payload: unknown, type: string, message: unknown): Promise<Error | null | undefined> {
@@ -72,7 +83,7 @@ async function write(serde: RegistrySerde, value: unknown, id?: number): Promise
 // A value consumed: the hook fetches the schema its bytes name, then the deserializer reads them.
 async function read(serde: RegistrySerde, bytes: Buffer): Promise<{ value: unknown; metadata: unknown }> {
   const message: { metadata?: unknown } = {}
-  const error = await settle(serde.beforeDeserialization as Hook, bytes, 'value', message)
+  const error = await settle(hookOf(serde), bytes, 'value', message)
   if (error) {
     throw error
   }
@@ -246,7 +257,7 @@ describe('registrySerde', () => {
     const serde = registryOn(stub)
     const bytes = Buffer.from([0, 0, 0, 0, 42, 0x82, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x20])
 
-    expect(await settle(serde.beforeDeserialization as Hook, bytes, 'value', {})).toBe(null)
+    expect(await settle(hookOf(serde), bytes, 'value', {})).toBe(null)
 
     expect(thrownBy(() => serde.deserializer(bytes as never, new Map() as never, {} as never))).toBeInstanceOf(Error)
     expect((await read(serde, (await write(serde, Number.MAX_SAFE_INTEGER - 1, 42))!)).value).toBe(
@@ -266,7 +277,7 @@ describe('registrySerde', () => {
     stub.schemas.set(42, FORMATS.avro)
     const serde = registryOn(stub)
 
-    expect(await settle(serde.beforeDeserialization as Hook, bytes, 'value', {})).toBe(null)
+    expect(await settle(hookOf(serde), bytes, 'value', {})).toBe(null)
     const error = thrownBy(() => serde.deserializer(bytes as never, new Map() as never, {} as never))
 
     expect(error).toBeInstanceOf(ErrKafkaSchemaFormat)
@@ -282,7 +293,7 @@ describe('registrySerde', () => {
       const serde = registryOn(stub)
       const bytes = encodeJSON(id, ORDER)
 
-      expect(await settle(serde.beforeDeserialization as Hook, bytes, 'value', {})).toBe(null)
+      expect(await settle(hookOf(serde), bytes, 'value', {})).toBe(null)
       const error = thrownBy(() => serde.deserializer(bytes as never, new Map() as never, {} as never))
 
       expect(error).toBeInstanceOf(UserError)
@@ -296,7 +307,7 @@ describe('registrySerde', () => {
     const serde = registryOn(stub)
     const bytes = encodeJSON(0, ORDER)
 
-    expect(await settle(serde.beforeDeserialization as Hook, bytes, 'value', {})).toBe(null)
+    expect(await settle(hookOf(serde), bytes, 'value', {})).toBe(null)
 
     expect(thrownBy(() => serde.deserializer(bytes as never, new Map() as never, {} as never))).toBeInstanceOf(Error)
     expect(stub.requests).toEqual([])
@@ -321,7 +332,7 @@ describe('registrySerde', () => {
       // The first message of the schema, then its field 1 with the text `a`.
       const bytes = Buffer.from([0, 0, 0, 0, 42, 0, 10, 1, 0x61])
 
-      expect(await settle(serde.beforeDeserialization as Hook, bytes, 'value', {})).toBe(null)
+      expect(await settle(hookOf(serde), bytes, 'value', {})).toBe(null)
 
       const error = thrownBy(() => serde.deserializer(bytes as never, new Map() as never, {} as never))
 
@@ -340,7 +351,7 @@ describe('registrySerde', () => {
     const serde = registryOn(stub, { retries: 1, retryDelay: 0 })
     const bytes = encodeJSON(999, ORDER)
 
-    expect(await settle(serde.beforeDeserialization as Hook, bytes, 'value', {})).toBe(null)
+    expect(await settle(hookOf(serde), bytes, 'value', {})).toBe(null)
     const error = thrownBy(() => serde.deserializer(bytes as never, new Map() as never, {} as never))
 
     expect(error).toMatchObject({ missingSchema: 999 })
@@ -446,7 +457,7 @@ describe('registrySerde', () => {
     const options = await arrange(stub, id)
     const serde = registryOn(stub, options ?? {})
 
-    const error = await settle(serde.beforeDeserialization as Hook, encodeJSON(id, ORDER), 'value', {})
+    const error = await settle(hookOf(serde), encodeJSON(id, ORDER), 'value', {})
 
     expect(error).toBeInstanceOf(ErrKafkaSchemaFetch)
     expect((error as ErrKafkaSchemaFetch).code).toBe('ERR_KAFKA_SCHEMA_FETCH')
@@ -484,7 +495,7 @@ describe('registrySerde', () => {
       const broken = encodeJSON(42, { at: 'not a date' })
 
       expect((await read(serde, encodeJSON(42, valid))).value).toEqual(valid)
-      expect(await settle(serde.beforeDeserialization as Hook, broken, 'value', {})).toBe(null)
+      expect(await settle(hookOf(serde), broken, 'value', {})).toBe(null)
       const error = thrownBy(() => serde.deserializer(broken as never, new Map() as never, {} as never))
 
       expect(error).toMatchObject({ schemaId: 42, phase: 'deserialization' })
@@ -502,7 +513,7 @@ describe('registrySerde', () => {
       const allowing = registryOn(stub, { jsonAjvOptions: { addUsedSchema: false } })
 
       await read(byDefault, encodeJSON(1, ORDER))
-      const refused = await settle(byDefault.beforeDeserialization as Hook, encodeJSON(2, ORDER), 'value', {})
+      const refused = await settle(hookOf(byDefault), encodeJSON(2, ORDER), 'value', {})
 
       expect(refused).toBeInstanceOf(ErrKafkaSchemaFetch)
       expect((await read(allowing, encodeJSON(1, { id: 'o-1' }))).value).toEqual({ id: 'o-1' })
@@ -527,7 +538,7 @@ describe('registrySerde', () => {
       arrange(stub)
       const serde = registryOn(stub)
       const bytes = encodeJSON(5, ORDER)
-      await settle(serde.beforeDeserialization as Hook, bytes, 'value', {})
+      await settle(hookOf(serde), bytes, 'value', {})
       expect(stub.requests).toEqual(['/schemas/ids/5'])
 
       stub.answer = undefined
@@ -539,16 +550,16 @@ describe('registrySerde', () => {
     },
   )
 
-  it('makes no request for a key or a header, whatever schema id is set for it', async ({ onTestFinished }) => {
+  it('makes no request for a header, whatever schema id is set for it', async ({ onTestFinished }) => {
     const stub = await startRegistry({ onTestFinished })
     stub.schemas.set(42, FORMATS.avro)
     const serde = registryOn(stub)
     const bytes = encodeJSON(42, ORDER)
-    const message = { topic: 'orders', metadata: { schemas: { key: 42, headerKey: 42, headerValue: 42 } } }
+    const message = { topic: 'orders', metadata: { schemas: { headerKey: 42, headerValue: 42 } } }
 
-    for (const type of ['key', 'headerKey', 'headerValue']) {
+    for (const type of ['headerKey', 'headerValue']) {
       expect(await settle(serde.beforeSerialization as Hook, ORDER, type, message)).toBe(null)
-      expect(await settle(serde.beforeDeserialization as Hook, bytes, type, {})).toBe(null)
+      expect(await settle(hookOf(serde), bytes, type, {})).toBe(null)
     }
 
     expect(stub.requests).toEqual([])
@@ -563,7 +574,7 @@ describe('registrySerde', () => {
       const message = { topic: 'orders', metadata: { schemas: { value: 42 } } }
       expect(await settle(serde.beforeSerialization as Hook, payload, 'value', message)).toBe(null)
     }
-    expect(await settle(serde.beforeDeserialization as Hook, null, 'value', {})).toBe(null)
+    expect(await settle(hookOf(serde), null, 'value', {})).toBe(null)
 
     expect(stub.requests).toEqual([])
   })
@@ -596,7 +607,7 @@ describe('registrySerde', () => {
     // The first call fetches the schema, the second finds it.
     for (let call = 0; call < 2; call++) {
       await settle(spied(serde.beforeSerialization as Hook), ORDER, 'value', message)
-      await settle(spied(serde.beforeDeserialization as Hook), encodeJSON(42, ORDER), 'value', {})
+      await settle(spied(hookOf(serde)), encodeJSON(42, ORDER), 'value', {})
     }
 
     expect(returned).toEqual([undefined, undefined, undefined, undefined])
@@ -609,7 +620,7 @@ describe('registrySerde', () => {
     const bytes = (await write(serde, ORDER, 42))!
 
     for (const cut of [bytes.subarray(0, bytes.length - 1), bytes.subarray(0, 5)]) {
-      expect(await settle(serde.beforeDeserialization as Hook, cut, 'value', {})).toBe(null)
+      expect(await settle(hookOf(serde), cut, 'value', {})).toBe(null)
       expect(thrownBy(() => serde.deserializer(cut as never, new Map() as never, {} as never))).toBeInstanceOf(Error)
     }
   })
@@ -620,10 +631,242 @@ describe('registrySerde', () => {
     const serde = registryOn(stub)
     const bytes = encodeJSON(42, { id: 'o-1' })
 
-    expect(await settle(serde.beforeDeserialization as Hook, bytes, 'value', {})).toBe(null)
+    expect(await settle(hookOf(serde), bytes, 'value', {})).toBe(null)
     const error = thrownBy(() => serde.deserializer(bytes as never, new Map() as never, {} as never))
 
     expect(error).toBeInstanceOf(UserError)
     expect(error).toMatchObject({ schemaId: 42, phase: 'deserialization' })
+  })
+
+  describe('keys', () => {
+    const PROTOBUF_KEYS = `syntax = "proto3"; package caffeine.test;
+message Envelope { string note = 1; }
+message OrderKey { string tenant = 1; int32 id = 2; }`
+
+    const KEY_JSON = JSON.stringify({
+      type: 'object',
+      properties: { tenant: { type: 'string' }, id: { type: 'integer' } },
+      required: ['id'],
+    })
+
+    const ORDER_KEY = { tenant: 'a', id: 42 }
+
+    // A key sent: the hook fetches its schema, then the serializer writes it.
+    async function writeKey(serde: RegistrySerde, key: unknown, id?: number): Promise<Buffer | undefined> {
+      const message = { topic: 'orders', key, metadata: { schemas: { key: id } } }
+      const error = await settle(serde.beforeSerialization as Hook, key, 'key', message)
+      if (error) {
+        throw error
+      }
+      return serde.keySerializer(key as never, undefined as never, message as never)
+    }
+
+    // A key consumed: the hook fetches the schema its bytes name, then the deserializer reads them.
+    async function readKey(serde: RegistrySerde, bytes: Buffer): Promise<{ key: unknown; metadata: unknown }> {
+      const message: { metadata?: unknown } = {}
+      const error = await settle(hookOf(serde), bytes, 'key', message)
+      if (error) {
+        throw error
+      }
+      const key = serde.keyDeserializer!(bytes as never, new Map() as never, message as never)
+      return { key, metadata: message.metadata }
+    }
+
+    it.for([
+      [
+        'an Avro record',
+        {
+          schema: JSON.stringify({
+            type: 'record',
+            name: 'OrderKey',
+            fields: [
+              { name: 'tenant', type: 'string' },
+              { name: 'id', type: 'long' },
+            ],
+          }),
+        },
+        ORDER_KEY,
+        '026154',
+      ],
+      ['an Avro string', { schema: '"string"' }, 'o-1', '066f2d31'],
+      ['an Avro long', { schema: '"long"' }, 42, '54'],
+      ['Avro bytes', { schema: '"bytes"' }, Buffer.from([4, 0x68, 0x69]), '046869'],
+      [
+        'a JSON object',
+        { schemaType: 'JSON', schema: KEY_JSON },
+        ORDER_KEY,
+        Buffer.from(JSON.stringify(ORDER_KEY)).toString('hex'),
+      ],
+      ['a Protobuf message', { schemaType: 'PROTOBUF', schema: PROTOBUF_KEYS }, ORDER_KEY, '02020a0161102a'],
+    ] as const)(
+      'writes %s behind a zero byte and the schema id, as Confluent does, and reads it back',
+      async ([, schema, key, payload], { onTestFinished }) => {
+        const stub = await startRegistry({ onTestFinished })
+        stub.schemas.set(42, schema)
+        const serde = registryOn(stub, {
+          protobufTypeMapper: (_id, part) => (part === 'key' ? 'caffeine.test.OrderKey' : 'caffeine.test.Envelope'),
+        })
+
+        const bytes = (await writeKey(serde, key, 42))!
+        const decoded = await readKey(serde, bytes)
+
+        expect(bytes.toString('hex')).toBe(`000000002a${payload}`)
+        expect(decoded).toEqual({ key, metadata: { schemas: { key: 42 }, lengths: { key: bytes.length } } })
+        expect(stub.requests).toEqual(['/schemas/ids/42'])
+      },
+    )
+
+    it.for([undefined, 0, Number.NaN])(
+      "writes a key sent with no schema id (%s) with the instance's own serializer, with no request",
+      async (id, { onTestFinished }) => {
+        const stub = await startRegistry({ onTestFinished })
+
+        const bytes = await writeKey(registryOn(stub), 'o-1', id)
+
+        expect(bytes).toEqual(Buffer.from('own:o-1'))
+        expect(stub.requests).toEqual([])
+      },
+    )
+
+    it('writes a null or undefined key as none, and reads an absent key as undefined, with no request', async ({
+      onTestFinished,
+    }) => {
+      const stub = await startRegistry({ onTestFinished })
+      stub.schemas.set(42, { schema: '"string"' })
+      const serde = registryOn(stub)
+
+      expect(await writeKey(serde, null, 42)).toBe(undefined)
+      expect(await writeKey(serde, undefined, 42)).toBe(undefined)
+      // The library hands the hook `null` for an absent key, and the deserializer `undefined`.
+      expect(await settle(hookOf(serde), null, 'key', {})).toBe(null)
+      expect(serde.keyDeserializer!(undefined as never, new Map() as never, {} as never)).toBe(undefined)
+      expect(stub.requests).toEqual([])
+    })
+
+    it.for([
+      ['text', Buffer.from('order-1')],
+      ['an empty key', Buffer.alloc(0)],
+      ['a zero byte and an id cut short', Buffer.from([0, 0, 0, 42])],
+      ['the Java Long 42, whose id reads as 0', Buffer.from([0, 0, 0, 0, 0, 0, 0, 42])],
+    ] as const)(
+      'refuses %s as a key not in the wire format, with no request',
+      async ([, bytes], { onTestFinished }) => {
+        const stub = await startRegistry({ onTestFinished })
+        const serde = registryOn(stub)
+
+        expect(await settle(hookOf(serde), bytes, 'key', {})).toBe(null)
+        const error = thrownBy(() => serde.keyDeserializer!(bytes as never, new Map() as never, {} as never))
+
+        expect(error).toBeInstanceOf(ErrKafkaSchemaFormat)
+        expect(stub.requests).toEqual([])
+      },
+    )
+
+    it('fails the record on an id the registry does not know, and the stream when the registry cannot answer', async ({
+      onTestFinished,
+    }) => {
+      const stub = await startRegistry({ onTestFinished })
+      const serde = registryOn(stub)
+
+      await expect(readKey(serde, encodeJSON(999, 1))).rejects.toMatchObject({ missingSchema: 999 })
+
+      stub.answer = () => ({ status: 503, body: '{}' })
+      const error = await settle(hookOf(serde), encodeJSON(7, 1), 'key', {})
+
+      expect(error).toBeInstanceOf(ErrKafkaSchemaFetch)
+      expect(error).toMatchObject({ schemaID: 7 })
+    })
+
+    it('fails a send whose key schema the registry does not hold, naming its id', async ({ onTestFinished }) => {
+      const stub = await startRegistry({ onTestFinished })
+
+      const sent = writeKey(registryOn(stub), 'o-1', 999)
+
+      await expect(sent).rejects.toBeInstanceOf(ErrKafkaSchemaFetch)
+      await expect(sent).rejects.toMatchObject({ schemaID: 999 })
+    })
+
+    it('fails a key that breaks its JSON schema, as the key of its record', async ({ onTestFinished }) => {
+      const stub = await startRegistry({ onTestFinished })
+      stub.schemas.set(42, { schemaType: 'JSON', schema: KEY_JSON })
+
+      await expect(readKey(registryOn(stub), encodeJSON(42, {}))).rejects.toMatchObject({
+        schemaId: 42,
+        payloadType: 'key',
+      })
+    })
+
+    it("leaves the application's registry object as it was, after a key that decodes and one that does not", async ({
+      onTestFinished,
+    }) => {
+      const stub = await startRegistry({ onTestFinished })
+      stub.schemas.set(42, { schemaType: 'JSON', schema: KEY_JSON })
+      const registry = new ConfluentSchemaRegistry({ url: stub.url, retries: 0 })
+      const serde = registrySerde(registry, ownKeySerializer, true)
+
+      await readKey(serde, encodeJSON(42, { id: 1 }))
+      await expect(readKey(serde, encodeJSON(42, {}))).rejects.toBeInstanceOf(UserError)
+
+      expect(Object.hasOwn(registry, 'getSchemaId')).toBe(false)
+      expect(registry.getSchemaId(encodeJSON(42, 1), 'key')).toBe(undefined)
+
+      const own = (): undefined => undefined
+      registry.getSchemaId = own
+      const decoded = await readKey(serde, encodeJSON(42, { id: 1 }))
+
+      expect(decoded.key).toEqual({ id: 1 })
+      expect(registry.getSchemaId).toBe(own)
+    })
+
+    it('answers a mapper that asks the registry about another message while a key is decoded', async ({
+      onTestFinished,
+    }) => {
+      const stub = await startRegistry({ onTestFinished })
+      stub.schemas.set(42, { schemaType: 'PROTOBUF', schema: PROTOBUF_KEYS })
+      const answers: unknown[] = []
+      const registry: ConfluentSchemaRegistry = new ConfluentSchemaRegistry({
+        url: stub.url,
+        retries: 0,
+        protobufTypeMapper: () => {
+          const other = { topic: 'orders', metadata: { schemas: { key: 8, value: 7 } } }
+          answers.push(registry.getSchemaId(other as never, 'key'), registry.getSchemaId(other as never, 'value'))
+          return 'caffeine.test.OrderKey'
+        },
+      })
+      const serde = registrySerde(registry, ownKeySerializer, true)
+
+      const { key } = await readKey(serde, Buffer.from('000000002a02020a0161102a', 'hex'))
+
+      expect(key).toEqual(ORDER_KEY)
+      expect(answers).toEqual([8, 7])
+    })
+
+    it.for([
+      ['neither', { key: (): string => 'k', value: (): string => 'v' }, []],
+      ['the key', { value: (): string => 'v' }, [1]],
+      ['the value', { key: (): string => 'k' }, [2]],
+      ['both', {}, [1, 2]],
+    ] as const)(
+      'asks for the schemas of what it reads with the registry alone: %s',
+      async ([, own, ids], { onTestFinished }) => {
+        const stub = await startRegistry({ onTestFinished })
+        stub.schemas.set(1, { schema: '"string"' })
+        stub.schemas.set(2, { schema: '"string"' })
+        const serde = registryOn(stub)
+
+        const hook = serde.beforeDeserialization({
+          key: serde.keyDeserializer,
+          value: serde.deserializer,
+          ...own,
+        } as never)
+
+        expect(hook === undefined).toBe(ids.length === 0)
+        if (hook !== undefined) {
+          await settle(hook as Hook, encodeJSON(1, 'x'), 'key', {})
+          await settle(hook as Hook, encodeJSON(2, 'x'), 'value', {})
+        }
+        expect(stub.requests).toEqual(ids.map(id => `/schemas/ids/${id}`))
+      },
+    )
   })
 })

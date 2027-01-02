@@ -28,8 +28,8 @@ export interface KafkaPickers {
   /** The {@link KafkaContext} for this delivery (ack/nack, metadata, send). */
   context(): ParameterPickOptions<KafkaMessage>
   /** What `fn` takes from the record. Set `async` when `fn` returns a promise. */
-  pick<HeaderValue = Buffer>(
-    fn: (message: KafkaMessage<unknown, HeaderValue>) => unknown | Promise<unknown>,
+  pick<HeaderValue = Buffer, Key = string>(
+    fn: (message: KafkaMessage<unknown, HeaderValue, Key>) => unknown | Promise<unknown>,
     opts?: { async?: boolean },
   ): ParameterPickOptions<KafkaMessage>
 }
@@ -81,8 +81,8 @@ function context(): ParameterPickOptions<KafkaMessage> {
   return { type: 'kafka:context' }
 }
 
-function pick<HeaderValue = Buffer>(
-  fn: (message: KafkaMessage<unknown, HeaderValue>) => unknown | Promise<unknown>,
+function pick<HeaderValue = Buffer, Key = string>(
+  fn: (message: KafkaMessage<unknown, HeaderValue, Key>) => unknown | Promise<unknown>,
   opts?: { async?: boolean },
 ): ParameterPickOptions<KafkaMessage> {
   return { type: 'custom', picker: fn as unknown as ParameterPicker<KafkaMessage>, async: opts?.async }

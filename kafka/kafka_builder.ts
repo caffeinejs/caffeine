@@ -70,6 +70,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   #deserializers?: KafkaDeserializers
   #headerMapper?: KafkaHeaderMapper<any>
   #schemaRegistry?: ConfluentSchemaRegistry<any, any, any, any>
+  #schemaRegistryKeys?: boolean
   #ackMode?: KafkaAckMode
   #drainTimeout?: Duration
   #fallbackMode?: KafkaFallbackMode
@@ -212,21 +213,23 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Writes and reads record values with the schemas of a Confluent-compatible registry, named by id in a record's
-   * `metadata.schemas.value`. Every listener then refuses a value written without a schema, unless it sets its own
-   * `deserializers.value`.
+   * Writes keys and values with the schemas of a Confluent-compatible registry, named by id in `metadata.schemas`.
+   * Listeners then read values with their schema, and keys too with `keys`, and refuse one without a schema unless they
+   * set their own deserializer.
    *
-   * @throws ErrKafkaSchemaRegistryConflict at start, when `serializers` or `deserializers` also sets `value`.
+   * @throws ErrKafkaSchemaRegistryConflict at start, when `serializers` or `deserializers` also sets `value`, or
+   *   `deserializers` sets `key` and `keys` is on.
    *
    * @example
    * ```ts
-   * k.schemaRegistry(new ConfluentSchemaRegistry({ url: 'http://localhost:8081' }))
+   * k.schemaRegistry(new ConfluentSchemaRegistry({ url: 'http://localhost:8081' }), { keys: true })
    *
-   * producer.sendMessage({ topic: 'orders', value: order, metadata: { schemas: { value: 42 } } })
+   * producer.sendMessage({ topic: 'orders', key, value: order, metadata: { schemas: { key: 7, value: 42 } } })
    * ```
    */
-  schemaRegistry(registry: ConfluentSchemaRegistry<any, any, any, any>): this {
+  schemaRegistry(registry: ConfluentSchemaRegistry<any, any, any, any>, options: { keys?: boolean } = {}): this {
     this.#schemaRegistry = registry
+    this.#schemaRegistryKeys = options.keys
     return this
   }
 
@@ -581,6 +584,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
         deserializers: this.#deserializers,
         headerMapper: this.#headerMapper,
         schemaRegistry: this.#schemaRegistry,
+        schemaRegistryKeys: this.#schemaRegistryKeys,
         retryStrategy: this.#retryStrategy,
         notRetryable: this.#notRetryable,
         retryable: this.#retryable,
