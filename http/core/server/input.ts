@@ -9,6 +9,7 @@ import { isThenable } from '../lifecycle/lifecycle.js'
 import type { MultipartLimits } from '../multipart/body.js'
 import type { IRoute } from '../routing/route.js'
 import type { BodyMode } from '../routing/spec.js'
+import { stopAtFirstFailure } from '../validation/first_failure.js'
 import { applySlotPolicy, lowerCaseHeaders } from '../validation/slots.js'
 import { BODY_METHODS, isBodyLimit } from './body.js'
 import type { BodyParserEntry, BodyParserTable } from './body_parser.js'
@@ -265,9 +266,13 @@ export function replaceBody(ctx: Context): void {
  * @throws ErrRequestValidation for a slot that fails its schema.
  */
 export function validationSteps(input: RouteInput): readonly Step[] {
-  return input.validators.map(([slot, schema]): Step => ctx => {
-    const result = schema['~standard'].validate(slotValue(ctx, slot))
-    return isThenable(result) ? settleLater(ctx, input, slot, result) : settle(ctx, input, slot, result)
+  return input.validators.map(([slot, schema]): Step => {
+    const validateBody = slot === 'body' ? stopAtFirstFailure(schema) : undefined
+    return ctx => {
+      const value = slotValue(ctx, slot)
+      const result = validateBody === undefined ? schema['~standard'].validate(value) : validateBody(value)
+      return isThenable(result) ? settleLater(ctx, input, slot, result) : settle(ctx, input, slot, result)
+    }
   })
 }
 

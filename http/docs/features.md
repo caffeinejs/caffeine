@@ -164,4 +164,13 @@ handlers `globalHandlers(...)` enrolled. When none takes it, the application ans
 4. `exposeStacktrace()` adds nothing to a body an `ErrHTTP` carried or a `@Catch` handler returned, and logs a warning
    at start-up.
 5. A validation problem lists at most `maxErrors` entries, and past that its `detail` says how many there were. The
-   default validator reports only the first error of a TypeBox schema.
+   default validator reports only the first error of a TypeBox schema. A Zod schema reports every error of a body of up to
+   500 values, counting each field and each item of a list, and stops early on a larger one. Use Zod 4.6.6 or later: with
+   an earlier version, a long list of invalid items can use up the memory of the process. It can with a later one too when
+   the items have rules of their own, or when the schema holds something that turns the early stop off: a `.catch()` with
+   a callback, a rule with a `when`, a list of transformed items, `z.lazy` or a getter. Give such a list a maximum length
+   before its other rules, as in `z.array(item).max(1000).refine(unique)`: after them, it does not help.
+6. A schema from another library reports what that library does. Valibot reports every error whatever the size of the
+   body, so a long list of empty objects can use up the memory of the process: call
+   `v.setGlobalConfig({ abortEarly: true })` at start-up. A maximum length on the list does not help there, as Valibot
+   checks the items first.

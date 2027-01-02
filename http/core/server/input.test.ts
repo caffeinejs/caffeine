@@ -790,6 +790,109 @@ describe('validating the request', () => {
   })
 })
 
+// A Zod schema reports an issue for each field each item leaves out, so a list of empty objects costs far more to report
+// than to send.
+describe('an invalid body for a schema that reports every issue', () => {
+  const fields = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`f${i}`, z.string()]))
+  const list = z.array(z.object(fields))
+  const many = Array<number>(600).fill(0)
+
+  function route(body: StandardSchemaV1) {
+    return new Router('/b')
+      .post('/')
+      .schema({ body })
+      .handler(ctx => ctx.req.body())
+  }
+
+  // The place in the body each error names.
+  async function pointersOf(res: Response): Promise<string[]> {
+    expect(res.status).toBe(422)
+    return ((await problem(res)).errors as { source: { pointer: string } }[]).map(error => error.source.pointer)
+  }
+
+  it('answers a large list of empty objects with its first error', async () => {
+    const served = await serve(route(list))
+
+    expect(await pointersOf(await json(served, '/b', Array(2000).fill({})))).toEqual(['/0/f0'])
+  })
+
+  it('reports every error of a form, however long its text', async () => {
+    const article = z.object({ title: z.string(), tags: z.array(z.string()), published: z.boolean(), text: z.string() })
+    const served = await serve(route(article))
+
+    const res = await json(served, '/b', { tags: 'news', published: 'yes', text: 'x'.repeat(6000) })
+
+    expect(await pointersOf(res)).toEqual(['/title', '/tags', '/published'])
+  })
+
+  it('hands the handler what the schema makes of a large valid body', async () => {
+    const note = z.string().transform(text => text.length)
+    const served = await serve(route(z.object({ note, page: z.number().default(1), items: z.array(z.number()) })))
+
+    const res = await json(served, '/b', { note: 'abc', items: many, extra: true })
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ note: 3, page: 1, items: many })
+  })
+
+  it('waits for an asynchronous rule on a large body', async () => {
+    const name = z.string().refine(async name => name === 'free')
+    const served = await serve(route(z.object({ name, page: z.number().default(1), items: z.array(z.number()) })))
+
+    const res = await json(served, '/b', { name: 'free', items: many })
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ name: 'free', page: 1, items: many })
+    expect(await pointersOf(await json(served, '/b', { name: 'taken', items: many }))).toEqual(['/name'])
+  })
+
+  it('answers a large body with its first error when another of its fields has an asynchronous rule', async () => {
+    const schema = z.object({ name: z.string().refine(async name => name === 'free'), items: list })
+    const served = await serve(route(schema))
+
+    const res = await json(served, '/b', { name: 'free', items: Array(2000).fill({}) })
+
+    expect(await pointersOf(res)).toEqual(['/items/0/f0'])
+  })
+
+  it('reports every error of a long query string', async () => {
+    const querystring = z.object({ id: z.array(z.coerce.number()) })
+    const served = await serve(
+      new Router('/b')
+        .get('/')
+        .schema({ querystring })
+        .handler(() => 'ok'),
+    )
+
+    const res = await served.fetch(new Request(`http://localhost/b?${'id=x&'.repeat(501)}`))
+
+    expect(res.status).toBe(400)
+    // The most a problem lists by default.
+    expect((await problem(res)).errors).toHaveLength(25)
+  })
+
+  it('hands the error handlers what a transform throws on a large body', async () => {
+    const thrown = new Error('transform failed')
+    const failures: unknown[] = []
+    const schema = z.object({
+      note: z.string().transform((): string => {
+        throw thrown
+      }),
+      items: z.array(z.number()),
+    })
+    app = createWebApplication()
+      .onError((_ctx, err) => void failures.push(err))
+      .mount(route(schema))
+    await app.bootstrap()
+
+    const res = await json(app, '/b', { note: 'abc', items: many })
+
+    expect(res.status).toBe(500)
+    expect(failures).toHaveLength(1)
+    expect(failures[0]).toBe(thrown)
+  })
+})
+
 describe('a body that names no Content-Type', () => {
   /** A chunked POST to `/b` on a listening app, its head written by hand to a socket: `answered` resolves with the status code. */
   async function openPost(
