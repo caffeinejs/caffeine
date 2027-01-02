@@ -66,9 +66,6 @@ export const kDecodeBody = Symbol('caffeine.http.decode-body')
 /** On `ContextRequest`: the parser picked for the request's body, before it is read. */
 export const kBodyParser = Symbol('caffeine.http.body-parser')
 
-/** On `ContextRequest`: how many bytes the body held once decoded. */
-export const kBodySize = Symbol('caffeine.http.body-size')
-
 /** On `ContextRequest`: what is known of the request's multipart body. */
 export const kMultipartBody = Symbol('caffeine.http.multipart-body')
 
@@ -1075,9 +1072,6 @@ export class ContextRequest implements IRequest<
 
   /** What reads the body once it is whole, picked by its `Content-Type`. */
   [kBodyParser]: BodyParserEntry | undefined;
-
-  /** `0` for no body, and `undefined` for one read as a stream. */
-  [kBodySize]: ByteSize | undefined;
 
   /** The multipart body's `Content-Type`, or the body once `multipartBody(ctx)` built it. */
   [kMultipartBody]: unknown

@@ -795,8 +795,7 @@ describe('validating the request', () => {
 describe('an invalid body for a schema that reports every issue', () => {
   const fields = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`f${i}`, z.string()]))
   const list = z.array(z.object(fields))
-  const contact = z.object({ name: z.string(), age: z.number(), active: z.boolean(), note: z.string().optional() })
-  const padding = 'x'.repeat(5000)
+  const many = Array<number>(600).fill(0)
 
   function route(body: StandardSchemaV1) {
     return new Router('/b')
@@ -817,79 +816,34 @@ describe('an invalid body for a schema that reports every issue', () => {
     expect(await pointersOf(await json(served, '/b', Array(2000).fill({})))).toEqual(['/0/f0'])
   })
 
-  it('counts the decoded bytes of a compressed body', async () => {
-    app = createWebApplication().use(decompression()).mount(route(list))
-    await app.bootstrap()
-    const sent = gzipSync(JSON.stringify(Array(2000).fill({})))
-    const headers = { 'content-type': 'application/json', 'content-encoding': 'gzip' }
+  it('reports every error of a form, however long its text', async () => {
+    const article = z.object({ title: z.string(), tags: z.array(z.string()), published: z.boolean(), text: z.string() })
+    const served = await serve(route(article))
 
-    expect(sent.byteLength).toBeLessThan(1000)
-    expect(await pointersOf(await post(app, '/b', sent, headers))).toEqual(['/0/f0'])
-  })
+    const res = await json(served, '/b', { tags: 'news', published: 'yes', text: 'x'.repeat(6000) })
 
-  it('answers with the first error when a parser took the body as a stream, whose size is not known', async () => {
-    app = createWebApplication()
-      .bodyParser('application/x-list', async (_ctx, body) => new Response(body).json(), { body: 'stream' })
-      .mount(route(list))
-    await app.bootstrap()
-
-    expect(await pointersOf(await post(app, '/b', '[{},{}]', { 'content-type': 'application/x-list' }))).toEqual([
-      '/0/f0',
-    ])
-  })
-
-  it('reports every error of a body a hook supplied where the client sent none', async () => {
-    app = createWebApplication()
-      .onBeforeValidation(() => ({ name: 1, age: 'x', active: 'x' }))
-      .mount(route(contact))
-    await app.bootstrap()
-
-    const res = await app.fetch(new Request('http://localhost/b', { method: 'POST' }))
-
-    expect(await pointersOf(res)).toEqual(['/name', '/age', '/active'])
+    expect(await pointersOf(res)).toEqual(['/title', '/tags', '/published'])
   })
 
   it('hands the handler what the schema makes of a large valid body', async () => {
-    const schema = z.object({ note: z.string().transform(text => text.length), page: z.number().default(1) })
-    const served = await serve(route(schema))
+    const note = z.string().transform(text => text.length)
+    const served = await serve(route(z.object({ note, page: z.number().default(1), items: z.array(z.number()) })))
 
-    const res = await json(served, '/b', { note: padding, extra: true })
+    const res = await json(served, '/b', { note: 'abc', items: many, extra: true })
 
     expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ note: 5000, page: 1 })
+    expect(await res.json()).toEqual({ note: 3, page: 1, items: many })
   })
 
   it('waits for an asynchronous rule on a large body', async () => {
-    const schema = z.object({ name: z.string().refine(async name => name === 'free'), note: z.string() })
-    const served = await serve(route(schema))
+    const name = z.string().refine(async name => name === 'free')
+    const served = await serve(route(z.object({ name, page: z.number().default(1), items: z.array(z.number()) })))
 
-    expect((await json(served, '/b', { name: 'free', note: padding })).status).toBe(200)
-    expect(await pointersOf(await json(served, '/b', { name: 'taken', note: padding }))).toEqual(['/name'])
-  })
+    const res = await json(served, '/b', { name: 'free', items: many })
 
-  it('leaves a schema of another library to report what it finds', async () => {
-    const other: StandardSchemaV1 = {
-      '~standard': {
-        version: 1,
-        vendor: 'test',
-        validate: () => ({ issues: [{ message: 'a' }, { message: 'b' }] }),
-      },
-    }
-    const served = await serve(route(other))
-
-    expect(await pointersOf(await json(served, '/b', { note: padding }))).toHaveLength(2)
-  })
-
-  it.each([
-    [4096, ['/name', '/age', '/active']],
-    [4097, ['/name']],
-  ])('answers a body of %i bytes that breaks 3 fields with the errors %j', async (size, reported) => {
-    const served = await serve(route(contact))
-    const broken = { name: 1, age: 'x', active: 'x', note: '' }
-    const body = JSON.stringify({ ...broken, note: 'x'.repeat(size - JSON.stringify(broken).length) })
-
-    expect(body).toHaveLength(size)
-    expect(await pointersOf(await post(served, '/b', body, { 'content-type': 'application/json' }))).toEqual(reported)
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ name: 'free', page: 1, items: many })
+    expect(await pointersOf(await json(served, '/b', { name: 'taken', items: many }))).toEqual(['/name'])
   })
 
   it('answers a large body with its first error when another of its fields has an asynchronous rule', async () => {
@@ -901,18 +855,20 @@ describe('an invalid body for a schema that reports every issue', () => {
     expect(await pointersOf(res)).toEqual(['/items/0/f0'])
   })
 
-  it('reports every error of the query string sent with a large body', async () => {
-    const querystring = z.object({ page: z.string(), size: z.string() })
-    const router = new Router('/b')
-      .post('/')
-      .schema({ body: z.object({ note: z.string() }), querystring })
-      .handler(() => 'ok')
-    const served = await serve(router)
+  it('reports every error of a long query string', async () => {
+    const querystring = z.object({ id: z.array(z.coerce.number()) })
+    const served = await serve(
+      new Router('/b')
+        .get('/')
+        .schema({ querystring })
+        .handler(() => 'ok'),
+    )
 
-    const res = await json(served, '/b', { note: padding })
+    const res = await served.fetch(new Request(`http://localhost/b?${'id=x&'.repeat(501)}`))
 
     expect(res.status).toBe(400)
-    expect((await problem(res)).errors).toHaveLength(2)
+    // The most a problem lists by default.
+    expect((await problem(res)).errors).toHaveLength(25)
   })
 
   it('hands the error handlers what a transform throws on a large body', async () => {
@@ -922,13 +878,14 @@ describe('an invalid body for a schema that reports every issue', () => {
       note: z.string().transform((): string => {
         throw thrown
       }),
+      items: z.array(z.number()),
     })
     app = createWebApplication()
       .onError((_ctx, err) => void failures.push(err))
       .mount(route(schema))
     await app.bootstrap()
 
-    const res = await json(app, '/b', { note: padding })
+    const res = await json(app, '/b', { note: 'abc', items: many })
 
     expect(res.status).toBe(500)
     expect(failures).toHaveLength(1)
