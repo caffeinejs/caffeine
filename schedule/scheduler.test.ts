@@ -837,6 +837,49 @@ describe('CaffeineScheduler reschedule', () => {
     release()
   })
 
+  it.each([
+    { first: 'newest', early: 1, late: 0 },
+    { first: 'oldest', early: 0, late: 1 },
+  ])('waits for every run in progress when the $first of them ends first', async ({ early, late }) => {
+    const runs: number[] = []
+    const ends: Array<() => void> = []
+    const { scheduler: s } = scheduler()
+    s.add('a', '* * * * *', () => {
+      runs.push(Date.now())
+      return new Promise<void>(resolve => ends.push(resolve))
+    })
+    s.start()
+    await vi.advanceTimersByTimeAsync(Minute)
+    // croner's own trigger ignores `protect`.
+    void s.jobs.get('a')!.trigger()
+
+    s.reschedule('a', '* * * * *')
+    ends[early]!()
+    await vi.advanceTimersByTimeAsync(Minute)
+    expect(runs).toEqual([at(10, 3), at(10, 3)])
+
+    ends[late]!()
+    await vi.advanceTimersByTimeAsync(Minute)
+    expect(runs).toEqual([at(10, 3), at(10, 3), at(10, 5)])
+  })
+
+  it('is not held back by a run of another job', async () => {
+    const { run, runs } = recording()
+    const other = held()
+    const { scheduler: s } = scheduler()
+    s.add('a', '*/5 * * * *', run)
+    s.add('b', '* * * * *', other.run)
+    s.start()
+    await vi.advanceTimersByTimeAsync(Minute)
+    expect(other.signals).toHaveLength(1)
+
+    s.reschedule('a', '* * * * *')
+    await vi.advanceTimersByTimeAsync(Minute)
+
+    expect(runs).toEqual([at(10, 4)])
+    other.release()
+  })
+
   it('never overlaps a job that gives itself another time as it starts', async () => {
     const runs: number[] = []
     let running = 0

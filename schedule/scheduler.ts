@@ -96,7 +96,7 @@ interface Entry {
 }
 
 interface Run {
-  readonly name: string
+  readonly entry: Entry
   readonly controller: AbortController
   readonly done: Promise<boolean>
 }
@@ -199,9 +199,12 @@ export class CaffeineScheduler implements Scheduler {
       },
       run: async (job, context) => {
         const controller = new AbortController()
-        const done = this.#run(work, { name, signal: controller.signal, job }, controller, context, handlers, lock)
-        const current: Run = { name, controller, done }
+        const { promise: done, resolve } = Promise.withResolvers<boolean>()
+        const current: Run = { entry, controller, done }
+        // Before the work starts: its first step may reschedule the job.
         this.#runs.add(current)
+        resolve(this.#run(work, { name, signal: controller.signal, job }, controller, context, handlers, lock))
+        // After that step, so that `trigger` gets this run and not one that step triggered.
         entry.last = done
 
         try {
@@ -232,11 +235,12 @@ export class CaffeineScheduler implements Scheduler {
     const state = { paused: old.paused, maxRuns: old.runsLeft(), context: old.options.context }
     // Before anything changes: this throws when the expression cannot work.
     const job = newCron(name, expression, { ...options, ...state }, this.#timezone)
-    const busy = old.isBusy()
+    const inProgress = [...this.#runs].filter(run => run.entry === entry).map(run => run.done)
+    const busy = inProgress.length > 0
     old.stop()
     entry.job = job
     if (this.#running) {
-      job.schedule(busy ? takeOver(entry) : entry.run)
+      job.schedule(busy ? takeOver(entry.run, inProgress) : entry.run)
       if (busy) {
         void job.trigger()
       }
@@ -294,7 +298,7 @@ export class CaffeineScheduler implements Scheduler {
       return
     }
 
-    const names = () => [...this.#runs].map(run => run.name)
+    const names = () => [...this.#runs].map(run => run.entry.job.name)
     this.#log.warn({ jobs: names() }, 'Cannot wait longer for the running jobs: aborting them')
     for (const { controller } of this.#runs) {
       controller.abort()
@@ -351,18 +355,16 @@ export class CaffeineScheduler implements Scheduler {
   }
 }
 
-/** Runs `entry`, after a first call that lasts as long as its run in progress, so that `protect` and `trigger` see it. */
-function takeOver(entry: Entry): Entry['run'] {
+/** Calls `run`, after a first call that lasts as long as `inProgress`, so that `protect` and `trigger` see those. */
+function takeOver(run: Entry['run'], inProgress: readonly Promise<boolean>[]): Entry['run'] {
   let first = true
 
   return async (job, context) => {
     if (!first) {
-      return entry.run(job, context)
+      return run(job, context)
     }
     first = false
-    // A job can be rescheduled in the first step of its own run, and `last` is set right after that step.
-    await Promise.resolve()
-    await entry.last!.catch(() => undefined)
+    await Promise.allSettled(inProgress)
   }
 }
 
