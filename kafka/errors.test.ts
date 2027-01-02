@@ -196,10 +196,10 @@ describe('errors of the connection and producer options', () => {
     [
       'ErrKafkaSchemaRegistryConflict',
       'ERR_KAFKA_SCHEMA_REGISTRY_CONFLICT',
-      () => new ErrKafkaSchemaRegistryConflict('serializers'),
+      () => new ErrKafkaSchemaRegistryConflict('serializers', 'value'),
     ],
     ['ErrKafkaSchemaFetch', 'ERR_KAFKA_SCHEMA_FETCH', () => new ErrKafkaSchemaFetch(42, { cause })],
-    ['ErrKafkaSchemaFormat', 'ERR_KAFKA_SCHEMA_FORMAT', () => new ErrKafkaSchemaFormat()],
+    ['ErrKafkaSchemaFormat', 'ERR_KAFKA_SCHEMA_FORMAT', () => new ErrKafkaSchemaFormat('value')],
   ])('names %s and codes it %s', (name, code, create) => {
     const err = create()
 

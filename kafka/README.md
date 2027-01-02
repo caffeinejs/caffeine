@@ -413,18 +413,51 @@ Kafka(k => k.brokers('localhost:9092').schemaRegistry(new ConfluentSchemaRegistr
 await kafka.send('orders', order, { metadata: { schemas: { value: 42 } } })
 ```
 
-- A record sent without a schema id is written as JSON, and a `null` value as a tombstone. Keys and headers never go through
-  the registry.
+- A value sent without a schema id is written as JSON, and a `null` value as a tombstone. Headers never go through the
+  registry.
 - A listener of a topic without schemas sets `deserializers: { value: jsonDeserializer }`. In any other, a value that was not
   written with a schema, or whose schema the registry does not know, goes to recovery as `ErrKafkaDeserialization`.
 - Any other failure to read a schema, such as a registry that is down, closes the consumer, which reopens after a backoff.
   More `retries` on the registry object ride out a longer outage.
-- Protobuf needs `protobufTypeMapper` on the registry object, and cannot read a type that a schema imports.
+- Protobuf needs `protobufTypeMapper` on the registry object, and cannot read a type that a schema imports. The mapper
+  gets `key` or `value` as its second argument.
 - A JSON schema that repeats the `$id` of another version, or that Ajv's strict mode refuses, does not compile: set
   `addUsedSchema: false` or `strict: false` in `jsonAjvOptions`. With `strict: false` a `format` is checked only when you
   pass `formats`.
-- A value whose Avro schema is only `bytes` is written as Confluent's Java serializer writes it. A plain
-  `@platformatic/kafka` client reads and writes such a value differently, and neither side reports an error.
+- A key or a value whose Avro schema is only `bytes` is written as Confluent's Java serializer writes it. A plain
+  `@platformatic/kafka` client reads and writes it differently, and neither side reports an error.
+
+A send can name a schema for the key too. Listeners read keys as text, unless the instance says `keys: true`:
+
+```ts
+interface OrderKey {
+  tenant: string
+  id: number
+}
+
+Kafka(k => k.brokers('localhost:9092').schemaRegistry(registry, { keys: true }))
+
+@KafkaHandler([KafkaProducer])
+export class Invoicing {
+  constructor(private readonly kafka: KafkaProducer<KafkaHeaderValue, OrderKey>) {}
+
+  @KafkaListener({ topics: 'orders', groupID: 'invoicing' })
+  async onOrder({ key, value }: KafkaMessage<Order, Buffer, OrderKey>) {
+    await this.kafka.send('invoices', value, { key, metadata: { schemas: { key: 7, value: 43 } } })
+  }
+}
+```
+
+- With `keys: true`, a record whose key was not written with a schema goes to recovery, as one with such a value does. A
+  record without a key does not. A listener of a topic with text keys sets `deserializers: { key: stringDeserializer }`.
+- A send with a key that is not text fails when it names no key schema, unless `serializers` sets your own for keys. A key
+  you read has to name its schema again when you send it on, in a recoverer too: the id is in the record's
+  `metadata.schemas.key`.
+- Only a listener names the type of its key. A recoverer, the dead-letter options, `wrap` and `onFailure`, and the records
+  of `ErrKafkaSend`, still type it as text: cast it there.
+- The schema id is part of the key's bytes, and so is the order of a JSON key's properties. The same key sent with
+  another id, or as text, can go to another partition, and a tombstone for one does not delete the other.
+- A plain `@platformatic/kafka` consumer reads a key written with a schema as text.
 
 ## Observability
 
@@ -471,7 +504,8 @@ Kafka(k =>
 - `traceDelivery` needs a registered context manager. Each record has a process span, a child of its send span. A batch runs
   in the span of its first record, with the baggage of none.
 - The spans carry record keys and error messages. The `producedKeySerializer` and `consumedKeySerializer` options of
-  `KafkaInstrumentation` replace the keys; the first gets a `Buffer` for a forwarded record.
+  `KafkaInstrumentation` replace the keys. The first gets a `Buffer` for a forwarded record. Unset, it shows a key that is
+  an object as `[object Object]`. A process span has the key only when it is text.
 - `kafka.consumer.lag` keeps the last value of a consumer that failed or was stopped.
 
 An instance has one `wrap`. Put your own context inside `traceDelivery`:

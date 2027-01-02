@@ -59,15 +59,15 @@ import { type RegistrySerde, registrySerde } from './schema_registry.js'
  * A consumed record handed to a `@KafkaListener` method: the platformatic `Message`. A header sent with a null value is
  * present with `undefined`.
  */
-export interface KafkaMessage<Value = unknown, HeaderValue = Buffer> extends Omit<
-  Message<string | undefined, Value, string, Buffer | undefined>,
+export interface KafkaMessage<Value = unknown, HeaderValue = Buffer, Key = string> extends Omit<
+  Message<Key | undefined, Value, string, Buffer | undefined>,
   'key' | 'headers'
 > {
   /**
-   * `undefined` for a record whose key could not be deserialized, and, with the default key deserializer, for one sent
-   * without a key.
+   * `undefined` for a record whose key could not be deserialized, and, unless a deserializer of your own reads it, for
+   * one sent without a key.
    */
-  key: string | undefined
+  key: Key | undefined
   /** The bytes sent, or what the `read` of `k.headerMapper(...)` made of them. `headerEntries` always holds the bytes. */
   headers: Map<string, HeaderValue | undefined>
 }
@@ -105,12 +105,12 @@ export interface TopicProvisioning {
 }
 
 /** A record accepted by the `KafkaProducer`. */
-export interface KafkaOutboundMessage<Value = unknown, HeaderValue = KafkaHeaderValue> extends Omit<
-  MessageToProduce<string, Value, string, HeaderValue | undefined>,
+export interface KafkaOutboundMessage<Value = unknown, HeaderValue = KafkaHeaderValue, Key = string> extends Omit<
+  MessageToProduce<Key, Value, string, HeaderValue | undefined>,
   'metadata'
 > {
-  /** Names, by id, the schema a schema registry writes the value with. */
-  metadata?: { schemas?: { value?: number } }
+  /** Names, by id, the schemas a schema registry writes the key and the value with. */
+  metadata?: { schemas?: { key?: number; value?: number } }
 }
 
 /** Key and value serializers of the producer. Headers never go through them. */
@@ -437,7 +437,7 @@ export interface ResolvedKafkaConfig {
   serializers: KafkaSerializers
   deserializers: KafkaDeserializers
   headerMapper?: KafkaHeaderMapper<any>
-  /** Set when the instance has a schema registry: `serializers.value` and `deserializers.value` are then its own. */
+  /** Set when the instance has a schema registry: what it provides is then in `serializers` and `deserializers`. */
   registry?: RegistrySerde
   ackMode: KafkaAckMode
   fallbackMode: KafkaFallbackMode
@@ -471,6 +471,7 @@ export type KafkaSettings = Omit<KafkaConfig, 'deadLetter' | 'sasl' | 'tls' | 'c
   client?: KafkaClientOptions
   consumer?: KafkaConsumerOptions
   schemaRegistry?: ConfluentSchemaRegistry<any, any, any, any>
+  schemaRegistryKeys?: boolean
 } & Partial<
     Pick<
       ResolvedKafkaConfig,
@@ -1009,17 +1010,21 @@ function resolveTopicProvisioning(provisioning: TopicProvisioning = {}): Resolve
   }
 }
 
-function resolveRegistry(config: KafkaSettings): RegistrySerde | undefined {
+function resolveRegistry(config: KafkaSettings, keySerializer: KafkaSerializers['key']): RegistrySerde | undefined {
   if (config.schemaRegistry === undefined) {
     return undefined
   }
   if (config.serializers?.value !== undefined) {
-    throw new ErrKafkaSchemaRegistryConflict('serializers')
+    throw new ErrKafkaSchemaRegistryConflict('serializers', 'value')
   }
   if (config.deserializers?.value !== undefined) {
-    throw new ErrKafkaSchemaRegistryConflict('deserializers')
+    throw new ErrKafkaSchemaRegistryConflict('deserializers', 'value')
   }
-  return registrySerde(config.schemaRegistry)
+  const keys = config.schemaRegistryKeys === true
+  if (keys && config.deserializers?.key !== undefined) {
+    throw new ErrKafkaSchemaRegistryConflict('deserializers', 'key')
+  }
+  return registrySerde(config.schemaRegistry, keySerializer!, keys)
 }
 
 /**
@@ -1031,7 +1036,8 @@ function resolveRegistry(config: KafkaSettings): RegistrySerde | undefined {
  *   `fallbackDuration` do not go together.
  * @throws ErrKafkaIdempotentAcks when the producer is idempotent and `acks` is not `all`.
  * @throws ErrKafkaInvalidTLS when a TLS value and its file are both set, or a file cannot be read.
- * @throws ErrKafkaSchemaRegistryConflict when a schema registry and a value serializer or deserializer are both set.
+ * @throws ErrKafkaSchemaRegistryConflict when a schema registry and a serializer or deserializer of the instance set
+ *   the same part.
  */
 export function resolveConfig(
   config: KafkaSettings,
@@ -1118,7 +1124,9 @@ export function resolveConfig(
     tls: config.tls,
     tlsServerName: config.tlsServerName,
   })
-  const registry = resolveRegistry(config)
+  // One given as `undefined` is unset too. Without the default, the library would write any key as it comes.
+  const keySerializer = config.serializers?.key ?? defaults.serializers.key
+  const registry = resolveRegistry(config, keySerializer)
   const fallbackMode = config.fallbackMode ?? 'earliest'
   checkFallback(fallbackMode, config.fallbackDuration)
 
@@ -1133,12 +1141,14 @@ export function resolveConfig(
     serializers: {
       ...defaults.serializers,
       ...config.serializers,
-      ...(registry === undefined ? {} : { value: registry.serializer }),
+      ...(registry === undefined
+        ? { key: keySerializer }
+        : { key: registry.keySerializer, value: registry.serializer }),
     },
     deserializers: {
       ...defaults.deserializers,
       ...config.deserializers,
-      ...(registry === undefined ? {} : { value: registry.deserializer }),
+      ...(registry === undefined ? {} : withoutUnset({ key: registry.keyDeserializer, value: registry.deserializer })),
     },
     headerMapper: config.headerMapper,
     registry,

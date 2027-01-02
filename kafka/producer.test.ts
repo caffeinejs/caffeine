@@ -9,7 +9,7 @@ import { type ProduceResult, kValidateOptions, noopSerializer, producerSendsChan
 import { describe, it, expect, onTestFinished, vi } from 'vitest'
 
 import { FakeBroker } from './broker.testkit.js'
-import { defaultKafkaClients } from './clients.js'
+import { defaultKafkaClients, defaultSerializers } from './clients.js'
 import type {
   KafkaClients,
   KafkaOutboundMessage,
@@ -1373,14 +1373,25 @@ describe('the headers a header mapper writes', () => {
   })
 })
 
-describe('a header value that is neither text nor bytes', () => {
-  // What the `read` of a mapper without a `write` can make of a header, and a listener then sends on.
-  const tags = ['gift', 'express'] as unknown as Buffer
-  const good = { topic: 'orders', value: 1, headers: { source: 'app' } }
-  const bad = { topic: 'orders', value: 2, headers: { source: 'app', tags } }
+// What the `read` of a mapper without a `write` can make of a header, and a listener then sends on.
+const tags = ['gift', 'express'] as unknown as Buffer
+// What a schema registry can make of a key, and a listener then sends on.
+const orderKey = { tenant: 'a', id: 42 } as unknown as string
 
+describe.each<{ name: string; good: KafkaOutboundMessage; bad: KafkaOutboundMessage }>([
+  {
+    name: 'a header value that is neither text nor bytes',
+    good: { topic: 'orders', value: 1, headers: { source: 'app' } },
+    bad: { topic: 'orders', value: 2, headers: { source: 'app', tags } },
+  },
+  {
+    name: 'a key that is not text and names no schema',
+    good: { topic: 'orders', value: 1, key: 'o-1' },
+    bad: { topic: 'orders', value: 2, key: orderKey },
+  },
+])('$name', ({ good, bad }) => {
   it.each<[string, KafkaOutboundMessage[], (kafkaProducer: KafkaProducer) => Promise<unknown>]>([
-    ['send', [bad], p => p.send('orders', 2, { headers: bad.headers })],
+    ['send', [bad], p => p.send('orders', 2, { key: bad.key, headers: bad.headers })],
     ['sendMessage', [bad], p => p.sendMessage(bad)],
     ['sendBatch, whose other records are not sent either', [good, bad], p => p.sendBatch([good, bad])],
     ['asStream', [bad], p => pipeline(Readable.from([bad]), p.asStream())],
@@ -1388,6 +1399,7 @@ describe('a header value that is neither text nor bytes', () => {
     const reported: ErrKafkaSend[] = []
     const { runtime } = fakeRuntime({
       clients: defaultKafkaClients,
+      serializers: defaultSerializers,
       producer: { acks: -1, idempotent: false, compression: 'none', retries: 0 },
       onSendError: error => reported.push(error),
     })

@@ -1711,6 +1711,17 @@ describe('schemaRegistry', () => {
     expect(error).toMatchObject({ code: 'ERR_KAFKA_SCHEMA_REGISTRY_CONFLICT' })
   })
 
+  it('refuses keys: true together with a key deserializer of the instance', async () => {
+    const error = await refusalOf(k =>
+      k
+        .brokers('b')
+        .deserializers({ key: () => 'k' })
+        .schemaRegistry(registry(), { keys: true }),
+    )
+
+    expect(error).toMatchObject({ code: 'ERR_KAFKA_SCHEMA_REGISTRY_CONFLICT' })
+  })
+
   it('keeps a custom key serializer and deserializer, and takes the value ones from the registry', async () => {
     const key = () => Buffer.from('k')
     const readKey = () => 'k'
@@ -1719,10 +1730,34 @@ describe('schemaRegistry', () => {
       k.brokers('b').serializers({ key }).deserializers({ key: readKey }).schemaRegistry(registry()),
     )
 
-    expect(config.serializers.key).toBe(key)
+    expect(config.serializers.key!('x', undefined, { topic: 't' } as never)).toEqual(Buffer.from('k'))
     expect(config.deserializers.key).toBe(readKey)
     expect(config.serializers.value).toBe(config.registry!.serializer)
     expect(config.deserializers.value).toBe(config.registry!.deserializer)
+  })
+
+  it.each([undefined, {}, { keys: false }])('reads keys as text unless keys is on: %j', async options => {
+    const config = await resolveWith(k => k.brokers('b').schemaRegistry(registry(), options))
+
+    expect(config.deserializers.key).toBe(defaultDeserializers.key)
+  })
+
+  it('reads keys with the registry when keys is on', async () => {
+    const config = await resolveWith(k => k.brokers('b').schemaRegistry(registry(), { keys: true }))
+
+    expect(config.registry!.keyDeserializer).toBeTypeOf('function')
+    expect(config.deserializers.key).toBe(config.registry!.keyDeserializer)
+  })
+
+  it.each([
+    ['without a registry', (k: KafkaBuilder) => k],
+    ['with one', (k: KafkaBuilder) => k.schemaRegistry(registry())],
+  ])('takes a key serializer given as undefined for none, so that only text is a key, %s', async (_name, set) => {
+    const config = await resolveWith(k => set(k.brokers('b').serializers({ key: undefined })))
+    const write = (key: unknown) => config.serializers.key!(key as string, undefined, { topic: 't' } as never)
+
+    expect(write('o-1')).toEqual(Buffer.from('o-1'))
+    expect(() => write(Buffer.from('o-1'))).toThrow(TypeError)
   })
 
   it('leaves an instance without a registry with the JSON value codec and no registry', async () => {

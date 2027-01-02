@@ -30,8 +30,8 @@ import type { KafkaRuntime } from './runtime.js'
 import { kSend, kSendBytes } from './symbols.js'
 
 /** What {@link KafkaProducer.send} takes besides the topic and the value: the rest of the record, and the send's settings. */
-export type SendOptions<HeaderValue = KafkaHeaderValue> = Omit<
-  KafkaOutboundMessage<unknown, HeaderValue>,
+export type SendOptions<HeaderValue = KafkaHeaderValue, Key = string> = Omit<
+  KafkaOutboundMessage<unknown, HeaderValue, Key>,
   'topic' | 'value'
 > &
   KafkaProduceOptions
@@ -57,7 +57,7 @@ function outbound(records: readonly KafkaOutboundMessage[]): KafkaOutboundMessag
  * Sends records to one Kafka instance, with its producer settings unless a send overrides them. A send that fails
  * rejects with {@link ErrKafkaSend}.
  */
-export class KafkaProducer<HeaderValue = KafkaHeaderValue> {
+export class KafkaProducer<HeaderValue = KafkaHeaderValue, Key = string> {
   readonly #runtime: KafkaRuntime
   readonly #streams = new Set<LibraryStream>()
   #producer?: LibraryProducer
@@ -84,7 +84,7 @@ export class KafkaProducer<HeaderValue = KafkaHeaderValue> {
   async send<Value = unknown>(
     topic: string,
     value: Value,
-    options: SendOptions<HeaderValue> = {},
+    options: SendOptions<HeaderValue, Key> = {},
   ): Promise<ProduceResult> {
     const { key, headers, partition, timestamp, metadata, ...settings } = options
     return this.#send([{ topic, value, key, headers, partition, timestamp, metadata }], produceOptions(settings))
@@ -96,7 +96,7 @@ export class KafkaProducer<HeaderValue = KafkaHeaderValue> {
    * @throws ErrKafkaSend when the send fails, with the message given.
    */
   async sendMessage<Value = unknown>(
-    message: KafkaOutboundMessage<Value, HeaderValue>,
+    message: KafkaOutboundMessage<Value, HeaderValue, Key>,
     options: KafkaProduceOptions = {},
   ): Promise<ProduceResult> {
     return this.#send([message], produceOptions(options))
@@ -108,7 +108,7 @@ export class KafkaProducer<HeaderValue = KafkaHeaderValue> {
    * @throws ErrKafkaSend when the send fails, with every message given, in order.
    */
   async sendBatch(
-    messages: readonly KafkaOutboundMessage<unknown, HeaderValue>[],
+    messages: readonly KafkaOutboundMessage<unknown, HeaderValue, Key>[],
     options: KafkaProduceOptions = {},
   ): Promise<ProduceResult> {
     if (messages.length === 0) {
@@ -142,7 +142,7 @@ export class KafkaProducer<HeaderValue = KafkaHeaderValue> {
       callback: CallbackWithPromise<ProduceResult>,
     ): void => {
       opened(() =>
-        this.#send(messages as unknown as KafkaOutboundMessage<unknown, HeaderValue>[], rest, producer),
+        this.#send(messages as unknown as KafkaOutboundMessage<unknown, HeaderValue, Key>[], rest, producer),
       ).then(
         result => callback(null, result),
         (error: Error) => callback(error),
@@ -165,7 +165,7 @@ export class KafkaProducer<HeaderValue = KafkaHeaderValue> {
   // The header mapper takes the application's header values, whatever their type, and gives text and bytes.
   // A stream's batch goes through the producer the stream was opened on, anything else through the current one.
   async #send(
-    given: KafkaOutboundMessage<unknown, HeaderValue>[],
+    given: KafkaOutboundMessage<unknown, HeaderValue, Key>[],
     options: LibraryProduceOptions,
     producer?: LibraryProducer,
   ): Promise<ProduceResult> {

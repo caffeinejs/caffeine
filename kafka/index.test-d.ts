@@ -7,6 +7,7 @@ import {
   type ProduceResult,
   type Producer,
   roundRobinAssigner,
+  stringDeserializer,
   stringSerializer,
 } from '@platformatic/kafka'
 import { expectTypeOf } from 'vitest'
@@ -93,8 +94,10 @@ kafka.Kafka(k => k.serializers({ value: stringSerializer }))
 // A batch can be a readonly array.
 expectTypeOf<Parameters<kafka.KafkaProducer['sendBatch']>[0]>().toEqualTypeOf<readonly kafka.KafkaOutboundMessage[]>()
 
-// An outbound record's metadata names the schema a registry writes the value with.
-expectTypeOf<kafka.KafkaOutboundMessage['metadata']>().toEqualTypeOf<{ schemas?: { value?: number } } | undefined>()
+// An outbound record's metadata names the schemas a registry writes the key and the value with.
+expectTypeOf<kafka.KafkaOutboundMessage['metadata']>().toEqualTypeOf<
+  { schemas?: { key?: number; value?: number } } | undefined
+>()
 
 // @ts-expect-error — a misspelled schema key.
 const misspelled: kafka.KafkaOutboundMessage = { topic: 'orders', metadata: { schema: { valeu: 42 } } }
@@ -334,3 +337,44 @@ kafka.KafkaParams(k => [k.pick((message: kafka.KafkaMessage<unknown, Tenant>) =>
 kafka.KafkaParams(k => [k.pick(message => message.headers.get('tenant')?.readInt8(0))])
 
 expectTypeOf<kafka.ErrKafkaDeserialization['part']>().toEqualTypeOf<'key' | 'value' | 'header'>()
+
+// A key is text, or what its schema holds when a record or a producer names that type.
+interface OrderKey {
+  tenant: string
+  id: number
+}
+type KeyedMessage = kafka.KafkaMessage<unknown, Buffer, OrderKey>
+expectTypeOf<KeyedMessage['key']>().toEqualTypeOf<OrderKey | undefined>()
+expectTypeOf<ReturnType<KeyedMessage['toJSON']>['key']>().toEqualTypeOf<OrderKey | undefined>()
+expectTypeOf<kafka.KafkaContext<unknown, Buffer, OrderKey>['key']>().toEqualTypeOf<OrderKey | undefined>()
+expectTypeOf<kafka.KafkaContext<unknown, Buffer, OrderKey>['message']>().toEqualTypeOf<KeyedMessage>()
+kafka.KafkaParams(k => [k.pick((message: KeyedMessage) => message.key?.id)])
+kafka.KafkaListener({ topics: 'audit', deserializers: { key: stringDeserializer } })
+
+declare const keyed: kafka.KafkaProducer<kafka.KafkaHeaderValue, OrderKey>
+const orderKey: OrderKey = { tenant: 'a', id: 42 }
+const metadata = { schemas: { key: 7, value: 42 } }
+void keyed.send('orders', 1, { key: orderKey, metadata })
+void keyed.sendMessage({ topic: 'orders', value: 1, key: orderKey, metadata })
+void keyed.sendBatch([{ topic: 'orders', value: 1, key: orderKey, metadata }])
+void plain.send('orders', 1, { key: 'o-1', metadata })
+
+// @ts-expect-error — a producer that names no key type sends text.
+void plain.send('orders', 1, { key: orderKey, metadata })
+
+// @ts-expect-error — a number is not an `OrderKey`.
+void keyed.send('orders', 1, { key: 42 })
+
+// A context sends on the key it was given, or text.
+declare const delivery: kafka.KafkaContext<unknown, Buffer, OrderKey>
+void delivery.send('orders', 1, { key: delivery.key, metadata })
+void delivery.send('orders', 1, { key: 'o-1' })
+
+// @ts-expect-error — a number is neither.
+void delivery.send('orders', 1, { key: 42 })
+
+declare const registry: ConfluentSchemaRegistry
+builder.schemaRegistry(registry, { keys: true })
+
+// @ts-expect-error — values always go through the registry: only keys have a switch.
+builder.schemaRegistry(registry, { values: false })

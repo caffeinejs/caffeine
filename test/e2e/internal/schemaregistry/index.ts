@@ -73,15 +73,16 @@ function consoleTool(tool: string, args: string[], signal: AbortSignal, stdin?: 
 
 /**
  * Writes `records` to `topic` with Confluent's `kafka-<format>-console-producer`, which registers `schema` under
- * `<topic>-value` and writes the value in the registry's wire format. The key is text; the records carry headers all, or
- * none. Ends the command when `signal` aborts.
+ * `<topic>-value` and writes the value in the registry's wire format. The key is text, or written with `keySchema`, which
+ * the tool registers under `<topic>-key`; the records carry headers all, or none. Ends the command when `signal` aborts.
  */
 export async function javaProduce(
   format: SchemaFormat,
   topic: string,
   schema: string,
-  records: { key: string; value: unknown; headers?: Record<string, string> }[],
+  records: { key: unknown; value: unknown; headers?: Record<string, string> }[],
   signal: AbortSignal,
+  keySchema?: string,
 ): Promise<void> {
   const withHeaders = records.some(record => record.headers !== undefined)
   // The tool refuses a line with no header once it reads them: all the records have headers, or none does.
@@ -92,7 +93,8 @@ export async function javaProduce(
     const named = Object.entries(headers ?? {})
       .map(([name, text]) => `${name}:${text}`)
       .join(',')
-    return `${withHeaders ? `${named}\t` : ''}${key}|${JSON.stringify(value)}\n`
+    const keyText = keySchema === undefined ? String(key) : JSON.stringify(key)
+    return `${withHeaders ? `${named}\t` : ''}${keyText}|${JSON.stringify(value)}\n`
   })
 
   await consoleTool(
@@ -107,7 +109,9 @@ export async function javaProduce(
       '--property',
       'key.separator=|',
       '--property',
-      'key.serializer=org.apache.kafka.common.serialization.StringSerializer',
+      keySchema === undefined
+        ? 'key.serializer=org.apache.kafka.common.serialization.StringSerializer'
+        : `key.schema=${keySchema}`,
       ...(withHeaders ? ['--property', 'parse.headers=true'] : []),
     ],
     signal,

@@ -41,6 +41,22 @@ import {
 import { ErrKafkaAuthentication, ErrKafkaSchemaFetch, ErrKafkaTopicProvisioning } from './errors.js'
 import { KafkaClientOwner } from './observability/observability.js'
 
+/** Writes a key as text, and a missing one as none. */
+function textKeySerializer(key: unknown): Buffer | undefined {
+  if (typeof key === 'string' || key === undefined || key === null) {
+    return stringSerializer(key as string | undefined)
+  }
+  // The library would write the record without its key, and so to any partition.
+  throw new TypeError(
+    errMessage(`Cannot send a key of type ${typeof key}: without a schema to write it with, a key must be text`)
+      .solutions(
+        'Name its schema in metadata.schemas.key, on an instance with k.schemaRegistry(...)',
+        'Or pass the key as text',
+      )
+      .build(),
+  )
+}
+
 /** Writes a value as JSON, and a missing one as a tombstone. */
 function jsonValueSerializer(value: unknown): Buffer | undefined {
   // The library writes null as the JSON text `null`, which deletes nothing from a compacted topic.
@@ -49,7 +65,7 @@ function jsonValueSerializer(value: unknown): Buffer | undefined {
 
 /** Default producer serializers: string keys and JSON values. */
 export const defaultSerializers: KafkaSerializers = {
-  key: stringSerializer,
+  key: textKeySerializer,
   value: jsonValueSerializer,
 }
 

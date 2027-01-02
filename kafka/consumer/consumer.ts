@@ -692,9 +692,11 @@ export class KafkaListenerContainer {
       topics: w.topics,
       autocommit: w.autocommit,
       deserializers: w.deserializers,
-      // A listener with its own value deserializer reads no schemas, so its bytes must not be taken for a schema id.
-      beforeDeserialization:
-        w.plan.deserializers?.value === undefined ? this.#runtime.config.registry?.beforeDeserialization : undefined,
+      // Only for what this listener reads with the registry: other bytes must not be taken for a schema id.
+      beforeDeserialization: config.registry?.beforeDeserialization({
+        ...config.deserializers,
+        ...w.plan.deserializers,
+      }),
       fallbackMode: w.fallbackMode,
     })
     w.stream = stream

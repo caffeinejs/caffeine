@@ -12,6 +12,7 @@ import {
   type KafkaBuilder,
   type KafkaContext,
   KafkaHandler,
+  type KafkaHeaderValue,
   KafkaListener,
   KafkaListenerContainer,
   type KafkaMessage,
@@ -166,6 +167,58 @@ const INVOICE_AVRO = JSON.stringify({
   ],
 })
 
+// What a key can be. Java's tools write the first message of a Protobuf file, so the key's is the first one here.
+interface KeyCase {
+  readonly name: string
+  readonly format: SchemaFormat
+  readonly schema: string
+  readonly type?: 'PROTOBUF' | 'JSON'
+  readonly key: unknown
+  /** The key as Java's tools take it, where that differs. */
+  readonly asJava?: unknown
+}
+
+const PROTOBUF_KEY_TYPE = 'caffeine.e2e.OrderKey'
+const ORDER_KEY = { tenant: 'acme', id: 42 }
+const KEY_CASES: KeyCase[] = [
+  {
+    name: 'avro-record',
+    format: 'avro',
+    schema: JSON.stringify({
+      type: 'record',
+      name: 'OrderKey',
+      fields: [
+        { name: 'tenant', type: 'string' },
+        { name: 'id', type: 'long' },
+      ],
+    }),
+    key: ORDER_KEY,
+  },
+  { name: 'avro-string', format: 'avro', schema: '"string"', key: 'o-1' },
+  // Avro's JSON form of bytes is Latin-1 text.
+  { name: 'avro-bytes', format: 'avro', schema: '"bytes"', key: Buffer.from([4, 0x68, 0x69]), asJava: '\u0004hi' },
+  {
+    name: 'protobuf',
+    format: 'protobuf',
+    type: 'PROTOBUF',
+    schema: 'syntax = "proto3"; package caffeine.e2e; message OrderKey { string tenant = 1; int32 id = 2; }',
+    key: ORDER_KEY,
+  },
+  {
+    name: 'json',
+    format: 'json-schema',
+    type: 'JSON',
+    schema: JSON.stringify({
+      type: 'object',
+      properties: { tenant: { type: 'string' }, id: { type: 'integer' } },
+      required: ['tenant', 'id'],
+      additionalProperties: false,
+    }),
+    key: ORDER_KEY,
+  },
+]
+const keyTopic = (name: string, writer: 'caffeine' | 'java'): string => topic(`key-${name}-${writer}`)
+
 // The order pipeline: v2 adds a field with a default, so a reader of either version reads the other's records.
 const PIPELINE_V1 = ORDER_AVRO
 const PIPELINE_V2 = JSON.stringify({
@@ -283,6 +336,16 @@ class ShutdownConsumer {
   }
 }
 
+@KafkaHandler()
+@Profile('kafka-sr-keys')
+class KeysConsumer {
+  @KafkaListener({ topics: KEY_CASES.map(({ name }) => keyTopic(name, 'java')) })
+  @KafkaParams(k => [k.context()])
+  onRecord(ctx: KafkaContext): void {
+    recorder.record(this, seen(ctx))
+  }
+}
+
 // Keeps a ledger of orders: `flaky` fails its first attempt, `declined` every one.
 @KafkaHandler()
 @Profile('kafka-sr-payments')
@@ -313,7 +376,7 @@ interface Order {
 function newRegistry(url = SCHEMA_REGISTRY_URL, options: { retries?: number; timeout?: number } = {}) {
   return new ConfluentSchemaRegistry({
     url,
-    protobufTypeMapper: () => PROTOBUF_TYPE,
+    protobufTypeMapper: (_id, part) => (part === 'key' ? PROTOBUF_KEY_TYPE : PROTOBUF_TYPE),
     jsonAjvOptions: { addUsedSchema: false },
     ...options,
   })
@@ -366,6 +429,11 @@ describe.skipIf(!up || !registryUp)('kafka schema registry', () => {
       1,
     )
     await createTopics([ORDERS_PIPELINE], 3)
+    // Enough partitions for a key that is not placed as Java places it to show.
+    await createTopics(
+      KEY_CASES.flatMap(({ name }) => [keyTopic(name, 'caffeine'), keyTopic(name, 'java')]),
+      12,
+    )
     await app.run()
   })
 
@@ -761,6 +829,40 @@ describe.skipIf(!up || !registryUp)('kafka schema registry', () => {
           [...documents.values()].map(({ file }) => file),
         )
         expect(receipts.map(receipt => receipt.schemaID)).toEqual(stored.map(record => record.value.readInt32BE(1)))
+      },
+    )
+  })
+
+  describe.skipIf(NO_JAVA)('keys with Confluent tools', () => {
+    it.for(KEY_CASES)(
+      'writes a key as Java does ($name), byte for byte and to the same partition, and reads the one Java wrote',
+      { timeout: 120_000 },
+      async ({ name, format, schema, type, key, asJava = key }, context) => {
+        const ours = keyTopic(name, 'caffeine')
+        const theirs = keyTopic(name, 'java')
+        const value = { id: 'o-1', amount: 5 }
+        const ids = {
+          key: await registerSchema(`${ours}-key`, schema, type),
+          value: await registerSchema(`${ours}-value`, SCHEMAS_JAVA[format], type),
+        }
+        const reader = await startApp(context, 'kafka-sr-keys', `caffeine-e2e-sr-keys-${name}-${RUN}`, k =>
+          k.schemaRegistry(newRegistry(), { keys: true }),
+        )
+
+        await app.container
+          .get<KafkaProducer<KafkaHeaderValue, unknown>>(KafkaProducer)
+          .send(ours, value, { key, metadata: { schemas: ids } })
+        await javaProduce(format, theirs, SCHEMAS_JAVA[format], [{ key: asJava, value }], context.signal, schema)
+
+        const [sent] = await readRecords(ours, 1, context)
+        const [fromJava] = await readRecords(theirs, 1, context)
+        const handled = await recorder.until(reader.container.get(KeysConsumer), all =>
+          all.some(entry => entry.topic === theirs),
+        )
+        expect(sent?.key.toString('hex')).toBe(fromJava?.key.toString('hex'))
+        expect(sent?.key.readInt32BE(1)).toBe(ids.key)
+        expect(sent?.partition).toBe(fromJava?.partition)
+        expect(handled.find(entry => entry.topic === theirs)?.key).toEqual(key)
       },
     )
   })

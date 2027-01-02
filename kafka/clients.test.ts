@@ -463,10 +463,11 @@ describe('defaultKafkaClients consumer', () => {
       .mockImplementation(((_options: unknown, callback: (error: null, stream: object) => void) =>
         callback(null, {})) as never)
     const client = defaultKafkaClients.createConsumer(registered, 'clients-test', 'default')
+    const hook = registered.registry!.beforeDeserialization(registered.deserializers)!
     try {
       await client.consume({
         topics: ['t'],
-        beforeDeserialization: registered.registry!.beforeDeserialization,
+        beforeDeserialization: hook,
         fallbackMode: 'earliest',
       })
     } finally {
@@ -476,7 +477,7 @@ describe('defaultKafkaClients consumer', () => {
     const [options] = consume.mock.calls[0] as [
       { beforeDeserialization: unknown; deserializers: Record<string, unknown> },
     ]
-    expect(options.beforeDeserialization).toBe(registered.registry!.beforeDeserialization)
+    expect(options.beforeDeserialization).toBe(hook)
     expect(options.deserializers.headerKey).toBe(stringDeserializer)
     expect(options.deserializers.headerValue).toBe(headerValueDeserializer)
   })
@@ -1471,7 +1472,7 @@ describe('client settings on a connection', () => {
               autocommit,
               fallbackMode,
               deserializers: strict.deserializers,
-              beforeDeserialization: strict.registry!.beforeDeserialization,
+              beforeDeserialization: strict.registry!.beforeDeserialization(strict.deserializers),
             }),
           () => consumer.close(true),
         )
@@ -1543,6 +1544,21 @@ describe('header codec', () => {
 
     expect(copy).toEqual(Buffer.from([1, 2, 3]))
     expect(headerValueDeserializer(undefined)).toBe(undefined)
+  })
+})
+
+describe('default key serializer', () => {
+  const write = defaultSerializers.key as (key: unknown) => Buffer | undefined
+
+  it('writes text as UTF-8, an empty one included, and a missing key as none', () => {
+    expect(write('é')).toEqual(Buffer.from('é', 'utf8'))
+    expect(write('')).toEqual(Buffer.alloc(0))
+    expect(write(null)).toBe(undefined)
+    expect(write(undefined)).toBe(undefined)
+  })
+
+  it.each([42, { id: 1 }, ['a'], Buffer.from('k')])('refuses %j, which would leave the record without its key', key => {
+    expect(() => write(key)).toThrow(TypeError)
   })
 })
 
