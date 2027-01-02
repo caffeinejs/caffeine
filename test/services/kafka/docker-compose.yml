@@ -63,7 +63,7 @@ services:
       retries: 24
 
   schema-registry:
-    image: confluentinc/cp-schema-registry:8.4.1@sha256:fbc6b579ae0df2a978871653f868f6a6c398ebb305e53745a7b36dd13b8adc87
+    image: confluentinc/cp-schema-registry:8.4.2@sha256:c03f772503329ac6e24ded3c4d704c70852d82587d62cf73998c27fd54db4034
     depends_on:
       kafka:
         condition: service_healthy
