@@ -162,6 +162,23 @@ class Scoped {
   }
 }
 
+class Invoices {
+  readonly sent: number[] = []
+
+  @Idempotent({
+    name: 'invoices.send',
+    key: (message: { data: { orderID: string } }) => message.data.orderID,
+    fingerprint: (message: { data: object }) => message.data,
+    storeIf: error => error === undefined,
+  })
+  async send(message: { data: { orderID: string; amount: number }; attempt: number }): Promise<void> {
+    this.sent.push(message.attempt)
+    if (message.attempt === 1) {
+      throw Object.assign(new Error('the mail server hung up'), { code: 'MAIL_DOWN' })
+    }
+  }
+}
+
 class Refunds {
   runs = 0
 
@@ -294,6 +311,21 @@ describe('@Idempotent', () => {
     expect(await codeOf(payments.declined('o1'))).toBe('DECLINED')
     expect(await codeOf(payments.declined('o1'))).toBe('ERR_IDEMPOTENT_OPERATION_FAILED')
     expect(payments.runs).toBe(1)
+  })
+
+  // A queue delivers a message again after a failure, and again when its acknowledgement was lost.
+  it('runs the next delivery of a message its storeIf released, and skips one already handled', async () => {
+    const app = await boot([Invoices])
+    const invoices = app.container.get(Invoices)
+    // A message as a queue hands it over: it counts its attempts, and holds a function.
+    const delivery = (attempt: number, amount = 10) => ({ data: { orderID: 'o1', amount }, attempt, ack: () => {} })
+
+    expect(await codeOf(invoices.send(delivery(1)))).toBe('MAIL_DOWN')
+    await invoices.send(delivery(2))
+    await invoices.send(delivery(3))
+
+    expect(invoices.sent).toEqual([1, 2])
+    expect(await codeOf(invoices.send(delivery(4, 20)))).toBe('ERR_IDEMPOTENCY_KEY_REUSED')
   })
 
   it('leaves an AbortSignal argument out of the fingerprint', async () => {

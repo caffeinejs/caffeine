@@ -67,7 +67,7 @@ export interface IdempotentCallOptions<T = unknown> {
 export interface IdempotentRunOptions<T = unknown> extends IdempotentCallOptions<T> {
   /**
    * Whether to store an outcome; unset, every one that can be stored is. `error` is `undefined` when the call resolved
-   * `value`; return `false` only when the call had no effect, since a later call may then run the work again.
+   * `value`; return `false` only when the work is safe to run again, since a later call may then run it.
    */
   storeIf?: (error: IdempotentFailure | undefined, value: T | undefined) => boolean
 }

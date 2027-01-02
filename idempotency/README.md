@@ -29,6 +29,7 @@ Install every `@caffeinejs/*` package at the same exact version:
 one never receives another's stored response, and `.scope(false)` shares one key namespace on purpose.
 
 ```ts
+import { Logger } from '@caffeinejs/application/logger'
 import { Configuration, OnLifecycle, Provides } from '@caffeinejs/di'
 import { Controller, createWebApplication, Post, Status } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
@@ -40,9 +41,12 @@ import { Pool } from 'pg'
 @Configuration()
 class IdempotencyConfig {
   @OnLifecycle({ destroy: pool => pool.end() })
-  @Provides(Pool)
-  pool(): Pool {
-    return new Pool({ connectionString: process.env.DATABASE_URL })
+  @Provides(Pool, [Logger])
+  pool(logger: Logger): Pool {
+    const pool = new Pool({ connectionString: process.env.DATABASE_URL })
+    pool.on('error', err => logger.warn(`Lost an idle PostgreSQL connection: ${err.message}`))
+    pool.on('connect', client => client.on('error', () => {}))
+    return pool
   }
 
   @Provides(IdempotencyStore, [Pool])
@@ -70,7 +74,8 @@ const app = createWebApplication({ adapter: node() })
 
 `Payments` is the application's own service. `IdempotencyConfig` declares the store and the pool it runs on, and
 `i.store(IdempotencyStore)` tells the service to use that store. The store never closes the pool: `destroy` does, when
-the application closes. [PostgreSQL](#postgresql) has the table and the timeouts the pool needs.
+the application closes. [PostgreSQL](#postgresql) has the table, the timeouts the pool needs and the reason for its two
+listeners.
 
 Scope by the authenticated caller, from a scheme that runs before the plugin, never by a value the caller sets freely
 such as a header: the scope is what keeps one caller from receiving another's stored response.
@@ -121,9 +126,26 @@ form this way buffers it whole, so a handler that streams its files needs a dige
 
 Each is an RFC 9457 problem sent through the application's error handler.
 
+The API document that `@caffeinejs/openapi` generates does not mention `Idempotency-Key`. Declare it on each route:
+
+```ts
+@Operation({
+  parameters: [
+    {
+      name: 'Idempotency-Key',
+      in: 'header',
+      required: true,
+      description: 'One key for each payment. Send the same key when you retry.',
+      schema: { type: 'string', minLength: 1, maxLength: 255 },
+    },
+  ],
+})
+```
+
 A failure is stored too: a handler that answered 500 after charging answers 500 again on retry, and does not charge
-again. `storeIf` answering `false` releases the key, so a retry runs the handler again: answer it only for a response
-given before any effect, such as `storeIf: ctx => ctx.statusCode !== 429`. `storeIf` can release the key after the
+again. `storeIf` answering `false` releases the key, so a retry runs the handler again. Answer it for a response given
+before any effect, such as `storeIf: ctx => ctx.statusCode !== 429`, or for every failure of a handler that is safe to
+run again, such as [the payment below](#completing-inside-your-transaction). `storeIf` can release the key after the
 client has left too. The key is never released when the handler timeout or a forced close cut the handler off, or when
 the client left a response taken over with `hijack(ctx)`: the handler may still be running. `storeIf` is synchronous: do
 a lookup in the handler, where the handler timeout bounds it, and read its result in `storeIf`.
@@ -137,9 +159,9 @@ class ProviderUnreachable extends ErrHTTPServiceUnavailable {}
 @HTTPIdempotent({ storeIf: (_ctx, error) => !(error instanceof ProviderUnreachable) })
 ```
 
-Release an error you know, never every error: a handler can fail after it charged, and so can an `onSend` hook. A client
-that leaves can cause that too, when the handler passes `ctx.signal` to the provider: leaving cuts the call, not the
-charge.
+Unless the handler is safe to run again, release an error you know, never every error: it can fail after it charged, and
+so can an `onSend` hook. A client that leaves can cause that too, when the handler passes `ctx.signal` to the provider:
+leaving cuts the call, not the charge.
 
 - The response is captured before every other `onSend` hook and stored after all of them. A replay runs each
   transform once, and `compression()` codes the first response and each replay for its own request, wherever it is
@@ -180,7 +202,39 @@ A second call with the same key resolves the first call's value without running 
 other arguments rejects with `ErrIdempotencyKeyReused`. It sits outside the resilience aspect, so every retry of one
 call runs under one lease, and runs the method again before any outcome is stored: send a payment provider the
 `keyHash` of `IdempotencyContext.execution`, the same on every attempt, so it deduplicates them: see
-[A key for a payment provider](#a-key-for-a-payment-provider). Put it on a listener method to deduplicate messages.
+[A key for a payment provider](#a-key-for-a-payment-provider).
+
+Put it on a listener method to skip a message that was already handled:
+
+```ts
+import { job, JobHandler, type JobOf, queue, QueueProcessor } from '@caffeinejs/bullmq'
+import { Idempotent } from '@caffeinejs/idempotency/aop'
+
+const Invoices = queue('invoices', { send: job<{ orderID: string; amount: number }>() })
+type InvoiceJob = JobOf<typeof Invoices.jobs.send>
+
+@QueueProcessor(Invoices, [Mailer])
+class InvoiceProcessor {
+  constructor(private readonly mailer: Mailer) {}
+
+  @JobHandler(Invoices.jobs.send)
+  @Idempotent({
+    name: 'invoices.send',
+    key: (job: InvoiceJob) => job.data.orderID,
+    fingerprint: (job: InvoiceJob) => job.data,
+    storeIf: error => error === undefined,
+  })
+  async send(job: InvoiceJob): Promise<void> {
+    await this.mailer.sendInvoice(job.data)
+  }
+}
+```
+
+- `storeIf` releases a failure, so the next attempt runs. Stored, as by default, the failure refuses every other attempt
+  with `ErrIdempotentOperationFailed`. A listener that failed after its effect repeats it, as it does without
+  `@Idempotent`.
+- `fingerprint` takes the message's data. By default the whole message is compared: one that counts its attempts never
+  matches, and a BullMQ job is refused because it holds a function.
 
 ## Programmatic
 
@@ -239,7 +293,7 @@ class PaymentsController {
     private readonly pool: Pool,
   ) {}
 
-  @HTTPIdempotent()
+  @HTTPIdempotent({ storeIf: (_ctx, error) => error === undefined })
   @Status(201)
   @Post('/', p => [p.body()])
   async create(body: PaymentRequest): Promise<Payment> {
@@ -261,6 +315,12 @@ class PaymentsController {
   }
 }
 ```
+
+This handler is safe to run again, because its row commits with the record or not at all. So `storeIf` answers `false`
+for every failure, and a retry finishes the payment instead of receiving the first error, at the latest once the lease
+lapses. A [handler timeout](#guarantees-and-their-limits) or a forced close still keeps the key, because the handler may
+be running. A handler that also charges a provider is safe only when the charge carries
+[`keyHash`](#a-key-for-a-payment-provider), so that the provider does not charge twice.
 
 With any other library, wrap its transaction as a `PostgresClient`: one `query(text, values)` that runs `text` in the
 transaction and resolves `{ rows }`. The placeholders are `$1`, `$2` and so on, the values are strings, numbers and a
@@ -319,8 +379,9 @@ async create(body: PaymentRequest): Promise<Payment> {
 ```
 
 In a service method it is `IdempotencyContext.execution.keyHash`, and a function passed to `run` receives the execution.
-Without a scope, two callers who send the same key get the same hash. It does not name the call: when one key covers two
-calls to a provider, or two named instances call the same one, add a name, such as `${keyHash}:refund`.
+Without a scope, two callers who send the same key get the same hash. It has 64 characters. To a provider that takes
+fewer, send the first 32: `keyHash.slice(0, 32)`. It does not name the call: when one key covers two calls to a
+provider, or two named instances call the same one, add a short name, such as `${keyHash.slice(0, 32)}:fee`.
 
 ## Guarantees and their limits
 
@@ -331,14 +392,21 @@ calls to a provider, or two named instances call the same one, add a name, such 
   completion, when the work outlives `maxLockHold`, when the store is unreachable for longer than `lockTTL` while a
   duplicate arrives, and when the store cannot take the completion until `maxLockHold`. Guard such effects with a
   unique constraint on the key, as a payments table with `UNIQUE (merchant, idempotency_key)` does.
-- A handler that outlives the server's handler timeout has its 503 stored: a retry replays the 503 and the handler does
-  not run again. Its `complete` is refused from the moment the timeout fires, so a transactional handler rolls back.
-  A completion that overlaps the timeout ends otherwise:
+- Set an alert on the `lease-lost` event, with `i.on('lease-lost', event => ...)` in `Idempotency(...)`: the work may
+  run twice, or its outcome could not be stored.
+- A handler that outlives the server's handler timeout has its 503 stored, or no response where `storeIf` answers
+  `false` for it, as in [the payment above](#completing-inside-your-transaction): a retry replays the 503 or is answered
+  409, and the handler does not run again. Its `complete` is refused from the moment the timeout fires, so a
+  transactional handler rolls back. A completion that overlaps the timeout ends otherwise:
   - A transactional `complete` still writing is refused and the 503 is not stored: after the rollback a retry is answered
     409 until `lockTTL` lapses, then runs.
   - A `complete` without a transaction that is still writing stands: a retry replays it.
   - A transactional `complete` that resolved before the timeout can still commit after it, behind the 503: a retry
     receives the committed response.
+- Set the handler timeout (`handlerTimeout` on the server, `@Timeout` on a route) above what the work can take, and give
+  each outside call a shorter timeout of its own. A handler cut off after its charge and before `complete` leaves a
+  charge without a payment, and no retry repairs it. A call that times out on its own fails the handler instead, and
+  `storeIf` decides what a retry does.
 - An effect outside the database, such as a provider charge, commits on its own. Charge under the execution's
   [`keyHash`](#a-key-for-a-payment-provider), and look the charge up before charging again after an unknown outcome;
   the provider must keep its keys at least as long as clients retry.
@@ -500,9 +568,9 @@ answers in flight at once.
 
 ```ts
 @OnLifecycle({ destroy: pool => pool.end() })
-@Provides(Pool)
-pool(): Pool {
-  return new Pool({
+@Provides(Pool, [Logger])
+pool(logger: Logger): Pool {
+  const pool = new Pool({
     connectionString: process.env.DATABASE_URL,
     // Together below storeTimeout, 5 * Second by default.
     connectionTimeoutMillis: 2 * Second,
@@ -510,9 +578,16 @@ pool(): Pool {
     // Above storeTimeout.
     query_timeout: 10 * Second,
   })
+  pool.on('error', err => logger.warn(`Lost an idle PostgreSQL connection: ${err.message}`))
+  pool.on('connect', client => client.on('error', () => {}))
+  return pool
 }
 ```
 
+- The two listeners keep the process running when PostgreSQL drops a connection: Node.js ends it on an `error` event
+  nobody listens for. The pool emits one for an idle connection, and opens another when a query needs it. Log its
+  message alone: `pg` attaches the client to the error, with the host, the user and the keys of its connection. A client
+  taken with `pool.connect()` emits its own. Its current or next query fails too, so that listener has nothing to do.
 - `connectionTimeoutMillis` and `statement_timeout` together stay below `storeTimeout`, so PostgreSQL cancels a blocked
   statement and answers before the service gives up on it. Both bound one statement: a claim or a repeated completion
   can run several, and the store starts none once the service gave up.
@@ -520,8 +595,8 @@ pool(): Pool {
   next heartbeat settles the record.
 - Give the store a pool of its own when the application runs longer statements.
 
-All time is the database's `clock_timestamp()`. Expired records stay until `prune(limit)` deletes them: call it on a
-schedule.
+All time is the database's `clock_timestamp()`. Expired records stay until `prune(limit)` deletes them. Call it on a
+schedule, each time until it resolves fewer than its limit: one call deletes 1,000 at most by default.
 
 ## Custom stores
 
