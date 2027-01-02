@@ -331,8 +331,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
   const coveredVary = new Set([...UNCOUNTED_VARY, ...(vary ?? []).map(name => name.toLowerCase())])
   const statusHeaderName = statusHeader.toLowerCase()
 
-  // One request's state, from its read hook to its store hook. Created on the first write: a request the read hook
-  // leaves alone allocates nothing.
+  // One request's state, from its read hook to its store hook. None: the request was answered before the cache ran.
   const states = new WeakMap<IContext, CacheRequestState>()
 
   function stateOf(ctx: IContext): CacheRequestState {
@@ -484,6 +483,9 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
   // Checks if the request is cacheable and returns the cached response if it is. After the guards, which run at the start
   // of this point: a hit never reaches a caller one of them refuses.
   const onBeforeValidation = async function cacheControl(ctx: IContext): Promise<void> {
+    // First of all: an answer without a state is one given before the cache ran.
+    stateOf(ctx)
+
     if (!methods.includes(ctx.req.method)) {
       // No status header here, but the observer still hears of it: leaving it out would drop these requests from
       // every hit ratio computed off the events.
@@ -901,10 +903,11 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
     const handlerDecides = ctx.hasHeader('cache-control')
 
     // The policy describes the responses the route caches. Anything else — an error, a method the route does not
-    // cache, a part of a body, whatever `statusCodes` lists — gets nothing permissive from it, only the one directive
-    // that restricts. A part answers one request only, and stored under the whole's key it would answer the next.
+    // cache, an answer given before the cache ran, a part of a body, whatever `statusCodes` lists — gets nothing
+    // permissive from it, only the one directive that restricts. A part answers one request only, and stored under the
+    // whole's key it would answer the next.
     const part = ctx.statusCode === 206 || ctx.hasHeader('content-range')
-    if (!methods.includes(ctx.req.method) || !statusCodes.includes(ctx.statusCode) || part) {
+    if (state === undefined || !methods.includes(ctx.req.method) || !statusCodes.includes(ctx.statusCode) || part) {
       if (read.noStore) {
         ctx.header('Cache-Control', 'no-store')
       }
