@@ -39,7 +39,7 @@ export interface HTTPIdempotentOptions {
   fingerprint?: ((ctx: IContext) => unknown) | false
   /**
    * Whether to store the response, in place of the plugin's `storeIf`; `error` is what failed the request, if anything.
-   * Return `false` only for a response given before any effect: a retry may then run the handler again.
+   * Return `false` only when the handler is safe to run again: a retry may then run it.
    */
   storeIf?: (ctx: IContext, error?: Error) => boolean
   ttl?: Duration
@@ -172,7 +172,7 @@ export class IdempotencyHTTPBuilder {
 
   /**
    * Whether to store a response, where `error` is what failed the request, if anything; unset, every one that can be
-   * stored is. Return `false` only for a response given before any effect: a retry may then run the handler again.
+   * stored is. Return `false` only when the handler is safe to run again: a retry may then run it.
    */
   storeIf(storeIf: (ctx: IContext, error?: Error) => boolean): this {
     this.#storeIf = storeIf

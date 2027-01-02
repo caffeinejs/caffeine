@@ -222,6 +222,20 @@ describe('PostgresIdempotencyStore', { timeout: 60_000 }, () => {
     }
   })
 
+  it('prunes 1,000 records at most by default, so a full count tells the caller to prune again', async () => {
+    const h = await harness()
+    try {
+      await shared.query(
+        `INSERT INTO idem_${tables} (key, fingerprint, expires_at) SELECT n::text, '', clock_timestamp() - interval '1 second' FROM generate_series(1, 1001) n`,
+      )
+
+      expect(await (h.store as PostgresIdempotencyStore).prune()).toBe(1_000)
+      expect(await (h.store as PostgresIdempotencyStore).prune()).toBe(1)
+    } finally {
+      await h.close?.()
+    }
+  })
+
   it('prunes exactly the expired records, up to the limit, and resolves their count', async () => {
     const h = await harness()
     const db = h.store as PostgresIdempotencyStore

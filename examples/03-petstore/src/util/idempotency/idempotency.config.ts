@@ -1,3 +1,4 @@
+import { Logger } from '@caffeinejs/application/logger'
 import { Configuration, OnLifecycle, Provides, token } from '@caffeinejs/di'
 import { IdempotencyStore } from '@caffeinejs/idempotency'
 import { PostgresIdempotencyStore, type PostgresClient } from '@caffeinejs/idempotency/store/postgres'
@@ -14,9 +15,9 @@ const kIdempotencyPool = token<Pool>(Symbol.for('petstore.idempotency.pool'))
 @Configuration()
 export class IdempotencyConfig {
   @OnLifecycle({ destroy: pool => pool.end() })
-  @Provides(kIdempotencyPool)
-  pool(): Pool {
-    return new Pool({
+  @Provides(kIdempotencyPool, [Logger])
+  pool(logger: Logger): Pool {
+    const pool = new Pool({
       connectionString: process.env.DATABASE_URL,
       // Per statement, together below the service's storeTimeout, 5 * Second by default: a blocked statement is
       // canceled, and answers, before the service gives up on it.
@@ -25,6 +26,11 @@ export class IdempotencyConfig {
       // Above it: drops a connection whose server never answers.
       query_timeout: 10 * Second,
     })
+    // Without a listener, an idle connection the server drops ends the process. The pool opens another when needed.
+    // The message alone: `pg` attaches the client to the error, with the host, the user and the keys of its connection.
+    pool.on('error', err => logger.warn(`Lost an idle connection of the idempotency pool: ${err.message}`))
+
+    return pool
   }
 
   @Provides(IdempotencyStore, [kIdempotencyPool])
