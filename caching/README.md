@@ -81,6 +81,9 @@ A response is stored when all of these hold:
 
 - the route has a `ttl`, and does not say `noStore`
 - the request method is in `methods` (default `GET` and `HEAD`) and the status is in `statusCodes` (default `200`)
+- the request reached the cache: no guard, no `.vars(...)` function and no `onRequest` or `onBeforeValidation` hook of the
+  application, a router or the route answered it first. An `onBeforeHandler` hook runs after the cache, so its answer is
+  stored
 - the request is not private (see below), and did not say `Cache-Control: no-store`
 - neither the route nor the response varies on `*`
 - every other header the response names in `Vary` is in the route's `vary`, also when the route has its own `key`.
@@ -153,9 +156,11 @@ are the exception: `noStore` always writes `no-store`, and `@CacheControl(false)
 
 ### Responses the route does not cache
 
-An error, a status outside `statusCodes`, or a method outside `methods` gets nothing permissive from the policy:
-no `Cache-Control`, no `ETag`, no `Last-Modified`. A `noStore` route still says `no-store` on those responses.
-`Vary` goes on every response of the route, and the `tagHeader` on every one of a method it caches.
+A status outside `statusCodes`, such as an error's, a method outside `methods`, or an answer given before the cache runs
+gets nothing permissive from the policy: no `Cache-Control`, no `ETag`, no `Last-Modified`. A `noStore` route still says
+`no-store` on those responses. `Vary` goes on every response of the route; for the `tagHeader`, see "Tags for a CDN". A
+hook that answers for one caller writes its own `Cache-Control`, such as `no-store`: a CDN may keep a response that has
+none.
 
 ## Requests
 
